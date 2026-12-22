@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "envlisting_test",
     srcs = ["envlisting_test.go"],
+    deadline = 900,  # keep
     embed = [":envlisting"],
+    tags = ["x86_64"],
 )

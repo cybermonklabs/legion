@@ -52,6 +52,7 @@ import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/edit
 import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createAskMark, removeAskMark } from "./dispatch-marks";
+import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
 import { placementOf } from "./record-mark-retype";
 
@@ -195,6 +196,17 @@ class ActionBarController {
   /** The selection the reader last pressed Define on, over which the bar stays hidden: the host's
    *  answer is drawn beside those words. */
   private definedRange: MarkRange | null = null;
+  private readonly positionRead = createFrameRead(() => {
+    if (
+      this.destroyed ||
+      this.bar.style.display === "none" ||
+      this.isTouchSelection() ||
+      !isRangeValid(this.view, this.lastRange)
+    ) {
+      return;
+    }
+    positionBar(this.bar, this.view, this.lastRange);
+  });
 
   private readonly handleSelectionChange = () => {
     const range = getSelectionRange(this.view);
@@ -286,6 +298,7 @@ class ActionBarController {
   }
 
   destroy(): void {
+    this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
@@ -334,7 +347,7 @@ class ActionBarController {
     this.clearSelectionSettleTimer();
     delete this.bar.dataset.touch;
     this.bar.style.display = "flex";
-    positionBar(this.bar, view, range);
+    this.positionRead.schedule();
   }
 
   private isTouchSelection(): boolean {
@@ -391,6 +404,7 @@ class ActionBarController {
   }
 
   private hideBar(): void {
+    this.positionRead.cancel();
     this.clearSelectionSettleTimer();
     this.bar.style.display = "none";
   }

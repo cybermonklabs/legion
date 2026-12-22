@@ -25,7 +25,7 @@ func markerSubscriber(t *testing.T, subject string) (*nats.Conn, chan *nats.Msg)
 	if _, err := subscriber.ChanSubscribe(subject, received); err != nil {
 		t.Fatalf("subscribe to the marker: %v", err)
 	}
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the marker's subscription: %v", err)
 	}
 	return subscriber, received
@@ -71,7 +71,7 @@ func receivedOnceSettled(t *testing.T, relay *testnats.StallRelay, subscriber *n
 	t.Helper()
 	relay.Move()
 	relay.AwaitEnded(t)
-	if err := subscriber.Flush(); err != nil {
+	if err := subscriber.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscriber: %v", err)
 	}
 	for {

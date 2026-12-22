@@ -47,8 +47,8 @@
 #                                 LEGION_E2E_MODEL_BASE_URL (an issue pod's ANTHROPIC_BASE_URL when
 #                                 unset), model LEGION_E2E_MODEL (the driver's default when unset).
 #                                 model.txt in the evidence names the model the run took.
-#   LEGION_E2E_NATS_BIN           the nats-server to run; when unset, the run installs
-#                                 lib/live-daemon-proof.sh's pin with `go install`.
+#   LEGION_E2E_NATS_BIN           the nats-server to run; when unset, the run builds
+#                                 lib/live-daemon-proof.sh's pin.
 #   LIVE_RIG_SMOKE_EVIDENCE_DIR   the evidence directory, kept and printed (default a fresh one
 #                                 under TMPDIR, or /tmp when it is unset); lib/live-rig.sh names
 #                                 its files.
@@ -70,6 +70,10 @@
 #                         names the grants file, which cannot be read, and LEGION_E2E_RIG_GRANTS.
 # Any other argument is refused with exit 2.
 set -euo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # The scratch Dispatch the driver starts is built from the checkout this names: the driver runs

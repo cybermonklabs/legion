@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -27,11 +28,14 @@ const (
 
 // dequeueGitHub is GitHub's REST API for acme/widgets as this test's daemon reads it: each case's
 // pull request, answered as its case sets it, held unanswered when its case says so, and counted at
-// every read, with its reviews as none; its list of open pull requests as empty; and the
+// every read; its list of open pull requests as empty; and the
 // repository, and any other a launch reads, with main its default branch. Anything else is answered
 // 404 and logged, so a read the test did not foresee is named in its output rather than reaching
 // github.com. A request without the daemon's App token (workflowAppToken) is another process's: it
-// is answered 404 and logged (fromTheDaemon), and it takes no hold and counts as no read.
+// is answered 404 and logged (fromTheDaemon), and it takes no hold and counts as no read. A launch
+// reads its repository's role file with the daemon's read token, the same lease's read form
+// (workflowTokenRecorder.ReadToken), and that token reaches the role-file reads alone
+// (answerRoleFileRead): any other request it carries is answered 404 and logged.
 type dequeueGitHub struct {
 	url   string
 	mu    sync.Mutex
@@ -39,13 +43,13 @@ type dequeueGitHub struct {
 }
 
 // dequeuePull is one pull request as dequeueGitHub holds it: the issue's branch and the head it
-// stands at, its answer, and the reads of it and of its reviews so far.
+// stands at, its answer, and the reads of it so far.
 type dequeuePull struct {
 	issue  dequeueIssue
 	answer dequeueAnswer
 	reads  int
-	// reviewReads counts the reads of its reviews, the per-issue read's last call (readReviews).
-	reviewReads int
+	// mergedAt is set by cases that assert the authoritative merge time.
+	mergedAt time.Time
 	// hold is what the next read of the pull request waits for before it is answered (holdRead),
 	// nil for none, and heldReads counts the reads that waited.
 	hold      chan struct{}
@@ -56,6 +60,15 @@ func newDequeueGitHub(t *testing.T) *dequeueGitHub {
 	t.Helper()
 	g := &dequeueGitHub{pulls: map[int]*dequeuePull{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+workflowAppToken+"-read" {
+			if answerRoleFileRead(w, r) {
+				return
+			}
+			t.Logf("the GitHub stand-in has no answer for the read token's %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+			return
+		}
 		if !fromTheDaemon(t, w, r, workflowAppToken) {
 			return
 		}
@@ -91,13 +104,11 @@ func (g *dequeueGitHub) reads(number int) int {
 	return g.pulls[number].reads
 }
 
-// startRead is whether the per-issue read has made both its calls of pull request number: the
-// pull request, and then its reviews.
+// startRead is whether the per-issue read has made its one call of pull request number.
 func (g *dequeueGitHub) startRead(number int) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pull := g.pulls[number]
-	return pull.reads >= 1 && pull.reviewReads >= 1
+	return g.pulls[number].reads >= 1
 }
 
 // holdRead makes GitHub keep the next read of pull request number unanswered until release is
@@ -160,15 +171,10 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	if pull == nil {
 		return false
 	}
-	switch tail {
-	case "reviews":
-		pull.reviewReads++
-		return g.write(w, []any{})
-	case "":
-		pull.reads++
-	default:
+	if tail != "" {
 		return false
 	}
+	pull.reads++
 	answer := map[string]any{
 		"number": n, "state": "open", "merged": false, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", startedAgainRepo, n),
 		"mergeable": true, "mergeable_state": "clean", "base": map[string]string{"ref": "main"},
@@ -177,12 +183,44 @@ func (g *dequeueGitHub) answered(w http.ResponseWriter, path string) bool {
 	switch pull.answer {
 	case dequeueMerged:
 		answer["state"], answer["merged"], answer["merge_commit_sha"] = "closed", true, dequeueHead(7000+n)
+		if !pull.mergedAt.IsZero() {
+			answer["merged_at"] = pull.mergedAt
+		}
 	case dequeueUnavailable:
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = io.WriteString(w, `{"message":"Server Error"}`)
 		return true
 	}
 	return g.write(w, answer)
+}
+
+// answerRoleFileRead answers r where it is one of a launch's reads of its repository's role file
+// (repositoryRoles.fetch), and says whether it was: a GET of the commit any repository's main
+// stands at (/git/ref/heads/main), repositoriesGitHubHead; of the file at that commit
+// (/contents/.legion/roles/<role>.md), a 404, which is no file; and of that commit's tree
+// (/git/trees/<repositoriesGitHubHead>), an empty tree, a repository with no skills for a
+// controller's read. It writes nothing for any other request, which its caller answers.
+func answerRoleFileRead(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
+	parts := strings.SplitN(rest, "/", 3)
+	if !isRepository || len(parts) != 3 {
+		return false
+	}
+	switch tail := parts[2]; {
+	case tail == "git/ref/heads/main":
+		_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+repositoriesGitHubHead+`","type":"commit"}}`)
+	case strings.HasPrefix(tail, "contents/.legion/roles/"):
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
+	case tail == "git/trees/"+repositoriesGitHubHead:
+		_, _ = io.WriteString(w, `{"sha":"`+repositoriesGitHubHead+`","tree":[],"truncated":false}`)
+	default:
+		return false
+	}
+	return true
 }
 
 // pullAt is the pull request path names in the stand-in's repository, its number, and what follows

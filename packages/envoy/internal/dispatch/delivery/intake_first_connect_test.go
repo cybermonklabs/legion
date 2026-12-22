@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // firstConnectNumber is the pull request the row below publishes once the first-connect callback
@@ -45,9 +46,9 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	// line, so both take the test's logger.
 	logs, logger := captureTestLogs(t)
 	_, uri := testnats.Start(t)
-	// A client that connects in the foreground creates the stream before the intake's client
-	// exists: the intake's client ensures nothing until its held callback runs. It also reads the
+	// Provision before the intake's first-connect callback is held. The observer reads the
 	// durable and publishes for the row.
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	observer := reconnectTestClient(t, uri)
 
 	gate := make(chan struct{})
@@ -78,7 +79,8 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	seedDeliverySettings(t, ctx, pool)
 	fetches, github := countingGitHub(t)
 	tuning := tuningFor(t)
-	intake := newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	// The row's moves bring the hold's first renewal (dayLongHoldRows).
+	intake := newIntake(tuning, client, pool, dayLongHoldRows{deliveryTestLeases(t, pool)}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The run loop's tries, its checks of the durable and the hold's renewals and loss run on the
 	// hold's clock, a fake the row moves; it stands where the run began until then, so every one of
 	// them is armed relative to that moment.
@@ -146,7 +148,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	}
 
 	// A moment of the database's clock before the moves, which the hold's renewal the last of them
-	// brings must stamp the expiry intakeHoldTTL past.
+	// brings must stamp the expiry holdRowDay past (dayLongHoldRows), as the take stamped it before.
 	var renewing time.Time
 	if err := pool.QueryRow(ctx, "select clock_timestamp()").Scan(&renewing); err != nil {
 		t.Fatalf("read the database's clock: %v", err)
@@ -178,7 +180,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	hold := testwait.Until(t, "the durable's hold to be renewed by the move, after "+renewing.Format(time.RFC3339Nano), func() (holdRead, bool) {
 		var read holdRead
 		if err := pool.QueryRow(ctx, "select holder::text, token, expires_at - make_interval(secs => $2) >= $3 from duty_holds where name = $1",
-			intakeHoldName(bus.DispatchDeliveryDurable), intakeHoldTTL.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
+			intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
 			t.Fatalf("read the durable's hold: %v", err)
 		}
 		return read, read.renewed

@@ -1,16 +1,11 @@
 #!/usr/bin/env bash
 # packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 #
-# differential.sh's refusals of the no-base fact
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), run as a run outside CI runs
+# differential.sh's refusals of the no-base fact, run as a run outside CI runs
 # the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
 # another value and the fact beside --base, given even empty, each by name and with exit 2, and a
-# run with neither still needs --base. A --base the checkout does not hold and an --out of the
-# harness's own keep a script that read past its arguments from building or writing anything
-# else.
-#
-# The script asks git for the repository before it reads its arguments, so the harness runs the
-# checkout's copy of it (harness_test's checkout = True, gen/BUILD.bazel).
+# run with neither still needs --base. A failing Git stand-in shows a valid invocation reaches Git
+# and the refused invocations do not.
 #
 # Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
@@ -20,6 +15,9 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 base=no-such-revision-of-this-test
 failures=0
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\nexit 97\n' > "$work/bin/git"
+chmod +x "$work/bin/git"
 
 # refuses <fact> <refusal> [<argument>...]: runs the script with CI_COMPARISON_KIND=<fact>, or with
 # no CI_COMPARISON_KIND where <fact> is -, an --out of its own and the arguments; wants exit 2, no
@@ -32,7 +30,7 @@ refuses() {
   else
     environment=(CI_COMPARISON_KIND="$fact")
   fi
-  env "${environment[@]}" bash "$script" --out "$(mktemp -d "$work/out.XXXXXX")" "$@" \
+  env "${environment[@]}" "PATH=$work/bin:$PATH" bash "$script" --out "$(mktemp -d "$work/out.XXXXXX")" "$@" \
     >"$work/stdout" 2>"$work/stderr" || status=$?
   if [ "$status" = 2 ] && [ ! -s "$work/stdout" ] && printf '%s\n' "$refusal" | cmp -s - "$work/stderr"; then
     printf 'PASS: %s differential.sh %s\n' "${environment[*]}" "$*"
@@ -42,6 +40,15 @@ refuses() {
     failures=$((failures + 1))
   fi
 }
+
+status=0
+env -u CI_COMPARISON_KIND "PATH=$work/bin:$PATH" bash "$script" --base "$base" \
+  --out "$work/control" >"$work/stdout" 2>"$work/stderr" || status=$?
+if [ "$status" != 97 ]; then
+  echo "FAIL: the planted Git refusal exited $status, want 97" >&2
+  exit 1
+fi
+echo "PASS: a valid argument reaches the planted Git refusal"
 
 refuses - "differential.sh: --base <rev> is required"
 refuses none "differential.sh: --base '$base' names a base, and CI_COMPARISON_KIND=none says this run has none" --base "$base"

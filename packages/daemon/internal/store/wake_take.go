@@ -15,7 +15,7 @@ import (
 
 // This file is the take of a wake under the issue's release mark: the take a workflow wake and a
 // test make (Store.TakePodWake, PodRecords.TakePodWake), the outbox's delivery wake
-// (Store.TakeDeliveryWake), the reads of a queued start that each makes (StartQueued,
+// (Store.TakeDeliveryWake), the queued-start reads (StartQueued, StartQueuedTx, SignOffStartQueued,
 // wakeStartQueued), the mark's lock that orders them against a release's record and cancel
 // (lockReleaseMark), the rule of which pause holds a wake (PodRecords.PauseOfWake), and the close of
 // a resume whose pod went away (PodRecords.ClosePodGoneResume). The rest of a wake's records — the
@@ -28,8 +28,8 @@ import (
 // itself does not call this; tests use it to take a wake as a workflow wake leaves one, or as a
 // delivery wake leaves one once no release mark stands.
 //
-// token is the claim the wake brings back, and the role it names is the role woken: a token that
-// names no role is an error. mark is the pause that held the outbox row the wake is taken for
+// token is the claim the wake brings back and role is the role it wakes, which a numbered agent's
+// token does not name (claim.Token.Slot), so the caller passes it. mark is the pause that held the outbox row the wake is taken for
 // (record.OutboxRow.HeldByPause), 0 for a row no pause held, as TakeDeliveryWake reads it.
 //
 // project is the project token the claim-keyed tables hold, as it is for every other
@@ -44,7 +44,7 @@ func (s *Store) TakePodWake(ctx context.Context, project, issue string, token cl
 		if err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, issue, role, token, kind, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, issue, token, role, kind, at, pause)
 		return err
 	})
 	return taken, err
@@ -58,8 +58,8 @@ type DeliveryWake struct {
 	// InRelease is a release mark of the issue that stands: the call takes nothing until the
 	// release ends.
 	InRelease bool
-	// StartQueued is a start that brings the role back, queued in the outbox (StartQueued): the
-	// call takes nothing, and that start resumes the role.
+	// StartQueued is a start that brings the role back (StartQueued), or a marked merger start
+	// (SignOffStartQueued): the call takes nothing and waits for that start.
 	StartQueued bool
 	// NotReleased is a claim whose row the record does not hold as suspended by a release: the
 	// call took nothing, since something already brought the role back or took the claim over.
@@ -89,12 +89,12 @@ type DeliveryWake struct {
 
 // TakeDeliveryWake takes the wake of the outbox's delivery wake (internal/daemon's
 // wakeForDelivery) in a transaction of its own: the wake for a notice, a phase-ended message, a
-// hook prompt, the review round cap's prompt, a merge-queue removal or a merge forward's message
+// hook prompt, a kept prompt to an agent of a task, a merge-queue removal or a merge forward's message
 // that found the claim it is for released. While a release mark of issue stands, it writes nothing
-// and answers InRelease. While the role has no open resume and a start that brings it back at
-// generation is queued, it writes nothing and answers StartQueued. Otherwise it takes the wake as
-// PodRecords.TakePodWake does, held by the pause PodRecords.PauseOfWake reads, and answers whether
-// this call took it.
+// and answers InRelease. While a marked merger start at generation is queued, even with an open
+// resume, or an unconditional start is queued with no open resume, it writes nothing and answers
+// StartQueued. Otherwise it takes the wake as PodRecords.TakePodWake does, held by the pause
+// PodRecords.PauseOfWake reads, and answers whether this call took it.
 //
 // The delivery wake waits for any release of the issue that still stands, not only for one that
 // recorded the role. Its resume runs in process (supervise.RequestRuleResume), so no `start` row
@@ -122,15 +122,20 @@ type DeliveryWake struct {
 // the cancel's start. The row waits, the start resumes the role in the pod that stayed, and the
 // row's next attempt finds the claim live and hands its delivery over. The read is made only for a
 // role with no open resume, which is the cancel's case: the cancel deleted the wakes taken under
-// its mark. A role with an open resume refuses the take whatever is queued, so the take records
-// nothing, and the caller resumes the role in process as it always did (internal/daemon's
-// wakeForDelivery): the pause's held wake, whose start is queued for the pause's resume, and a
-// workflow wake whose start has not run. Both are normal, and the call answers what that open
-// resume is for them: the pause that held it (OpenResumePause), and whether a wake's own start of
-// the role is queued (wakeStartQueued, WakeStartQueued). It reads both after the refusal, under
-// the lock it holds on the claim's row, so a resume another wake of the role took while this take
-// waited for that lock is what they name. The caller can then tell such a wake from a resume with
-// no start behind it, with no read of its own.
+// its mark. With no marked merger start queued, a role with an open resume refuses the take and
+// the caller resumes the role in process (internal/daemon's wakeForDelivery): the
+// pause's held wake, whose start is queued for the pause's resume, and a workflow wake whose start
+// has not run. Both are normal, and the call answers what that open resume is for them: the pause
+// that held it (OpenResumePause), and whether a wake's own start of the role is queued
+// (wakeStartQueued, WakeStartQueued). It reads both after the refusal, under the lock it holds on
+// the claim's row, so a resume another wake took while this take waited for that lock is what they
+// name. The caller can tell such a wake from a resume with no start behind it without another read.
+//
+// A separate read of a queued marked merger start (SignOffStartQueued) holds the delivery even
+// with an open resume. That start must mark the claim before anything resumes it, so its first
+// launch takes the sign-off's place in the pacing. This is not StartQueued's unconditional
+// promise: a marked phase start can finish without acting after the issue leaves its entry.
+// Once that row finishes, the delivery can heal an open resume.
 //
 // The caller read the claim as released from its machine, outside this transaction, and a start
 // can run and finish between that read and the read of the queued starts: the cancel's start
@@ -189,12 +194,17 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.InRelease, err = lockReleaseMark(ctx, tx, project, issue); err != nil || wake.InRelease {
 			return err
 		}
+		if role == claim.RoleMerger {
+			if wake.StartQueued, err = SignOffStartQueued(ctx, tx, issue, token, generation); err != nil || wake.StartQueued {
+				return err
+			}
+		}
 		_, _, open, err := openPodResume(ctx, tx, project, issue, token)
 		if err != nil {
 			return err
 		}
 		if !open {
-			if wake.StartQueued, err = startQueued(ctx, tx, issue, token, generation); err != nil || wake.StartQueued {
+			if wake.StartQueued, err = StartQueuedTx(ctx, tx, issue, token, generation); err != nil || wake.StartQueued {
 				return err
 			}
 		}
@@ -211,7 +221,7 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.NotReleased = !released; wake.NotReleased {
 			return nil
 		}
-		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, role, token, pods.WakeDelivery, at, held); err != nil || wake.Taken {
+		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, token, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
 			return err
 		}
 		// The take was refused, and the role's open resume is what refuses it. The read above was
@@ -231,12 +241,13 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 }
 
 // resumeStartRow is the shape of an outbox `start` that names no phase and waits for no admission
-// slot, over the outer table `outbox`, unaliased. Five rows have that shape: the row a wake queues
+// slot, over the outer table `outbox`, unaliased. Six rows have that shape: the row a wake queues
 // (workflow's wakeRow), the row a cancelled release queues for each claim it suspended
-// (CancelIssueRelease), a root architect's entry start, a production check's look, and an
-// architect's start queued for news of the approved design alone (record.SuperviseRequest.News),
-// which names no phase for an architect (the daemon's settleNews). StartQueued reads each of them
-// but the look and the start of news alone.
+// (CancelIssueRelease), a root architect's entry start, a production check's look, an architect's
+// start queued for news of the approved design alone (record.SuperviseRequest.News), which names
+// no phase for an architect (the daemon's settleNews), and the start a declared wait queues when
+// its time comes for a claim no release took (workflow's waitDue, record.SuperviseRequest.WaitID).
+// StartQueued reads each of them but the look and the start of news alone.
 const resumeStartRow = `outbox.kind = 'supervise' and outbox.payload->>'op' = 'start'
 	and coalesce(outbox.payload->>'phase', '') = '' and coalesce(outbox.payload->>'needsSlot', '') <> 'true'`
 
@@ -303,19 +314,39 @@ func startNamesClaimIn(tokens string) string {
 // startNewsOf). workflow's startsWork reads such a start as no start for the same reason. A row the
 // outbox has finished is deleted, so every row this reads is still to run.
 func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
-	return startQueued(ctx, tx, issue, token, generation)
+	return StartQueuedTx(ctx, tx, issue, token, generation)
 }
 
-// startQueued is StartQueued through tx, which the delivery wake reads in its own transaction too
-// (Store.TakeDeliveryWake). A start that names no claim stands for the own token of its own role
-// (startNamesClaim), so a no-claim start of another role names no claim of this one.
-func startQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
+// StartQueuedTx is StartQueued through tx, and the one read of it. PodRecords.StartQueued calls it
+// for the workflow's wakes (workflow's startAlreadyQueued, through Pods.StartQueued), and so do
+// three callers that read it in a transaction of their own: the delivery wake
+// (Store.TakeDeliveryWake), a release's cancel (Store.CancelIssueRelease), and the daemon's exit
+// wake of a delivery, read-only, before it resumes a claim (internal/daemon's exitWake). A start
+// that names no claim stands for the own token of its own role (startNamesClaim), so a no-claim
+// start of another role names no claim of this one.
+func StartQueuedTx(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+resumeStartRow+`
 		and coalesce(outbox.payload->>'checkLook', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
 		and payload @> jsonb_build_object('generation', $3::bigint) and `+startNamesClaim("$2")+`)`,
 		issue, string(token), int64(generation)).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether a start of %s's claim %s is queued: %w", issue, token, err)
+	}
+	return queued, nil
+}
+
+// SignOffStartQueued is whether a marked merger start of issue's claim token at generation is
+// queued, including a pause's start that carries its marked launch on. Delivery wakes and
+// unconditional outbox starts wait for it before they resume the claim or supersede its start.
+// This read is separate from StartQueued: a marked phase start can finish without acting once
+// its entry is left, so it cannot guarantee the resume a workflow wake or release cancel needs.
+func SignOffStartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, generation uint64) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1
+		and kind = 'supervise' and payload->>'op' = 'start'
+		and payload @> jsonb_build_object('role', 'merger', 'afterSignOff', true, 'generation', $3::bigint)
+		and `+startNamesClaim("$2")+`)`, issue, string(token), int64(generation)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a marked merger start of %s's claim %s is queued: %w", issue, token, err)
 	}
 	return queued, nil
 }
@@ -352,7 +383,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 
 // TakePodWake takes one wake of issue's role inside the caller's transaction, and is the whole
 // of what taking a wake is: the mark under the wake's own key, the resume recorded against the
-// release that wake ends, and the role's backstop cancelled where the woken claim is its worker (OwnsBackstop). It answers whether this call
+// release that wake ends, and only the woken claim's backstop cancelled. It answers whether this call
 // took the wake; false is a wake another pass already took, and then the caller resumes nothing,
 // because the first wake is already bringing the pod back.
 //
@@ -454,7 +485,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // pause on the resume (pod_resumes.pause_id) and pairs with release 0 rather than the issue's
 // latest release (decision 15 of dispatch://INFRA-3759): the pause, not a release, is what kept
 // the role down, so the release measurements leave its wait out.
-func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, kind string, at time.Time, pause int64) (bool, error) {
+func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return false, err
 	}
@@ -470,17 +501,7 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 	if err != nil || !taken {
 		return false, err
 	}
-	// The role's one backstop belongs to the claim that works its step (OwnsBackstop), so a
-	// wake of a second claim of the role leaves it: that claim is no backstop's to cancel, and the
-	// worker it is armed for stays released.
-	worker, err := p.store.workerClaimTx(ctx, tx, p.project, issue, role)
-	if err != nil {
-		return false, err
-	}
-	if !OwnsBackstop(token, worker) {
-		return true, nil
-	}
-	return true, CancelPodBackstops(ctx, tx, p.project, issue, role)
+	return true, CancelPodBackstops(ctx, tx, p.project, issue, token)
 }
 
 // PauseOfWake is the one rule of which pause holds a wake of claim token, issue's role (decision

@@ -5,9 +5,8 @@
 // any module: a conversion runs it against the build before the conversion, where it must fail,
 // and against its own, where it must pass.
 //
-// It imports the standard library and internal/clock, internal/testport and internal/testwait
-// of this module, which import the standard library alone, so a module that imports it gains
-// no module through it.
+// It uses only this module and the standard library, so importing it adds no module
+// dependency.
 // It is public, rather than under internal/, so another module of this repository (the daemon's,
 // through its replace of this one) can import it.
 //
@@ -185,10 +184,8 @@ const runTimeout = time.Minute
 var runClock clock.Timeouts = clock.Real()
 
 // groupWaitBegins, when set, runs just before run's wait for the binary's process group
-// (waitGroup), with that run's command, so that a test may act on the run there: one ends the
-// group through cmd.Cancel (releaseTheHeldOutput), one moves the clock the run's bound is armed on
-// (endTheHeldRunAtItsBound), and one marks the moment (holdTheLateRequest). readScript's wait for
-// a shell's process group calls no hook. Only a test of this package sets it.
+// (waitGroup), so a test can advance the bound's clock or mark when the wait begins.
+// The wait for a shell's process group calls no hook.
 var groupWaitBegins func(cmd *exec.Cmd)
 
 const (

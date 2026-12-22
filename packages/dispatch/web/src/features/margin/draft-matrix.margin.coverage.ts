@@ -20,7 +20,7 @@ const REASONS = {
   8: "8. Which end of a margin thread its reply sits at (`composerFirst`, from `useThreadOrder` in `ThreadCard`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the reply to the other end of an open card: the card draws the two ends in two places, so the reply's mount ends at one and starts at the other, at the same thread under the same send name (`replyMutationKey`), and the reply drawn there holds what the reply held, as the reply the second row draws on return does.",
   9: "9. The phone panel's being open or closed is the reader's own (its toggle, its backdrop and Escape, `toggleSheet`) and moves no address: closed, only the stylesheet hides what is in it (`hidden xl:block`), so the compose and every card, reply and editor stay mounted under it, and opening it shows them as they were. Closing it closes a phone thread as Back does (`closeThread`), the first row. The margin opens it for each compose it shows (`openCompactSheet`), which the first two phone rows assert.",
   10: "10. On a phone a card's tap and a mark's click open the thread full-screen in place of opening it in the list (`onToggleThread`, `selectMarginItem`), so the first row's Back is the way off a thread there, and another thread is opened after it; a comment or ask link only selects its card (`openPhoneThread` false), which moves no composer.",
-  11: "11. Where the margin sits moves no composer: the desktop column's width, class and resize handle, the compact layout's `contents` class (`Margin`), and the panel's dialog role, its place at the foot of the screen and its backdrop (`MarginSheet`), and the band the hook holds for the collapsed panel for the floats above it (`useFootInset`). Each branch of the hook only measures a box, publishes a CSS property and gives each scroller under a float its end room (an attribute, a custom property or an inline bottom padding), so it moves no composer. That end room reaches the margin's column and Details' drawer. The expanded panel's own height, published for the editor's selection bar (`--margin-sheet-height`), is the same: a box measured into a property.",
+  11: "11. Where the margin sits moves no composer: the desktop column's width, class and resize handle, the compact layout's `contents` class (`Margin`), and the panel's dialog role, its place at the foot of the screen and its backdrop (`MarginSheet`), and the band the hook holds for the collapsed panel for the floats above it (`useFootInset`). Each branch of the hook only measures a box, publishes a CSS property and gives each scroller under a float its end room (an attribute, a custom property or an inline bottom padding), so it moves no composer. That end room reaches the margin's column and Details' drawer. The expanded panel's own height, published for the editor's selection bar (`--margin-sheet-height`), is the same: a box measured into a property. So is Details standing over a side of the window (`useColumnSide`): while it is open beside the page, the hook records its box and measures the page's column again, which only sets where the floats stand.",
   12: "12. The rest is focus and scrolling: the compose takes focus once it is on screen (`onScreen`, `autoFocus`), the margin scrolls the compose or a linked card into view only in an open panel (`useMarginListeners`, `useCardHold`), and an open panel or thread view keeps focus inside it and the page still under it (`useDialog`); `useMarginDialogReturn` only records the viewport while a margin dialog is open, to choose its return target as it closes (`useDialog`'s `restoreFocusTo`), the opener or none. None moves an address or ends a mount. The app shell's forms, above every host, are the sign-in file's.",
   13: "13. The compose's kind (`composer.kind`) changes only by the compose's own Comment, Suggest and Ask switch (`onKindChange`), the reader's own control, which retypes the same mark (`retypeCompose`) and leaves the draft in the field (`useKeptDrafts`), so it re-addresses the same compose and moves nothing it holds.",
   14: "14. A render inside the margin that throws draws the shell's error section in its place (`ErrorBoundary`, \"the margin\", in `app.tsx`), which unmounts the compose and every card as leaving the document does. Each composer keeps what it holds as it goes (`useKeptDrafts`): the compose and an editor by their address (`keepAway`), a thread's reply under its thread's name, written at each keystroke (`unsent.write`), and what was typed over a refusal in its held send (`keepDraft`). Those stores live with the query client, above the boundary (`unsentDraftsOf`, `heldSends`), and so does the compose (`MarginProvider`). The boundary draws the margin again when the page's path changes (`resetKey`, `componentDidUpdate`), with no thread open and no editor (`useMarginSheet` starts again), and its Reload Dispatch reloads the page as the reload rows do. A composer drawn again at its address opens on its draft (`mountDraft`): the compose on its document, a thread's reply when its thread is opened, an editor when its comment's Edit is pressed (beside a newer body where the comment changed, `changedUnder`), as the document-left rows, the another-thread row and the edit file's margin card show.",
@@ -30,6 +30,7 @@ const REASONS = {
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
   19: "19. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
   20: "20. `MarginColumn` starts the address's reader-act watch before the margin loads and passes it as `addressActs`: from the reader's first act it ends what of the address's landing and of the margin's arrival would take the focus - the linked thread's expansion, a held compose's reveal, a held reply's thread, and the opening of Details or of the phone's review panel - and leaves the landing's scroll of its card and its quote, a composer's address and its draft as they were. No mount ends, as (12) and (15) say.",
+  21: "21. `MarginColumn` mounts the margin on the first route where the margin draws - a route with a margin, the new issue page's Details, or any route below the compact layout - and keeps it mounted from then on (`useMarginNeeded`). Before that no composer of the margin exists, and every compose, reply and editor the margin holds is on a route where it draws, which mounted it already; so the latch mounts none of them late, and once set it unmounts none.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -149,16 +150,22 @@ export const coverage: readonly CoverageEntry[] = [
     'MarginSheet | MarginComposerSlot | address prop | hidden={tab.value !== "comments"}',
     { reason: REASONS[4] }
   ),
-  ...answers(
-    "Margin | MarginSheet | early return | if (!isCompactViewport && !hasMargin) return …",
-    { reason: REASONS[5] }
-  ),
+  ...answers("Margin | MarginSheet | early return | if (!draws) return …", { reason: REASONS[5] }),
   ...answers("Margin | MarginSheet | address prop | collapsed={railShown}", { reason: REASONS[4] }),
   ...answers(
     "Margin | MarginSheet | address prop | model={model}",
     cells(`${HOST} · document left, then back (the margin's compose)`)
   ),
   ...answers("MarginColumn | Margin | address prop | <Margin {...props}>", { reason: REASONS[5] }),
+  ...answers(
+    "MarginColumn | Margin | early return | if (!useMarginNeeded(useMarginLayout(props))) return …",
+    { reason: REASONS[21] }
+  ),
+  ...answers(
+    "MarginColumn | Margin | form | if (!useMarginNeeded(useMarginLayout(props))) return …",
+    { reason: REASONS[21] }
+  ),
+  ...answers("useMarginNeeded | - | form | if (!needed && layout.draws)", { reason: REASONS[21] }),
   ...answers("MarginColumn | Margin | address prop | addressActs={addressActs}", {
     reason: REASONS[20],
   }),
@@ -300,7 +307,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[4] },
     { reason: REASONS[5] }
   ),
-  ...answers("Margin | MarginSheet | form | if (!isCompactViewport && !hasMargin) return …", {
+  ...answers("Margin | MarginSheet | form | if (!draws) return …", {
     reason: REASONS[5],
   }),
   ...answers("Margin | MarginSheet | form | collapsed={railShown}", { reason: REASONS[4] }),
@@ -323,6 +330,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("useFootInset | - | form | if (!active || element === null) return …", {
     reason: REASONS[11],
   }),
+  ...answers("useColumnSide | - | form | if (!active || element === null) return …", {
+    reason: REASONS[11],
+  }),
   ...answers("MarginSheet | - | form | (covered) ? …", { reason: REASONS[4] }),
   ...answers('MarginSheet | - | form | !covered && tab.value === "comments" && …', {
     reason: REASONS[12],
@@ -333,6 +343,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("Margin | - | form | (railShown) ? …", { reason: REASONS[4] }),
   ...answers("useDialog | - | form | (open) ? …", { reason: REASONS[12] }),
   ...answers("useDialog | - | form | if (!open) return …", { reason: REASONS[12] }),
+  ...answers("useDialog | - | form | if (open)", { reason: REASONS[12] }),
   ...answers("useMarginDialogReturn | - | form | if (open)", { reason: REASONS[12] }),
   ...answers(
     "useMarginSheet | - | form | if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)",

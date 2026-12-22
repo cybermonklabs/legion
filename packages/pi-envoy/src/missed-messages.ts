@@ -10,7 +10,7 @@ import {
   type LedgerState,
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
-import { customEntries } from "./custom-entries";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 
 /** The custom type of every card the extension shows the session. */
 const ENVOY_MESSAGE = "envoy-message";

@@ -680,7 +680,7 @@ func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	// Both refreshes are the work of the settlement the edit armed, which queues behind the
 	// room's appends and the document's locks: how long it takes is the machine's, so each wait
 	// ends on the refreshed anchor, with the test binary's deadline as its only bound
-	// (docs/testing.md, "A document test that waits for a room's appends").
+	// (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A document test that waits for a room's appends").
 	testwait.Until(t, `the settlement to refresh the ask and comment anchors over "browner"`, func() (string, bool) {
 		ask, inner := loadAskAnchor(t, service, askID), loadCommentAnchor(t, service, innerID)
 		return fmt.Sprintf("ask %#v, inner comment %#v", ask, inner),
@@ -1400,7 +1400,7 @@ func loadAnchor(t *testing.T, service *Service, table, id string) storedAnchor {
 // (awaitRoomAppends), which each append wakes, and sets no span of its own: the drain takes as
 // long as the machine needs - it runs at roughly a hundred appends a second, so five hundred
 // marks is seconds of work on an idle box and longer on a loaded one - while appends that have
-// stopped, or a run whose own deadline is at hand, still fail by name (docs/testing.md, "A
+// stopped, or a run whose own deadline is at hand, still fail by name (docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A
 // document test that waits for a room's appends").
 func waitForPersistedUpdates(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()
@@ -1768,6 +1768,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			return joinedAcceptSuggestion(service, artifactID, "rep", replacement, alice)
 		}
 	}
+	upload, uploaded := ownTextUpload("{#note ")
 	for _, test := range []struct {
 		name string
 		act  func(*testing.T, *Service, string) error
@@ -1784,19 +1785,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
 			return joinedRejectSuggestion(service, artifactID, "ins", alice)
 		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
-		{name: "an upload of the document's own text", act: func(t *testing.T, service *Service, artifactID string) error {
-			current, err := service.Text(context.Background(), artifactID)
-			if err != nil {
-				return err
-			}
-			installCounterIDs(t, "minted")
-			_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", alice)
-			return err
-		}, want: func(before string) string {
-			// The original's paragraph, unchanged, keeps its id, so the copy takes the first id minted.
-			copied := strings.LastIndex(before, "{#note ")
-			return before[:copied] + "{#minted-1 " + before[copied+len("{#note "):] + "\nAn added line.\n"
-		}},
+		{name: "an upload of the document's own text", act: upload, want: uploaded},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -1956,6 +1945,56 @@ func TestRefreshAnchorsRefreshesEveryRowSharingAMark(t *testing.T) {
 		if anchor := loadCommentAnchor(t, service, id); anchor.Quote != "brown" || anchor.Orphaned {
 			t.Errorf("row %s stored quote %q orphaned %t, want brown", id, anchor.Quote, anchor.Orphaned)
 		}
+	}
+}
+
+// A mark on text whose markdown spelled a carriage return as the character reference &#13;, which
+// the tree holds as a CR, anchors its quote with a line feed there (pmdoc.LineFeeds), as every text
+// a write stores is: MarkQuote answers the quote so, and a refresh writes it so, in the row and in
+// its comment.anchor_refreshed event, over a row an earlier write stored with the raw CR. The quote
+// so stored still finds its text where a stored quote is matched again, which reads a line feed and
+// a CR alike: BlockForQuote names the block that holds the CR, and an upload marks the anchor there
+// again, leaving the row as it stands.
+func TestAnAnchorOnACarriageReturnStoresItsQuoteWithALineFeed(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	// No settlement may run: it would refresh the row before the refresh this test reads.
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "Intro.\n\nOne&#13;two.\n")
+	const covered, quoted = "One\rtwo.", "One\ntwo."
+	const markID, rowID = "carriage", "00000000-0000-4000-8000-0000000000c1"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: alice}, covered, nil)
+	if err != nil {
+		t.Fatalf("mark %q: %v", covered, err)
+	}
+	if anchored.Quote != quoted || anchored.BlockID == "" {
+		t.Errorf("MarkQuote anchors %q in block %q, want %q in the block that holds the CR", anchored.Quote, anchored.BlockID, quoted)
+	}
+	// The row as an earlier write stored it, with the CR the mark covers.
+	insertAnchorRow(t, service, artifactID, "comment", rowID, markID, covered)
+	_, refreshed := refreshLiveAnchors(t, service, artifactID)
+	if len(refreshed) != 1 {
+		t.Fatalf("the refresh announced %d events, want one for row %s, whose stored quote holds the raw CR", len(refreshed), rowID)
+	}
+	if id, anchor := refreshedAnchor(t, refreshed[0]); id != rowID || anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("the refresh announced row %s quoting %q (orphaned %t), want row %s quoting %q", id, anchor.Quote, anchor.Orphaned, rowID, quoted)
+	}
+	if anchor := loadCommentAnchor(t, service, rowID); anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("the refreshed row stores quote %q (orphaned %t), want %q", anchor.Quote, anchor.Orphaned, quoted)
+	}
+
+	if blockID, err := service.BlockForQuote(context.Background(), artifactID, quoted); err != nil || blockID != anchored.BlockID {
+		t.Errorf("BlockForQuote(%q) = %q, %v, want the block that holds the CR, %q", quoted, blockID, err, anchored.BlockID)
+	}
+	if _, err := joinedReplaceText(service, artifactID, "Intro.\n\nOne&#13;two.\n\nAfter.\n", alice); err != nil {
+		t.Fatalf("upload the document again: %v", err)
+	}
+	if _, quote, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkComment), markID); !found || quote != covered {
+		t.Errorf("after the upload the mark covers %q (found %t), want it marked again on %q", quote, found, covered)
+	}
+	if anchor := loadCommentAnchor(t, service, rowID); anchor.Quote != quoted || anchor.Orphaned {
+		t.Errorf("after the upload the row stores quote %q (orphaned %t), want %q as it stood", anchor.Quote, anchor.Orphaned, quoted)
 	}
 }
 

@@ -1,10 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { api } from "../../../api/client";
-import { issueResultsQuery, referenceTargetsQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueQuery,
+  issueResultsQuery,
+  referenceTargetsQuery,
+} from "../../../api/queries";
 import type {
   ArtifactBlock,
   MyRepliesResponse,
@@ -14,6 +21,7 @@ import type {
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
@@ -164,6 +172,112 @@ function newClient(): QueryClient {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
+
+/** The row with the page's live route and cached issue, rather than a fixed slot fixture. */
+function AddressedViewRow(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  const issue = useQuery(issueQuery(KEY)).data;
+  if (route === undefined || issue === undefined) return null;
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+    </ProvidersSlot>
+  );
+}
+
+test("view counts follow changed words and cached blocks after switching presets", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const user = userEvent.setup();
+  const client = newClient();
+  const reads = answerReads();
+  reads.blocks.mockImplementation(blocksWithStep);
+  reads.names.mockResolvedValue({
+    targets: [{ gone: false, kind: "block", name: "Hang the lanterns first.", ref: STEP }],
+  });
+  client.setQueryData(issueQuery(KEY).queryKey, issueDetails());
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath(KEY, "plan")]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <AddressedViewRow />
+          <Link to={`${presetPath(KEY, "spec")}?q=lanterns`}>Lanterns</Link>
+          <Link to={`${presetPath(KEY, "spec")}?q=unmatched`}>Unmatched</Link>
+          <Link to={presetPath(KEY, "spec")}>Clear words</Link>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+      })
+    );
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.spec }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.spec })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+
+    await user.click(view.getByRole("link", { name: "Lanterns" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        decisions: "0",
+        plan: "1",
+        spec: "0",
+        verification: "0",
+      })
+    );
+    await user.click(view.getByRole("link", { name: "Unmatched" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        decisions: "0",
+        plan: "0",
+        spec: "0",
+        verification: "0",
+      })
+    );
+    await user.click(view.getByRole("link", { name: "Clear words" }));
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+      })
+    );
+    act(() => {
+      client.setQueryData(artifactBlocksQuery("artifact-spec").queryKey, [
+        requirementBlock("r1"),
+        requirementBlock("r2"),
+        requirementBlock("r3"),
+        { ...requirementBlock("t1"), type: "plan_task" },
+      ]);
+    });
+    await waitFor(() =>
+      expect(drawnCounts(view.container)).toEqual({
+        ...ANSWERED_COUNTS,
+        plan: "1",
+        spec: "3",
+      })
+    );
+
+    await user.click(view.getByRole("button", { name: PRESET_NAMES.plan }));
+    expect(view.getByRole("button", { name: PRESET_NAMES.plan })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+    await user.keyboard("tp");
+    expect(view.getByRole("button", { name: PRESET_NAMES.conversation })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
 
 test("the view row draws no count, unit word or flag while a read of the tree is out, and the real counts once every read has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);

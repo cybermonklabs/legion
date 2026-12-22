@@ -1,12 +1,25 @@
-import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  type Mock,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
@@ -33,6 +46,7 @@ import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
   Agent,
@@ -53,14 +67,21 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import * as askCard from "../inbox/AskCard";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as postBody from "../refs/PostBody";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
 import { ConversationTab } from "./ConversationTab";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { answeredWithErrorGuidance, safeRetryGuidance } from "./delivery";
+import * as nearCards from "./near-cards";
+import * as tabValues from "./tab-values";
 import { threadReplySendKey } from "./usePhoneThread";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -74,7 +95,16 @@ const alice: Actor = { id: "alice", kind: "user" };
 // Delivery attempts are dated relative to the run: the dashboard only offers a
 // same-mode Retry while an attempt is inside the stream's duplicate window, so a
 // fixture frozen at an absolute date would age out of every retry assertion.
-const recentAttemptAt = new Date(Date.now() - 60_000).toISOString();
+const now = Date.now();
+const recentAttemptAt = new Date(now - 60_000).toISOString();
+
+// That date is taken once, when the module loads, and the Retry offer reads it against the
+// clock, so each test runs on a clock held at `now` and a row's age is the one written here
+// however long after the module loaded the row runs. A row's own `jest.useFakeTimers()` starts
+// from it, and the afterEach below lets the clock run again.
+beforeEach(() => {
+  setSystemTime(new Date(now));
+});
 
 function issueState(dismissed: string[] = [], lastReadSeq = 0): UserIssueState {
   return { dismissed, last_read_seq: lastReadSeq, pinned: false, seq: 0 };
@@ -315,6 +345,7 @@ function stubScrollIntoView() {
 
 afterEach(() => {
   jest.useRealTimers();
+  setSystemTime();
 });
 
 test("the read mark watches the newest conversation alone, and only while the tab is visible", async () => {
@@ -635,7 +666,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
     messages: [
       thread(
         message("message-1", {
-          deliveries: [attempt({ error: "no live session s1", state: "failed" })],
+          deliveries: [attempt({ error: `${NO_LIVE_SESSION} s1`, state: "failed" })],
           target: "session:s1",
         })
       ),
@@ -645,7 +676,7 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(/Failed: no live session s1/);
+    await screen.findByText(new RegExp(`Failed: ${NO_LIVE_SESSION} s1`));
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -917,7 +948,7 @@ test("renders an anchored comment with the owner controls in Conversation", asyn
         name: "Copy reference dispatch://CORE-1/comment/comment-1",
       })
     ).toHaveLength(1);
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/artifacts/supporting-document?comment=comment-1"
     );
@@ -1003,7 +1034,7 @@ test("a comment on the primary document links to the Spec route, not its artifac
 
   try {
     await screen.findByText("Please revise this.");
-    expect(screen.getByRole("link", { name: "View in document" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Open in document" })).toHaveAttribute(
       "href",
       "/issues/CORE-1/spec?comment=comment-1"
     );
@@ -1238,6 +1269,47 @@ test("a handoff's words are drawn from the trees the server sends, its JSON as J
   }
 });
 
+// A field of JSON is drawn in a box no taller than 16 rem, which scrolls once its text runs past
+// it, and Firefox makes a box that scrolls a Tab stop of its own: the box is then a region named
+// as the issue page names its own box of a handoff's JSON text. The test's DOM loads no
+// stylesheet and lays nothing out, so the case gives the box its scroll and its overflow.
+test("a handoff's JSON field is a region named for what it holds while its text runs past its box", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    handoffs: [
+      handoffRecord(
+        "handoff-1",
+        1,
+        JSON.stringify({ files: ["a.ts"], summary: "Second pass" }),
+        "2026-09-10T09:00:00Z"
+      ),
+    ],
+  });
+  const sheet = document.createElement("style");
+  // Each axis by its own property: the test's DOM computes no axis from the `overflow` shorthand.
+  sheet.textContent = ".overflow-auto{overflow-x:auto;overflow-y:auto}";
+  document.head.append(sheet);
+  const restore = overflowing("[data-handoff-field] pre");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+
+  try {
+    await user.click(await screen.findByRole("button", { name: "Show fields" }));
+    await screen.findByText("Second pass");
+    // The box is named in the microtask after the commit that draws it.
+    await act(async () => {});
+    const field = view.container.querySelector('[data-handoff-field="files"] pre');
+    expect(field).not.toBeNull();
+    expect(screen.getByRole("region", { name: CONTROL_LABELS.handoff_data_text })).toBe(
+      field as HTMLElement
+    );
+  } finally {
+    view.unmount();
+    restore();
+    sheet.remove();
+    stub.restore();
+  }
+});
+
 // A field named `proof.0` and the first entry of `proof` are two texts with two keys
 // (`/proof.0`, `/proof/0`), so each draws its own tree: here a word in strong type for the one
 // and in emphasis for the other, which their own words write neither of.
@@ -1391,6 +1463,40 @@ test("landing on a reply under an ask marks that ask's card and the reply's own 
   }
 });
 
+test("refreshing the conversation's asks redraws only the card whose row changed", async () => {
+  const unchanged = askRow({ id: "ask-unchanged", question: "Keep this question?" });
+  const changed = askRow({ id: "ask-changed", question: "Original question?" });
+  const stub = stubLists({ asks: [unchanged, changed] });
+  const draw = spyOn(askCard, "AskCard");
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  const queryKey = ["asks", "CORE-1", "thread"];
+
+  try {
+    await screen.findByText("Keep this question?");
+    await screen.findByText("Original question?");
+    const originalStamp = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
+    expect(originalStamp).toBeGreaterThan(0);
+    draw.mockClear();
+    held.mockClear();
+
+    stub.lists.asks = [structuredClone(unchanged), { ...changed, question: "Revised question?" }];
+    setSystemTime(new Date(now + 100));
+    await act(() => queryClient.invalidateQueries({ queryKey, exact: true }));
+
+    await screen.findByText("Revised question?");
+    expect(queryClient.getQueryState(queryKey)?.dataUpdatedAt).toBeGreaterThan(originalStamp ?? 0);
+    expect(draw.mock.calls.map(([props]) => props.ask.id)).not.toContain("ask-unchanged");
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("ask:ask-unchanged");
+  } finally {
+    view.unmount();
+    draw.mockRestore();
+    held.mockRestore();
+    stub.restore();
+  }
+});
+
 // A thread the reader has open is in their hand: resolving its comment leaves the card, its open
 // thread and the reply they are writing where they are, whatever the filter would do with it,
 // until they close the thread.
@@ -1464,6 +1570,42 @@ test("a refused Resolve keeps the thread and its reply, and the one that lands c
   } finally {
     view.unmount();
     resolveComment.mockRestore();
+    stub.restore();
+  }
+});
+
+test("changing an ask does not redraw a comment whose Resolve failure is unchanged", async () => {
+  const user = userEvent.setup();
+  const ask = askRow({ question: "Original question?" });
+  const stub = stubLists({
+    asks: [ask],
+    comments: [comment("root-comment", { body: "Root comment" })],
+  });
+  const resolve = spyOn(api, "resolveComment").mockRejectedValue(
+    new ApiError(409, { error: "Could not resolve the comment." })
+  );
+  const held = spyOn(nearCards, "HeldUntilNear");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    await screen.findByText("Original question?");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await user.click(await screen.findByRole("button", { name: "Resolve" }));
+    await screen.findByText("Could not resolve the comment.");
+    held.mockClear();
+
+    stub.lists.asks = [{ ...ask, question: "Revised question?" }];
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["asks", "CORE-1", "thread"], exact: true })
+    );
+
+    await screen.findByText("Revised question?");
+    expect(screen.getByText("Could not resolve the comment.")).toBeInTheDocument();
+    expect(held.mock.calls.map(([props]) => props.id)).not.toContain("comment:root-comment");
+  } finally {
+    view.unmount();
+    held.mockRestore();
+    resolve.mockRestore();
     stub.restore();
   }
 });
@@ -1802,10 +1944,6 @@ test("a refused reply the Conversation draws again as it mounts takes no focus, 
   }
 });
 
-// A comment's Reply prefills its mention as the mention picker names the session
-// (`useAgentText().sessionText`): the link's words are its registry title, else the shortened
-// `session:<id>` the picker shows, and its address names the session whole whatever the words
-// read.
 test("a comment's Reply names its session author's mention as the picker does", async () => {
   const user = userEvent.setup();
   const untitled = "01234567-89ab-7def-8000-000000000001";
@@ -1840,7 +1978,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
 
   try {
     await screen.findByText("Comment B");
-    await waitFor(() => expect(queryClient.getQueryData(["agents"])).toBeDefined());
     const composer = screen.getByRole("form", { name: "Comment composer" });
     const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
     await user.click(within(turn("comment-a")).getByRole("button", { name: "Reply" }));
@@ -1848,6 +1985,12 @@ test("a comment's Reply names its session author's mention as the picker does", 
       expect(field.value).toBe(`[@session:01234567…](dispatch://agent/${untitled}) `)
     );
     await user.click(within(composer).getByRole("button", { name: "Cancel reply" }));
+    await user.click(within(turn("comment-b")).getByRole("button", { name: "Expand thread" }));
+    await waitFor(() =>
+      expect(
+        turn("comment-b").querySelector('[data-agent-name="planner-session"]')?.textContent
+      ).toBe("Planner")
+    );
     await user.click(within(turn("comment-b")).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(field.value).toBe("[@Planner](dispatch://agent/planner-session) "));
   } finally {
@@ -2413,13 +2556,87 @@ test(
   })
 );
 
+test.each([
+  ["[@Planner](dispatch://agent/worker-session)", "Planner"],
+  ["[**@Plan &amp; Ship**](dispatch://agent/worker-session)", "Plan & Ship"],
+])(
+  "a queued mention keeps its stored label when no session is listed: %s",
+  async (mention, title) => {
+    const body = `\`[@Wrong](dispatch://agent/worker-session)\` then ${mention} please look.`;
+    const stored = {
+      ...comment("comment-1", {
+        body,
+        deliveries: [mentionAttempt({ error: null, state: "queued" })],
+      }),
+      body_tree: displayTree(body),
+    };
+    const stub = stubLists({ agents: [], comments: [stored] });
+    const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole("list", { name: "Mention deliveries" })).toHaveTextContent(
+          `${title} · Queued: ${title} is stopped; it gets the message if it runs again within 72 hours`
+        )
+      );
+    } finally {
+      view.unmount();
+      stub.restore();
+      known.mockRestore();
+    }
+  }
+);
+
+test("a mention's Retry write keeps the stored recipient title when no session is listed", async () => {
+  const user = userEvent.setup();
+  const body = "[**@Plan &amp; Ship**](dispatch://agent/worker-session) please look.";
+  const stored = {
+    ...comment("comment-1", {
+      body,
+      deliveries: [mentionAttempt({ error: "no live session worker" })],
+    }),
+    body_tree: displayTree(body),
+  };
+  const stub = stubLists({ agents: [], comments: [stored] });
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() => expect(list).toHaveTextContent("Plan & Ship · failed"));
+    await user.click(within(list).getByRole("button", { name: "Retry" }));
+    expect(
+      writesOf(queryClient)
+        .rows()
+        .map((write) => write.label)
+    ).toEqual([expect.stringContaining("Plan & Ship")]);
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-1",
+      "session:worker-session",
+      "steer",
+      keyedAttempt
+    );
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, error: null, state: "sent" }))
+    );
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+    known.mockRestore();
+  }
+});
+
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker")],
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
         mentions: [
           { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
         ],
@@ -2430,11 +2647,109 @@ test("a comment-delivery retry disables when the target no longer advertises the
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session worker/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
     view.unmount();
+    stub.restore();
+  }
+});
+
+// The tab's store starts with the delivery targets' rows as the client holds them
+// (`cachedAgentStates`), and the tab's read of them (`TabAgents`) gives those same rows as it
+// mounts, in an array of its own. So on a return to a tab whose reads have all answered, each
+// part of a card that judges a delivery's capabilities against them (`useTabAgents`) is drawn
+// once in the commit that mounts the tab, and already judges by them.
+test("on a return to the tab, each part that judges a delivery's capabilities is drawn once", async () => {
+  const stub = stubLists({
+    agents: [agent("s1", "Planner", ["btw"]), agent("worker-session", "Worker")],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+    messages: [
+      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
+      ]),
+    ],
+  });
+  const drawn = spyOn(tabValues, "useTabAgents");
+  const queryClient = newQueryClient();
+  let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    await screen.findByText(wholeText("Worker no longer supports Send."));
+    view.unmount();
+    drawn.mockClear();
+
+    view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+    expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
+    expect(screen.getAllByText(wholeText("Planner does not support Send — use BTW."))).toHaveLength(
+      2
+    );
+    expect(
+      within(screen.getByRole("list", { name: "Replies" })).getAllByRole("listitem")
+    ).toHaveLength(1);
+    expect(
+      drawn,
+      "the draws of the targeted message's retry row, its reply's and the comment's mention list"
+    ).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+    stub.restore();
+  }
+});
+
+// A targeted message's card holds its text and every reply's, hundreds of components on the
+// largest issue, and the tab's roster changes each time a newly drawn card brings a delivery
+// target whose row is not read yet: it goes unknown, then comes back. Each part that judges a
+// delivery's capabilities reads the roster itself, so a change of it draws those parts and no
+// text of the card or of its replies.
+test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
+  const stub = stubLists({
+    agents: [agent("s1", "Planner", ["btw"])],
+    messages: [
+      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+        message("reply-1", {
+          created_at: "2026-09-09T00:01:00Z",
+          deliveries: [attempt({ message_id: "reply-1" })],
+          in_reply_to: "message-1",
+        }),
+      ]),
+    ],
+  });
+  const bodies = spyOn(postBody, "PostBody");
+  const queryClient = newQueryClient();
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const unsupported = wholeText("Planner does not support Send — use BTW.");
+    await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
+    bodies.mockClear();
+
+    stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];
+    await act(() => queryClient.invalidateQueries({ queryKey: ["agent-states"] }));
+    await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
+    expect(
+      screen
+        .getAllByRole("button", { name: "Use Send instead" })
+        .map((b) => b.hasAttribute("disabled"))
+    ).toEqual([false, false]);
+    expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    bodies.mockRestore();
     stub.restore();
   }
 });
@@ -2450,7 +2765,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
         body: "@reviewer take a look",
         deliveries: [
           mentionAttempt({
-            error: "no live session reviewer",
+            error: `${NO_LIVE_SESSION} reviewer`,
             session_id: "old-reviewer-session",
             target: "role:reviewer",
           }),
@@ -2463,7 +2778,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(/no live session reviewer/);
+    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} reviewer`));
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(/role:reviewer no longer supports Send\./)).toBeTruthy();
   } finally {
@@ -2478,7 +2793,7 @@ test("a comment-delivery retry guards a same-tick double click to exactly one at
     comments: [
       comment("comment-1", {
         body: "@Worker take a look",
-        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        deliveries: [mentionAttempt({ error: `${NO_LIVE_SESSION} worker` })],
       }),
     ],
   });
@@ -2563,7 +2878,7 @@ test("a root targeted-message retry checks the role's current holder after a han
           deliveries: [
             attempt({
               delivery: "steer",
-              error: "no live session old-reviewer-session",
+              error: `${NO_LIVE_SESSION} old-reviewer-session`,
               session_id: "old-reviewer-session",
               state: "failed",
             }),
@@ -2612,7 +2927,7 @@ test("a reply's targeted-message retry checks the thread's current role holder a
             deliveries: [
               attempt({
                 delivery: "steer",
-                error: "no live session old-reviewer-session",
+                error: `${NO_LIVE_SESSION} old-reviewer-session`,
                 message_id: "message-2",
                 session_id: "old-reviewer-session",
                 state: "failed",
@@ -2639,6 +2954,20 @@ test("a reply's targeted-message retry checks the thread's current role holder a
   }
 });
 
+async function openRootEdit(user: UserEvent, text: string): Promise<HTMLElement> {
+  const card = await screen.findByTestId("margin-comment-root-comment");
+  await user.click(screen.getByRole("button", { name: "Expand thread" }));
+  await waitFor(() =>
+    expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+  );
+  await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
+  const editField = screen.getByLabelText("Edit comment");
+  await user.clear(editField);
+  await user.click(editField);
+  await user.paste(text);
+  return card;
+}
+
 test("Conversation hides reply editing while its owner saves a comment", async () => {
   const user = userEvent.setup();
   const root = comment("root-comment", { body: "Root comment" });
@@ -2651,16 +2980,7 @@ test("Conversation hides reply editing while its owner saves a comment", async (
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Updated root");
+    const card = await openRootEdit(user, "Updated root");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2700,16 +3020,7 @@ test("Conversation restores edit controls and the draft when its owner save reje
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const card = await screen.findByTestId("margin-comment-root-comment");
-    await user.click(screen.getByRole("button", { name: "Expand thread" }));
-    await waitFor(() =>
-      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
-    );
-    await user.click(within(card).getAllByRole("button", { name: "Edit" })[0] as HTMLElement);
-    const editField = screen.getByLabelText("Edit comment");
-    await user.clear(editField);
-    await user.click(editField);
-    await user.paste("Draft survives");
+    const card = await openRootEdit(user, "Draft survives");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(editComment).toHaveBeenCalledWith(
@@ -2734,6 +3045,69 @@ test("Conversation restores edit controls and the draft when its owner save reje
     view.unmount();
     editComment.mockRestore();
     stub.restore();
+  }
+});
+
+// The tab's save of an edit reads the comments again once it lands (`readAfterOwnEdit`): the
+// viewer's own edit event, arriving while that read is out, writes its mark beside the read and
+// neither gives the read up nor asks it again.
+test("Conversation keeps an edit's comments read through the viewer's own edit event", async () => {
+  const user = userEvent.setup();
+  const root = comment("root-comment", { body: "Root comment" });
+  const reply = comment("reply-comment", { body: "Reply comment", reply_to: "root-comment" });
+  const saved = { ...root, body: "Updated root", edited_at: EDITED_AT };
+  const stub = stubLists({ comments: [root, reply] });
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const read = Promise.withResolvers<CommentThreadPage>();
+  const editComment = spyOn(api, "saveCommentBody").mockResolvedValue({
+    blocks: [],
+    body: saved.body,
+    id: root.id,
+    indexed: false,
+  });
+  // The client the app runs on (`main.tsx`): the read after the save goes out through its refetch.
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const key = conversationCommentsQuery("CORE-1").queryKey;
+  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+  try {
+    const card = await openRootEdit(user, saved.body);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    const before = commentsRead.mock.calls.length;
+    commentsRead.mockImplementationOnce(() => read.promise);
+    stub.lists.comments = [saved, reply];
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(commentsRead).toHaveBeenCalledTimes(before + 1));
+    expect(editComment).toHaveBeenCalledWith(
+      commentBodyRequest(root.id, { body: saved.body }, '"0"'),
+      keyedAttempt
+    );
+
+    expectReadKept(queryClient, key, correction("comment", root.id, true), "alice");
+
+    expect(commentsRead).toHaveBeenCalledTimes(before + 1);
+    const marked = queryClient
+      .getQueryData(key)
+      ?.pages[0]?.threads?.find((row) => row.comment.id === root.id)?.comment;
+    expect(marked?.edited_at).toBe(EDITED_AT);
+    await act(async () => read.resolve(commentThreadPage([saved, reply])));
+    await waitFor(() =>
+      expect(within(card).getAllByRole("button", { name: "Edit" })).toHaveLength(2)
+    );
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    await waitFor(() => expect(card).toHaveTextContent(saved.body));
+  } finally {
+    await act(async () => {
+      read.resolve(commentThreadPage([root, reply]));
+      view.unmount();
+    });
+    editComment.mockRestore();
+    stub.restore();
+    queryClient.clear();
   }
 });
 
@@ -3132,7 +3506,7 @@ for (const order of ["oldest", "newest"] as const) {
   });
 }
 
-// INFRA-869: a message that is nothing but a reference shows the reference's card under it, as
+// A message that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -3166,7 +3540,7 @@ test("a message that is nothing but a reference shows its card", async () => {
   }
 });
 
-// INFRA-869: a turn's text is its message's, so its `#id` resolves against the question map the
+// A turn's text is its message's, so its `#id` resolves against the question map the
 // server answers for that message (its issue's spec) - the one map the reference graph stores
 // its edges from.
 test("a Conversation turn links the `#q2` the question map of its message names", async () => {

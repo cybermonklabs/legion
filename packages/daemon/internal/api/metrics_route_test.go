@@ -10,11 +10,19 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 func TestMetricsRouteServesTheCatalogue(t *testing.T) {
 	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{Routes: RoutePatterns(), Roles: []string{"implementer"}, Phases: []string{"planning"}, OutboxKinds: []string{"supervise"}, FrameClasses: []string{"hello"}, ClaimStates: []string{"running"}, Apps: []string{"implement"}})
-	server := NewServer("127.0.0.1", 8437, Options{Metrics: r})
+	r.SetClassCountsSource(func() map[pg.Class]pg.ClassCount {
+		return map[pg.Class]pg.ClassCount{pg.ClassAPI: {
+			InUse: 2,
+			Wait:  pg.Histogram{Bounds: []float64{0.05}, Counts: []uint64{0, 1}, Sum: 0.5, Count: 1},
+		}}
+	})
+	r.SetUnreadableRowsSource(func() map[string]int { return map[string]int{"supervise": 3} })
+	server := NewServer("127.0.0.1", 8437, Options{Metrics: r, OperatorToken: testOperatorToken})
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
 	if response.Code != http.StatusOK {
@@ -35,33 +43,63 @@ func TestMetricsRouteServesTheCatalogue(t *testing.T) {
 			t.Errorf("close catalogue: %v", err)
 		}
 	}()
+	body := response.Body.String()
+	for _, sample := range []string{
+		`legion_db_connections_in_use{class="api",project="TEST"} 2`,
+		`legion_db_connection_wait_seconds_sum{class="api",project="TEST"} 0.5`,
+		`legion_outbox_unreadable_rows{kind="supervise",project="TEST"} 3`,
+	} {
+		if !strings.Contains(body, "\n"+sample+"\n") {
+			t.Errorf("missing source sample %q", sample)
+		}
+	}
+	eager := 0
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
 		if len(fields) != 2 {
 			t.Fatalf("bad catalogue line %q", scan.Text())
 		}
-		if fields[1] == "eager" && !strings.Contains(response.Body.String(), "# TYPE "+fields[0]+" ") {
-			t.Errorf("missing %s", fields[0])
+		if fields[1] == "eager" {
+			eager++
+			if !strings.Contains(body, "\n# TYPE "+fields[0]+" ") {
+				t.Errorf("missing %s", fields[0])
+			}
 		}
 	}
 	if err := scan.Err(); err != nil {
 		t.Fatal(err)
 	}
+	if eager == 0 {
+		t.Fatal("catalogue lists no eager family")
+	}
+	// A route-label cap smaller than the registered route table must not silently drop routes.
+	for _, pattern := range registeredPatterns(t) {
+		want := fmt.Sprintf(`legion_http_request_seconds_count{project="TEST",route=%q} 0`, pattern)
+		if !strings.Contains(body, "\n"+want+"\n") {
+			t.Errorf("missing request duration for registered route %q", pattern)
+		}
+	}
 }
 
 func TestOnlyStatePagesEnterTheStatePageSeries(t *testing.T) {
 	r := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{Routes: RoutePatterns()})
-	srv := NewServer("127.0.0.1", 8437, Options{Metrics: r, State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
+	srv := NewServer("127.0.0.1", 8437, Options{
+		Metrics: r, State: fakeSource{}, OperatorToken: testOperatorToken,
+		StateTransactions: &fakeStateTransactions{tx: &fakeTx{}},
+	})
 	for _, target := range []string{"/legion/v1/state", "/legion/v1/state?view=observed"} {
 		w := httptest.NewRecorder()
-		srv.Handler.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+		srv.Handler.ServeHTTP(w, operatorRead(target))
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s returned %d: %s", target, w.Code, w.Body.String())
 		}
 	}
 	w := httptest.NewRecorder()
-	r.Handler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	srv.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d: %s", w.Code, w.Body.String())
+	}
 	for _, sample := range []string{
 		`legion_state_page_seconds_count{project="TEST"} 0`,
 		`legion_http_request_seconds_count{project="TEST",route="GET /legion/v1/state"} 2`,
@@ -146,8 +184,8 @@ func TestParameterizedRouteUsesItsPattern(t *testing.T) {
 	s := NewServer("127.0.0.1", 8437, Options{Metrics: r, State: fakeSource{}, StateTransactions: &fakeStateTransactions{tx: &fakeTx{}}})
 	response := httptest.NewRecorder()
 	s.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/legion/v1/issues/LEGION-1/record", nil))
-	if response.Code < 300 {
-		t.Fatalf("expected a non-success response, got %d", response.Code)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("unauthenticated issue record returned %d, want 403: %s", response.Code, response.Body.String())
 	}
 	scrape := httptest.NewRecorder()
 	r.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))

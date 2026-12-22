@@ -1,13 +1,14 @@
 /**
  * Where a reader is in a document, and how the page keeps them there.
  *
- * This is the one place that reads where the reader is: down the box that scrolls what they are
+ * This module holds the readings of where the reader is: down the box that scrolls what they are
  * reading, which is the Inbox's reading column where a column carries the document and the page
  * itself where nothing else does (`whatScrolls`, `whereTheReaderIs`, `scrollportTop`,
- * `scrollportHeight`). It is also the one place the page's own scrolls go through
- * (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`, `placeInView`), each of which records where it
- * left the box (`thePageLeftItThere`), so a watch over the reader can tell the page's own move
- * from the reader's.
+ * `scrollportHeight`), which a keeper reads rather than measuring the box itself, the Inbox's
+ * answer keeper (`keepAnswerPlace`, `features/inbox/answer-place.ts`) among them. It is also the
+ * one place the page's own scrolls go through (`moveTheScroll`, `moveTheBox`, `putTheBoxAt`,
+ * `placeInView`), each of which records where it left the box (`thePageLeftItThere`), so a watch
+ * over the reader can tell the page's own move from the reader's.
  *
  * What the page draws after the reader is in place still grows above them: a panel whose height
  * is whatever its read answers, a decision card drawn into its block's shell, a Mermaid diagram

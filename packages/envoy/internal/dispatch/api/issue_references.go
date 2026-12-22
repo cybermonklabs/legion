@@ -20,7 +20,7 @@ import (
 // before, which read them alone. Each member carries its kind and address: artifact and the
 // document's own, or lens and the lens's where a link names the address of a document the
 // pre-mortem conversion moved to a lens, its artifact then the retired document. The read runs
-// under referencesClosureBound (inClosureRead); loadIssue before it and loadArtifactsByRefKey
+// under referencesClosureAllowance (inClosureRead); loadIssue before it and loadArtifactsByRefKey
 // after it read by key on the pool, outside the bound. ?versions=latest leaves each member's
 // artifact.versions holding only its latest version, under its own ETag; absent, empty or all is
 // the full answer. A repeated versions is refused rather than read by its first value.
@@ -120,13 +120,13 @@ func (s *server) issueReferenceMembers(
 
 // issueClosure is the issue's references read, one hop in each direction, as who reads it, that
 // both versions' reads of it answer (issueReferenceMembers, issueReferenceRowsV2), run under
-// referencesClosureBound (inClosureRead): a read that reaches the bound reads nothing and is
-// refused 503 REFERENCES_TIMEOUT, to be asked again later.
+// referencesClosureAllowance (inClosureRead): a read that reaches the bound reads nothing and is
+// refused 503 REFERENCES_TIMEOUT, naming that bound, to be asked again later.
 func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	closure, err := s.inClosureRead(ctx, who, issueKey)
 	if err != nil && closureBoundHit(err) {
 		return refs.References{}, errorf(apicode.ReferencesTimeout,
-			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", referencesClosureBound)
+			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}
 	return closure, err
 }

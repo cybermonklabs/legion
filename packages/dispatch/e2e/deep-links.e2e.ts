@@ -27,7 +27,9 @@ import {
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
 import { issueReferenceName } from "./reference-surfaces";
+import { searchable } from "./search";
 import { navigateInApp } from "./sends";
+import { type HeldReads, holdReads } from "./single-reads";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -96,6 +98,9 @@ async function seedLongDocument(quote = "Unique faraway quotation.") {
   if (comment.anchor === null) {
     throw new Error("Expected anchored comment");
   }
+  // The rows that reach the comment through the search bar find it by these words, so it is
+  // searchable before a row types them.
+  await searchable("must show its quote", "comment", comment.id);
   return { comment, issue, markId: comment.anchor.mark_id };
 }
 
@@ -256,10 +261,7 @@ async function expectSelectedMarginItem(page: Page, id: string) {
 
 // SLOW(>=2s): four anchored writes, each seeded on its own transaction, and the four links the
 // row lands on in turn, in WebKit.
-// @pr: The deep-link family's one row on the lane: an emitted document item href selects and scrolls its anchored thread.
-test("emitted document item hrefs select and scroll their anchored thread @pr", async ({
-  browser,
-}) => {
+test("emitted document item hrefs select and scroll their anchored thread", async ({ browser }) => {
   const { issue } = await seedIssue();
   // Anchored writes are seeded one at a time. Each holds its transaction across the document
   // work that stamps the mark, so concurrent ones queue on the server's connection pool
@@ -618,14 +620,14 @@ for (const state of crossDocumentLandingStates) {
  *  the editor of the issue `issueKey` hidden, opened at `link`, and returns the way back to it. */
 const hiddenEditorJourneys = [
   {
-    name: "a hidden spec editor withdraws its report before View in document returns to it",
+    name: "a hidden spec editor withdraws its report before Open in document returns to it",
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
       const conversation = page.getByRole("tabpanel", { name: "Conversation" });
       await expect(conversation).toBeVisible();
       return async () => {
-        await conversation.getByRole("link", { name: "View in document" }).click();
+        await conversation.getByRole("link", { name: "Open in document" }).click();
         await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
       };
     },
@@ -658,7 +660,7 @@ for (const journey of hiddenEditorJourneys) {
     }
     // Alice has read the issue, so its Conversation shows no New mark and writes no read mark.
     // That write lands a second after the Conversation opens, and its answer drops the New mark
-    // and moves the cards up: a press on View in document caught between its down and its up
+    // and moves the cards up: a press on Open in document caught between its down and its up
     // releases off the link, and the click navigates nowhere.
     await putIssueState(issue.key, { last_read_seq: (await getIssue(issue.key)).last_seq });
     const context = await asUser(browser, "alice");
@@ -791,14 +793,14 @@ test("a resolving reference above a linked card does not end the hold", async ({
     asks.push(ask.id);
   }
   const context = await asUser(browser, "alice");
-  const referenceHeld = Promise.withResolvers<void>();
+  let reference: HeldReads | undefined;
 
   try {
     const page = await context.newPage();
-    await page.route(new RegExp(`/api/v1/issues/${target.key}/summary$`), async (route) => {
-      await referenceHeld.promise;
-      await route.continue();
-    });
+    reference = await holdReads(
+      page,
+      (read) => read.pathname === `/api/v1/issues/${target.key}/summary`
+    );
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
@@ -811,13 +813,16 @@ test("a resolving reference above a linked card does not end the hold", async ({
     const resolved = sheet.getByRole("link", { exact: true, name: issueReferenceName(target) });
     await expect(sheet.getByRole("link", { exact: true, name: address }).first()).toBeVisible();
     await expect(resolved).toHaveCount(0);
+    // The written height is measured once the request that carries the summary is out and held,
+    // so no answer it holds has drawn yet.
+    await reference.requested;
     await landingSettled(sheet);
     const firstAsk = sheet.locator(`[data-margin-item="${asks[0]}"]`);
     const heightOf = async () => (await firstAsk.boundingBox())?.height ?? 0;
     const written = await heightOf();
     expect(written).toBeGreaterThan(0);
 
-    referenceHeld.resolve();
+    reference.release();
     await expect(resolved).toHaveCount(6);
     await expect
       .poll(heightOf, { message: "the resolution moves the asks above the card" })
@@ -839,7 +844,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
     await expect(card).toBeInViewport();
     await expectSettledInside(card, sheet);
   } finally {
-    referenceHeld.resolve();
+    reference?.release();
     await context.close();
   }
 });
@@ -1184,6 +1189,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
   await resolveComment(resolvedRoot.id);
   const found = await createComment(issue.key, { body: "Search me: quadrant note." });
   const elsewhere = await createComment(otherIssue.key, { body: "Belongs to another issue." });
+  // The search below finds the comment by its word, so it is searchable before then.
+  await searchable("quadrant", "comment", found.id);
 
   const marked = (page: Page) =>
     page
@@ -1253,10 +1260,8 @@ test("every item link lands on exactly one marked card, and a reply link marks i
 // pod of the build before this one serves while a deploy rolls. The page parses the markdown
 // and embeds the quote in its own reading of it, so the reader lands on the words the comment
 // names rather than being told the range is gone - the message this row refuses by name.
-// No `@pr` tag: the pull-request lane's real-stack budget is full, and of this round's two
-// rows this is the one the lane answers least - its claim is also made by a unit row, which
-// asserts the mark and the absence of the changed-text message, while the approval's marks have
-// no unit row that draws them on a real server. It runs on the full lane at the merge queue.
+// A unit row makes the same claim: it asserts the mark and the absence of the changed-text
+// message.
 test("a past version's comment link marks its quote where the answer carried no reading", async ({
   browser,
 }) => {

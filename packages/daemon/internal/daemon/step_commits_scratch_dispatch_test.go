@@ -18,11 +18,11 @@ const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 // (newStepRecordsRig), writes the commits each run of a step started and ended at, and a reader
 // reads them back on each record through the issue's steps read, GET /api/v1/issues/{key}/steps.
 // The issue's pull request stands open at stepRecordsHead throughout. The walk runs the tester's
-// step twice: its first run starts at that head and its completion reports stepCommitsTested, a
-// person's request for changes sends the work back, and its second run starts at that head again
-// and its completion names no commit. So the first record starts at the head and ends at the
-// commit its completion named, and the second, whose completion named none, ends at the task's
-// head when it ended (workflow's endRun), the pull request's head.
+// step twice: its first run starts at that head and its completion reports stepCommitsTested (ahead
+// of stepRecordsHead in newStepRecordsGitHub), a person's request for changes sends the work back,
+// and its second run starts at that head again and its completion explicitly reports that head
+// (r.test -> testCompletion(stepRecordsHead)). So the first record starts at stepRecordsHead and
+// ends at stepCommitsTested, and the second starts and ends at stepRecordsHead.
 //
 // Catches: the end of a run that writes no end commit (workflow's endRun), where the first
 // record's end names none, and the outbox's step record arm that sends no commits to Dispatch's
@@ -30,9 +30,32 @@ const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 // run.
 func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	t.Parallel()
+	named := func(value *string) string {
+		if value == nil || *value == "" {
+			return "<none>"
+		}
+		return *value
+	}
+	number := func(value *int) int {
+		if value == nil {
+			return 0
+		}
+		return *value
+	}
 	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
+	// Dispatch keeps the first pair it receives. Checking only completed runs would miss an early write.
+	r.waitSteps("the tester's open run with no pull request", func(read stepRecordsRead) error {
+		start := read.find("step", 3, 1)
+		if start.ID == "" {
+			return fmt.Errorf("the read holds no record of the tester's first run")
+		}
+		if start.Repo != nil || start.PullRequest != nil {
+			t.Fatalf("the tester's open run names %s#%d; want neither pull request field", named(start.Repo), number(start.PullRequest))
+		}
+		return nil
+	})
 	r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: stepCommitsTested},
 		phase.Reviewing)
 	r.review("CHANGES_REQUESTED", phase.Implementing)
@@ -46,13 +69,7 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 		{attempt: 1, start: stepRecordsHead, end: stepCommitsTested},
 		{attempt: 2, start: stepRecordsHead, end: stepRecordsHead},
 	}
-	named := func(commit *string) string {
-		if commit == nil || *commit == "" {
-			return "<none>"
-		}
-		return *commit
-	}
-	r.waitSteps("the commits of the tester's two runs", func(read stepRecordsRead) error {
+	r.waitSteps("the commits and pull request of the tester's two runs", func(read stepRecordsRead) error {
 		for _, w := range want {
 			got := read.find("step", 3, w.attempt)
 			start, end := named(got.StartCommit), named(got.EndCommit)
@@ -62,6 +79,9 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 			case start != w.start || end != w.end:
 				return fmt.Errorf("the tester's run %d starts at %s and ends at %s, want it to start at %s and end at %s",
 					w.attempt, start, end, w.start, w.end)
+			case named(got.Repo) != liveRepo || number(got.PullRequest) != r.number:
+				return fmt.Errorf("the tester's run %d names %s#%d, want %s#%d", w.attempt,
+					named(got.Repo), number(got.PullRequest), liveRepo, r.number)
 			}
 		}
 		return nil

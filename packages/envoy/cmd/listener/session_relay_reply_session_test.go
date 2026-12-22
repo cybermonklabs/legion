@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,6 +14,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -151,94 +149,6 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 		t.Fatalf("the consumer of %s has %d pending ack, ack floor %d; want the frame at seq %d still pending, acknowledged by nobody",
 			sessionID, info.NumAckPending, info.AckFloor.Stream, seq)
 	}
-}
-
-// clientResendPause is how long the client a session runs pauses before it sends a refused call
-// again: envoy-client's LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts:67).
-const clientResendPause = 250 * time.Millisecond
-
-// registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
-// shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
-// client a session runs does. envoy-client sends a 5xx once more after 250 ms (the 5xx branch of
-// createEnvoyClient's request, packages/envoy-client/src/transport.ts; LISTENER_CALL_RETRY_DELAY_MS
-// and LISTENER_CALL_ATTEMPTS, packages/contracts/src/envoy-session.ts:67 and :75), and pi-envoy
-// and claude-envoy register again 20 to 40 s after a failed registration and then at every
-// heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs of
-// packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
-// packages/pi-envoy/extensions/envoy.ts, heartbeat in
-// packages/claude-envoy/src/envoy-channel-server.ts). So a registration refused because the
-// server answered the listener late - the 503 consumer_error of a session consumer call past its
-// bound, or the bus-unavailable 503 of store work past its own - is a registration the session
-// makes again, not one it never makes.
-//
-// Each 5xx is sent again after its Retry-After when it carries one, else after the client's own
-// pause (clientResendPause). testwait.Until reports the last refusal if none is accepted.
-// The client ignores Retry-After, but its plugins wait 20 to 40 s before the next registration.
-// Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable response asks for
-// a second. Any other status fails the row at once: the client does not retry it.
-// A row that asserts a registration is refused must not use this helper.
-func registerAsTheClientDoes(t *testing.T, port int, body string) {
-	t.Helper()
-	var request struct {
-		SessionID string `json:"session_id"`
-	}
-	if err := json.Unmarshal([]byte(body), &request); err != nil {
-		t.Fatalf("read the session id of the registration %s: %v", body, err)
-	}
-	ctx := testwait.Context(t)
-	var sent int
-	var retryAt time.Time
-	last := "no registration was answered"
-	testwait.Until(t, "the listener to accept the registration of "+request.SessionID, func() (string, bool) {
-		if testwait.Now().Before(retryAt) {
-			return last, false
-		}
-		sent++
-		post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/v1/interests/subscribe", strings.NewReader(body))
-		if err != nil {
-			t.Fatalf("build the registration of %s: %v", request.SessionID, err)
-		}
-		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
-		post.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(post)
-		if err != nil {
-			if ctx.Err() != nil {
-				return fmt.Sprintf("%s (registration %d had no answer by then: %v)", last, sent, err), false
-			}
-			t.Fatalf("registration %d of %s: %v", sent, request.SessionID, err)
-		}
-		answer, err := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		if err != nil {
-			t.Fatalf("registration %d of %s: read the answer: %v", sent, request.SessionID, err)
-		}
-		if response.StatusCode == http.StatusOK {
-			return "", true
-		}
-		if response.StatusCode < http.StatusInternalServerError {
-			t.Fatalf("registration %d of %s: status %d: %s", sent, request.SessionID, response.StatusCode, answer)
-		}
-		var refusal struct {
-			Reason string `json:"reason"`
-			Code   string `json:"code"`
-		}
-		_ = json.Unmarshal(answer, &refusal)
-		reason := refusal.Reason
-		if reason == "" {
-			reason = refusal.Code
-		}
-		if reason == "" {
-			reason = "none given"
-		}
-		pause, retryAfter := clientResendPause, response.Header.Get("Retry-After")
-		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
-			pause = time.Duration(seconds) * time.Second
-		}
-		last = fmt.Sprintf("registration %d answered %d, reason %q, Retry-After %q: %s", sent, response.StatusCode, reason, retryAfter, bytes.TrimSpace(answer))
-		retryAt = testwait.Now().Add(pause)
-		t.Logf("%s; retrying after %s", last, pause)
-		return last, false
-	})
 }
 
 // Two sessions behind one real listener, each holding its own grant. s2 holds a frame unwritten
@@ -790,7 +700,9 @@ func TestANakReMarkBeforeTheLoopsClearKeepsTheGapNotice(t *testing.T) {
 }
 
 // openOwningStreamRegistry connects an owning-stream client and opens a session registry on it,
-// both closed when the test ends. name labels the pair in any failure.
+// both closed when the test ends. name labels the pair in any failure. The connection is a
+// fixture's (bustest.Fixture), so the registry creates the session bucket it finds missing on the
+// test's own server, since no listener creates one.
 func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.SessionRegistry) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
@@ -798,6 +710,7 @@ func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.
 		t.Fatalf("connect %s: %v", name, err)
 	}
 	t.Cleanup(client.Close)
+	bustest.Fixture(client.Conn)
 	reg, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)

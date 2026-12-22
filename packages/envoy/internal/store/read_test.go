@@ -100,6 +100,30 @@ func (c *holdingCache) holdCompletion(t *testing.T, afterSweep func()) *gate {
 	return g
 }
 
+// rewatchWhileGated rewatches reg onto conn while the test's cache gates (holdingCache,
+// gatedRoleClaims) are armed and still closed, and fails t on an error. Rewatch runs on a goroutine
+// of its own (testwait.Returns): a hook held at a gate holds the watcher's applyMu, which every
+// cache hook runs under and which Rewatch's watch takes to install its watcher
+// (kvwatch.Watcher.watch), so a read other than Rewatch's that took a gate first would hold
+// Rewatch there for good, and the test then fails at the give-up naming Rewatch rather than hanging
+// until the test binary's timeout, as these tests did when the watcher's own stream probe re-read
+// a recreated bucket (confirmStream, armReread, reread, watch). The tests that call it turn that
+// probe off (kvwatch.WithStreamProbeInterval), so only Rewatch's read reaches the new bucket; that
+// read's watch has installed its watcher and released applyMu before its consumer can reach a
+// gate, so Rewatch can return while that consumer is held there. The cache the registry runs on
+// blocks in no hook (interestCache, roleCache), so a Rewatch there waits on applyMu only while a
+// hook does its in-memory work.
+func rewatchWhileGated(t *testing.T, reg *Registry, conn *natsgo.Conn) {
+	t.Helper()
+	var err error
+	testwait.Returns(t, "Rewatch to return while the cache's gates are still closed", func() {
+		err = reg.Rewatch(context.Background(), conn)
+	})
+	if err != nil {
+		t.Fatalf("Rewatch: %v", err)
+	}
+}
+
 // delayingKV is an interest bucket handle whose next Get of a key a test delays reads the bucket at
 // once and answers only once the test opens its gate, so the answer arrives after whatever the
 // test does in between.
@@ -138,17 +162,20 @@ func (kv *delayingKV) Get(key string) (natsgo.KeyValueEntry, error) {
 // starts it. The buckets are empty, so nothing more reaches the cache through the watcher replaced
 // here. The rebuilt watcher's Rewatch looks the bucket up with the time left to the shared give-up
 // as its wait (kvwatch.WithRequestWait, untilGiveUp), as the watcher Open built has it
-// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s. The
+// (openOnScanClock), so a lookup the server answers late is not ended at kvwatch's own 10 s.
+// options follow those, for a test that turns the watcher's stream probe off
+// (kvwatch.WithStreamProbeInterval) so only its Rewatch reads a recreated bucket. The
 // registry's clock is openRegistry's fake standing at registryClockStart, which nothing moves, so a
 // case states a row's age against it (Registry.now).
-func rebuiltRegistry(t *testing.T, conn *natsgo.Conn) (*Registry, *holdingCache, *delayingKV) {
+func rebuiltRegistry(t *testing.T, conn *natsgo.Conn, options ...kvwatch.Option) (*Registry, *holdingCache, *delayingKV) {
 	t.Helper()
 	reg := openRegistry(t, conn)
 	waitFor(t, reg.watcher.Following)
 	reg.watcher.End(testwait.Context(t))
 	delayed := &delayingKV{KeyValue: reg.watcher.KV().Legacy()}
 	held := &holdingCache{Cache: interestCache{reg}}
-	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held, kvwatch.WithRequestWait(untilGiveUp(t)))
+	options = append([]kvwatch.Option{kvwatch.WithRequestWait(untilGiveUp(t))}, options...)
+	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(delayed, reg.watcher.KV().WatchHandle(), reg.watcher.KV().Streams()), held, options...)
 	return reg, held, delayed
 }
 
@@ -332,8 +359,9 @@ func TestTheReaperAsksLivenessOutsideTheCacheLockAndKeepsAnInterestWrittenSince(
 
 	asked := newGate(t)
 	reaped := make(chan InterestSweep, 1)
+	ctx := testwait.Context(t)
 	go func() {
-		sweep, err := reg.Reap(func(sessionID string) (bool, error) {
+		sweep, err := reg.Reap(ctx, func(sessionID string) (bool, error) {
 			if sessionID == "ses_rewritten" {
 				asked.pass(func() {})
 			}
@@ -377,7 +405,7 @@ func TestTheReaperKeepsAnInterestWhoseSessionItCouldNotRead(t *testing.T) {
 	if _, err := reg.Get(context.Background(), "ses_unread"); err != nil {
 		t.Fatalf("warm ses_unread: %v", err)
 	}
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, interestLastWrite(reg), 10*time.Minute)
+	sweep, err := reg.Reap(testwait.Context(t), func(string) (bool, error) { return false, errors.New("the session bucket did not answer") }, interestLastWrite(reg), 10*time.Minute)
 	if err != nil || sweep != (InterestSweep{}) {
 		t.Fatalf("Reap = %+v, %v; want no changes", sweep, err)
 	}
@@ -397,7 +425,9 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, held, delayed := rebuiltRegistry(t, conn)
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the test unable to tell whether Rewatch reads it.
+	reg, held, delayed := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
 
@@ -420,15 +450,13 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	// still holds the old bucket's row and no revision of the new bucket's for it.
 	apply := held.holdApply(t, "ses_x")
 	completion := held.holdCompletion(t, nil)
-	if err := reg.Rewatch(context.Background(), conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	testwait.Receive(t, "the new bucket's read to deliver ses_x", apply.reached)
+	rewatchWhileGated(t, reg, conn)
+	testwait.Receive(t, "a read of the new bucket to deliver ses_x", apply.reached)
 	if item, ok := reg.Cached("ses_x"); !ok || item.UpdatedAt != stale {
 		t.Fatalf("precondition: the copy holds %+v (%v), want the old bucket's stale row", item, ok)
 	}
 
-	sweep, err := reg.Reap(func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 10*time.Minute)
+	sweep, err := reg.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, interestLastWrite(reg), 10*time.Minute)
 	if err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
@@ -469,7 +497,7 @@ func TestAnUnsubscribeKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	reg.StopWatch()
 	putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, dropped, kept}}, reg.now)
 
-	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe from %s: %v", dropped, err)
 	}
 	row, _, err := reg.RefreshAt(context.Background(), sessionID)
@@ -548,7 +576,7 @@ func TestAPlannedWriteThatWouldStoreNothingIsRefusedWhenTheRowMoved(t *testing.T
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}, UpdatedAt: reg.now().UnixMilli()}, reg.now)
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if !errors.Is(err, ErrInterestPlanConflict) {
 		t.Fatalf("the planned write answered %+v (%v), want %v: the row it would have answered from is not the one the bucket holds", row, err, ErrInterestPlanConflict)
 	}

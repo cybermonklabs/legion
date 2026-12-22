@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,7 +69,6 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
 	state, left := p.hangUp()
 	// Claude Code's status is the bridge's: the stand-in ended by the bridge's SIGTERM.
@@ -91,7 +92,7 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	if err := os.WriteFile(toolCall, []byte(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := startClaudeBridge(t, "trap 'kill $!; cat "+toolCall+"; exit 0' TERM\n"+
+	p := startClaudeBridge(t, "trap "+shellprefix.Literal("kill $!; cat "+shellprefix.Literal(toolCall)+"; exit 0")+" TERM\n"+
 		"sleep 86400 >/dev/null &\ntouch \"$CLAUDE_STANDIN_READY\"\nwait\n", goneShim(t))
 	state, left := p.hangUp()
 	if code := state.ExitCode(); code != 0 || !strings.Contains(p.logged(), "could not write to the shim") {
@@ -99,6 +100,42 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	}
 	if len(left) > 0 {
 		t.Errorf("the bridge given SIGHUP with no shim left %q in TMPDIR", left)
+	}
+}
+
+// The real child reports the grace it used after SIGTERM. A finite budget below the product grace
+// takes programbound's margin back as the budget startClaudeBridge gives from testwait.Remaining
+// does, so the grace is that budget less the time the bridge took to arm its kill wait.
+func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
+	t.Parallel()
+	budget := min(claudebridge.Grace/2, testwait.Remaining(t)/2)
+	stdout := goneShim(t)
+	t.Cleanup(func() { _ = stdout.Close() })
+	start := time.Now()
+	p := startClaudeBridgeWithBudget(t, "trap '' TERM\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, budget)
+	state, _ := p.hangUp()
+	if code := state.ExitCode(); code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("the bridge ended %v, want SIGKILL's exit %d after the child ignored SIGTERM:\n%s",
+			state, 128+int(syscall.SIGKILL), p.logged())
+	}
+	var reported string
+	for _, line := range strings.Split(p.logged(), "\n") {
+		if rest, ok := strings.CutPrefix(line, "[claude-bridge] Claude Code is still running "); ok {
+			if value, ok := strings.CutSuffix(rest, " after SIGTERM; killing it"); ok {
+				reported = value
+				break
+			}
+		}
+	}
+	grace, err := time.ParseDuration(reported)
+	if err != nil {
+		t.Fatalf("the bridge child's reported grace %q does not parse: %v:\n%s", reported, err, p.logged())
+	}
+	least := budget - time.Since(start)
+	t.Logf("the bridge child had budget %s and reported grace %s; raw child stream:\n%s", budget, grace, p.logged())
+	if grace > budget || grace < least || grace >= claudebridge.Grace {
+		t.Errorf("the bridge child used grace %s, want at least %s, its %s budget less the time since its start, at most that budget and less than the product's %s:\n%s",
+			grace, least, budget, claudebridge.Grace, p.logged())
 	}
 }
 
@@ -118,10 +155,12 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	// The stand-in takes the turn's prompt, answers it, and exits 0.
-	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r prompt\ncat "+turn+"\n", stdout)
-	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
-	_ = stdout.Close()
+	// The stand-in takes the turn's prompt, reports it started as Claude Code does, answers it, and
+	// exits 0. Without the started row, a result that names no input is another turn's.
+	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r prompt\n"+
+		"uuid=${prompt#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
+		`printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"`+"\n"+
+		"cat "+shellprefix.Literal(turn)+"\n", stdout)
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
 	// A shim that reads, slowly: 4 KiB every 25 ms, so the 256 KiB frame takes it over 1.5 s.
 	var read bytes.Buffer
@@ -170,7 +209,6 @@ func goneShim(t *testing.T) *os.File {
 		t.Fatal(err)
 	}
 	_ = shim.Close()
-	t.Cleanup(func() { _ = stdout.Close() })
 	return stdout
 }
 
@@ -184,7 +222,6 @@ func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	// A port nothing listens on, so the report's post fails at its dial.
 	const daemon = "127.0.0.1:1"
 	daemonURL := "http://legion-reader@" + daemon + "/daemon?token=planted-query-token-3"
@@ -230,9 +267,29 @@ type claudeBridgeProcess struct {
 }
 
 // startClaudeBridge starts the bridge on the stand-in script with stdout as its stdout and env
-// added to its environment, and returns once its inbox is open and Claude Code is ready.
+// added to its environment, and returns once its inbox is open and Claude Code is ready. It takes
+// stdout from its caller and closes this process's copy as it returns, once the bridge holds its
+// own, so a reader of the other end reads to its end when the bridge exits. A setup failure closes
+// it too: t.Fatal ends the goroutine with runtime.Goexit, which runs deferred calls.
 func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...string) *claudeBridgeProcess {
 	t.Helper()
+	defer stdout.Close()
+	var budget time.Duration
+	if _, finite := t.Deadline(); finite {
+		budget = testwait.Remaining(t)
+	}
+	return startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
+}
+
+// startClaudeBridgeWithBudget starts a child with budget left after programbound's margin is
+// subtracted. Zero keeps the inherited bounds. The caller owns stdout's cleanup.
+func startClaudeBridgeWithBudget(t *testing.T, script string, stdout *os.File, budget time.Duration, env ...string) *claudeBridgeProcess {
+	t.Helper()
+	// Capture the deadline before setup spends any of the supplied budget.
+	var deadline time.Time
+	if budget != 0 {
+		deadline = time.Now().Add(budget + programbound.Margin)
+	}
 	dir := t.TempDir()
 	// The bridge runs under a TMPDIR of the test's own, with room for its inbox's socket.
 	p := &claudeBridgeProcess{t: t, tmp: testtmp.Dir(t, claudebridge.InboxLongestPath),
@@ -262,6 +319,9 @@ esac
 	p.cmd = exec.Command(legionCopy(t), "claude-bridge", "--", claude, "--resume", "s")
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
+	if !deadline.IsZero() {
+		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano))
+	}
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr
 	// Its own process group, so the cleanup kills Claude Code with it whatever the bridge did.
@@ -269,6 +329,7 @@ esac
 	if p.stdin, err = p.cmd.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = p.stdin.Close() })
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start claude-bridge: %v", err)
 	}
@@ -279,12 +340,28 @@ esac
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		<-p.exited
-		_ = p.stdin.Close()
 	})
 	p.await("its inbox open and Claude Code ready", func() bool {
-		sockets, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))
-		_, err := os.Stat(ready)
-		return err == nil && len(sockets) > 0
+		entries, err := os.ReadDir(p.tmp)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		inboxOpen := false
+		for _, entry := range entries {
+			if matched, _ := filepath.Match("legion-claude-*", entry.Name()); !matched {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(p.tmp, entry.Name(), "inbox.sock")); err == nil {
+				inboxOpen = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+		_, err = os.Stat(ready)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return err == nil && inboxOpen
 	})
 	return p
 }
@@ -294,18 +371,18 @@ func (p *claudeBridgeProcess) logged() string {
 	return string(raw)
 }
 
-// await waits until ok holds, failing the test if the bridge exits first. Its one bound is the
-// test binary's deadline less 30 s, so a step a loaded machine makes slow passes and an ok that
-// never holds still fails, naming what it waited for, before go test's -timeout panics.
+// await waits until ok holds, failing the test if the bridge exits first. Its one bound is
+// testwait.Remaining, so a step a loaded machine makes slow passes and an ok that never holds still
+// fails, naming what it waited for, before go test's -timeout panics.
 func (p *claudeBridgeProcess) await(what string, ok func() bool) {
 	p.t.Helper()
-	deadline := time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second))
+	deadline := time.After(testwait.Remaining(p.t))
 	for !ok() {
 		select {
 		case <-p.exited:
 			p.t.Fatalf("the bridge exited (%v) before %s:\n%s", p.cmd.ProcessState, what, p.logged())
 		case <-deadline:
-			p.t.Fatalf("not %s by 30s before the test binary's deadline:\n%s", what, p.logged())
+			p.t.Fatalf("not %s before its testwait bound expired:\n%s", what, p.logged())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -332,15 +409,24 @@ func (p *claudeBridgeProcess) hangUp() (*os.ProcessState, []string) {
 	return p.exit("SIGHUP")
 }
 
-// exit waits for the bridge to exit after what ended it, with the test binary's deadline less 30 s
-// as its one bound; it answers how the bridge exited and what it left of its inbox in TMPDIR.
+// exit waits, under testwait.Remaining, for the bridge to exit after what ended it; it answers how
+// the bridge exited and what it left of its inbox in TMPDIR.
 func (p *claudeBridgeProcess) exit(after string) (*os.ProcessState, []string) {
 	p.t.Helper()
 	select {
 	case <-p.exited:
-	case <-time.After(testwait.Bounded(p.t, 1<<60, 30*time.Second)):
-		p.t.Fatalf("the bridge did not exit after %s by 30s before the test binary's deadline:\n%s", after, p.logged())
+	case <-time.After(testwait.Remaining(p.t)):
+		p.t.Fatalf("the bridge did not exit after %s before its testwait bound expired:\n%s", after, p.logged())
 	}
-	left, _ := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*"))
+	entries, err := os.ReadDir(p.tmp)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		p.t.Fatal(err)
+	}
+	var left []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("legion-claude-*", entry.Name()); matched {
+			left = append(left, filepath.Join(p.tmp, entry.Name()))
+		}
+	}
 	return p.cmd.ProcessState, left
 }

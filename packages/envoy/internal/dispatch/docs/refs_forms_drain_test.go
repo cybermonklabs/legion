@@ -221,29 +221,20 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 }
 
-// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first. A
-// build before the owner lock protocol serialises on the owner's row, so it holds the document's
-// owner row, the issue's, for the length of its index. While a process of such a build is in the
-// fleet, this build takes that row too, beside its advisory lock (store.LockOwner), so the drain's
-// index waits on it. The fleet holds one here: a server_processes row with no
-// owner_lock_protocol, as api.registerEarlierBuildProcess writes one. Once the drain has owed the
-// document its block index and waits on that row, the other process records its index with
-// record and its arguments and commits, and the drain's pass goes on. It answers the drain's tick.
+// raceAnotherBlockIndex runs a forms drain pass while another process indexes document first.
+// The other process holds the document owner's advisory lock for the length of its index.
+// Once the drain has owed the document its block index and waits on that lock, the other process
+// records its index and commits, and the drain's pass goes on. It answers the drain's tick.
 func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into server_processes (instance, commit, signing_keys)
-		values (gen_random_uuid(), 'earlier0build', '{fingerprint}')`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
 	other, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the other process's index: %v", err)
 	}
 	defer other.Rollback(ctx)
-	if _, err := other.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
-		t.Fatalf("take the document's owner row as the other process's block index does: %v", err)
+	if err := store.LockOwner(ctx, other, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("take the document's owner lock as the other process's block index does: %v", err)
 	}
 	var blocker int32
 	if err := other.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
@@ -262,7 +253,7 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 		owedIndex bool
 		waiting   int
 	}
-	testwait.Until(t, "the drain to owe the document a block index and wait on its owner row", func() (progress, bool) {
+	testwait.Until(t, "the drain to owe the document a block index and wait on its owner's lock", func() (progress, bool) {
 		var read progress
 		if err := database.Pool.QueryRow(ctx, `
 			select (select version is null from document_block_versions where artifact_id = $1),
@@ -283,7 +274,7 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if err := other.Commit(ctx); err != nil {
 		t.Fatalf("commit the other process's index: %v", err)
 	}
-	result := testwait.Receive(t, "the forms drain pass to finish once the owner row is free", passed)
+	result := testwait.Receive(t, "the forms drain pass to finish once the owner's lock is free", passed)
 	if result.err != nil {
 		t.Fatalf("forms drain pass: %v", result.err)
 	}
@@ -617,7 +608,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil)
+		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blocks, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}
@@ -648,14 +639,12 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 
 // The duty runs under a lease of its own. An earlier build's forms duty holds its own lease for the
 // length of its pass, which takes nothing from this duty. Each row holds one earlier lease, and
-// leaves a comment owed where a settle of that build leaves it. An older build drains
-// refs_forms_owed alone under `refs-forms` and deletes the comment's row there. The relays owe
-// that row to the decisions queue and the store forms queue. The release before drains
-// refs_forms_owed and the Decisions page's queues under `refs-forms-decisions`. It clears the
-// decisions queue's row as well. Only the store forms queue then owes the comment, and that
-// release never drains it. The comment is re-indexed while the earlier lease is held. A duty under
-// the same name would find the lease held and skip until the earlier pass ended, in a period of
-// its own.
+// leaves a comment owed where a settle of that build leaves it. A build under refs-forms drains
+// refs_forms_owed alone; one under refs-forms-decisions clears the relayed decisions row too.
+// The release before runs under refs-forms-store and clears the relayed store row as well.
+// None clears refs_result_forms_owed. The comment is re-indexed while each earlier lease is held.
+// A duty under the same name would find the lease held and skip until the earlier pass ended,
+// in a period of its own.
 func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -667,7 +656,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 			"refs-forms",
 			[]string{`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`},
 			// kept for one release: decisions-ref-repair
-			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed"},
+			[]string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"},
 		},
 		{
 			"refs-forms-decisions",
@@ -676,7 +665,16 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				// kept for one release: decisions-ref-repair
 				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
 			},
-			[]string{"refs_store_forms_owed"},
+			[]string{"refs_store_forms_owed", "refs_result_forms_owed"},
+		},
+		{
+			"refs-forms-store",
+			[]string{
+				`delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`,
+				`delete from refs_store_forms_owed where kind = 'comment' and id = $1::uuid`,
+			},
+			[]string{"refs_result_forms_owed"},
 		},
 	} {
 		t.Run(row.lease, func(t *testing.T) {
@@ -690,7 +688,7 @@ func TestTheFormsDutyDrainsWhileTheReleaseBeforeHoldsItsLease(t *testing.T) {
 				}
 			}
 			// kept for one release: decisions-ref-repair
-			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed"} {
+			for _, queue := range []string{"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed"} {
 				want := slices.Contains(row.owedIn, queue)
 				if _, owed := owedRowsOf(t, database, queue)["comment "+comment]; owed != want {
 					t.Fatalf("%s owes the comment = %t after the settle of the build under %s, want %t", queue, owed, row.lease, want)

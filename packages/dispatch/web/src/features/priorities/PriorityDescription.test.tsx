@@ -63,10 +63,10 @@ function described(description: string, canWrite = true, tree?: DisplayTree, exa
   const createEditor: CreateEditor = async (root, options) => {
     const handle = await editors.runtime.createEditor(root, options);
     const setMarkdown = handle.setMarkdown;
-    handle.setMarkdown = (markdown) => {
+    handle.setMarkdown = (markdown, load) => {
       if (undrawable.has(markdown)) throw new Error('this editor cannot create node "undrawn" yet');
       imports.push(markdown.length);
-      setMarkdown.call(handle, markdown);
+      setMarkdown.call(handle, markdown, load);
     };
     const setReferencePicker = handle.setReferencePicker;
     handle.setReferencePicker = (picker) => {
@@ -345,6 +345,49 @@ test("the answer to an earlier write of the same text leaves Use my text's write
   rerender("Speedruns run again. Mine.\n");
   expect(scope.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
   expect(box.textContent).toBe("Speedruns run again. Mine. More.");
+});
+
+/** Presses Undo in the editor, as a reader's Ctrl+Z reaches it. */
+function pressUndo(handle: { view: { dom: HTMLElement } }): void {
+  act(() => {
+    handle.view.dom.dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "z" })
+    );
+  });
+}
+
+// Use my text is the reader's own choice, an edit Undo takes back, where a text the server sends
+// is a load no Undo takes back.
+test("one Undo after Use my text gives back the text the editor held before it", async () => {
+  const { editor, rerender, scope } = described("Speedruns run again.");
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  expect(box.textContent).toBe("Speedruns run again. Mine.");
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Written elsewhere.");
+});
+
+test("after Use my text has landed and a newer text arrives, one Undo keeps the newer text", async () => {
+  const { answering, editor, rerender, scope } = described("Speedruns run again.");
+  const answer = answering();
+  const { box, handle } = await editor();
+  handle.view.focus();
+  writeAtEnd(handle, " Mine.");
+  rerender("Written elsewhere.");
+  const notice = scope.getByRole("alert", { name: "Description of P1, changed by another person" });
+  await userEvent.setup().click(within(notice).getByRole("button", { name: "Use my text" }));
+  await answer(0, "landed");
+  rerender("Speedruns run again. Mine.\n");
+  rerender("Newer, from elsewhere.");
+  await waitFor(() => expect(box.textContent).toBe("Newer, from elsewhere."));
+  handle.view.focus();
+  pressUndo(handle);
+  expect(box.textContent).toBe("Newer, from elsewhere.");
 });
 
 // Another person's text the editor cannot draw arrives over the reader's unwritten change, and

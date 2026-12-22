@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -194,7 +195,7 @@ func TestALostCommitReplyRecordsOneApply(t *testing.T) {
 	done := rig.apply(ctx, "metric-unknown-commit", &ran)
 	testdb.Met(t, fired)
 	got := waitApplied(t, done)
-	if !errors.Is(got.err, store.ErrCommitOutcomeUnknown) {
+	if !errors.Is(got.err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("uncertain commit = %v, want outcome unknown", got.err)
 	}
 	count := func(value string) bool {
@@ -209,7 +210,7 @@ func TestALostCommitReplyRecordsOneApply(t *testing.T) {
 	}
 	rig.fault.Refuse(false)
 	testwait.Eventually(t, "the committed fact's metric", func() bool { return count("1") })
-	retry, err := ApplyFact(ctx, rig.faulted, "dispatch", "metric-unknown-commit", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
+	retry, err := ApplyFact(ctx, rig.counted, "dispatch", "metric-unknown-commit", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
 	if err != nil || !retry.Duplicate {
 		t.Fatalf("retry = %+v, %v, want duplicate", retry, err)
 	}
@@ -228,7 +229,7 @@ func TestFactMetricDoesNotWaitForLaterCommitHooks(t *testing.T) {
 	release := sync.OnceFunc(func() { close(proceed) })
 	defer release()
 	handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			close(entered)
 			<-proceed
 		})

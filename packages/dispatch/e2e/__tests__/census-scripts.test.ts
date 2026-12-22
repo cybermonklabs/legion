@@ -2,20 +2,33 @@
  *  file writes. It must credit a `bun run` invocation in a placed shell script that starts at the
  *  repository root and runs `cd` into its package before calling `bun run <name>`, and it must
  *  return on a command whose words hold a form feed, a vertical tab, a no-break space or a
- *  byte-order mark. It must take a test target of a package's BUILD.bazel as a CI step, a
- *  `manual` one as none, and refuse a target whose command it cannot read. Run by the census
- *  runner over this repository, it must give each file of the runner's `groups/` the runner as a
- *  place, which the runner's loader line gives.
+ *  byte-order mark.
+ *
+ *  It must place a script loaded through transitive runtime imports of shared test support,
+ *  including a cycle. A constructed URL can place a script, but must not cause traversal of an
+ *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
+ *  outside the test directories and unreachable support modules must not place scripts.
+ *
+ *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
+ *  and refuse a target whose command it cannot read. It must read a shell script's own directory,
+ *  `$(dirname "${BASH_SOURCE[0]}")` before the script's first `cd`, as a path from the repository
+ *  root, and as nothing after that `cd`. Run by the census runner over this repository, it must
+ *  give each file of the runner's `groups/` the runner as a place, which the runner's loader line
+ *  gives.
  */
 
-import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { beforeAll, expect, test } from "bun:test";
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { hostTool } from "@legion/test-fixtures/host-tools";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -26,16 +39,21 @@ const groupFile = fileURLToPath(
 const runnerFile = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const groupsDirectory = fileURLToPath(new URL("../../web/scripts/census/groups", import.meta.url));
 const scratch = temporaryDirectories("census-scripts");
-// The programs themselves, never a mise shim, which fails under the rows' own homes: git for the
-// fixtures and, first on the children's PATH, for the group's own `git ls-files`, and this Bun.
-const hostGit = hostTool("git");
-if (hostGit === null) throw new Error("census-scripts.test.ts needs git on this host's PATH");
-const git: string = hostGit;
+// The git binary `git` on PATH runs, never a wrapper or a mise shim (docs/testing/bun-tests.md),
+// linked as `git` into a directory of this file's own: the rows run it by that path for their
+// fixtures, and the directory goes first on the children's PATH for the group's own
+// `git ls-files`. And this Bun.
+const withoutGit = skipWithout("git");
+const gitDirectory = temporaryDirectory("census-scripts-git");
+const git = join(gitDirectory, "git");
+beforeAll(async () => {
+  if (!withoutGit) symlinkSync(await gitBinary(gitDirectory), git);
+});
 const bun = process.execPath;
 
 /** The environment of every child a row starts: a home of the row's own with no git configuration
  *  in it (`versionControlEnvironment`), no Bun transpiler cache written into that home
- *  (`bunCacheOff`), and this process's `PATH` behind git's own directory. Call it from a row, so
+ *  (`bunCacheOff`), and this process's `PATH` behind the directory of the linked git. Call it from a row, so
  *  `scratch` removes the home after that row. */
 function rowEnvironment(): Record<string, string> {
   return {
@@ -97,7 +115,7 @@ async function groupRun(
   return JSON.parse(stdout.trimEnd().split("\n").at(-1) ?? "");
 }
 
-test(
+test.skipIf(withoutGit)(
   "a root-invoked shell script that cds into its package places the package script it runs",
   async () => {
     const env = rowEnvironment();
@@ -123,7 +141,7 @@ test(
   rowLimit("short", "short", "short")
 );
 
-test(
+test.skipIf(withoutGit)(
   "the group returns on a form feed, a vertical tab, a no-break space and a byte-order mark in a command",
   async () => {
     // Bash ends a word at none of these characters, so each is part of a word. A lexer that ends
@@ -152,11 +170,80 @@ test(
   rowLimit("short", "short", "short")
 );
 
+test.skipIf(withoutGit)(
+  "a CI test places only scripts loaded by its transitive runtime support imports",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/e2e/__tests__/entry.test.ts":
+          'import { fixture } from "./support-entry";\n',
+        "packages/dispatch/e2e/__tests__/support-entry.ts": `
+export { fixture } from "./support-middle.ts";
+import type { TypeOnly } from "./type-only-support";
+import { type InlineTypeOnly } from "./inline-type-only-support";
+export type { TypeOnly } from "./type-only-support";
+export { type InlineTypeOnly } from "./inline-type-only-support";
+import { type TypeOnlyScript } from "../tools/type-only.ts";
+export { type TypeOnlyScript } from "../tools/type-only.ts";
+`,
+        "packages/dispatch/e2e/__tests__/support-middle.ts":
+          'export const fixture = () => import("./support-leaf");\n',
+        "packages/dispatch/e2e/__tests__/support-leaf.ts": `
+import "./support-entry";
+import "../outside-support";
+export const preload = new URL("../tools/reached.cjs", import.meta.url);
+export const mention = "../tools/literal-only.cjs";
+export const supportPath = new URL("./url-only-support.ts", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/type-only-support.ts": `
+export type TypeOnly = string;
+export const preload = new URL("../tools/type-only.ts", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/inline-type-only-support.ts": `
+export type InlineTypeOnly = string;
+export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url);
+`,
+        "packages/dispatch/e2e/__tests__/url-only-support.ts":
+          'export const preload = new URL("../tools/url-only.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/__tests__/unreachable-support.ts":
+          'export const preload = new URL("../tools/unreachable.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/outside-support.ts":
+          'export const preload = new URL("./tools/outside.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/tools/reached.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/type-only.ts": "export type TypeOnlyScript = string;\n",
+        "packages/dispatch/e2e/tools/inline-type-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/literal-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/outside.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/url-only.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/unreachable.cjs": "module.exports = {};\n",
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual(
+      [
+        "packages/dispatch/e2e/tools/inline-type-only.cjs",
+        "packages/dispatch/e2e/tools/literal-only.cjs",
+        "packages/dispatch/e2e/tools/outside.cjs",
+        "packages/dispatch/e2e/tools/type-only.ts",
+        "packages/dispatch/e2e/tools/unreachable.cjs",
+        "packages/dispatch/e2e/tools/url-only.cjs",
+      ].map((path) => expect.objectContaining({ path }))
+    );
+    expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
+  },
+  rowLimit("short", "short", "short")
+);
+
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
 // command from its directory, the default `bun run <name>` of `bun_script_test` among them, and
 // the group follows a shell script a target runs as it follows one a workflow step runs. A target
 // tagged `manual` runs in no job, so it places nothing.
-test(
+test.skipIf(withoutGit)(
   "a test target of a package's BUILD.bazel places what its command runs, and a manual one places nothing",
   async () => {
     const env = rowEnvironment();
@@ -170,11 +257,13 @@ test(
         "packages/dispatch/scripts/build.sh": "#!/usr/bin/env bash\nbun run check:sizes\n",
         "packages/dispatch/scripts/sizes.ts": "export const ok = true;\n",
         "packages/dispatch/scripts/manual.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/e2e/tools/check-planted-fault.sh": "#!/usr/bin/env bash\nexit 0\n",
         "packages/dispatch/BUILD.bazel": [
           'load("//bazel/bun:defs.bzl", "bun_script_test")',
           "",
           'bun_script_test(\n    name = "typecheck",\n    data = glob(["**"]),\n)',
           'bun_script_test(\n    name = "build",\n    command = ["bash", "scripts/build.sh"],\n)',
+          'planted_fault_tests(\n    name = "e2e_planted_faults_apply",\n    command = ["bash", "packages/dispatch/e2e/tools/check-planted-fault.sh"],\n    directory = ".",\n)',
           'bun_script_test(\n    name = "manual",\n    command = ["bash", "scripts/manual.sh"],\n    tags = ["manual"],\n)',
           "",
         ].join("\n"),
@@ -190,6 +279,93 @@ test(
           "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
       },
     ]);
+    expect(result.counts).toEqual({ items: 6, placed: 5, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short")
+);
+
+// A self-test that was a target's `before` hook is placed by no step: the group reads a target's
+// command alone, never its `before`, so a script run only from a `before` string is reported
+// unplaced. The fix for that is a target of its own whose command runs the self-test, from the
+// root (directory = ".") where the self-test, like packages/dispatch/scripts/check-clones-ci.test.sh,
+// finds the wrapper it exercises by a path from the root. This checks both halves: a self-test run
+// by such a command is placed, and the same self-test behind a `before` instead is not.
+test.skipIf(withoutGit)(
+  "a self-test run by a root-directory command is placed, and one run only by a before hook is not",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/scripts/wrapper.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/wrapper.test.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/before-only.test.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/BUILD.bazel": [
+          'load("//bazel/bun:defs.bzl", "bun_script_test")',
+          "",
+          'bun_script_test(\n    name = "wrapper_test",\n    command = ["bash", "packages/dispatch/scripts/wrapper.test.sh"],\n    directory = ".",\n)',
+          'bun_script_test(\n    name = "wrapper",\n    before = "bash packages/dispatch/scripts/before-only.test.sh",\n    command = ["bash", "scripts/wrapper.sh"],\n)',
+          "",
+        ].join("\n"),
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([
+      {
+        path: "packages/dispatch/scripts/before-only.test.sh",
+        detail:
+          "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
+      },
+    ]);
+    expect(result.counts).toEqual({ items: 3, placed: 2, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short")
+);
+
+// A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
+// one value the group evaluates: before the script's first `cd` it is the script's directory from
+// the repository root, whatever directory the script was started in. After a `cd` it names nothing,
+// since a relative BASH_SOURCE then names a path from the directory the shell left. The wrapper has
+// the shape of scripts/check-clones-ci.sh, which the check_clones target runs: it moves to the root
+// from its own directory, then into its package, and runs the package script there.
+test.skipIf(withoutGit)(
+  "a script's own directory before its first cd names paths from the repository root, and after it nothing",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({
+          scripts: { "check:copies": "bun web/scripts/copy-gate.ts" },
+        }),
+        "packages/dispatch/web/scripts/copy-gate.ts": "export const ok = true;\n",
+        "packages/dispatch/scripts/prepare.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/moved.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/check-copies-ci.sh": [
+          "#!/usr/bin/env bash",
+          "set -euo pipefail",
+          // biome-ignore-start lint/suspicious/noTemplateCurlyInString: bash's own expansion of the script's path.
+          'bash "$(dirname -- "${BASH_SOURCE[0]}")/prepare.sh"',
+          'cd "$(dirname "${BASH_SOURCE[0]}")/../../.."',
+          'bash "$(dirname "${BASH_SOURCE[0]}")/moved.sh"',
+          // biome-ignore-end lint/suspicious/noTemplateCurlyInString: bash's expansions end here.
+          "cd packages/dispatch",
+          'exec bun run check:copies --base "$BASE"',
+          "",
+        ].join("\n"),
+        "packages/dispatch/BUILD.bazel":
+          'bun_script_test(\n    name = "check_copies",\n    command = ["bash", "scripts/check-copies-ci.sh"],\n)\n',
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([
+      expect.objectContaining({ path: "packages/dispatch/scripts/moved.sh" }),
+    ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
   },
   rowLimit("short", "short", "short")
@@ -197,7 +373,7 @@ test(
 
 // The group reads a target's command from literals alone, so a target whose command is written
 // any other way fails the census as UNKNOWN rather than leaving a step out.
-test(
+test.skipIf(withoutGit)(
   "a target whose command the group cannot read makes the census UNKNOWN",
   async () => {
     const env = rowEnvironment();
@@ -233,7 +409,7 @@ test(
 // so the group gives each file of that directory the runner as a place of kind 2. The runner runs
 // from this package of this repository, as `bun run census:structure` runs it; its exit status is
 // not read, since any item of the repository with no place fails it.
-test(
+test.skipIf(withoutGit)(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";

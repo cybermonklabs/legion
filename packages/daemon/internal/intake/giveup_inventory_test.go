@@ -48,19 +48,19 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// No fact type keeps redelivery without a bound: one message of each of the 20 fact types
-// decodeMessage returns, on the Dispatch, GitHub and wake subjects, and one message that does not
-// decode, each failing where its handling can fail, is terminated at the bound once a given-up
-// record of it has committed. Each fails in the handler; a review and a checks settlement name a
-// pull request the daemon records, since one of any other is acknowledged with no transaction.
-// The count at the end holds the table to the 20 distinct fact types decode.go returns today; it
-// counts the table, not decode.go, so a fact type decode.go returns later is added to the table,
-// and to the count, by hand.
+// Each of the 25 distinct fact types in this inventory, from this project's issue events, GitHub
+// events, cipher's GitHub Event Streams messages and listener wakes, and one undecodable message,
+// is terminated at the bound once its given-up record has committed. Each fact fails in the
+// handler; a review and a checks settlement name a recorded pull request, since one of any other is
+// acknowledged with no transaction.
+// The count checks this table, not decode.go; new fact types need an entry and an updated count.
+// Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
+// and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	recordPullRequest(t, pool, "LEGION-208", 42)
-	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), wakeConsumerName("CAPTURE")
+	dispatch, github, wake := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE"), WakeConsumerName("CAPTURE")
 	const issue = "notifications.dispatch.issue.CAPTURE-3."
 	const repo = "notifications.github.sjawhar.legion."
 	pr := func(action string, extra map[string]any) map[string]any {
@@ -96,6 +96,9 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"approval": map[string]any{"artifact_id": "plan-md", "version": 3, "requested_version": 2}}), "intake.DispatchApprovalMoved"},
 		{dispatch, issue + "issue.claimed", dispatchEventEnvelope(t, feed, 8, "issue.claimed", map[string]any{
 			"claim": map[string]any{"actor": map[string]string{"kind": "session", "id": "ses-1"}}}), "intake.DispatchClaim"},
+		{dispatch, issue + "check.state_changed", dispatchEventEnvelope(t, feed, 10, "check.state_changed", map[string]any{"issue": "CAPTURE-3",
+			"repo": "sjawhar/legion", "head": "1111111111111111111111111111111111111111", "checks": []string{"k1"}, "check": "k1",
+			"state": "no", "reason": "fail", "roles": []string{}, "ci_case": ""}), "intake.DispatchCheckState"},
 		{dispatch, issue + "result.recorded", dispatchEventEnvelope(t, feed, 9, "result.recorded", map[string]any{"result_id": "result-1",
 			"issue": "CAPTURE-3", "check_issue": "CAPTURE-3", "check_block_id": "c-close", "verdict": "fail"}), "intake.DispatchResultChanged"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "opened", pr("opened", nil)), "intake.PullRequestOpened"},
@@ -104,6 +107,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "pr.42", githubEventEnvelope(t, "closed", pr("closed", map[string]any{"merged": "false"})), "intake.PullRequestClosed"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
+		{github, repo + "pr.42", githubEventEnvelope(t, "converted_to_draft", pr("converted_to_draft", nil)), "intake.PullRequestDraft"},
 		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
 			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
 			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
@@ -115,6 +119,14 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"check_runs": []map[string]any{{"name": "ci", "id": 1}}, "generation": 1, "snapshot": "snapshot-1",
 			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
 			"intake.PullRequestChecks"},
+		{github, repo + "stream.42.read", envelopeJSON(t, "stream-inventory-read", "envoy", `{"why":"head_changed","read_at":"2026-11-20T00:00:00Z",`+
+			`"head_sha":"head-2","base_ref":"main","base_sha":"base-1","state":"open","merged":false,"draft":false,"mergeable":null,`+
+			`"mergeable_state":"unknown","reviews_requested":0}`), "intake.PullRequestStreamRead"},
+		{github, repo + "stream.42.merge_conflict", envelopeJSON(t, "stream-inventory-conflict", "github", `{"specversion":"1.0","id":"sse-1",`+
+			`"source":"https://api.github.com","type":"com.github.pull_request.merge_conflict.v1","time":"2026-11-20T00:00:00Z",`+
+			`"data":{"api_url":"https://api.github.com/repos/sjawhar/legion/pulls/42"}}`), "intake.PullRequestConflictSeen"},
+		{github, repo + "stream.42.unwatched", envelopeJSON(t, "stream-inventory-unwatched", "envoy", `{"reason":"subscription_ended",`+
+			`"at":"2026-11-20T00:00:00Z"}`), "intake.PullRequestUnwatched"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
@@ -128,8 +140,8 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	}
 	// The bound at its least: the first failed delivery reaches the count, and no hour is waited.
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, 0
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
-		remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	failing := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
 		return Result{}, errors.New("the handler fails")
 	})
@@ -168,7 +180,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 20 {
-		t.Fatalf("the inventory holds %d fact types, want the 20 decodeMessage returns", len(types))
+	if len(types) != 25 {
+		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
 	}
 }

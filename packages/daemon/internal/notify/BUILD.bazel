@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/listenerwire:__pkg__",  # keep
     ],
     deps = [
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
         "//packages/envoy/listenerwire",
         "//packages/envoy/roleholder",
@@ -34,7 +35,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":notify"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
         "//packages/daemon/internal/testport",

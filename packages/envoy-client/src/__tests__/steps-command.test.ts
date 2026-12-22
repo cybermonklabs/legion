@@ -39,6 +39,7 @@ const implementer: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T09:00:00Z",
@@ -53,6 +54,9 @@ const implementer: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** The tester's run of step 3, still running: no end, no result, and no session or model, which
@@ -70,6 +74,7 @@ const tester: StepRecord = {
   model: "",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T10:00:00Z",
@@ -84,6 +89,9 @@ const tester: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /**
@@ -103,6 +111,7 @@ const mergedByGitHub: StepRecord = {
   model: "",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: null,
@@ -117,6 +126,9 @@ const mergedByGitHub: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** The docs task's first run, which started before any run of task default. */
@@ -133,6 +145,7 @@ const docsDraft: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T08:00:00Z",
@@ -147,6 +160,9 @@ const docsDraft: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** A second run of a review of another task, sent back to step 1 of that task. */
@@ -163,6 +179,7 @@ const docsReview: StepRecord = {
   model: "openai/gpt-6.1-sol",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 2,
   started_at: "2026-11-16T11:00:00Z",
@@ -177,6 +194,9 @@ const docsReview: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** The implementer's retro of LEG-1, which rated the plan: a retro is the one kind of run that
@@ -194,6 +214,7 @@ const ratedRetro: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T11:30:00Z",
@@ -208,6 +229,9 @@ const ratedRetro: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** A merger's run that failed and sent its task back to place 0, the retro: a destination of 0
@@ -225,6 +249,7 @@ const mergeSentBack: StepRecord = {
   model: "anthropic/claude-opus-5",
   set_model: "",
   answers: null,
+  profile: null,
   generation: 1,
   attempt: 1,
   started_at: "2026-11-16T12:00:00Z",
@@ -239,6 +264,9 @@ const mergeSentBack: StepRecord = {
   start_commit: null,
   end_commit: null,
   fix_check: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
 };
 
 /** Two commits of LEG-1's head, in the order the head moved; a line prints the first ten
@@ -304,7 +332,7 @@ describe("dispatch steps", () => {
   test("an issue with no plan prints a header, then one line per run, a running step running", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, tester] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, tester] }],
     };
 
     const { result, requests } = await readSteps(answer);
@@ -323,7 +351,9 @@ describe("dispatch steps", () => {
   test("a field with no value prints -, the start of a run with none among them", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, mergedByGitHub] }],
+      tasks: [
+        { task: "default", needs: null, document: null, steps: [implementer, mergedByGitHub] },
+      ],
     };
 
     const { result } = await readSteps(answer);
@@ -331,6 +361,89 @@ describe("dispatch steps", () => {
     expect(result.text.split("\n")[2]).toBe(
       "default 0 merge merger - attempt 1 - - - 2026-11-16T12:00:00Z passed set - answered unknown"
     );
+  });
+
+  // The role profile the launch of a run's agent ran prints after its answers, as `profile
+  // <profile>`, where the record names one. A record that names none — null, as a run of a Legion
+  // daemon before the profile reads — prints nothing of it, and so does one an older Dispatch
+  // answers without the key: no line guesses a profile.
+  test("a run names the profile of its agent's launch where its record names one, and none otherwise", async () => {
+    const { profile: _held, ...older } = implementer;
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          document: null,
+          steps: [
+            {
+              ...implementer,
+              profile: "rebuilt",
+              start_commit: "a1b2c3d4e5f6",
+              end_commit: "b2c3d4e5f6a7",
+              fix_check: "ci / go test",
+            },
+            {
+              ...implementer,
+              id: "6a2c4e8f-1b3d-5f7a-9c2e-4d6f8a0b2c49",
+              attempt: 2,
+              profile: "legacy",
+            },
+            implementer,
+            older as StepRecord,
+          ],
+        },
+      ],
+    };
+
+    const { result } = await readSteps(answer);
+
+    const line = "default 2 step implementer implementation attempt";
+    const run =
+      "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
+    expect(result.text.split("\n").slice(1)).toEqual([
+      `${line} 1 ${run} profile rebuilt at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test"`,
+      `${line} 2 ${run} profile legacy`,
+      `${line} 1 ${run}`,
+      `${line} 1 ${run}`,
+    ]);
+  });
+
+  // The pull request a run worked on prints after its profile, as `pr <owner/name>#<number>`,
+  // where the record names one. Two runs of one step that worked on two pull requests each print
+  // their own. A record that names none — null, as a run of a Legion daemon before the field reads
+  // — prints nothing of it, and so does one an older Dispatch answers without the keys.
+  test("a run names the pull request it worked on where its record names one, and none otherwise", async () => {
+    const { repo: _repo, pull_request: _number, ...older } = implementer;
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          document: null,
+          steps: [
+            { ...fixRun, attempt: 1, profile: "rebuilt", repo: "acme/widgets", pull_request: 12 },
+            { ...implementer, attempt: 2, repo: "acme/widgets", pull_request: 13 },
+            implementer,
+            older as StepRecord,
+          ],
+        },
+      ],
+    };
+
+    const { result } = await readSteps(answer);
+
+    const line = "default 2 step implementer implementation attempt";
+    const run =
+      "legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown";
+    expect(result.text.split("\n").slice(1)).toEqual([
+      `${line} 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T10:30:00Z 2026-11-16T10:50:00Z passed set - answered unknown profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci`,
+      `${line} 2 ${run} pr acme/widgets#13`,
+      `${line} 1 ${run}`,
+      `${line} 1 ${run}`,
+    ]);
   });
 
   // The five records the route's test writes and reads back. Each line's first twelve words are
@@ -388,7 +501,7 @@ describe("dispatch steps", () => {
     ];
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [...records] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [...records] }],
     };
 
     const { result } = await readSteps(answer);
@@ -411,7 +524,7 @@ describe("dispatch steps", () => {
 
     const { result } = await readSteps({
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [older as StepRecord] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [older as StepRecord] }],
     });
 
     expect(result.text.split("\n")[1]).toBe(
@@ -424,7 +537,14 @@ describe("dispatch steps", () => {
   test("a task or a role that is empty prints -", async () => {
     const { result } = await readSteps({
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [{ ...implementer, task: "", role: "" }] }],
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          document: null,
+          steps: [{ ...implementer, task: "", role: "" }],
+        },
+      ],
     });
 
     expect(result.text.split("\n")[1]).toBe(
@@ -443,6 +563,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: null,
+          document: null,
           steps: [
             { ...implementer, ...drawn },
             { ...tester, ...drawn },
@@ -472,6 +593,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: null,
+          document: null,
           steps: [
             { ...implementer, experiment: "planning", variant: "a" },
             { ...tester, generation: 2 },
@@ -497,7 +619,7 @@ describe("dispatch steps", () => {
   test("a retro's rating and its reason reach the details, and its line keeps the columns", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, ratedRetro] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, ratedRetro] }],
     };
 
     const { result } = await readSteps(answer);
@@ -507,7 +629,7 @@ describe("dispatch steps", () => {
     );
     expect(result.details).toEqual({
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, ratedRetro] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, ratedRetro] }],
     });
   });
 
@@ -516,7 +638,7 @@ describe("dispatch steps", () => {
   test("a fix's line ends with its commits and the check it fixes", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, fixRun] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, fixRun] }],
     };
 
     const { result } = await readSteps(answer);
@@ -537,6 +659,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: null,
+          document: null,
           steps: [implementer, { ...fixRun, fix_check: null }, { ...tester, start_commit: HEAD_Y }],
         },
       ],
@@ -593,7 +716,14 @@ describe("dispatch steps", () => {
     ] as const) {
       const { result } = await readSteps({
         issue: "LEG-1",
-        tasks: [{ task: "default", needs: null, steps: [{ ...fixRun, fix_check: check }] }],
+        tasks: [
+          {
+            task: "default",
+            needs: null,
+            document: null,
+            steps: [{ ...fixRun, fix_check: check }],
+          },
+        ],
       });
 
       const lines = result.text.split("\n");
@@ -605,7 +735,14 @@ describe("dispatch steps", () => {
       // The details hold the id as Dispatch answered it, whatever the line prints.
       expect(result.details, JSON.stringify(check)).toEqual({
         issue: "LEG-1",
-        tasks: [{ task: "default", needs: null, steps: [{ ...fixRun, fix_check: check }] }],
+        tasks: [
+          {
+            task: "default",
+            needs: null,
+            document: null,
+            steps: [{ ...fixRun, fix_check: check }],
+          },
+        ],
       });
     }
   });
@@ -631,7 +768,7 @@ describe("dispatch steps", () => {
     for (const run of ended) {
       const { result } = await readSteps({
         issue: "LEG-1",
-        tasks: [{ task: "default", needs: null, steps: [run] }],
+        tasks: [{ task: "default", needs: null, document: null, steps: [run] }],
       });
 
       expect(result.text.split("\n")[1], run.result).toEndWith(
@@ -661,7 +798,7 @@ describe("dispatch steps", () => {
 
     const { result } = await readSteps({
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, retro] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, retro] }],
     });
 
     expect(result.text.split("\n")[2]).toBe(
@@ -675,8 +812,8 @@ describe("dispatch steps", () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
       tasks: [
-        { task: "docs", needs: null, steps: [docsDraft, docsReview] },
-        { task: "default", needs: null, steps: [implementer] },
+        { task: "docs", needs: null, document: null, steps: [docsDraft, docsReview] },
+        { task: "default", needs: null, document: null, steps: [implementer] },
       ],
     };
 
@@ -699,8 +836,13 @@ describe("dispatch steps", () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
       tasks: [
-        { task: "default", needs: null, steps: [implementer, tester, mergeSentBack] },
-        { task: "docs", needs: null, steps: [docsReview] },
+        {
+          task: "default",
+          needs: null,
+          document: null,
+          steps: [implementer, tester, mergeSentBack],
+        },
+        { task: "docs", needs: null, document: null, steps: [docsReview] },
       ],
     };
 
@@ -728,6 +870,7 @@ describe("dispatch steps", () => {
         {
           task: "a",
           needs: [],
+          document: null,
           planned: [
             { step: 1, name: "implementer", state: "running" },
             { step: 2, name: "reviewer", state: "not started" },
@@ -737,6 +880,7 @@ describe("dispatch steps", () => {
         {
           task: "b",
           needs: ["a"],
+          document: null,
           planned: [{ step: 1, name: "tester", state: "not started" }],
           steps: [],
         },
@@ -766,6 +910,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: null,
+          document: null,
           planned: [{ step: 1, name: "implementer", state: "passed" }],
           steps: [{ ...implementer, step: 1 }],
         },
@@ -787,6 +932,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: [],
+          document: null,
           planned: [{ step: 1, name: "implementer", state: "passed" }],
           steps: [{ ...implementer, step: 1, experiment: "planning", variant: "b" }],
         },
@@ -821,6 +967,7 @@ describe("dispatch steps", () => {
         {
           task: "default",
           needs: [],
+          document: null,
           planned: [
             { step: 1, name: "implementer", state: "passed" },
             { step: 2, name: "reviewer", state: "not started" },
@@ -851,18 +998,21 @@ describe("dispatch steps", () => {
         {
           task: "nothing",
           needs: [],
+          document: null,
           planned: [{ step: 1, name: "implementer", state: "not started" }],
           steps: [],
         },
         {
           task: "a",
           needs: ["nothing"],
+          document: null,
           planned: [{ step: 1, name: "tester", state: "not started" }],
           steps: [],
         },
         {
           task: "c",
           needs: ["a", "nothing"],
+          document: null,
           planned: [{ step: 1, name: "reviewer", state: "not started" }],
           steps: [],
         },
@@ -923,8 +1073,8 @@ describe("dispatch steps", () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
       tasks: [
-        { task: "docs", needs: null, steps: null },
-        { task: "default", needs: null, steps: [implementer] },
+        { task: "docs", needs: null, document: null, steps: null },
+        { task: "default", needs: null, document: null, steps: [implementer] },
       ],
     };
 
@@ -939,8 +1089,8 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({
       issue: "LEG-1",
       tasks: [
-        { task: "docs", needs: null, steps: [] },
-        { task: "default", needs: null, steps: [implementer] },
+        { task: "docs", needs: null, document: null, steps: [] },
+        { task: "default", needs: null, document: null, steps: [implementer] },
       ],
     });
   });
@@ -998,7 +1148,7 @@ describe("dispatch steps on the command line", () => {
   test("--issue and a bare key read the same steps and print them, exit 0", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [implementer, tester] }],
+      tasks: [{ task: "default", needs: null, document: null, steps: [implementer, tester] }],
     };
     for (const argv of [
       ["steps", "--issue", "LEG-1"],

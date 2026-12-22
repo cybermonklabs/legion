@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A root's close episode is fenced on the root's own generation, which its next change raises,
@@ -30,13 +31,13 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "ACME",
 		Title: "Root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{
-		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
 		ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
-	}, nil)
+	}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()
-		result, err := intake.ApplyFact(ctx, pool, source, id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(ctx, countedFixturePool(pool), source, id, fact, engine, admissionStub{})
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("apply %s: %+v, %v", id, result.Refusal, err)
 		}
@@ -77,8 +78,9 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		stored.Generation, stored.Phase, stored.Status, stored.LingerUntil = 5, phase.Admitted, "in_progress", nil
-		return record.NewStore().PutIssue(ctx, tx, *stored)
+		stored.Generation, stored.Status, stored.LingerUntil = 5, "in_progress", nil
+		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *stored, phase.Admitted)
+		return err
 	})
 	if generation, treeGeneration, lingers := generations(); generation != 5 || treeGeneration != 4 || lingers {
 		t.Fatalf("after the next change, %s stands at generation %d, tree generation %d, lingering %t; want 5, 4, not lingering", root, generation, treeGeneration, lingers)

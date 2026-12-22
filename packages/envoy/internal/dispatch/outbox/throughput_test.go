@@ -29,6 +29,7 @@ import (
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
@@ -552,16 +553,23 @@ func runProxyClock(t *testing.T, c proxyChunkClock) {
 func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	t.Helper()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	direct, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect directly to seed role holders: %v", err)
+	}
+	t.Cleanup(direct.Close)
+	seedRoleHolders(t, direct, map[string]string{"reviewer": throughputHolder})
+
 	chunks := proxyChunkClock{Fake: clocktest.New(time.Time{}), armed: make(chan struct{}, 1)}
 	proxied := testnats.StartProxy(t, url, testnats.ProxyLatency(rtt), testnats.ProxyClock(chunks)).URL()
 	runProxyClock(t, chunks)
-	client, err := bus.ConnectOwningStream([]string{proxied})
+	client, err := bus.Connect([]string{proxied})
 	if err != nil {
 		t.Fatalf("connect the outbox's client through the latency proxy: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
-	reader := testnats.Connect(t, url)
-	t.Cleanup(reader.Close)
+	reader := direct.Connection()
 	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {
@@ -575,28 +583,16 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 		t.Fatalf("subscribe the role's holder: %v", err)
 	}
 	flushSubscriber(t, reader)
-	seedRoleHolders(t, reader, map[string]string{"reviewer": throughputHolder})
 	return rig
 }
 
 // seedRoleHolders writes live self-subscribed holders directly to the buckets
 // the outbox reads. It does not start the listener's registry watchers.
-func seedRoleHolders(t *testing.T, conn *natsgo.Conn, holders map[string]string) {
+func seedRoleHolders(t *testing.T, client *bus.Client, holders map[string]string) {
 	t.Helper()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the role fixture: %v", err)
-	}
-	ctx := testwait.Context(t)
 	stamp := fixtureTime.UnixMilli()
-	claims, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("open the role claim bucket: %v", err)
-	}
-	sessions, err := bus.EnsureKeyValue(ctx, conn, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("open the session bucket: %v", err)
-	}
+	claims := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: natsgo.FileStorage})
+	sessions := bustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: bus.SessionBucket, Storage: natsgo.FileStorage})
 	put := func(kv bus.KeyValue, key string, entry any) {
 		t.Helper()
 		value, err := json.Marshal(entry)
@@ -678,14 +674,14 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 		// burst is whether the load also runs as a single-issue burst.
 		burst bool
 	}{
-		// Each event's issue topic, and the replies' author topic.
-		{"messages", seedThroughputBacklog, func(count int) int { return count + count/2 }, func(count int) int { return count }, true},
-		// Each comment reply's issue topic, its claimant's topic and its document writer's; each
-		// message's issue topic, and the message replies' author topic.
-		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count/2 + count/2 + count/4 }, func(count int) int { return count / 2 }, false},
-		// Each comment's issue topic and its primary document writer's; each reply's thread
-		// replier's.
-		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 2*count + count/2 }, func(int) int { return 0 }, false},
+		// Both issue subjects for each event, and the replies' author topic.
+		{"messages", seedThroughputBacklog, func(count int) int { return 2*count + count/2 }, func(count int) int { return count }, true},
+		// Both issue subjects for each event, the claimant and document writer for each comment
+		// reply, and the author for each message reply.
+		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count + count/4 }, func(count int) int { return count / 2 }, false},
+		// Both issue subjects and the primary document writer for each comment, and the thread
+		// replier for each reply.
+		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 3*count + count/2 }, func(int) int { return 0 }, false},
 	} {
 		// Each case has its own database and NATS server. Run them beside
 		// one another so each still has real concurrent work around its drain.
@@ -775,8 +771,8 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 							}
 						}
 					}
-					if ownerSubjects != issues {
-						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, issues)
+					if ownerSubjects != 2*issues {
+						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, 2*issues)
 					}
 					// Each event is marked published once the stream acknowledged its sends, and the
 					// holder is handed its forward on a connection of its own, which can take the

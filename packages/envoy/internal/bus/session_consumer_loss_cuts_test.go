@@ -1,13 +1,15 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lossCutBefore is how many messages a loss cut's stream holds when the session consumer is
@@ -49,11 +51,20 @@ type lossCut struct {
 // OptStartSeq - 1 term the cut pins and meet the other two, and a restart at its floor
 // (RestartAtFloor) must create it again at L + 1, after the ack floor the server reports, so all K
 // are delivered again in stream order.
+//
+// Each call on the session consumers is made under the shared wait's context (testwait.Context),
+// not under the bound the code under it arms for a caller with no deadline, and a call that sent
+// nothing because the session consumers' client read its connection down (connForRequest) is made
+// again once the connection is back (madeAgainOnceBack), as the listener makes it: the client
+// reads its connection within ConnLockWait before each request, which a loaded runner can read
+// down for a connection that is up, the more so right after the cut's reconnect. A restart made
+// again after its create sent nothing creates the consumer at the pending start the first one left
+// (RestartAtFloor), the start the cut requires.
 func runLossCut(t *testing.T, cut lossCut) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
 	owner, consumers := cutClients(t, uri, nil)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const before = lossCutBefore
 	name, _ := SessionConsumerName(cut.session)
 	agent := contracts.LegacyAgentSubject(cut.session)
@@ -62,8 +73,11 @@ func runLossCut(t *testing.T, cut lossCut) {
 	for i := range before {
 		publishStored(t, owner, contracts.LegacyAgentSubject(cut.session+"_bystander"), fmt.Sprintf("before %02d", i))
 	}
-	start, err := consumers.Ensure(ctx, cut.session, filters, 0)
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, cut.session, filters, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	if !start.Created || start.StartSeq != before+1 {
@@ -111,8 +125,11 @@ func runLossCut(t *testing.T, cut lossCut) {
 		}
 		t.Fatalf("the server logged no %q; want its reconcile of the consumer whose delivered sequence is past the stream's end. Its lines naming %s:\n%s", reconcile, name, strings.Join(named, ""))
 	}
-	info, err := consumers.Info(ctx, cut.session)
-	if err != nil {
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = consumers.Info(ctx, cut.session)
+		return err
+	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
 	}
 	t.Logf("the server reconciled the consumer: it reports the ack floor as stream %d consumer %d, the last delivery as %d and the start sequence as %d",
@@ -145,8 +162,11 @@ func runLossCut(t *testing.T, cut lossCut) {
 	}
 
 	waitForStoredState(t, owner, cut.session)
-	restarted, err := consumers.RestartAtFloor(ctx, cut.session, filters)
-	if err != nil {
+	var restarted SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		restarted, err = consumers.RestartAtFloor(ctx, cut.session, filters)
+		return err
+	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
 	if !restarted.Created || restarted.StartSeq != lost+1 {

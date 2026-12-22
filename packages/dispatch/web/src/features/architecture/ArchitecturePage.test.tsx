@@ -436,6 +436,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
       children: [
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-3",
           status: "todo",
@@ -445,6 +446,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         },
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-7",
           status: "backlog",
@@ -454,6 +456,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         },
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-9",
           status: "todo",
@@ -594,12 +597,12 @@ test("a failed import shows the banner with the last model's commit and hatches 
 
   const stale = renderPane(
     fixture({
-      sources: [legionSource({ last_sync_at: new Date(Date.now() - 11 * 60_000).toISOString() })],
+      sources: [legionSource({ last_sync_at: new Date(Date.now() - 71 * 60_000).toISOString() })],
     })
   );
   try {
     const source = await screen.findByTestId("architecture-source");
-    expect(source).toHaveTextContent("checked 11 minutes ago (stale)");
+    expect(source).toHaveTextContent("checked 1 hour ago (stale)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {
@@ -1444,6 +1447,7 @@ function renderServerChild(search: string) {
     children: [
       {
         active_at: "2026-09-17T00:00:00Z",
+        blockers: [],
         external_links: [],
         key: "CORE-4",
         status: "todo",

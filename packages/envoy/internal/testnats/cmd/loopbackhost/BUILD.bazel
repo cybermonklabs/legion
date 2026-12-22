@@ -11,5 +11,8 @@ go_library(
 go_binary(
     name = "loopbackhost",
     embed = [":loopbackhost_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//packages/envoy:__subpackages__",
+        "//packages/pi-legion:__pkg__",
+    ],
 )

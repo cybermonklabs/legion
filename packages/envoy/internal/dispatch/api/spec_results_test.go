@@ -151,20 +151,20 @@ failing_example:
 
 // specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
 // no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
-// letters as long as the size needs. A size below the shortest such file fails the test.
-func specPaddingFile(t *testing.T, n, size int) string {
-	t.Helper()
+// letters as long as the size needs. A size below the shortest such file is an error, as is a
+// printed file of another size.
+func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()
 	if err != nil || size < len(shortest) {
-		t.Fatalf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
+		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
 	term.Definition = strings.Repeat("a", size-len(shortest)+1)
 	printed, err := term.Print()
 	if err != nil || len(printed) != size {
-		t.Fatalf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
 	}
-	return printed
+	return printed, nil
 }
 
 // specResultsWorkflowPath is the workflow file of the default run, the path its workflow_ref names.
@@ -357,15 +357,16 @@ type specResultsRig struct {
 	tokens int
 }
 
+// newSpecResultsRig is a server whose GitHub App answers specGitHub's run, files and workflow. The
+// project's default repository is set as a person sets it, through PUT
+// /api/v1/projects/{key}/default-repository.
 func newSpecResultsRig(t *testing.T) *specResultsRig {
 	t.Helper()
 	return newSpecResultsRigOn(t, testServerOptions{})
 }
 
-// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that gives
-// the server a store of its own and the rename pairs read from it (renamedRepositoryStore). The
-// project's default repository is set as a person sets it, through PUT
-// /api/v1/projects/{key}/default-repository.
+// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that reads
+// the server's own log lines (serverLog).
 func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
@@ -522,13 +523,14 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 // CI log, the read's answer and the write's access-log line each name the run and no person,
 // and the line names the run's session as the caller.
 func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newSpecResultsRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newSpecResultsRigOn(t, testServerOptions{logger: logger})
 	person := resultsOnlyToken(rig.caller.jkt, specResultsProject).Person
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 	written := rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck))
 	result := stored201(t, written)
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	read := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("the read: status=%d body=%s", read.Code, read.Body.String())
@@ -570,6 +572,7 @@ func TestTheRecorderIsThePrincipalTheBrokerAuthenticated(t *testing.T) {
 		{"both at one time", ".github/workflows/ci@probe.yaml", "refs/heads/legion/a@b"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			rig.github.workflows[specResultsCommit][row.path] = specResultsWorkflow
 			workflow := specResultsRepository + "/" + row.path
@@ -680,7 +683,8 @@ func TestAnotherCommitIsRefusedNamingBoth(t *testing.T) {
 }
 
 // TestAnIdentityFieldInTheBodyIsRefused: the identity on a result is the one the token proved,
-// never a field the caller set, so a body naming any field but the four is refused by name.
+// never a field the caller set, so a body naming any field but the four is refused by name. The
+// subtests share one rig, its count of tokens and its broker, so they run in order.
 func TestAnIdentityFieldInTheBodyIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSpecResultsRig(t)
@@ -734,6 +738,7 @@ func TestSpecFilesTheGraphLogicRefusesAreRefused(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			files := maps.Clone(specResultsFiles)
 			files[row.file] = row.content
@@ -773,11 +778,36 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 // write their result.
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
+	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
+	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
+	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
+	// summed sets share). Printing those files is most of what building a set costs, and nearly
+	// all of what a row whose set the listing refuses costs, so each padding file is printed once,
+	// by the first row that asks for it: a row that asks for a file another row is printing waits
+	// for that print, and takes it.
+	type paddingKey struct{ n, size int }
+	var mu sync.Mutex
+	prints := map[paddingKey]func() (string, error){}
+	paddingFile := func(t *testing.T, n, size int) string {
+		t.Helper()
+		mu.Lock()
+		printOnce, ok := prints[paddingKey{n, size}]
+		if !ok {
+			printOnce = sync.OnceValues(func() (string, error) { return specPaddingFile(n, size) })
+			prints[paddingKey{n, size}] = printOnce
+		}
+		mu.Unlock()
+		file, err := printOnce()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
 	// The probe spec and padding files up to count files in all, each a file the graph logic takes.
 	padded := func(t *testing.T, count int) map[string]string {
 		files := maps.Clone(specResultsFiles)
 		for i := 0; len(files) < count; i++ {
-			files[fmt.Sprintf("n%04d.yaml", i)] = specPaddingFile(t, i, 100)
+			files[fmt.Sprintf("n%04d.yaml", i)] = paddingFile(t, i, 100)
 		}
 		return files
 	}
@@ -787,7 +817,7 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		left := total - len(files["probe.yaml"])
 		for i := 0; left > 0; i++ {
 			size := min(left, notes.MaxFileSize)
-			files[fmt.Sprintf("padding-%02d.yaml", i)] = specPaddingFile(t, i, size)
+			files[fmt.Sprintf("padding-%02d.yaml", i)] = paddingFile(t, i, size)
 			left -= size
 		}
 		return files
@@ -795,15 +825,24 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	const refusedAs = "have 1 problem, so they hold no check to write a result for. The first: set too large: .dispatch/spec holds "
 	for _, row := range []struct {
 		name  string
-		files map[string]string
+		files func(*testing.T) map[string]string
 		want  string
 	}{
-		{name: "one file over MaxFiles", files: padded(t, notes.MaxFiles+1), want: refusedAs + "1001 files (limit 1000)"},
-		{name: "one byte over MaxSetSize", files: summing(t, notes.MaxSetSize+1), want: refusedAs + "16777217 bytes in its files (limit 16777216)"},
+		{
+			name:  "one file over MaxFiles",
+			files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles+1) },
+			want:  refusedAs + "1001 files (limit 1000)",
+		},
+		{
+			name:  "one byte over MaxSetSize",
+			files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize+1) },
+			want:  refusedAs + "16777217 bytes in its files (limit 16777216)",
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
-			rig.github.files[specResultsCommit] = row.files
+			rig.github.files[specResultsCommit] = row.files(t)
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)), http.StatusConflict, "SPEC_FILES_REFUSED")
 			if !strings.Contains(refusal.Error, row.want) {
 				t.Errorf("the refusal %q does not say %q", refusal.Error, row.want)
@@ -817,14 +856,15 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name  string
-		files map[string]string
+		files func(*testing.T) map[string]string
 	}{
-		{name: "MaxFiles files", files: padded(t, notes.MaxFiles)},
-		{name: "files summing MaxSetSize", files: summing(t, notes.MaxSetSize)},
+		{name: "MaxFiles files", files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles) }},
+		{name: "files summing MaxSetSize", files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
-			rig.github.files[specResultsCommit] = row.files
+			rig.github.files[specResultsCommit] = row.files(t)
 			stored201(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)))
 		})
 	}
@@ -846,6 +886,7 @@ func TestASpecDirectoryGitHubCannotListWholeIsRefused(t *testing.T) {
 		{name: "a listing over 1 MiB", setUp: func(g *specGitHub) { g.padding = 4000 }, reason: "GitHub's listing of .dispatch/spec is over 1048576 bytes, the most Dispatch reads of one listing; a set holds at most 1000 files, whose listing fits"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			row.setUp(rig.github)
 			for range 2 {
@@ -912,6 +953,8 @@ func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
 func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	t.Parallel()
 	const check = "unit-probe-passes"
+	// files is the probe spec with a check of the job `test (unit)` added, which the GitHubs of
+	// both rows serve and neither writes.
 	files := maps.Clone(specResultsFiles)
 	files["probe.yaml"] += "---\ntype: check\nid: " + check + "\nserves: the-probe-holds\nsubject: code\nprocedure: program\n" +
 		"test:\n  runner: go\n  selector: example.com/m/p TestU\n  job: test (unit)\n" +
@@ -929,6 +972,7 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 		return rig
 	}
 	t.Run("a matrix job test beside the plain job test (unit)", func(t *testing.T) {
+		t.Parallel()
 		rig := rigWith(t, "test")
 		refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(71, "test (unit)"), passOf(check)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		if says := `the matrix job "test" in ` + specResultsWorkflowPath + " at " + specResultsCommit + ` can make a check run of that name for its leg "unit"`; !strings.Contains(refusal.Error, says) {
@@ -936,6 +980,7 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 		}
 	})
 	t.Run("the control: the matrix job named tests", func(t *testing.T) {
+		t.Parallel()
 		rig := rigWith(t, "tests")
 		result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(71, "test (unit)"), passOf(check)))
 		if p := result.Attestation.Predicate; p.Job != "test (unit)" || p.Leg != "" {
@@ -953,6 +998,7 @@ func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 	t.Parallel()
 	t.Run("a matrix of values", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		for i, leg := range []string{"linux", "linux (arm)"} {
 			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(int64(41+i), "build ("+leg+")"), passOf(buildCheck)))
@@ -965,6 +1011,7 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 		}
 	})
 	t.Run("a matrix written as an expression", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = "jobs:\n" + job("build", "    strategy:\n      matrix: ${{ fromJSON(needs.setup.outputs.legs) }}\n")
 		result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(41, "build (linux)"), passOf(buildCheck)))
@@ -1015,6 +1062,7 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 		{name: "a file that does not read as a workflow file", workflow: "jobs: [\n", says: "does not read as a workflow file"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(51, "build (linux)"), passOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
@@ -1053,6 +1101,7 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(61, row.checkRun), passOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
@@ -1062,6 +1111,7 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 		})
 	}
 	t.Run("the control: build is the one matrix job that can make the name", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = "jobs:\n" + build + job("other", "    name: test\n    strategy:\n      matrix:\n        arch: [x64]\n")
 		result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(61, "build (linux) (x64)"), passOf(buildCheck)))
@@ -1087,6 +1137,7 @@ func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
 	}
 	ranThere := func(answer *ciphertoken.Introspection) { answer.CI.JobWorkflowSHA = specResultsWorkflowCommit }
 	t.Run("a job of the copy that ran", func(t *testing.T) {
+		t.Parallel()
 		rig := rigOf(t)
 		result := stored201(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(probeCheck)))
 		if p := result.Attestation.Predicate; p.Job != "go-checks" || p.Leg != "" {
@@ -1097,6 +1148,7 @@ func TestTheWorkflowFileReadIsTheOneTheJobRan(t *testing.T) {
 		}
 	})
 	t.Run("a job of the run's commit's copy alone", func(t *testing.T) {
+		t.Parallel()
 		rig := rigOf(t)
 		rig.github.checkRuns[specResultsCheckRun] = specCheckRunAnswer{name: "envoy-go", headSHA: specResultsCommit}
 		refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(ranThere), passOf(otherJobsCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
@@ -1131,6 +1183,7 @@ func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
 		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			if row.workflow != "" {
 				rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
@@ -1170,6 +1223,7 @@ func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
@@ -1184,6 +1238,7 @@ func TestANameThatReadsAsTwoCheckRunsSaysNoJob(t *testing.T) {
 		{name: "the control: no matrix job build", workflow: "jobs:\n" + job("m", linuxMatrix), checkRun: "caller / build (x / m (q)", check: matrixCheck, job: "m", leg: "q"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			rig.github.workflows[specResultsCommit][specResultsWorkflowPath] = row.workflow
 			result := stored201(t, rig.post(t, specResultsProject, rig.checkRunNamed(91, row.checkRun), passOf(row.check)))
@@ -1232,10 +1287,12 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("a public project", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		rig.refusedWith(t, rig.post(t, "OTHER", rig.token(nil), passOf(probeCheck)), http.StatusForbidden, apicode.ProjectScope.Name())
 	})
 	t.Run("a public project whose default repository is the run's", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{specResultsProject, "example-org/another-repo"}, {"OTHER", specResultsRepository}} {
 			if written := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
@@ -1252,14 +1309,11 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 // repository takes the result of no run, and the refusal says the run's repository is not the
 // project's default. The run's repository being another project's default makes it no repository
 // of the token's project: OTHER's default is the run's repository, ACME's is another, and the
-// token names ACME. A run named by the name the project's default was renamed away from is a run
-// of a repository made under that name since, as GitHub names a renamed repository's runs by the
-// new name: with the pair old-repo → new-repo and the default new-repo, a run of old-repo, in any
-// case, is refused (the rename row of TestARepositorySpelledWithCapitalsIsTheProjectsRepository,
-// a default stored under the old name and a run of the new, is its control).
+// token names ACME.
 func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Parallel()
 	t.Run("another repository", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		token := rig.token(func(answer *ciphertoken.Introspection) {
 			answer.CI.Repository = "example-org/another-repo"
@@ -1271,6 +1325,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 		}
 	})
 	t.Run("a project with no default repository", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		if cleared := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+specResultsProject+"/default-repository", map[string]any{"repo": nil}); cleared.Code != http.StatusOK {
 			t.Fatalf("clear %s's default repository: status=%d body=%s", specResultsProject, cleared.Code, cleared.Body.String())
@@ -1278,6 +1333,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 		rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
 	})
 	t.Run("the default repository of another project", func(t *testing.T) {
+		t.Parallel()
 		rig := newSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{specResultsProject, "example-org/another-repo"}, {"OTHER", specResultsRepository}} {
 			if written := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
@@ -1289,69 +1345,26 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 			t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
 		}
 	})
-	t.Run("the name the project's default repository was renamed away from", func(t *testing.T) {
-		for _, repository := range []string{"example-org/old-repo", "Example-Org/OLD-REPO"} {
-			t.Run(repository, func(t *testing.T) {
-				database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-				rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-				if written := rig.asPerson(t, http.MethodPut, "/api/v1/projects/"+specResultsProject+"/default-repository", map[string]any{"repo": "example-org/new-repo"}); written.Code != http.StatusOK {
-					t.Fatalf("set %s's default repository to example-org/new-repo: status=%d body=%s", specResultsProject, written.Code, written.Body.String())
-				}
-				token := rig.token(func(answer *ciphertoken.Introspection) {
-					answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
-					answer.CI.Repository = repository
-					answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-				})
-				refusal := rig.refusedWith(t, rig.post(t, specResultsProject, token, passOf(probeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
-				if want := repository + ", the repository of this token's run, is not the default repository of project " + specResultsProject; !strings.Contains(refusal.Error, want) {
-					t.Fatalf("the refusal reads %q, want it to say %q", refusal.Error, want)
-				}
-			})
-		}
-	})
 }
 
 // TestARepositorySpelledWithCapitalsIsTheProjectsRepository: GitHub spells a run's repository as
 // its owner does (`Example-Org/Example-Repo`), and Dispatch stores a project's default repository
 // lowercased (parseIssueRepo). The check reads both sides lowercased, as every comparison of a
-// repository does (refs.CanonicalRepoSQL), so the run of the project's default repository writes
-// its result whatever the case of its name. A default stored under the name its repository was
-// renamed away from is read under the new name, the name GitHub names the run's repository by
-// (refs.Renames, over the pairs the server was given). The pair is seeded by SQL and handed to the
-// server, as no route writes one (renamedRepositoryStore). The default is written under the old
-// name by SQL, as a build before this one writes it during a roll: PUT
-// /api/v1/projects/{key}/default-repository stores the new name, and the next boot's rename pass
-// rewrites the old one (store.RewriteRenamedRepositories). The row is stored under the repository
-// as the run names it. The lowercase run of every other test is the control.
+// repository does, so the run of the project's default repository writes its result whatever the
+// case of its name. The row is stored under the repository as the run names it. The lowercase run
+// of every other test is the control.
 func TestARepositorySpelledWithCapitalsIsTheProjectsRepository(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, repository string
-		// storedDefault, where set, is the project's default as the row holds it, written by SQL.
-		storedDefault string
-	}{
-		{name: "the project's default repository", repository: "Example-Org/Example-Repo"},
-		{name: "the name the project's default repository was renamed to", repository: "Example-Org/New-Repo", storedDefault: "example-org/old-repo"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			database, renames := renamedRepositoryStore(t, "RENM", "example-org/old-repo", "example-org/new-repo")
-			rig := newSpecResultsRigOn(t, testServerOptions{store: database, renames: renames})
-			if row.storedDefault != "" {
-				if tag, err := rig.database.Pool.Exec(context.Background(),
-					`update projects set default_repo = $2 where key = $1`, specResultsProject, row.storedDefault); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("store %s's default repository as %s, as a build before this one would: %v (%d rows)", specResultsProject, row.storedDefault, err, tag.RowsAffected())
-				}
-			}
-			token := rig.token(func(answer *ciphertoken.Introspection) {
-				answer.Session = "ci-results:" + row.repository + "/.github/workflows/ci-results.yaml"
-				answer.CI.Repository = row.repository
-				answer.CI.WorkflowRef = row.repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
-			})
-			result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
-			if got := result.Attestation.Predicate.Run.Repository; got != row.repository {
-				t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, row.repository)
-			}
-		})
+	const repository = "Example-Org/Example-Repo"
+	rig := newSpecResultsRig(t)
+	token := rig.token(func(answer *ciphertoken.Introspection) {
+		answer.Session = "ci-results:" + repository + "/.github/workflows/ci-results.yaml"
+		answer.CI.Repository = repository
+		answer.CI.WorkflowRef = repository + "/.github/workflows/ci-results.yaml@refs/heads/topic"
+	})
+	result := stored201(t, rig.post(t, specResultsProject, token, passOf(probeCheck)))
+	if got := result.Attestation.Predicate.Run.Repository; got != repository {
+		t.Fatalf("the result is stored under the repository %q, want %q as the run names it", got, repository)
 	}
 }
 
@@ -1382,6 +1395,7 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 		{name: "a workflow file the commit does not hold", setUp: func(g *specGitHub) { g.workflows = nil }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			row.setUp(rig.github)
 			refusal := rig.refusedWith(t, rig.post(t, specResultsProject, rig.checkRunNamed(61, "build (linux)"), passOf(buildCheck)), row.status, row.code)
@@ -1782,6 +1796,7 @@ func TestAnObservedTextPastTheBoundIsCutAndSaysSo(t *testing.T) {
 		{"a text outside the basic plane", strings.Repeat("🙂", 2500), strings.Repeat("🙂", start) + note + strings.Repeat("🙂", end)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newSpecResultsRig(t)
 			body := passOf(probeCheck)
 			body["observed"] = row.sent

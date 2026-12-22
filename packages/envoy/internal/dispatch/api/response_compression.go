@@ -134,19 +134,23 @@ func compressibleAnswer(header http.Header) bool {
 		(len(mediaType) > len("+json") && strings.EqualFold(mediaType[len(mediaType)-len("+json"):], "+json"))
 }
 
-// gzipWriters keeps the compressors between answers: a gzip.Writer carries deflate's whole window
-// and hash tables, which is hundreds of kilobytes an answer would otherwise allocate and drop.
-// Its New makes every writer at one level, so the layer that compresses an answer on its way out
-// and the list answers kept already compressed (list_answers.go) send a caller the same bytes
-// without either of them naming a level of its own.
+// answerCompressionLevel is the level every answer is compressed at: by the layer that compresses
+// an answer on its way out and by the list answers kept already compressed (gzipWriters), and in
+// the pieces of a kept comment list (deflaters, gzipHeader, commentListClose).
 //
 // gzip.BestSpeed, not the default 6: a warm read is dominated by encoding and compressing the
 // answer, and the trees these answers now carry make the body larger. On the 103 KB comment list
 // of BenchmarkCompressingAnAnswer, level 1 takes 284us and sends 7,698 bytes where level 6 takes
 // 861us and sends 6,882 - a third of the time for a ninth more bytes, and the bytes are the side
-// of the trade with room to give. The level is a constant, so NewWriterLevel cannot refuse it.
+// of the trade with room to give.
+const answerCompressionLevel = gzip.BestSpeed
+
+// gzipWriters keeps the compressors between answers: a gzip.Writer carries deflate's whole window
+// and hash tables, which is hundreds of kilobytes an answer would otherwise allocate and drop.
+// Its New makes every writer at answerCompressionLevel, a constant, so NewWriterLevel cannot
+// refuse it.
 var gzipWriters = sync.Pool{New: func() any {
-	writer, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	writer, _ := gzip.NewWriterLevel(io.Discard, answerCompressionLevel)
 	return writer
 }}
 

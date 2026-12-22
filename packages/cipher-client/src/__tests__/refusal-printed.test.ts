@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { BrokerRefusedError } from "../token-errors";
+
+const moduleDirectory = temporaryDirectories("refusal-printed", { root: bunModuleRoot() });
 
 // The policy's own refusal prints as the broker wrote it, and a broker can echo the subject token
 // in it. A host prints the error itself, not only its reason line: pi-envoy's console.warn of the
@@ -37,7 +40,7 @@ test("a refusal echoing the subject token prints none of it through console.warn
 
 test("a refusal echoing the subject token, thrown and uncaught, prints none of it", async () => {
   const subject = `eyJ${randomBytes(48).toString("base64url")}`;
-  const dir = await mkdtemp(join(tmpdir(), "refusal-printed-"));
+  const dir = moduleDirectory();
   const script = join(dir, "throw.ts");
   // The token reaches the process by its environment, as a secret does, never in its source: Bun
   // prints the source lines around an uncaught throw.

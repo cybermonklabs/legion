@@ -93,7 +93,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 		}
 		return 0
 	})
-	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr))
+	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
 }
 
@@ -183,12 +183,13 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 
 const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
-// The read runs in a namespace of its own where the roles directory, with every role's launcher
-// token, and the volume's reviews directory beside the workspace are each an empty filesystem of
-// its own, and each jj runs in the role's own user namespace nested in it, where those covers are
-// locked, so no program a configuration names that jj runs reads what no role may or writes the
-// reviewer's clone. Its own lines pass the URL rule; stdout carries its answer to the launcher as
-// written.
+// newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
+// subcommand. It reads the issue workspace in its own user, mount, PID and IPC namespaces, or
+// in its own user, mount and IPC namespaces in a microVM pod. Empty filesystems cover the
+// roles directory, which holds the launch tokens, and the volume's reviews directory. Each jj
+// runs in the role's nested user namespace, where those mounts are locked. A program named by
+// workspace configuration cannot read the covered paths. Its own lines pass the URL rule; stdout
+// carries its answer to the launcher as written, one JSON object (launcher.WorkspaceRead).
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
 	cmd := &cobra.Command{
@@ -224,7 +225,7 @@ const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--hom
 // directory with every role's credentials among them, and the pod's shared config home — and the
 // volume's reviews directory (--reviews-dir) are each an empty filesystem of its own, and git runs
 // in the role's own unprivileged user namespace nested in it, so a link a role planted in the
-// clone reaches no file the role could not read itself and writes no reviewer's clone, and git can
+// clone reaches no file the role could not read itself and writes no retired reviewer's clone, and git can
 // neither unmount nor remount a cover (launcher.PackRefs). It starts git, the argv after --, as
 // its child in the clone, passes the stop's signals on to it, and reports git's own wait status on
 // the launcher's pipe, --status-fd. git's output is stdout and stderr as this process was given
@@ -270,6 +271,65 @@ func newPackRefsCommand(stdout, stderr io.Writer) *cobra.Command {
 		}); err != nil {
 			fmt.Fprintln(own, err)
 			return launcher.PackRefsSetupFailedExit
+		}
+		return 0
+	})
+	return cmd
+}
+
+const watchmanUsage = "usage: legion launcher watchman --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] --workspace <dir> --state-dir <dir> (the init of the namespaces the pod's watchman runs in, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
+
+// newWatchmanCommand is `legion launcher watchman`, the launcher's fifth hidden subcommand: the init
+// of the user, mount, PID and IPC namespaces, or in a microVM pod the user, mount and IPC
+// namespaces, the pod's watchman runs in, built over the cover a role's namespace is built over,
+// where every path a role's namespace covers — the roles directory with every role's credentials
+// among them, and the pod's shared config home — and the volume's reviews directory are each an
+// empty filesystem of its own, and watchman runs in the role's own unprivileged user namespace
+// nested in it, so a trigger any client of its socket registers runs where a role could run it
+// itself (launcher.Watchman). It starts watchman in the foreground listening in --state-dir, with
+// its statefile and log there, has it watch --workspace, waits for its crawl, makes the socket every
+// role is told and the first snapshot of the working copy through it, passes the stop's signals on
+// to it and ends once it has ended. Its lines and watchman's output are stdout and stderr as this
+// process was given them, which the launcher copies into its log. --microvm tells it the pod runs
+// in a GKE Sandbox microVM, which changes its namespaces' cover at /proc and the check below, as it
+// does the workspace read's.
+//
+// Run by hand in the container it refuses before it starts anything: it is not the init of a PID
+// namespace of its own, or, with --microvm, its user namespace is not the one-uid namespace the
+// launcher's clone makes. Every refusal, its usage's included, is a failure before watchman
+// started, so it exits launcher.WatchmanSetupFailedExit. Its own lines pass the URL rule.
+func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
+	own := redact.Writer(stderr)
+	cmd := &cobra.Command{
+		Use:    strings.TrimPrefix(watchmanUsage, "usage: legion launcher "),
+		Short:  "the init of the namespaces the pod's watchman runs in (the launcher runs it, never a person)",
+		Hidden: true,
+	}
+	flags := cmd.Flags()
+	// The same registration role-init, the deleter, the workspace read and the pack make, so the
+	// watchman's namespace is told the cover whole, and the pod's sandbox by the one name they are
+	// told it by.
+	cover := launcher.RoleCoverFlags(flags)
+	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
+	workspace := flags.String("workspace", "", "the issue's workspace watchman watches, an absolute path")
+	stateDir := flags.String("state-dir", "", "the directory of the socket every role is told and watchman's listener, statefile and log, an absolute path")
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		fmt.Fprintf(own, "legion launcher watchman: %v\n%s\n", err, watchmanUsage)
+		return exitCode(launcher.WatchmanSetupFailedExit)
+	})
+	cmd.RunE = runs(func(_ context.Context, args []string) int {
+		// A word is refused here, not by noArguments, whose usage error exits 2: every refusal of
+		// this command is a failure before watchman started.
+		if len(args) > 0 {
+			fmt.Fprintf(own, "legion launcher watchman: unexpected argument %q\n%s\n", args[0], watchmanUsage)
+			return launcher.WatchmanSetupFailedExit
+		}
+		if err := launcher.Watchman(launcher.WatchmanConfig{
+			RoleCover: cover(), MicroVM: *microVM, Workspace: *workspace, StateDir: *stateDir,
+			Stdout: redact.Writer(stdout), Stderr: redact.Writer(stderr),
+		}); err != nil {
+			fmt.Fprintln(own, err)
+			return launcher.WatchmanSetupFailedExit
 		}
 		return 0
 	})

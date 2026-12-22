@@ -296,12 +296,19 @@ describe("step-models-check.sh", () => {
     expect(run.code).toBe(2);
   });
 
-  test("a run's line that ends with its commits and the check a fix fixes is a run: the comparison passes", () => {
+  test("a run's line that ends with its profile, its pull request, its commits and the check a fix fixes is a run: the comparison passes", () => {
     for (const tail of [
       " at a1b2c3d4e5..b2c3d4e5f6",
       " at a1b2c3d4e5..-",
       " fix of k-ci",
       ' at a1b2c3d4e5..b2c3d4e5f6 fix of "ci / go test (1.27)"',
+      " profile legacy",
+      " profile rebuilt",
+      " profile rebuilt at a1b2c3d4e5..-",
+      " profile legacy at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
+      " pr acme/widgets#12",
+      " pr Acme-Org/widgets.js#1 at a1b2c3d4e5..-",
+      " profile rebuilt pr acme/widgets#12 at a1b2c3d4e5..b2c3d4e5f6 fix of k-ci",
     ]) {
       const run = check({ [A]: [`${A1}${tail}`, A0] }, agentsFile("implementer"));
       expect(run.stdout, tail).toContain(A1Passes);
@@ -332,11 +339,27 @@ describe("step-models-check.sh", () => {
       " at a1b2c3d4e5..- at a1b2c3d4e5..-",
       " fix of k-ci fix of k-ci",
       "  at a1b2c3d4e5..-",
+      " profile",
+      " profile legacy rebuilt",
+      " profile legacy profile rebuilt",
+      " at a1b2c3d4e5..- profile rebuilt",
+      " fix of k-ci profile rebuilt",
+      "  profile legacy",
+      " profile r\u00e9built",
+      ` profile ${"r".repeat(129)}`,
+      " pr",
+      " pr acme/widgets",
+      " pr widgets#12",
+      " pr acme/widgets#0",
+      " pr acme/widgets#12 pr acme/widgets#13",
+      " pr acme/widgets#12 profile rebuilt",
+      " at a1b2c3d4e5..- pr acme/widgets#12",
+      " fix of k-ci pr acme/widgets#12",
     ]) {
       const line = `${A1}${tail}`;
       const run = check({ [A]: [line, A0] }, agentsFile("implementer"));
       expect(run.stdout, tail).toContain(
-        `UNKNOWN: a line of ${A} has words after the 16 that name a step's models that are neither a run's commits nor the check of a fix: ${line}\n`
+        `UNKNOWN: a line of ${A} has words after the 16 that name a step's models that are neither its profile, its pull request, a run's commits nor the check of a fix: ${line}\n`
       );
       expect(run.stdout, tail).not.toContain("PASS");
       expect(run.verdicts, tail).toEqual(["c-real: UNKNOWN", "live-at-both-reads: UNKNOWN"]);
@@ -472,6 +495,7 @@ describe("step-models-check.sh", () => {
       issue,
       task: "default",
       session: "",
+      profile: null,
       generation: 1,
       returned_to: null,
       report: null,
@@ -482,6 +506,9 @@ describe("step-models-check.sh", () => {
       start_commit: null,
       end_commit: null,
       fix_check: null,
+      repo: null,
+      pull_request: null,
+      plan_document: null,
       ...fields,
     });
     const implementation = (
@@ -608,10 +635,16 @@ describe("step-models-check.sh", () => {
       return `${result.text}\n`;
     };
     expect(
-      await rendered({ issue: A, tasks: [{ task: "default", needs: null, steps: records }] })
+      await rendered({
+        issue: A,
+        tasks: [{ task: "default", needs: null, document: null, steps: records }],
+      })
     ).toBe(readFileSync(join(data, "printed-steps-16.txt"), "utf8"));
     expect(
-      await rendered({ issue: B, tasks: [{ task: "default", needs: null, steps: recordsB }] })
+      await rendered({
+        issue: B,
+        tasks: [{ task: "default", needs: null, document: null, steps: recordsB }],
+      })
     ).toBe(readFileSync(join(data, "printed-steps-16-b.txt"), "utf8"));
   });
 

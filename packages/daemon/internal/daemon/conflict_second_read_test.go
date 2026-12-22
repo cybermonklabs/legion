@@ -17,11 +17,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -81,10 +83,9 @@ func rulesStandIn(t *testing.T, routes map[string]rulesAnswer) (*httptest.Server
 	}
 }
 
-// appliedRead applies GitHub's read of CAPTURE-1's pull request 86 at head code on base, its
-// `mergeable` as given, through applyMergeability with the implement App's client of acme/widgets
-// at api, as every read of the daemon applies it, and answers the one fact the read applied as the
-// workflow's handler receives it, with the log the read wrote.
+// appliedRead applies GitHub's non-merged answer for CAPTURE-1's pull request 86 at head code on
+// base, its `mergeable` as given, through applyMergeabilityAnswer with the implement App's client
+// of acme/widgets at api, and answers the fact the workflow's handler receives and the read's log.
 func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable bool, eventID string) (intake.PullRequestMergeability, string) {
 	t.Helper()
 	logs := &syncBuffer{}
@@ -95,7 +96,7 @@ func appliedRead(t *testing.T, pool *store.Pool, api, base string, mergeable boo
 	pull.Base.Ref, pull.Head.Ref, pull.Head.SHA = base, "legion/CAPTURE-1", "code"
 	github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, ghrepo.MustParse("acme/widgets"))}
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: base, HeadSHA: "code"}
-	if _, err := w.applyMergeability(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
+	if _, err := w.applyMergeabilityAnswer(context.Background(), github, pr, pull, time.Now().UTC(), eventID); err != nil {
 		t.Fatalf("apply the read: %v", err)
 	}
 	applied := facts.facts()
@@ -230,7 +231,9 @@ func TestAConflictSecondReadCarriesTheBaseRules(t *testing.T) {
 func secondReadRunner(w *workflowRuntime) *outbox {
 	return &outbox{pool: w.pool, records: record.NewStore(), handlers: w.handlers, dispatchProject: w.dispatchProject, log: w.log,
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
-		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
+		followHead:             w.followHead,
+		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
+		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runSecondReads makes one attempt, with runner's clock at now, of each second read of CAPTURE-1
@@ -283,6 +286,7 @@ type readRig struct {
 	runner     *outbox
 	logs       *syncBuffer
 	reads      atomic.Int32
+	requests   pathReads
 	refuseREST atomic.Bool
 }
 
@@ -298,7 +302,7 @@ func newReadRig(t *testing.T, seed func(*testing.T, *store.Pool), answer func(re
 	t.Helper()
 	rig := &readRig{pool: isolatedOutboxPool(t), logs: &syncBuffer{}}
 	seed(t, rig.pool)
-	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	api := githubtest.Server(t, githubtest.Spec{Record: func(r *http.Request) { rig.requests.add(r.URL.Path) }, Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/acme/widgets/pulls/86":
 			read := rig.reads.Add(1)
@@ -622,11 +626,11 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
+		pr, err := records.PullRequestOnBranch(ctx, tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		if err != nil {
 			return err
 		}

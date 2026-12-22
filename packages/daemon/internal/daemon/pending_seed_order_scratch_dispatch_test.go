@@ -20,7 +20,9 @@ import (
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
 // accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
 // refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
-// can queue two outbox rows in one transaction, and the outbox runs them in no fixed order:
+// queues R's seed, and the admission pass the move owes, which the timed owed pass
+// (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
+// own. The outbox runs the two rows in no fixed order:
 //
 //   - R's pending-basis seed, which reads P on Dispatch and ends R's wait when P shows retro
 //     (seedPendingBasis);
@@ -53,8 +55,9 @@ import (
 //
 // The "after" and boot verdicts are read once the held seeds have run, not by a wait on the state:
 // a seed's fact and the wait it ends are one transaction, so once the outbox holds none of R's
-// seeds the outcome is decided, and a wait that did not end is said at once rather than at the
-// test's deadline. The "before" verdict is the wait's end, read while P's status write is held.
+// seeds the outcome is decided, and a wait that did not end is said at once rather than when a
+// wait on the state gives up (testwait.Eventually). The "before" verdict is the wait's end, read
+// while P's status write is held.
 //
 // These three reach P's status write through the move to awaiting_children, whose waits on P
 // awaitChildren ends before that write (awaiting_children.go's endsAcceptedBases), so they hold
@@ -80,7 +83,7 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	var entry record.StepEntry
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		entry, err = record.NewStore().OpenStep(ctx, tx, run.parent.Key)
+		entry, err = openStepNow(ctx, tx, record.NewStore(), run.parent.Key)
 		return err
 	}); err != nil {
 		t.Fatalf("read the run of the step %s stands in: %v", run.parent.Key, err)
@@ -175,9 +178,13 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
 	r.setStatus(run.parent.Key, "retro")
-	// The settle of the person's move queues P's status write in the transaction that applies the
-	// move's event; once the event is applied, it is queued.
+	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
+	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
+	// its own, so P recorded there says the write is queued.
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
+	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
+		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
+	})
 	r.seedRanAfterStatusWrite(held, run)
 	t.Logf("the person's retro of %s ended the wait of %s with the seed run after %s's status rows", run.parent.Key, run.root.Key, run.parent.Key)
 }
@@ -191,8 +198,13 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
 	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
-	// The status write is queued in the move's settle and cannot run while held, so a row here says
-	// the wait ended while P's status write waited behind it.
+	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
+	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
+	// its own, so P recorded there says the write is queued. Held, the write cannot run, so a row
+	// here says the wait ended while P's status write waited behind it.
+	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
+		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
+	})
 	if rows := r.outboxCount(run.parent.Key, record.OutboxKindDispatchStatus); rows == 0 {
 		t.Fatalf("the outbox holds no status row of %s after the wait of %s ended: there was no status write to hold, so this run proves no order", run.parent.Key, run.root.Key)
 	}
@@ -241,9 +253,11 @@ func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) 
 }
 
 // awaitChildrenByHand writes key's record in awaiting_children, holding its start of accepting for
-// its open child, as awaitChildren writes it (phase, status, the children wait; the task stays where
-// it stood), so a person's retro then moves no phase and awaitChildren does not run: the state a
-// parent reaches when it entered the wait before its child's step registered on its request.
+// its open child, as awaitChildren writes it (phase, status, the children wait owned by the task
+// whose start it holds; the task stays where it stood), so a person's retro then moves no phase and
+// awaitChildren does not run: the state a parent reaches when it entered the wait before its
+// child's step registered on its request. The copy of the phase is written with the wait in one
+// statement (record.Store.PutStanding), as issues_children_wait_shape holds them.
 func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 	t := r.t
 	t.Helper()
@@ -255,12 +269,29 @@ func (r *personHandoverRig) awaitChildrenByHand(key, child string) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
+		// The wait holds the start of the task of key's plan at its generation that stands at
+		// accepting, the one running task, which owns it (record.ChildrenWait.Owner).
+		stored, err := records.Plan(ctx, tx, key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		var running []record.TaskID
+		if stored != nil {
+			for _, task := range stored.Tasks {
+				if task.State == record.TaskRunning {
+					running = append(running, task.ID)
+				}
+			}
+		}
+		if len(running) != 1 {
+			return fmt.Errorf("read the task of %s whose start its wait holds: its plan at generation %d runs %d tasks, want one", key, issue.Generation, len(running))
+		}
 		now := time.Now().UTC()
 		issue.Phase, issue.Hold, issue.Status = phase.AwaitingChildren, nil, "in_progress"
-		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
+		issue.ChildrenWait = &record.ChildrenWait{Owner: running[0], Start: phase.Accepting, Task: "The accepting work of " + key + ", held.",
 			Reason: key + " waits on its open child " + child + ".", Since: now, Children: []string{child}}
 		issue.ChildrenWaitedAt = &now
-		return records.PutIssue(ctx, tx, *issue)
+		return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
 	}); err != nil {
 		t.Fatalf("record %s in awaiting_children: %v", key, err)
 	}

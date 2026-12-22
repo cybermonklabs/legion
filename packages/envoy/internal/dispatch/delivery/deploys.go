@@ -111,6 +111,13 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	if err := lockDeployProgram(ctx, tx, deploy.Repo, deploy.Program); err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
+	stored, repeated, err := RepeatedDeploy(ctx, tx, deploy)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	if repeated {
+		return stored, false, nil
+	}
 	if deploy.Generation != nil {
 		recorded, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys
 			where repo = $1 and program = $2 and generation = $3`, deploy.Repo, deploy.Program, *deploy.Generation))
@@ -132,9 +139,6 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
-	}
-	if deploy.Generation == nil && current.ID != 0 && current.Commit == deploy.Commit {
-		return current, false, nil
 	}
 	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
 		return displaymodel.Deploy{}, false, &DeployNotNewest{Current: current}
@@ -160,6 +164,45 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	return deploy, true, nil
 }
 
+// RepeatedDeploy is the stored deploy a record of deploy would answer unchanged (created=false)
+// at deploy's own commit, and whether there is one: with a generation, that generation's row of
+// the program where its commit is deploy's; with none, the program's current deploy where its
+// commit is deploy's. It takes no lock: RecordDeploy reads it again under the program's lock.
+func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+	if deploy.Generation != nil {
+		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
+			where repo = $1 and program = $2 and generation = $3 and commit_sha = $4`,
+			deploy.Repo, deploy.Program, *deploy.Generation, deploy.Commit))
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return displaymodel.Deploy{}, false, nil
+		case err != nil:
+			return displaymodel.Deploy{}, false, err
+		}
+		return stored, true, nil
+	}
+	current, err := currentDeploy(ctx, q, deploy.Repo, deploy.Program)
+	if err != nil || current.ID == 0 || current.Commit != deploy.Commit {
+		return displaymodel.Deploy{}, false, err
+	}
+	return current, true, nil
+}
+
+// productionDeployCandidatesQuery selects completed production jobs by the same class-derived
+// literal set as shippingJobs and Production.Conclusion.
+var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
+		from delivery_runs r
+		join lateral (select j.completed_at from delivery_run_jobs j
+			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
+				and j.conclusion in (` + passingJobConclusionsSQL + `) and j.completed_at is not null
+				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion in (` + passingJobConclusionsSQL + `))
+			order by j.completed_at, j.name limit 1) job on true
+		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
+		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
+			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
+				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
+		order by job.completed_at, r.run_id`
+
 // RecordProductionDeploys observes each successful production job in completion order. The
 // source completion is stored separately from deployed_at: a rerun of the current build must
 // be remembered without starting a new interval for its existing results. A deploy of a new build
@@ -184,18 +227,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	production := settings.Production()
 	// Production.Job selects the earliest successful production job, breaking ties by name;
 	// Production.Conclusion excludes a configured apply step that did not succeed (model.go).
-	rows, err := tx.Query(ctx, `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
-		from delivery_runs r
-		join lateral (select j.completed_at from delivery_run_jobs j
-			where j.repo = r.repo and j.run_id = r.run_id and j.name = any($2)
-				and j.conclusion = 'success' and j.completed_at is not null
-				and ($3::text is null or j.apply_step is distinct from $3 or j.apply_step_conclusion = 'success')
-			order by j.completed_at, j.name limit 1) job on true
-		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
-		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-			and (d.id is null or (d.commit_sha, d.run_completed_at, d.run_attempt, d.url)
-				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
-		order by job.completed_at, r.run_id`, settings.DeployRepo, production.JobNames, production.ApplyStep)
+	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
 	}

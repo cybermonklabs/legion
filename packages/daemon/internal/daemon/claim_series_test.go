@@ -26,7 +26,7 @@ func TestLivePluginContractGaugesAfterSupervisorRestore(t *testing.T) {
 	reg := metrics.New("LEGION", metrics.BuildInfo{}, metrics.Sets{Roles: []string{"tester"}, ClaimStates: []string{"ready"}})
 	ctx := metrics.With(context.Background(), reg)
 	st := &outboxClaimStore{}
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: newWaveClock(), Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

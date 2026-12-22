@@ -49,6 +49,7 @@ function defaultPlan(issue: string, id: string): PlanRecord {
       {
         id: "default",
         needs: null,
+        attesters: null,
         steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
       },
     ],
@@ -91,9 +92,14 @@ const ownerPlan: PlanRecord = {
   artifact_id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
   version: 3,
   tasks: [
-    { id: "server", steps: ["implementer", "reviewer"], needs: [] },
-    { id: "api", steps: ["implementer:api"], needs: ["server"] },
-    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"] },
+    {
+      id: "server",
+      steps: ["implementer", "reviewer"],
+      needs: [],
+      attesters: [{ task: "web", place: 2 }],
+    },
+    { id: "api", steps: ["implementer:api"], needs: ["server"], attesters: [] },
+    { id: "web", steps: ["implementer:web", "tester"], needs: ["api"], attesters: [] },
   ],
 };
 
@@ -204,7 +210,7 @@ const otherProject: FinishedIssue = {
     source: "owner",
     artifact_id: "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
     version: 1,
-    tasks: [{ id: "keys", needs: [], steps: ["implementer", "tester"] }],
+    tasks: [{ id: "keys", needs: [], attesters: [], steps: ["implementer", "tester"] }],
   },
   ratings: [
     {
@@ -456,6 +462,45 @@ describe("dispatch plans", () => {
       project: "INFRA",
       issues: [noCount, { ...unrated, fixes: 0 }],
     });
+  });
+
+  // An answer built for an earlier time than the read's own, as the skill-scenario rig's replay
+  // serves a case at its time, leaves out each member of an issue whose value at that time it
+  // cannot give. The plan, the ratings, the time and the count of failed steps each print the
+  // words for a member left out, as a read at a cut prints one, and neither throw nor print a value
+  // nobody answered; the counts against the set model, the fixes and the variant read their
+  // absence as they read a Dispatch older than them. Each row leaves one member out of an issue in
+  // an experiment and names the part of its line that member prints, and what prints in its place.
+  test("an issue whose answer leaves a member out prints the words for it in that member's place", async () => {
+    const drawn: FinishedIssue = { ...ratedOnce, experiment: "planning", variant: "b" };
+    const whole =
+      'INFRA-12 closed 2026-11-16T12:00:00Z plan default (1 tasks: planner implementer tester reviewer acceptance:owner) ratings 4/5 "The plan fit the work; the review sent it back once." time 1h30m failed steps 1 on set model 0 off 0 unknown 0 fixes 2 variant planning/b';
+    for (const [member, part, printed] of [
+      [
+        "plan",
+        "plan default (1 tasks: planner implementer tester reviewer acceptance:owner)",
+        "plan left out by Dispatch",
+      ],
+      [
+        "ratings",
+        'ratings 4/5 "The plan fit the work; the review sent it back once."',
+        "ratings left out by Dispatch",
+      ],
+      ["duration_seconds", "time 1h30m", "time left out by Dispatch"],
+      ["failed_steps", "failed steps 1", "failed steps left out by Dispatch"],
+      ["set_model_steps", "on set model 0 off 0 unknown 0", "on set model - off - unknown -"],
+      ["fixes", " fixes 2", ""],
+      ["experiment", " variant planning/b", ""],
+      ["variant", " variant planning/b", ""],
+    ] as const) {
+      const { [member]: _left, ...kept } = drawn;
+      const { result } = await readPlans(
+        { project: "INFRA" },
+        { project: "INFRA", issues: [kept as FinishedIssue] }
+      );
+
+      expect(result.text.split("\n")[1], member).toBe(whole.replace(part, printed));
+    }
   });
 
   // An issue a draw put in an experiment names the experiment and the variant its newest run's

@@ -22,7 +22,8 @@ var _ = declareRoute(routeDecl{
 		"dispatch://agent/<session_id>/artifact/<slug>. The upload appends no event. Events belong to issues, " +
 		"documents or projects, not agent conversations. A credential that proves a session can upload only " +
 		"to the conversation of that session. Only a broker-issued access token proves a session. A different " +
-		"session_id returns 403 SESSION_SCOPE and names both the credential's session and the target session. " +
+		"session_id returns 403 SESSION_SCOPE, which names the target session and points at GET /api/v1/whoami " +
+		"for the credential's session. " +
 		"A person's cookie proves no session and can upload to the conversation named in the path. Agent " +
 		"conversation artifacts have no document comments, asks, events or subscribers. Their document item " +
 		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty or " +

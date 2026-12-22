@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -72,7 +72,7 @@ func launchedClaim(t *testing.T, sup *supervisor, tree, issue string, role claim
 // claim token (a role's own or a keyed agent's); it answers the machine it launched.
 func launchedClaimAs(t *testing.T, sup *supervisor, tree, issue string, role claim.Role, session string, token claim.Token) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -125,7 +125,7 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	if err != nil || issue == nil {
 		t.Fatalf("read the record of %s: %+v, %v", key, issue, err)
 	}
-	s, err := engine.PromotedScope(ctx, tx, *issue, workflow.RoleFor(issue.Phase))
+	s, err := engine.PromotedScope(ctx, tx, *issue, issue.RunWorkerAt(nil, "", issue.Phase))
 	if err != nil {
 		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
 	}
@@ -158,9 +158,9 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	// The row the boot's resume by rule writes, carrying the task the engine composes for it.
-	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger(), workflowtest.Core)
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: resumeTaskOf(t, pool, engine, issue.Key), ResumeTask: true, RuleResume: true}, clock))
 
@@ -199,7 +199,7 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
 		t.Fatalf("the architect's turn: %v", err)
 	}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "suspend", Tree: root.Tree, Role: claim.RoleArchitect,
 		Generation: 1, Reason: "the tree of LEGION-208 lingers"}, time.Now()))
 
@@ -245,7 +245,7 @@ func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
 	clock := time.Now()
 	var logged bytes.Buffer
 	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
 	ctx := context.Background()
@@ -285,7 +285,7 @@ func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role
 	if role != claim.RoleController {
 		token = mustClaimToken(t, issue, role)
 	}
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByUnknown,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}, ""); err != nil {
 		t.Fatalf("create the pre-0038 suspended %s: %v", role, err)
@@ -308,7 +308,7 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	tester := suspendedBefore0038(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
 		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
 
@@ -378,7 +378,7 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	implementer = launchedClaim(t, sup, root.Key, "LEGION-209", claim.RoleImplementer)
 	suspend(sup, architect)
 	suspend(sup, implementer)
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	var clock time.Time
 	runner := &outbox{
@@ -387,10 +387,12 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return clock }, log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	tick = func(by time.Duration) {
 		t.Helper()
@@ -405,6 +407,9 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root.Key)
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		// The re-admission writes the mid-phase child's start owing a slot (admit's
@@ -552,7 +557,7 @@ func seedWorkflowTreeIn(t *testing.T, st *store.Store, project string, root reco
 	ctx := context.Background()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		if !record.KeepsSlot(root) {

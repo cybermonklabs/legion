@@ -46,16 +46,17 @@ func (f *forger) publish(t *testing.T, ctx context.Context, inbox, reply, data s
 	}
 }
 
-// forgedWaitMargin is what forgedWait leaves of the test binary's deadline for a failed test's
-// cleanups and the package's later tests to report.
-const forgedWaitMargin = 30 * time.Second
+// rowWaitMargin is what rowWait leaves of the test binary's deadline for a failed test's cleanups
+// and the package's later tests to report.
+const rowWaitMargin = 30 * time.Second
 
-// forgedWait is a context that ends forgedWaitMargin before the test binary's deadline: the
-// bound of a wait for something that comes, so a loaded machine only makes it come later, and
-// one that never comes fails the test by name. With no deadline (-timeout 0) it ends a day from
-// now, which stands for none: nats.go's FlushWithContext refuses a context without a deadline
-// ("nats: context requires a deadline").
-func forgedWait(t *testing.T) context.Context {
+// rowWait is a context that ends rowWaitMargin before the test binary's deadline: the bound of a
+// row's wait for something that comes, so a loaded machine only makes it come later, and one that
+// never comes fails the row by name. With no deadline (-timeout 0) it ends a day from now, which
+// stands for none: nats.go's FlushWithContext refuses a context without a deadline ("nats: context
+// requires a deadline"), and its jetstream package gives one without a deadline its own five
+// seconds.
+func rowWait(t *testing.T) context.Context {
 	t.Helper()
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -63,11 +64,11 @@ func forgedWait(t *testing.T) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	if time.Until(deadline) <= forgedWaitMargin {
-		t.Fatalf("the test binary's deadline leaves %s, not more than forgedWaitMargin (%s): raise -timeout",
-			time.Until(deadline).Round(time.Millisecond), forgedWaitMargin)
+	if time.Until(deadline) <= rowWaitMargin {
+		t.Fatalf("the test binary's deadline leaves %s, not more than rowWaitMargin (%s): raise -timeout",
+			time.Until(deadline).Round(time.Millisecond), rowWaitMargin)
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-forgedWaitMargin))
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-rowWaitMargin))
 	t.Cleanup(cancel)
 	return ctx
 }
@@ -116,13 +117,13 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 	// and nothing but the row moves it.
 	pullClock := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	consumers.pullClock = pullClock
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const session = "ses_inboxed"
 	agent := contracts.LegacyAgentSubject(session)
 	if _, err := consumers.Ensure(ctx, session, []string{agent}, 0); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	pull := pullSession(t, consumers, session)
 	requireSubscribed(t, wait, pull)
 	forger := newForger(t)
@@ -222,7 +223,7 @@ func TestAPullDropsAMessageItsConsumerDidNotDeliver(t *testing.T) {
 func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers, logs := sessionConsumersLogging(t)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const one, two = "ses_forging", "ses_forged"
 	agentOne, agentTwo := contracts.LegacyAgentSubject(one), contracts.LegacyAgentSubject(two)
 	for _, session := range []string{one, two} {
@@ -256,7 +257,7 @@ func TestAMessageInAPullsInboxNamingAnotherConsumersAckIsNotDeliveredAndAcksNoth
 	// The server holds the pull's inbox subscription before the forger publishes, so a publish it
 	// let through would reach the pull, and the over-the-wire half below reads a pull that could
 	// have received it.
-	wait := forgedWait(t)
+	wait := rowWait(t)
 	requireSubscribed(t, wait, pull)
 	// requireMarkerFirst requires session one's pull to hand over a marker stored on session one's
 	// agent subject next (above). A message it hands over ahead of the marker fails the row by
@@ -329,5 +330,34 @@ func TestAPullThatHeardAHeartbeatAtTheZeroTimeHasHeardTheServer(t *testing.T) {
 				t.Fatalf("%s after a heartbeat at %s, HeardServer answered %s, heard %t; want %s, heard", moved, row.origin, ago, heard, moved)
 			}
 		})
+	}
+}
+
+// A pull whose caller's context has already ended sends no pull request: Pull answers that
+// context's error, and the consumer still holds its message for the next pull, as its first
+// delivery. Before, Pull sent its request whatever its context said (connForRequest reads only
+// whether the connection is up), so a relay whose run lost its session during its restart
+// (cmd/listener's sessionRelays.restart) still pulled every message the consumer held, into a pull
+// its hand-over then gave back, each as a further delivery.
+func TestAPullWhoseContextEndedSendsNoPullRequest(t *testing.T) {
+	t.Parallel()
+	owner, consumers, _ := sessionConsumersLogging(t)
+	const session = "ses_pull_context_ended"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := consumers.Ensure(context.Background(), session, []string{agent}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	stored := publishStored(t, owner, agent, "held")
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if pull, err := consumers.Pull(ended, session, fixedName(t, session)); !errors.Is(err, context.Canceled) {
+		if pull != nil {
+			pull.Stop()
+		}
+		t.Fatalf("a pull started on an ended context answered %v, want context.Canceled and no pull request sent", err)
+	}
+	msg := nextWithin(t, rowWait(t), pullSession(t, consumers, session))
+	if msg.StreamSeq != stored || msg.Delivered != 1 {
+		t.Fatalf("the next pull was handed message %d as delivery %d, want message %d as its first delivery: a request of the ended pull took it", msg.StreamSeq, msg.Delivered, stored)
 	}
 }

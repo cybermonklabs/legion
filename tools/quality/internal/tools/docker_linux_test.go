@@ -12,8 +12,9 @@ import (
 	"time"
 )
 
-// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. The existing text-checks
-// Bazel route runs it on GitHub Actions; its tools_test target needs no-sandbox/requires-network.
+// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. A test leg of ci.yaml runs it
+// on GitHub Actions as //tools/quality/internal/tools:tools_test, which needs
+// no-sandbox/requires-network.
 // Real Docker proof runs only there, not in local pods or external compilation Jobs.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	if os.Getenv("GITHUB_ACTIONS") != "true" {
@@ -81,7 +82,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
@@ -126,12 +127,167 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
+// requireDockerContainerRemoved waits for Docker to report the container absent. A cancellation's
+// `docker rm -f` can outlast the cleanup's allowance (dockerCleanupWait) on a loaded machine, and
+// the daemon finishes the removal it began after the client gave up, so a single read right after
+// the run returns finds a container that is on its way out.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	out, err := command(ctx, root, nil, "docker", "inspect", id)
-	if err != nil || out.Exit == 0 || !(strings.Contains(string(out.Stderr), "No such object: "+id) || strings.Contains(string(out.Stderr), "No such container: "+id)) {
-		t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	var (
+		last    output
+		lastErr error
+	)
+	for ctx.Err() == nil {
+		out, err := command(ctx, root, nil, "docker", "inspect", id)
+		if dockerInspectReportsContainerAbsent(out, err, id) {
+			return
+		}
+		// An inspect the bound cut off says nothing of the container, so the failure below names
+		// the last one that finished.
+		if ctx.Err() == nil {
+			last, lastErr = out, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+	state, stateErr := command(parent, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
+	t.Fatalf("owned container %s was not removed within 30 s: at the bound Docker read its state as %q (stderr %q, %v); the last inspect that finished before it: %+v, %v",
+		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
+}
+
+// dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
+// diagnostic for exactly id on a line of its own: plain, after "Error: ", or after
+// "Error response from daemon: ", in any letter case.
+func dockerInspectReportsContainerAbsent(out output, err error, id string) bool {
+	if err != nil || out.Exit == 0 {
+		return false
+	}
+	for line := range strings.Lines(string(out.Stderr)) {
+		line = strings.TrimSpace(line)
+		if len(line) < len(id) || !strings.EqualFold(line[len(line)-len(id):], id) {
+			continue
+		}
+		diagnostic := line[:len(line)-len(id)]
+		for _, prefix := range [...]string{"Error: ", "Error response from daemon: "} {
+			if len(diagnostic) > len(prefix) && strings.EqualFold(diagnostic[:len(prefix)], prefix) {
+				diagnostic = diagnostic[len(prefix):]
+				break
+			}
+		}
+		if strings.EqualFold(diagnostic, "No such object: ") || strings.EqualFold(diagnostic, "No such container: ") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestDockerInspectReportsContainerAbsent(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name string
+		out  output
+		err  error
+		want bool
+	}{
+		{
+			name: "capitalized object not found",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "capitalized container not found",
+			out:  output{Exit: 1, Stderr: []byte("No such container: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "lower-case error-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("error: no such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "error-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("Error: No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "daemon-prefixed object not found",
+			out:  output{Exit: 1, Stderr: []byte("Error response from daemon: No such object: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "daemon-prefixed container not found",
+			out:  output{Exit: 1, Stderr: []byte("Error response from daemon: No such container: " + id + "\n")},
+			want: true,
+		},
+		{
+			name: "mixed-case container not found",
+			out:  output{Exit: 1, Stderr: []byte("ErRoR: nO sUcH cOnTaInEr: " + strings.ToUpper(id) + "\n")},
+			want: true,
+		},
+		{
+			name: "not found among diagnostic lines",
+			out:  output{Exit: 1, Stderr: []byte("warning: inspect diagnostic follows\nNo such object: " + id + " \r\n")},
+			want: true,
+		},
+		{
+			name: "unrelated inspect failure",
+			out:  output{Exit: 1, Stderr: []byte("permission denied while trying to connect to the Docker daemon socket\n")},
+		},
+		{
+			name: "unrelated text before not-found diagnostic",
+			out:  output{Exit: 1, Stderr: []byte("permission denied while opening No such object: " + id + "\n")},
+		},
+		{
+			name: "successful inspect",
+			out:  output{Stdout: []byte(`[{"Id":"` + id + `","State":{"Status":"running","Running":true}}]`)},
+		},
+		{
+			name: "successful inspect of removing container",
+			out:  output{Stdout: []byte(`[{"Id":"` + id + `","State":{"Status":"removing","Running":false}}]`)},
+		},
+		{
+			name: "successful inspect with not-found stderr",
+			out:  output{Stderr: []byte("No such object: " + id + "\n")},
+		},
+		{
+			name: "another container ID",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id[:len(id)-1] + "0\n")},
+		},
+		{
+			name: "partial container ID",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id[:12] + "\n")},
+		},
+		{
+			name: "container ID with extra suffix",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "0\n")},
+		},
+		{
+			name: "container ID with extra prefix",
+			out:  output{Exit: 1, Stderr: []byte("No such object: 0" + id + "\n")},
+		},
+		{
+			name: "not-found text only on stdout",
+			out:  output{Exit: 1, Stdout: []byte("No such object: " + id + "\n")},
+		},
+		{
+			name: "command error with not-found stderr",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			err:  errors.New("inspect could not start"),
+		},
+		{
+			name: "deadline error with not-found stderr",
+			out:  output{Exit: 1, Stderr: []byte("No such object: " + id + "\n")},
+			err:  context.DeadlineExceeded,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dockerInspectReportsContainerAbsent(tc.out, tc.err, id); got != tc.want {
+				t.Fatalf("inspect absence = %t, want %t: %+v, %v", got, tc.want, tc.out, tc.err)
+			}
+		})
 	}
 }

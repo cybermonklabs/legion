@@ -96,10 +96,10 @@ func TestOwnedLabelSetsHaveClosedBounds(t *testing.T) {
 		name      string
 		got, want int
 	}{
-		{"kind", len(r.sets.OutboxKinds), 44},
+		{"kind", len(r.sets.OutboxKinds), 64},
 		{"phase", len(r.sets.Phases), 14},
 		{"role", len(r.sets.Roles), 8},
-		{"route", len(r.sets.Routes), 65},
+		{"route", len(r.sets.Routes), 80},
 		{"class", len(r.sets.FrameClasses), 44},
 		{"state", len(r.sets.ClaimStates), 11},
 		{"caller", len(r.sets.GitHubCallers), 11},

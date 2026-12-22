@@ -135,9 +135,9 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
-			seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			seedAt(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress", Rank: "U",
-				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}})
+				HandedOver: true, LastDispatchSeq: 1, Awaiting: &record.Awaiting{Artifact: gateDoc, GateVersion: 4, Since: record.EventMark{Seq: 5}}}, phase.AwaitingPerson)
 			seedSlot(t, pool, record.Slot{Issue: gatedRoot, Index: 0, AdmittedAt: basisEngineNow})
 			seedArchitectClaim(t, pool, gatedRoot)
 			seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4})
@@ -177,13 +177,15 @@ func TestTheResumeOfARootWaitingOnAPersonNamesWhatItsBasisDid(t *testing.T) {
 // on that ancestor (dispatch://INFRA-3320, R2). A task with no approval kept names neither.
 func TestTheKeptDecisionsTaskNamesThePersonsApprovalAndR1sPath(t *testing.T) {
 	t.Parallel()
-	task, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
+	task, kept := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208",
 		record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2, Latest: 5}})
-	want := "A person approved version 2 of the primary document, and the primary document is now at version 5. " +
-		"Request approval of version 5, as skill://legion-architect/references/design-gate.md (\"The armed gate\") says. " +
-		"The other way is to write LEGION-208 as a view on an approved ancestor and register the step on that ancestor's approval, as the same page says."
-	if task != want {
-		t.Fatalf("the start task = %q, want %q", task, want)
+	if kept.Step != record.DesignStepSpec || kept.Approved != 2 || kept.Latest != 5 {
+		t.Fatalf("kept approval = %+v, want spec versions 2 and 5", kept.KeptApproval)
+	}
+	for _, detail := range []string{"version 2", "version 5", "dispatch request-approval", "LEGION-208", "ancestor's approval"} {
+		if !strings.Contains(task, detail) {
+			t.Errorf("start task %q omits %q", task, detail)
+		}
 	}
 	decided, _ := KeptDecisionsTask(KeptGates{}, specGated, "LEGION-208", record.KeptDecisions{Decisions: []record.DecisionMark{{Ref: "dispatch://LEGION-208/spec",
 		Decision: record.DecisionDesignApproved, Actor: "user:alice"}}})

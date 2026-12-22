@@ -7,13 +7,13 @@
 // test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
-import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
-import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -25,6 +25,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -48,7 +49,10 @@ export type Cleanup = (() => Promise<void>)[];
 /**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
- * a case writes none of them.
+ * a case writes none of them, and its extension loader's parse cache starts as the fullest one an
+ * earlier home of the same binary left (omp-parse-cache.ts), so a start parses no extension source
+ * an earlier start parsed. The home leaves its own parse cache for the next once the case's later
+ * cleanup steps, which stop its Oh My Pi, have run.
  *
  * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
  * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
@@ -78,6 +82,11 @@ export async function ompRoot(
     await mkdir(directory, { recursive: true });
   }
   await linkOmpNatives(binary, home);
+  const kept = await keptParseCache(binary);
+  await seedParseCache(kept, home);
+  // After the root's removal in the list, so it runs before it, and after every step a later call
+  // pushes, which stop the home's Oh My Pi.
+  cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
 
@@ -254,7 +263,7 @@ function isRequestTimeout(error: unknown): boolean {
 
 /** The header set one send of `frame` carries: the stored subject, sequence, stream, delivery and
  *  time (`decodeRelayFrame`). */
-function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHeaders {
+function relayFrameHeaders(frame: RelayFrame): RelayFrameHeaders {
   const headers = frame.newHeaders();
   headers.set(RelayHeader.subject, frame.subject);
   headers.set(RelayHeader.streamSeq, String(frame.seq));
@@ -266,7 +275,7 @@ function relayFrameHeaders(frame: Omit<RelayFrame, "connection">): RelayFrameHea
 
 /** `answered`, the session's first word to `frame`, as the take it is; a word that takes no frame
  *  throws, naming what it means (`relayFirstAnswers`). */
-function relayTake(frame: Pick<RelayFrame, "sessionID" | "subject">, answered: string): RelayTake {
+function relayTake(frame: RelayFrame, answered: string): RelayTake {
   if (relayTakes(answered)) return answered;
   const means = relayAnswerMeaning(answered)?.means ?? "a word the relay protocol does not hold";
   throw new Error(
@@ -394,87 +403,6 @@ async function sendRelayFrameWithin(frame: RelayFrame, within: number): Promise<
       continue;
     }
     return relayTake(frame, answered);
-  }
-}
-
-/** Terminal relay words that end a held frame's life on the session consumer. */
-export type RelayTerminalAnswer = "done" | "nak";
-
-/**
- * The full answer sequence a session sent for one relayed frame: its first take word (`received`),
- * its terminal settlement word (`done` or `nak`), and every word received on the frame's reply
- * subject in order (including any intermediate `progress`).
- */
-export interface RelaySettlement {
-  readonly first: RelayTake;
-  readonly final: RelayTerminalAnswer;
-  readonly answers: readonly string[];
-}
-
-/** What observing a relay frame's full reply stream needs of a NATS connection; `nats`'s
- *  `NatsConnection` is one. */
-export interface RelaySettlementConnection {
-  subscribe(subject: string): InboundSubscription;
-  publish(
-    subject: string,
-    payload: Uint8Array,
-    options?: { readonly reply?: string; readonly headers?: RelayFrameHeaders }
-  ): void;
-  flush(): Promise<void>;
-}
-
-/** One frame of the stand-in stream whose terminal settlement `sendRelayFrameSettled` observes. */
-export interface RelaySettlementFrame extends Omit<RelayFrame, "connection" | "withinMs"> {
-  readonly connection: RelaySettlementConnection;
-}
-
-/**
- * Relays one frame to an already-subscribed session, observing both its initial `received` and its
- * final `done` or `nak`. Unlike `sendRelayFrame`'s single-reply request, this keeps the reply inbox
- * open through intermediate `progress` replies. The caller waits for the session's registration
- * before sending; this observer never resends a frame.
- */
-export async function sendRelayFrameSettled(frame: RelaySettlementFrame): Promise<RelaySettlement> {
-  const inbox = `_INBOX.relay-settled.${randomUUID()}`;
-  const sub = frame.connection.subscribe(inbox);
-  const answers: string[] = [];
-  let subError: unknown;
-  const decoder = new TextDecoder();
-  const reading = (async () => {
-    try {
-      for await (const message of sub) answers.push(decoder.decode(message.data));
-    } catch (error: unknown) {
-      subError = error;
-    }
-  })();
-  try {
-    await frame.connection.flush();
-    frame.connection.publish(deliverSubject(frame.sessionID), frame.payload, {
-      reply: inbox,
-      headers: relayFrameHeaders(frame),
-    });
-    const first = relayTake(
-      frame,
-      await until(`${frame.sessionID} to answer a relay frame on ${frame.subject}`, () => {
-        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-        if (subError !== undefined) throw subError;
-        return answers[0];
-      })
-    );
-    const final = await until(
-      `${frame.sessionID} to settle a relay frame on ${frame.subject}`,
-      () => {
-        if (frame.stopped?.error !== undefined) throw frame.stopped.error;
-        if (subError !== undefined) throw subError;
-        return answers.find(
-          (word): word is RelayTerminalAnswer => word === "done" || word === "nak"
-        );
-      }
-    );
-    return { first, final, answers: [...answers] };
-  } finally {
-    sub.unsubscribe();
-    await reading;
   }
 }
 
@@ -607,7 +535,7 @@ export interface StandinProvider {
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
    * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
-   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * `packages/ai/src/providers/openai-shared.ts:741-760` at the pinned tag). The pane's own
    * gateway answers only Messages requests; a case answers the others from `answer`. */
   readonly api?: "openai-completions";
 }
@@ -829,12 +757,15 @@ const OMP_POOL_THREADS = "4";
 /** The environment `spawnRpc` and `spawnInteractive` start omp with: `home` as HOME, `bin` first
  * on PATH, Bun's transpiler cache off, since omp transpiles each extension it loads and would
  * otherwise keep every one under `home` (408 files in one run of `dispatch-first-omp.test.ts`),
- * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each
- * pool to the machine's CPU count: its natives' Tokio runtime (`TOKIO_WORKER_THREADS`), Rayon's
- * global pool (`RAYON_NUM_THREADS`), the directory walker's workers (`PI_WALK_WORKERS`) and Bun's
- * work pool (`UV_THREADPOOL_SIZE`). One omp on a 288-CPU machine held 1,333 threads, so a suite
- * that runs a few at once passed a 4,096-task limit there at any worker count. With each pool
- * fixed, the threads a test's omp starts are the same on every machine. */
+ * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each pool
+ * from the machine's CPU count: on Linux and macOS its natives' two Tokio runtimes
+ * (`TOKIO_WORKER_THREADS`) take one worker per CPU up to 64 each and Rayon's global pool
+ * (`RAYON_NUM_THREADS`) one per CPU up to 16, the directory walker lists 8 directories at once
+ * on Linux and 4 on macOS, at most one per CPU (`PI_WALK_WORKERS`), and Bun's work pool
+ * (`UV_THREADPOOL_SIZE`) takes one thread per CPU. Before the natives capped their pools, one omp
+ * on a 288-CPU machine held 1,333 threads, so a suite that runs a few at once passed a 4,096-task
+ * limit there at any worker count. With each pool fixed, the threads a test's omp starts are the
+ * same on every machine. */
 function ompEnv(options: { readonly home: string; readonly bin?: string }): Record<string, string> {
   return {
     ...bunCacheOff,
@@ -1035,7 +966,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2390-2424` and `:3783-3793` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2478-2512` and `:3920-3930` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1140,14 +1071,71 @@ function withoutDateCwdReminder(message: unknown): unknown {
  * as a case that runs across midnight UTC does.
  */
 export function ownMessages(body: Record<string, unknown>): unknown[] {
-  const messages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
+  const { messages: listed } = body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-/** The newest of a Messages request's own messages (`ownMessages`), as JSON: the message the turn
- *  the request asks for was started on. */
+/** The line pi-envoy writes when it read no list to carry (`sessionAnswersFailureLine`, whose
+ *  reason holds no line break). */
+const ANSWERS_FAILURE_LINE =
+  /^\[Dispatch: people's answers from the last 72 hours could not be read \([^\n]*\); run `dispatch answers`\.\]$/;
+
+/** The sentence a list of people's answers ends with (`SESSION_ANSWERS_REPLACES`,
+ *  packages/pi-envoy/src/session-answers-context.ts), as this file's own bytes. */
+const ANSWERS_LIST_END =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+
+/**
+ * Whether `message` is people's answers as pi-envoy appends them after a request's newest message
+ * (`withSessionAnswers`): a user message whose whole text, its string or its text blocks one per
+ * line, is the failure line or a list from its marker (`SESSION_ANSWERS_MARKER`) to its closing
+ * sentence. Any other message, one that only begins like them among them, is a message a turn can
+ * start on.
+ */
+function isPeoplesAnswers(message: unknown): boolean {
+  if (typeof message !== "object" || message === null || !("role" in message)) return false;
+  if (message.role !== "user" || !("content" in message)) return false;
+  const { content } = message;
+  let text: string;
+  if (typeof content === "string") {
+    text = content;
+  } else if (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every(
+      (block) =>
+        typeof block === "object" &&
+        block !== null &&
+        "type" in block &&
+        block.type === "text" &&
+        "text" in block &&
+        typeof block.text === "string"
+    )
+  ) {
+    text = content.map((block: { text: string }) => block.text).join("\n");
+  } else {
+    return false;
+  }
+  return (
+    ANSWERS_FAILURE_LINE.test(text) ||
+    (text.startsWith(SESSION_ANSWERS_MARKER) && text.endsWith(ANSWERS_LIST_END))
+  );
+}
+
+/**
+ * The newest of a Messages request's own messages (`ownMessages`) that is not people's answers
+ * (`isPeoplesAnswers`), as JSON: the message the turn the request asks for was started on.
+ * pi-envoy reads people's answers before every model request and appends the list, or the line
+ * saying it could not be read, after the request's newest message; a read that misses its 800 ms
+ * (`SESSION_ANSWERS_DEADLINE_MS`) puts that line on whatever request it was. In the pr-10206 merge
+ * group's run 50347992983 a stale-ask continuation's request ended with that line, after its
+ * reminder.
+ */
 export function newestMessage(body: Record<string, unknown>): string {
-  return JSON.stringify(ownMessages(body).at(-1) ?? null);
+  return JSON.stringify(
+    ownMessages(body).findLast((message) => !isPeoplesAnswers(message)) ?? null
+  );
 }
 
 /**
@@ -1170,7 +1158,8 @@ export interface ToolResult {
 
 /** The `tool_result` blocks of a Messages request's user messages, in conversation order. */
 export function toolResultsIn(request: Request): ToolResult[] {
-  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  const { messages: listed } = request.body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.flatMap((message) => {
     if (typeof message !== "object" || message === null) return [];
     if (!("role" in message) || message.role !== "user") return [];
@@ -1216,14 +1205,15 @@ export function call(name: string, input: Record<string, unknown>): Block {
 /** Whether a Messages request is one of a compaction's summary calls, which the host sends under
  *  their own system prompt: a host that rewords that prompt is fixed here. */
 export function isSummarization(request: Request): boolean {
-  return JSON.stringify(request.body.system ?? null).includes(
+  const { system } = request.body;
+  return JSON.stringify(system ?? null).includes(
     "Summarize user–AI coding-assistant conversations"
   );
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 export function systemText(request: Request): string {
-  const system = request.body.system;
+  const { system } = request.body;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";
   return system
@@ -1238,24 +1228,67 @@ export function systemText(request: Request): string {
     .join("\n");
 }
 
+/** The `*.md` files under `directory`, at any depth; throws naming `directory` when it is missing
+ *  or holds none, so a run without its prompts fails rather than compares an agent with nothing. */
+function markdownFiles(directory: string): string[] {
+  if (!existsSync(directory)) throw new Error(`${directory} does not exist`);
+  const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => path.join(directory, name))
+    .filter((file) => statSync(file).isFile());
+  if (files.length === 0) throw new Error(`${directory} holds no *.md file`);
+  return files;
+}
+
 /**
  * Whether a Messages request is the own request of a `task` subagent of the agent that
  * `agentFile` defines. Oh My Pi puts the body of an agent definition, below its frontmatter, in
- * the system prompt of that agent's subagent and of no other request, so the body's first line
- * tells the subagent's requests from a role's turns and from its side requests (the task label,
- * the run-end self-check). The line is read from the file the pane loads, so a case holds no
- * word of the definition, and a definition that is worded anew is still told apart.
+ * the system prompt of that agent's subagent. The mark is the body's first nonblank line that is
+ * not a Markdown heading and that no other agent definition or role prompt holds. The first body
+ * line can be a heading that role prompts share, and a role's turn carries its role prompt, so a
+ * line another prompt holds would take that prompt's requests for the subagent's. The mark tells
+ * the subagent's requests from a role's turns and from its side requests (the task label, the
+ * run-end self-check).
+ *
+ * Other prompts are the `*.md` files under `directories.agents` and `directories.roles`, at any
+ * depth. A file under `agentFile`'s name is the agent's own, so a copy of a definition elsewhere
+ * picks the mark the definition does. The prompts are read at each call, and the mark from the
+ * file the pane loads, so a case holds no word of the definition, and a definition that is worded
+ * anew is still told apart.
+ *
+ * `directories` defaults to the agent definitions and role prompts beside this module, resolved
+ * when this function is called so a copy of the tree reads its own. A test gives other directories.
+ * Throws naming a directory that is missing or holds no `*.md` file, and when no body line
+ * qualifies.
  */
-export function isRequestOf(agentFile: string): (request: Request) => boolean {
+export function isRequestOf(
+  agentFile: string,
+  directories: { readonly agents: string; readonly roles: string } = {
+    agents: path.resolve(import.meta.dir, "../../pi-legion/agents"),
+    roles: path.resolve(import.meta.dir, "../../daemon/internal/prompts/roles"),
+  }
+): (request: Request) => boolean {
   const text = readFileSync(agentFile, "utf8");
   const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(text);
   if (frontmatter === null) throw new Error(`${agentFile} has no frontmatter`);
+  const name = path.basename(agentFile);
+  const others = [
+    ...markdownFiles(directories.agents).filter((file) => path.basename(file) !== name),
+    ...markdownFiles(directories.roles),
+  ].map((file) => readFileSync(file, "utf8"));
   const mark = text
     .slice(frontmatter[0].length)
     .split("\n")
     .map((line) => line.trim())
-    .find((line) => line !== "");
-  if (mark === undefined) throw new Error(`${agentFile} has no body below its frontmatter`);
+    .find(
+      (line) =>
+        line !== "" && !line.startsWith("#") && !others.some((other) => other.includes(line))
+    );
+  if (mark === undefined) {
+    throw new Error(
+      `${agentFile} has no body line that is not a heading and that no other agent definition or role prompt holds`
+    );
+  }
   return (request) => systemText(request).includes(mark);
 }
 
@@ -1292,9 +1325,8 @@ export interface OmpNatsGuard {
  * switch is `GITHUB_ACTIONS === "true"`, not `CI`, which agent harnesses on the devbox export.
  */
 export function ompNatsGuard(): OmpNatsGuard {
-  const binary = process.env.LEGION_TEST_OMP;
-  const nats = process.env.LEGION_TEST_NATS_URL;
-  const onActions = process.env.GITHUB_ACTIONS === "true";
+  const { LEGION_TEST_OMP: binary, LEGION_TEST_NATS_URL: nats, GITHUB_ACTIONS } = process.env;
+  const onActions = GITHUB_ACTIONS === "true";
   return {
     skip: (binary === undefined || nats === undefined) && !onActions,
     onActions,
@@ -1353,6 +1385,14 @@ export interface LegionPaneOptions {
   readonly dispatch?: boolean;
   /** Static extras spread into the pane's environment, last. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Words on omp's command line in the pane's first life, after the harness's own flags; a
+   * resume passes none of them. A case names the daemon's settings overlay (`--config <file>`),
+   * as a launch does, or a `--model <selector>` that names a selection the profile's model roles
+   * do not, such as an aggregator's `@upstream` pin. A configured role resolves within
+   * `enabledModels`, is held to that scope by its provider and id, and starts on the role's own
+   * model, its `@upstream` pin included (`main.ts:1874-1895` of Oh My Pi at the pinned tag).
+   * The build `18.18.6-sami.20261204-164134` starts such a role on the scoped model without the pin. */
+  readonly args?: readonly string[];
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
@@ -1362,13 +1402,6 @@ export interface LegionPaneOptions {
   /** The providers and models the pane's profile offers (`writeStandinProfile`); the single
    * `standin/standin-model` by default. */
   readonly providers?: readonly StandinProvider[];
-  /** Words on omp's command line in the pane's first life, after the harness's own flags: a
-   * `--model <selector>` that names a selection the profile's model roles do not, such as an
-   * aggregator's `@upstream` pin. A configured role resolves within `enabledModels`, is held to
-   * that scope by its provider and id, and starts the session on the role's own model, its
-   * `@upstream` pin included (`main.ts:1830-1851` of Oh My Pi at the pinned tag); the build
-   * `18.18.6-sami.20261204-164134` starts such a role on the scoped model, without the pin. */
-  readonly args?: readonly string[];
   /** Tried first for every request the stand-in serves; `undefined` falls through to the runner's
    * own routes (the gateway, the daemon's claim and grant routes, the Envoy listener). An answer
    * may be a promise, which the stand-in awaits before it replies. */
@@ -1376,6 +1409,10 @@ export interface LegionPaneOptions {
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
+  /** Seconds the stand-in keeps a connection open with nothing sent either way (`Bun.serve`'s
+   *  `idleTimeout`, which is 10 when unset): 0 keeps a request the case holds open for as long as
+   *  it holds it. */
+  readonly standinIdleTimeout?: number;
   /** Runs once the scratch root, `bin` (first on the pane's PATH) and `state` exist, before the
    * profile is written and omp is spawned: what the pane's workspace must hold. */
   readonly prepare?: (paths: {
@@ -1398,6 +1435,12 @@ export interface LegionPaneOptions {
   };
   /** The one word the gateway answers the run-end self-check with; `PROCEEDING` by default. */
   readonly selfCheck?: string;
+  /**
+   * Lets the pane's omp discover skills, which `--no-skills` otherwise turns off for every test
+   * here: a case about what the role's own plugin gives its session needs the real discovery
+   * (`pi-legion/extensions/legion-role-skills-omp.test.ts`).
+   */
+  readonly skills?: boolean;
   /** Gets each RPC frame omp prints, in order, in every life of the pane, for a case that waits on
    * a frame of its own (a model change, a run's end that the host marks as not terminal). */
   readonly onFrame?: (frame: object) => void;
@@ -1442,11 +1485,12 @@ export function transcriptRecordsIn(
   customType: string
 ): TranscriptRecord[] {
   return customEntriesIn(entries, customType).map((entry) => {
-    const at = Date.parse(String(entry.timestamp));
+    const { timestamp, data } = entry;
+    const at = Date.parse(String(timestamp));
     if (!Number.isFinite(at)) {
       throw new Error(`a ${customType} entry carries no timestamp: ${JSON.stringify(entry)}`);
     }
-    return { at, data: entry.data };
+    return { at, data };
   });
 }
 
@@ -1527,7 +1571,7 @@ export async function runLegionPane(
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
-  const { requests, base } = serveStandin(cleanup, (url, body) => {
+  const answerStandin = (url: URL, body: Record<string, unknown>): Response | Promise<Response> => {
     const own = options.answer?.(url, body);
     if (own !== undefined) return own;
     if (url.pathname === "/anthropic/v1/messages") {
@@ -1590,7 +1634,8 @@ export async function runLegionPane(
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    const sessionID = typeof body.session_id === "string" ? body.session_id : "";
+    const { session_id: named } = body;
+    const sessionID = typeof named === "string" ? named : "";
     return Response.json({
       session_id: sessionID,
       machine_id: `${name}-machine`,
@@ -1598,7 +1643,14 @@ export async function runLegionPane(
       topics: [],
       ...deliveryFor(url.pathname, body, sessionID),
     });
-  });
+  };
+  const { requests, base } = serveStandin(
+    cleanup,
+    answerStandin,
+    options.standinIdleTimeout === undefined
+      ? undefined
+      : { idleTimeout: options.standinIdleTimeout }
+  );
   /** The Messages requests that were turns of the conversation, and those that were side turns
    * (the self-check), each in order. */
   const turnRequests = (): Request[] =>
@@ -1612,7 +1664,12 @@ export async function runLegionPane(
     turns: turnRequests,
     selfChecks: selfCheckRequests,
   };
-  await writeStandinProfile(home, base, options.config ?? [], { providers: options.providers });
+  await writeStandinProfile(
+    home,
+    base,
+    options.config ?? [],
+    options.providers === undefined ? {} : { providers: options.providers }
+  );
 
   /**
    * One life of the pane: omp started with `args` on its command line, given each prompt of
@@ -1638,15 +1695,19 @@ export async function runLegionPane(
         extensions: [
           ...(options.extensions ?? []),
           // The Envoy entry is the sibling plugin's: a Legion pane loads both, and the Legion
-          // entry refuses to run without it.
+          // entry refuses to run without it. The Legion plugin is its package root, as a pod
+          // passes it (bootgate.go, pluginRoot): Oh My Pi reads the root's manifest for its
+          // extension and the root's agents/ for the task catalog, which the bare extension file
+          // gives no session.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts"),
+          path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,
         sessions,
         bin,
         args,
+        ...(options.skills === undefined ? {} : { skills: options.skills }),
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: options.nats,
@@ -1741,7 +1802,7 @@ export async function runLegionPane(
     },
     transcript,
     transcriptEntries: async (customType) =>
-      customEntriesIn(await transcript(), customType).map((entry) => entry.data),
+      customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
     resume: async (more, prompt) => {
       scripted.push(...more);

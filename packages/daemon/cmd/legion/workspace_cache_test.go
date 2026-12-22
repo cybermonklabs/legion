@@ -195,8 +195,8 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 		if says := "The requested URL returned error: 403"; code != 1 || !strings.Contains(stderr.String(), says) {
 			t.Fatalf("cache exited %d, stderr %q; want 1 naming %q", code, stderr.String(), says)
 		}
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
-		t.Fatalf("cache did not end after GitHub refused its first clone, before the test binary's deadline: stdout %q, stderr %q", stdout.String(), stderr.String())
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("cache did not end after GitHub refused its first clone, before its testwait bound expired: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	if got := fetchAttempts(t, attempts); got != 1 {
 		t.Fatalf("git fetched %d times, want 1", got)
@@ -221,7 +221,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}()
 
 	address := ""
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), 10*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
 				address = found
@@ -232,10 +232,10 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	var health repocache.Health
-	// Each read of /healthz, and the wait for one that says ready, ends when what is left of the
-	// test binary's deadline less 30 s has passed: a /healthz that takes the connection and never
-	// answers fails the row by name, where a request with no bound hung it to go test's alarm.
-	wait := testwait.Bounded(t, 1<<60, 30*time.Second)
+	// The reads of /healthz and the wait for one that says ready share one bound, taken here from
+	// testwait.Remaining: a /healthz that takes the connection and never answers fails the row by
+	// name, where a request with no bound would hang it to go test's alarm.
+	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
 	defer readyCancel()
 	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
@@ -245,7 +245,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			t.Fatalf("GET /healthz: %v (each read's bound ends %s before the test binary's deadline); stdout %q, stderr %q", err, 30*time.Second, stdout.String(), stderr.String())
+			t.Fatalf("GET /healthz: %v (each read's bound is %s); stdout %q, stderr %q", err, wait.Round(time.Millisecond), stdout.String(), stderr.String())
 		}
 		err = json.NewDecoder(response.Body).Decode(&health)
 		response.Body.Close()
@@ -268,12 +268,17 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if len(credential) < 2 {
 		t.Fatalf("GitHub was reached with %q, want at least the first fill's read of GitHub's HEAD and its fetch", credential)
 	}
+	// Each record is the token file's path, a space, and what it held: the path may hold a space.
 	for _, line := range credential {
-		if tokenFile, held, _ := strings.Cut(line, " "); held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+		tokenFile, held := line, ""
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			tokenFile, held = line[:i], line[i+1:]
+		}
+		if held != provisionToken || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
-	holdsNoToken(t, v.root, "while the cache serves")
+	v.holdsNoToken(t, "while the cache serves")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {

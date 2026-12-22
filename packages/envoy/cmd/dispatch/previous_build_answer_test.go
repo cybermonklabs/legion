@@ -28,12 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testbaseline"
 )
 
-// baseRelease is the envoy-dispatch binary of the base release, which the Verification
-// document's preamble builds once for each head from BASELINE_SHA, stamped with that commit, at
-// $TMPDIR/base-dispatch. It builds nothing: a test of this tag compares this head with that one
-// build, and a binary this helper built would be another. It fails the test where the binary is
-// not there, never skips it, since a skipped comparison with the previous release reads as one
-// that held.
+// baseRelease is the envoy-dispatch binary of the base release at $TMPDIR/base-dispatch, which
+// the Verification document's preamble builds once for each head from BASELINE_SHA, stamped with
+// that commit, and which //packages/envoy/cmd/dispatch:dispatch_basebuild_test prepares, stamped the
+// same way, from the commit it pins for TestNoReadReachesTheDecisionsDocument (BASE_COMMIT of
+// packages/envoy/scripts/dispatch-build-pins.txt).
+// It builds nothing: a test of this tag compares this head with that one build, and a binary this
+// helper built would be another. It fails the test where the binary is not there, never skips it,
+// since a skipped comparison with the previous release reads as one that held.
 func baseRelease(t *testing.T) string {
 	t.Helper()
 	binary, err := releaseBinary("base release", "base-dispatch", testbaseline.Variable)
@@ -43,11 +45,13 @@ func baseRelease(t *testing.T) string {
 	return binary
 }
 
-// releaseBinary is the envoy-dispatch binary the Verification document's preamble built at
-// $TMPDIR/file from the commit the environment variable variable names, which what calls, or why
-// it cannot be run: TMPDIR is unset, the file cannot be read, or it is no executable file. It builds
-// nothing, for the reason baseRelease gives. baseRelease fails the test with that reason, and the
-// named builds (named_builds_test.go) fail it as a run that could not run.
+// releaseBinary is the envoy-dispatch binary at $TMPDIR/file, which what calls, or why it cannot
+// be run: TMPDIR is unset, the file cannot be read, or it is no executable file. The Verification
+// document's preamble builds it from the commit the environment variable variable names, and
+// dispatch_basebuild_test prepares the base release for the one test of this tag CI runs
+// (baseRelease). It builds nothing, for the reason baseRelease gives. baseRelease fails the test
+// with that reason, and the named builds (named_builds_test.go) fail it as a run that could not
+// run.
 func releaseBinary(what, file, variable string) (string, error) {
 	dir := os.Getenv("TMPDIR")
 	if dir == "" {
@@ -86,7 +90,7 @@ func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
-	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp)
+	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 
 	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey})
 	previous.waitHealthy(t)

@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/swaggest/jsonschema-go"
@@ -118,11 +119,17 @@ type openAPIEmitter struct {
 	// and the /api/v1 document states none of these.
 	version   apiVersion
 	reflector *openapi31.Reflector
-	// schemas is the schema of each Go type already reflected. Reflect builds a fresh context
-	// and walks the whole reachable type graph every call, and the routes reflect one type
-	// over and over: errorBody once per route. A returned map is read, wrapped or marshalled
-	// by its callers and never written, so one value serves every caller of its type.
+	// schemas is the schema of each Go type already reflected. The routes reflect one type over
+	// and over: errorBody once per route. A returned map is read, wrapped or marshalled by its
+	// callers and never written, so one value serves every caller of its type.
 	schemas map[reflect.Type]map[string]any
+	// declared is each schema name define has declared, and declaredAs the name of each Go type
+	// it declared one for, the type behind its pointers. Reflect builds a fresh context for every
+	// root and walks all the root reaches, though an earlier root has declared most of it: errorBody,
+	// model.Actor and every shared answer. So a later reflection refers to what is declared rather
+	// than walking it again (referDeclared), and nothing is declared twice.
+	declared   map[string]bool
+	declaredAs map[reflect.Type]string
 	// schemaOwners is the Go type each schema name was taken by, which is how a second type
 	// wanting one name is caught: jsonschema-go would otherwise resolve the clash by suffixing
 	// the second name, and a TypeScript consumer would import a type called `IssueSummaryType2`.
@@ -135,6 +142,10 @@ type openAPIEmitter struct {
 	// whose required set is the fields that tag themselves required rather than the fields Go's
 	// marshaller always writes (openAPIRequestBodyTypes).
 	requestBodies map[reflect.Type]bool
+	// writeAnswers are the components a write's success answer names, each of which declares the
+	// optional write_recipients member in place (recipientAnswer), though no field of its Go type
+	// writes it: the write's handler adds it to the encoded answer (writeRecipientWriter).
+	writeAnswers map[string]bool
 	// failures are the refusals gathered so far, each a whole sentence.
 	failures []string
 }
@@ -152,10 +163,14 @@ func newOpenAPIEmitter(version apiVersion, routes []apiRoute) (*openAPIEmitter, 
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
 		schemas:       map[reflect.Type]map[string]any{},
+		declared:      map[string]bool{},
+		declaredAs:    map[reflect.Type]string{},
+		writeAnswers:  map[string]bool{},
 	}
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
 		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == apiV2 {
 		emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
@@ -788,14 +803,53 @@ func (e *openAPIEmitter) schema(value any) (map[string]any, error) {
 	return simple, nil
 }
 
-// define declares one schema the reflection named.
+// define declares one schema the reflection named, once: referDeclared keeps a later reflection
+// from walking a declared type again, and the declaration a type that writes its own schema
+// (jsonschema.RawExposer) makes at each reflection that reaches it is the same one. So the
+// first declaration stands, with the write_recipients member recipientAnswer adds to it in place.
 func (e *openAPIEmitter) define(name string, schema jsonschema.Schema) {
+	if e.declared[name] {
+		return
+	}
 	simple, err := schema.ToSchemaOrBool().ToSimpleMap()
 	if err != nil {
 		e.fail("render schema %s: %v", name, err)
 		return
 	}
+	e.declared[name] = true
+	if schema.ReflectType != nil {
+		e.declaredAs[openAPIIndirect(schema.ReflectType)] = name
+	}
+	if name == openAPISchemaName(reflect.TypeFor[model.WriteRecipients]()) {
+		simple["description"] = writeRecipientAnswerDescription
+	}
 	e.reflector.SpecEns().ComponentsEns().WithSchemasItem(name, simple)
+}
+
+// referDeclared answers, in place of the walk of a value whose Go type define has declared, the
+// reference to that declaration: the bare reference (jsonschema.Ref.Schema) the reflector answers
+// for a type it reaches a second time within one reflection, with nothing walked or declared
+// again. Only a reflection that collects its definitions (schema) refers to them; one that inlines
+// every schema (queryParameters) walks each value as it did.
+func (e *openAPIEmitter) referDeclared(params jsonschema.InterceptSchemaParams) (bool, error) {
+	rc := params.Context
+	if params.Processed || !params.Value.IsValid() || rc.InlineRefs || rc.CollectDefinitions == nil {
+		return false, nil
+	}
+	name, declared := e.declaredAs[openAPIIndirect(params.Value.Type())]
+	if !declared {
+		return false, nil
+	}
+	*params.Schema = jsonschema.Ref{Path: rc.DefinitionsPrefix, Name: name}.Schema()
+	return true, nil
+}
+
+// openAPIIndirect is the Go type behind t's pointers, the type the reflector names (refl.DeepIndirect).
+func openAPIIndirect(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
 }
 
 // operation builds one row's operation: what it is called, what it says of itself, what it takes
@@ -927,9 +981,10 @@ var callerCodes = []apicode.Code{
 //     refuseUnstorableParameters), and the server's own fault (INTERNAL);
 //   - a route without CallerIntrospection that is outside the read class: READ_ONLY_TOKEN;
 //     a read without that mark that holds no history (asOfNoHistory), which refuses a token
-//     that carries a cut: AS_OF_TOKEN_NOT_SERVED; a route without the mark that does not state
-//     ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark that the approve list does not
-//     name whole: APPROVE_ONLY_TOKEN;
+//     that carries a cut: AS_OF_TOKEN_NOT_SERVED (the read of several records, asOfMemberReads,
+//     leaves that refusal in each member's body, not the envelope's code list); a route without
+//     the mark that does not state ResultsScope: RESULTS_ONLY_TOKEN; a route without the mark
+//     that the approve list does not name whole: APPROVE_ONLY_TOKEN;
 //   - a route that is not public, and one whose scope gate or authority gate resolves the caller:
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
@@ -978,6 +1033,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 		if route.Read.Writes == readWritesNothing && route.Read.AsOf == asOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
+		if !delegationAdmits(route) || route.Delegation != "" {
+			codes = append(codes, apicode.DelegationOnlyToken)
 		}
 	}
 	if route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
@@ -1207,9 +1265,9 @@ func openAPIPathParameters(pattern string) []string {
 	return names
 }
 
-// queryParameters are the keys one query struct declares, each an optional parameter of the type
-// its field carries: the handlers read every one of these with `Get` or `Has`, so none is required
-// and none can be null, only absent.
+// queryParameters are the keys one nondecoded query struct declares. Presence and integer
+// bounds/defaults use the same required, min, max and default tags as decoded query fields;
+// the handler is responsible for enforcing them. Parameters cannot be null, only absent.
 func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrReference, error) {
 	structure := reflect.TypeOf(params)
 	if structure.Kind() != reflect.Struct {
@@ -1243,11 +1301,28 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		if err != nil {
 			return nil, fmt.Errorf("render the schema of %s.%s: %w", structure.Name(), field.Name, err)
 		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &openapi31.Parameter{
+		for _, tag := range []struct{ name, keyword string }{
+			{"min", "minimum"}, {"max", "maximum"}, {"default", "default"},
+		} {
+			raw, tagged := field.Tag.Lookup(tag.name)
+			if !tagged {
+				continue
+			}
+			number, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || (field.Type.Kind() != reflect.Int && field.Type.Kind() != reflect.Int64) {
+				return nil, fmt.Errorf("%s.%s: %s:%q requires an integer field and value", structure.Name(), field.Name, tag.name, raw)
+			}
+			schema[tag.keyword] = number
+		}
+		parameter := &openapi31.Parameter{
 			Name:   key,
 			In:     openapi31.ParameterInQuery,
 			Schema: schema,
-		}})
+		}
+		if field.Tag.Get("required") == "true" {
+			parameter.WithRequired(true)
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
 }
@@ -1562,10 +1637,11 @@ type openAPIAnswer struct {
 // that status too (at 400, a body it cannot decode, a value outside its form). Each refusal status
 // of a /api/v2 row's operation answers errorBody beside the richer bodies it declares, since other
 // refusals share that status: the v2 document's schemas are closed (closeObject), so a status that
-// named the richer body alone would refuse every errorBody answered at it. A /api/v2 GET that the
-// conditional-read layer serves (apiRoute.tagsItsAnswers) and whose success is JSON at 200 answers
-// a 304 with no body too, whether the layer tags its answer or its handler sets an ETag of its own
-// (conditional_reads.go).
+// named the richer body alone would refuse every errorBody answered at it. A GET that the
+// conditional-read layer serves (apiRoute.tagsItsAnswers) - a /api/v2 one, or a /api/v1 one whose
+// row names TaggedAtV1 - and whose success is JSON at 200 answers a 304 with no body too, in the
+// document of its version, whether the layer tags its answer or its handler sets an ETag of its
+// own (conditional_reads.go).
 func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31.Responses, error) {
 	answers := map[int]*openAPIAnswer{}
 	var order []int
@@ -1585,6 +1661,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err != nil {
 			return err
 		}
+		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return err
+			}
+		}
 		return at.hold(schema)
 	}
 
@@ -1596,6 +1678,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		}
 		if shape.Nullable {
 			schema = openAPINullable(schema)
+		}
+		if reportsWriteRecipients(route) {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := success.hold(schema); err != nil {
 			return nil, err
@@ -1620,6 +1708,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err != nil {
 			return nil, err
 		}
+		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
+			schema, err = e.recipientAnswer(schema)
+			if err != nil {
+				return nil, err
+			}
+		}
 		if err := answer(also.Status).hold(schema); err != nil {
 			return nil, err
 		}
@@ -1634,8 +1728,8 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 	// writes plain refusals at the same status as its rich one (an issue PATCH's 409
 	// ISSUE_CHANGED beside its 409 FOREIGN_CHILD_OPEN, a create's 409 PARENT_INPUT beside its 409
 	// POSSIBLE_DUPLICATE). So each such status holds errorBody beside its rich bodies. The zero
-	// value names the type alone: only writeVersionedError builds an errorBody
-	// (TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters).
+	// value names the type alone: only writeVersionedError builds an errorBody (the code-rule
+	// analyzer errorbody).
 	var plainBody errorBody
 	plain, err := e.schema(plainBody)
 	if err != nil {
@@ -1670,6 +1764,29 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		response, err := at.response(status)
 		if err != nil {
 			return nil, err
+		}
+		if status == shape.Status && len(shape.Headers) != 0 {
+			// Add standard Header Objects while retaining all modeled response fields.
+			encoded, err := json.Marshal(response)
+			if err != nil {
+				return nil, err
+			}
+			var fields map[string]any
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				return nil, err
+			}
+			headers := map[string]any{}
+			for name, description := range shape.Headers {
+				headers[name] = map[string]any{"description": description, "schema": map[string]any{"type": "string"}}
+			}
+			fields["headers"] = headers
+			encoded, err = json.Marshal(fields)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(encoded, response); err != nil {
+				return nil, err
+			}
 		}
 		responses.WithMapOfResponseOrReferenceValuesItem(
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})

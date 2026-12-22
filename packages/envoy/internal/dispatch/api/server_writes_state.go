@@ -6,10 +6,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration and write-only test seams.
+// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
+// warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -76,10 +78,13 @@ type serverWriteState struct {
 	// it, to time the delete without its settle beside the delete with it
 	// (BenchmarkDeleteOfAPendingInsertSettle).
 	deleteLeavesSettlement bool
-	// slowWrites is the slow-write test hook's delay for each keyed method and path it was armed
-	// for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD path"; it
-	// holds nothing on a server without TestHooksEnabled, which mounts no hook.
+	// slowWrites is the slow-write test hook's slowWriteArm for each keyed method and path it was
+	// armed for (POST /api/v1/writes/_test/slow and POST /api/v2/_test/writes/slow), by "METHOD
+	// path"; it holds nothing on a server without TestHooksEnabled, which mounts no hook.
 	slowWrites sync.Map
+	// slowWritesArming orders the hook's arms and disarms of slowWrites, so that a re-arm keeps
+	// the channel a disarm closes and no channel is closed twice.
+	slowWritesArming sync.Mutex
 	// slowWriteRuns is the slowWriteRecord of each route the slow-write test hook has delayed a
 	// run of, by the same "METHOD path" slowWrites uses. A disarm takes the route out of
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
@@ -91,4 +96,8 @@ type serverWriteState struct {
 	// settings Deps carries; nil until a hook call sets one, which is every server without
 	// TestHooksEnabled, since that mounts no hook.
 	newIssueOverride atomic.Pointer[newIssueSettings]
+	// loneCRCallers is the one log of the callers this server has warned of a lone carriage
+	// return in a write's identifier, which every route it mounts warns through (routeHandler,
+	// warnOfALoneCR), so a caller gets at most one such line every ten minutes across them all.
+	loneCRCallers auth.CallerLog
 }

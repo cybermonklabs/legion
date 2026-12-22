@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 const seriesReadBound = 5 * time.Second
@@ -42,7 +42,7 @@ func (s *seriesSampler) addLockWaits(reg *metrics.Registry) {
 }
 
 func (s *seriesSampler) sample(ctx context.Context, read *seriesRead) {
-	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), seriesReadBound)
+	ctx, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), seriesReadBound)
 	defer cancel()
 	if err := read.read(ctx); err != nil {
 		s.warnRead(read, err, time.Now())

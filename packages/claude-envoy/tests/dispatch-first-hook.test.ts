@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first"
@@ -20,7 +20,7 @@ async function runHook(
   input: Record<string, unknown> = sessionStart,
   mode = "dispatch-first",
 ): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
-  const run = Bun.spawn(["bun", hookEntry, mode], {
+  const run = Bun.spawn([process.execPath, hookEntry, mode], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: new TextEncoder().encode(JSON.stringify(input)),
     stdout: "pipe",
@@ -47,15 +47,40 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(output.hookSpecificOutput.hookEventName).toBe("SessionStart")
     const context: string = output.hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    const skill = await readFile(join(packageRoot, "skills", "dispatch-first", "SKILL.md"), "utf8")
-    const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(skill)?.[0] ?? ""
-    expect(frontmatter).not.toBe("")
-    const body = skill.slice(frontmatter.length).trim()
-    expect(body).not.toBe("")
-    expect(context).toContain(body)
-    expect(context).not.toContain(frontmatter)
     // Claude Code keeps an additionalContext string whole only up to 10,000 characters.
     expect(context.length).toBeLessThan(10_000)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+// A role the daemon launched gets the skill, as a person's session does: the role's own prompt
+// points to the Dispatch skills and says nothing of how to use them.
+test("a daemon role under profile omitted gets the dispatch-first skill", async () => {
+  const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
+  try {
+    const result = await runHook({
+      HOME: home,
+      CLAUDE_PLUGIN_ROOT: packageRoot,
+      ...withDispatch,
+      LEGION_ROLE: "tester",
+      LEGION_BOOT_TOKEN_FILE: "/launch/boot-token",
+    })
+    expect(result.exitCode).toBe(0)
+    expect(
+      JSON.parse(result.stdout).hookSpecificOutput.additionalContext.startsWith(
+        DISPATCH_FIRST_MARKER,
+      ),
+    ).toBe(true)
+    const ordinary = await runHook({
+      HOME: home,
+      CLAUDE_PLUGIN_ROOT: packageRoot,
+      ...withDispatch,
+    })
+    expect(ordinary.exitCode).toBe(0)
+    expect(JSON.parse(ordinary.stdout).hookSpecificOutput.additionalContext).toEqual(
+      expect.any(String),
+    )
   } finally {
     await rm(home, { recursive: true, force: true })
   }

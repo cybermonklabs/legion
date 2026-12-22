@@ -173,17 +173,18 @@ type blockLinksV2 struct {
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
 // answers whole, a document that does not exist answered with its own 404.
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[blockLinksV2Query](r)
-	who := s.requestReader(r)
-	documents, err := s.blockLinkDocuments(r.Context(), who, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, who, documents[0].ID, documents[1].ID)
+	links, err := refs.BlockLinks(r.Context(), s.deps.Store.Pool, caller.Recorded(), documents[0].ID, documents[1].ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -206,12 +207,14 @@ type referenceTargetsV2Query struct {
 // an ETag of its own. The trees are resolved before the tag is made, as the v1 read resolves them,
 // because the tag hashes them.
 func (s *server) listReferenceTargetsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	query := v2Query[referenceTargetsV2Query](r)
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	targets, err := s.referenceTargets(r.Context(), s.requestReader(r), query.Ref, trees)
+	targets, err := s.referenceTargets(r.Context(), caller, caller.Recorded(), query.Ref, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -236,36 +239,41 @@ func referenceTargetsV2ETag(answer page[displaymodel.ReferenceTarget]) string {
 
 // searchResultsV2Description is GET /api/v2/search-results's description.
 var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues, documents, asks, comments and "+
-	"messages: every match ranked on one list across the kinds by one score, the keyword leg's length-normalised "+
-	"rank and the meaning leg's cosine weighted onto one scale and summed, with total, every match, and reachable, "+
-	"how many the pages can reach (each leg's best %d). A comment's, a message's and an ask's hit carries author, "+
+	"messages: every match ranked on one list across the kinds, the keyword list ranked by BM25 and the meaning "+
+	"list by cosine similarity, fused by the reciprocal of each hit's place in each list, with total, how many "+
+	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
+	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
+	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
+	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
+	"(each list's best %d of each kind). A comment's, a message's and an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+
 	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. The number is read in the project the search is narrowed to where it names one; where it names "+
 	"several, it names that number's issue of each of them; and otherwise it is read in "+
-	"number_project, the project of the page the search was made from, which narrows nothing. A q is searched as "+
-	"typed, websearch_to_tsquery's AND of its words; only a q that matches nothing at all is searched a second time "+
-	"for its %d rarest words ORed, and the answer's query names the forms it read and whether "+
-	"that second search answered. project=<key>, repeatable, narrows every leg to those projects, with no default "+
+	"number_project, the project of the page the search was made from, which narrows nothing. A q of plain words "+
+	"matches an item holding any of them, and BM25 weighs a rare word above a common one; a q that writes a \"phrase\", a -word or OR matches what Postgres's websearch_to_tsquery matches, which offers what stands on either side of an OR, in capitals, as alternatives (an or in any other case is a word, as in a sentence), requires together the words and phrases written side by side without OR, and excludes each -word and -\"phrase\", and "+
+	"the answer's query names the forms it read. project=<key>, repeatable, narrows every leg to those projects, with no default "+
 	"project; status= the status of the issue a row belongs to (a row with no issue matches none); author= the "+
 	"actor id that wrote the item a row names; from and to, RFC3339, from inclusive and to exclusive, when that "+
 	"item was last written. filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
-	"degraded. Without it a search runs the meaning leg too wherever an embedder is configured, except that "+
-	"until comments and documents have vector indexes of their own a search of the present finds them by keyword "+
-	"only: a hit of either carries no block_id, and a search whose kind= names only comments, documents or both "+
-	"runs the keyword leg alone, unstamped and with no embedding call. A search at a past time (as_of) is "+
-	"unchanged and searches every kind by meaning too. degraded names why a search that wanted meaning answered "+
+	"degraded. Without it a search also runs its available meaning legs wherever an embedder is configured. %s A search of "+
+	"the present whose kind= names only comments, documents or both takes a meaning slot only if one is free, "+
+	"and with none answers by keywords alone, unmarked. For a search at a past time, use GET /api/v1/search/results with as_of. "+
+	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
+	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
+	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone. Ordered by score, then "+
 	"recency, then id. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
 	"%d characters is 400 CAP_EXCEEDED; a project or number_project that is not a project key is 400 INVALID_PROJECT or "+
 	"INVALID_NUMBER_PROJECT, and a status or an author that is none is 400 INVALID_STATUS or INVALID_AUTHOR. %s",
-	contracts.SearchKindDepth, searchBroadenWords, searchMaxLimit,
+	contracts.SearchTotalCap, contracts.SearchKindDepth, searchOwnWindowBudgetDescription(), searchMaxLimit,
 	searchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription())
 
 // searchResultsV2Query is GET /api/v2/search-results's query.
@@ -300,12 +308,13 @@ type searchFiltersV2 struct {
 // record among it (search_id, optional, as on /api/v1's answer).
 type searchResultsV2 struct {
 	page[displaymodel.SearchResult]
-	Reachable int                      `json:"reachable"`
-	TookMS    int64                    `json:"took_ms"`
-	Degraded  string                   `json:"degraded,omitempty"`
-	Query     model.SearchQueryReading `json:"query"`
-	Filters   searchFiltersV2          `json:"filters"`
-	SearchID  string                   `json:"search_id,omitempty"`
+	Reachable   int                      `json:"reachable"`
+	TotalCapped bool                     `json:"total_capped,omitempty"`
+	TookMS      int64                    `json:"took_ms"`
+	Degraded    string                   `json:"degraded,omitempty"`
+	Query       model.SearchQueryReading `json:"query"`
+	Filters     searchFiltersV2          `json:"filters"`
+	SearchID    string                   `json:"search_id,omitempty"`
 }
 
 // searchResultsV2 answers GET /api/v2/search-results: the search GET /api/v1/search/results runs
@@ -351,7 +360,7 @@ func (s *server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	WriteJSON(w, http.StatusOK, searchResultsV2{
 		page:      newPage(response.Results, response.Total, query.pageQuery),
-		Reachable: response.Reachable, TookMS: response.TookMS, Degraded: response.Degraded,
+		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		Query: response.Query, Filters: filters, SearchID: response.SearchID,
 	})
 }
@@ -435,9 +444,9 @@ type usersV2Query struct {
 }
 
 // listUsersV2 answers GET /api/v2/users: one page of the people GET /api/v1/users lists whole
-// (signedInUsers).
+// (signedInUsers), to every authenticated caller, as /api/v1 answers it.
 func (s *server) listUsersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	users, err := s.signedInUsers(r.Context())

@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
@@ -32,9 +34,10 @@ import (
 // OpenWriter opens it, over its fake. A store the registry holds with no row fails
 // TestEachRegisteredStoreRunsTheWriterContract.
 var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
-	"aws":    awsWriterRig,
-	"gcp":    gcpWriterRig,
-	"memory": memoryWriterRig,
+	"aws":         awsWriterRig,
+	"gcp":         gcpWriterRig,
+	"memory":      memoryWriterRig,
+	"onepassword": onePasswordWriterRig,
 }
 
 // TestEachRegisteredStoreRunsTheWriterContract runs the writer contract on every store the
@@ -253,4 +256,24 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 			}
 		},
 	}
+}
+
+// onePasswordWriterRig is the 1Password writer over its fake vault, signed in through op as a
+// person, on the rig the live run gives a real vault (onepasswordtest.Faults.WriterRig).
+func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
+	const prefix = "cipher-"
+	fake := &onepasswordtest.Fake{}
+	faults := onepasswordtest.NewFaults(fake)
+	opts := onepasswordtest.Failing(t)
+	onepasswordtest.Use(t, &opts, faults, onepassword.OpAccount{Email: "Ada@Example.com"})
+	w, err := onepassword.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": onePasswordVault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	return faults.WriterRig(w, prefix, fake)
 }

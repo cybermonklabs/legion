@@ -1,5 +1,6 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import { MAX_BACKOFF_MS } from "../web/src/features/writes/keyed-write";
 import {
   createAsk,
   createIssue,
@@ -28,6 +29,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -68,6 +70,13 @@ import {
   watchShown,
 } from "./pick-writes";
 import { isPhone } from "./reading-pane";
+import { spendPageClock } from "./round-trips";
+import {
+  expectBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -981,6 +990,78 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await alice.close();
   }
 });
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding fourteen asks so the Inbox list overflows beside the reading column and
+// walking every Tab stop on the page.
+test("the Inbox list beside the reading column is a Tab stop with a name @firefox", async ({
+  browser,
+  browserName,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Scrolling inbox list" });
+  await Promise.all(
+    Array.from({ length: 14 }, (_unused, index) =>
+      createAsk(issue.key, { question: `Inbox scroll question ${index + 1}?` }, session)
+    )
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1440 });
+    await page.goto(INBOX);
+    await expectTwoColumns(page);
+    const list = inboxList(page);
+    await expect(list, "the Inbox list is not drawn").toBeVisible();
+    await expect(list.locator("[data-inbox-row]")).toHaveCount(14);
+    await expect(
+      list.getByRole("checkbox").first(),
+      "the Inbox list holds no row checkbox"
+    ).toBeVisible();
+    await expectRunsPast(list, "the Inbox list beside the reading column", { axis: "y" });
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    // Chromium makes no Tab stop of a box that holds a focusable control, so claim the stop
+    // itself only in Firefox; every engine asserts the role, name and no unnamed scroll stop.
+    if (browserName === "firefox") {
+      await expectBoxIsNamedStop(stops, list, "the Inbox list");
+    }
+    expectNoUnnamedScrollStop({ "Inbox columns at 1440": stops });
+    await expect(list).toHaveRole("region");
+    await expect(list).toHaveAccessibleName("Inbox list");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The view's strip slides away from a scroll the reader asked for, Skip to the answer's among
+// them, so it does not cover what that scroll brought into view.
+// SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
+test("on a phone Skip to the answer slides the strip away @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    await page.goto(INBOX);
+    await selectRow(page, seed.decisionAskId);
+    const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
+    await expect(block).toContainText(DECISION_QUESTION);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    const scroller = paneScroller(page);
+    const start = await scroller.evaluate((element) => element.scrollTop);
+    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(start);
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+  } finally {
+    await alice.close();
+  }
+});
 
 // Below 1280 px a key's pick of an option opens the row's reading view and presses the option
 // once the view has drawn it, and a decision block's options are drawn only once its document is
@@ -999,7 +1080,7 @@ test("an option key's pick whose decision block draws after a live update took a
 }) => {
   const seed = await seedInbox();
   const documentId = (await getIssue(seed.decisionIssueKey)).primary_artifact_id;
-  // The question waits in the reader's Later, so the head of its view offers Un-snooze.
+  // The question waits in the reader's Snoozed band, so the head of its view offers Un-snooze.
   await snoozeAsk(seed.decisionAskId, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
   const alice = await asUser(browser, "alice");
   try {
@@ -1007,7 +1088,7 @@ test("an option key's pick whose decision block draws after a live update took a
     await page.setViewportSize({ height: 800, width: 1024 });
     await page.goto(INBOX);
     await expect(inboxList(page)).toBeVisible();
-    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
     const row = inboxRow(page, seed.decisionAskId);
     await expect(row).toBeVisible();
     // The block's document is held, as a slow server would hold it, and its text is waited for,
@@ -1637,13 +1718,15 @@ test("an approval whose spec changed since its request is approved from the Inbo
   }
 });
 
-// SLOW(>=2s): a request of two documents seeded through five writes, and an answer refused.
 test("a refused approval in the Inbox writes nothing more @phone", async ({ browser }) => {
   const seed = await seedPairedRequest("verification");
   const refusal = "Only the issue's assignee may approve this request.";
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    // The page's clock spends the wait for a retry at once (`spendPageClock`): installed before
+    // the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     await page.route(`**/api/v1/asks/${seed.askId}/answer`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: refusal }, status: 403 })
@@ -1651,9 +1734,16 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
     const head = await pairedHead(page, seed.askId);
     await head.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(page.getByRole("alert").filter({ hasText: refusal })).toBeVisible();
-    // The refusal stays the one write: nothing tries the answer again on its own.
-    await page.waitForTimeout(1000);
-    expect(sent).toHaveLength(1);
+    // The refusal stays the one write: nothing tries the answer again on its own. The page's clock
+    // runs past the longest wait the store makes before it tries a write again (`MAX_BACKOFF_MS`),
+    // and the round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      MAX_BACKOFF_MS + 1,
+      () => sent.length,
+      1,
+      "the answer was sent again"
+    );
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.verification, { login: "alice" })).approval).toMatchObject({
       state: "awaiting",

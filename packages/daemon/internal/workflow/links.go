@@ -203,8 +203,13 @@ func (e *Engine) linkRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // go (linkRemoved). A pull request the record still holds for another issue stays with that issue,
 // and the link is refused (refuseLink, record.LinkRefusedOtherIssue, dispatch://INFRA-5910
 // decision 8): a pull request belongs to one issue, and the issue column of its row never moves. A
-// pull request the record holds for issue already, a task's, is in its set now as linked too. One
-// the record holds no row of is a link whose read is owed.
+// pull request the record holds for issue already, a task's, is in its set now as linked too; one
+// the issue left behind on another repository is the issue's now, so it is read once the
+// transaction commits (ReadMergeStateOnCommit): one whose close or merge was written on its row
+// alone (writeLeftRow) stands open again first, as a return to its repository makes it
+// (reopenEndsWhileLeft), so the end applies in full, and one still open has its pushes made while
+// it was left behind followed, which no synchronize applied (pullRequestSynchronized finds no row
+// of the issue's). One the record holds no row of is a link whose read is owed.
 func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, link record.PullRequestLink, queueRead bool) error {
 	pr, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, link.Repo, link.Number)
 	if err != nil {
@@ -216,10 +221,23 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		return nil
 	}
-	if pr.Issue == issue.Key {
+	if pr.Issue != issue.Key {
+		return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
+	}
+	reopened, err := e.store.ReopenPullRequestEndedWhileLeft(ctx, tx, pr.Repo, pr.Number, nil)
+	if err != nil {
+		return err
+	}
+	// The links are written before this runs (takeLinks), so pr reads as linked: whether it was
+	// left behind is its repository against the issue's.
+	wasLeft := issue.GitHubRepo != "" && !e.sameRepository(issue.GitHubRepo, pr.Repo)
+	if !reopened && !(wasLeft && pr.State == record.PullRequestOpen) {
 		return nil
 	}
-	return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, pr.Issue)
+	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
+	e.logOnCommit(ctx, "workflow: an issue links a pull request it left on another repository; it is read, so an end written on its row alone applies in full and a push made while it was left is followed",
+		"issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number), "reopened", reopened)
+	return nil
 }
 
 // refuseLinkOfAnotherIssue refuses the link another issue holds to pr, a pull request the record
@@ -450,6 +468,11 @@ func (e *Engine) pullRequestLinkRead(ctx context.Context, tx pgx.Tx, fact intake
 	if err := e.putPullRequest(ctx, tx, pr); err != nil {
 		return intake.Result{}, err
 	}
+	if fact.State == record.PullRequestOpen {
+		if _, err := e.recordDraft(ctx, tx, pr.Repo, pr.Number, fact.Draft, fact.UpdatedAt, nil); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	e.logOnCommit(ctx, "workflow: a pull request the issue links is recorded", "issue", issue.Key, "pullRequest", prName(pr.Repo, pr.Number),
 		"branch", pr.Branch, "base", pr.Base, "state", fact.State, "head", pr.HeadSHA)
 	if fact.State == record.PullRequestMerged {
@@ -540,7 +563,7 @@ func (e *Engine) ownOfRow(ctx context.Context, tx pgx.Tx, issue record.Issue, pr
 	if err != nil || !s.walk.Merges {
 		return false, err
 	}
-	return e.ownOfTask(ctx, tx, s.issue, s.pullRequestTask(), pr)
+	return e.ownOfTask(ctx, tx, s, pr)
 }
 
 // linkReadOf applies fact, the read of a linked pull request the record holds as recorded, as the
@@ -555,13 +578,16 @@ func (e *Engine) linkReadOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequ
 		return e.merged(ctx, tx, intake.PullRequestMerged{Repo: recorded.Repo, Number: recorded.Number, Base: fact.Base,
 			MergeSHA: fact.MergeSHA, HeadSHA: fact.HeadSHA, MergedAt: fact.MergedAt})
 	case fact.State == record.PullRequestClosed && recorded.State == record.PullRequestOpen:
-		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt})
+		return e.closed(ctx, tx, intake.PullRequestClosed{Repo: recorded.Repo, Number: recorded.Number, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, ClosedAt: fact.ClosedAt})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestClosed:
 		return e.pullRequestOpened(ctx, tx, intake.PullRequestOpened{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch, Base: fact.Base,
-			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true})
+			HeadSHA: fact.HeadSHA, URL: fact.URL, UpdatedAt: fact.UpdatedAt, Reopened: true, Draft: &fact.Draft})
 	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen && fact.HeadSHA != recorded.HeadSHA:
 		return e.pullRequestSynchronized(ctx, tx, intake.PullRequestSynchronized{Repo: recorded.Repo, Number: recorded.Number, Branch: fact.Branch,
-			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt})
+			Base: fact.Base, HeadSHA: fact.HeadSHA, UpdatedAt: fact.UpdatedAt, Draft: &fact.Draft})
+	case fact.State == record.PullRequestOpen && recorded.State == record.PullRequestOpen:
+		_, err := e.recordDraft(ctx, tx, recorded.Repo, recorded.Number, fact.Draft, fact.UpdatedAt, &recorded)
+		return intake.Result{}, err
 	}
 	return intake.Result{}, nil
 }
@@ -716,9 +742,8 @@ type scopedPulls struct {
 	holding []heldLink
 }
 
-// issuePullRequests reads the linked pull requests of issue beside own, the issue's own pull
-// request (nil for none): on main's single-task model, every open linked pull request of the issue
-// (other than own) is worked by its roles, and every other holding link holds its close.
+// issuePullRequests keeps drafts beside the task's own pull request: their open rows still hold
+// the close and must stay visible in the task text, even though reviewRound does not judge them.
 func (e *Engine) issuePullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (scopedPulls, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil {

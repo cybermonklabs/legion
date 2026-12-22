@@ -22,6 +22,7 @@ import {
 } from "../../../api/queries";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
+import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   pageDecisionText,
@@ -161,10 +162,11 @@ const NOTHING = (): void => {};
  * before its run, `f` steps through a statement's links - its count of checks among them, which
  * opens the Verification view on that statement. Enter, or a press on a statement's words, puts
  * the caret at the start of its words through the outline's editor, and Escape returns to the row.
- * `r` replies to a statement once a statement can be a target of the outline's writer, which
- * the body already passes to the keymap. The focus on a statement puts its facts in Details,
- * as a row of the outline does, and the focus on a decision puts that decision's. An address
- * naming a statement (`/spec#b-<block>`) puts the focus on it (R10, R19).
+ * `r` on a statement aims the outline's writer, which the body passes to the keymap, at that
+ * statement, and the box at the page's foot writes a comment on its text. The focus on a
+ * statement puts its facts in Details, as a row of the outline does, and the focus on a decision
+ * puts that decision's. An address naming a statement (`/spec#b-<block>`) puts the focus on it
+ * (R10, R19).
  */
 export function SpecFilterBody({
   addressActs,
@@ -829,6 +831,16 @@ export function SpecFilterBody({
               ? event.target.closest<HTMLElement>("[data-spec-cell]")
               : null;
           if (step === undefined || cell === null) return;
+          // The arrows on a block of the cell's words that keeps its Tab stop scroll it, as the
+          // outline leaves them to the browser there (`useTreeKeymap.ts`'s `scrollsABlock`);
+          // `j` and `k` still move on.
+          if (
+            (key === "ArrowDown" || key === "ArrowUp") &&
+            event.target instanceof Element &&
+            event.target.closest(`[${KEPT_SCROLLER}]`) !== null
+          ) {
+            return;
+          }
           event.preventDefault();
           leaveCell(cell, step);
         }}
@@ -1074,7 +1086,7 @@ function Legend(): ReactNode {
  *  (`NodeRow.tsx`). Where the model holds no author it draws nothing: only the focused cell says
  *  so (`UnknownAuthor`). */
 function Author({ actor }: { actor: Actor | undefined }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(actor);
   const kind = authorKind(actor);
   if (kind === "unknown") return null;
   const name = agentText.author(actor);
@@ -1283,6 +1295,10 @@ function DecisionCell({
 }): ReactNode {
   const words = useRef<HTMLDivElement | null>(null);
   const press = useOnScreenUnderHeads(words, focused);
+  // Whether the focus is anywhere in the cell, on a block of its words included: `focused` holds
+  // for the cell itself alone. The cell's scrollers keep their Tab stop, named, while it does
+  // (`RowText`'s `focused`), so a reader on the keyboard can scroll one.
+  const [holdsFocus, setHoldsFocus] = useState(false);
   const rule = decision === undefined ? pageHairBorder : "border-page-decision";
   const cap = decision === undefined ? pageHairBg : pageKindBullet.decision;
   return (
@@ -1298,12 +1314,19 @@ function DecisionCell({
       data-said={decision?.said}
       data-spec-cell=""
       data-spec-statements={statements.map((statement) => statement.node.id).join(" ")}
+      onBlur={(event) => {
+        const to = event.relatedTarget;
+        if (!(to instanceof Node && event.currentTarget.contains(to))) setHoldsFocus(false);
+      }}
       // An item of the outline, as the statements beside it are: it is where the focus goes
       // from a statement (R5's `w`), and the prototype's own cell takes the focus the same way.
       // A person's whole answer and "Author unknown" are drawn only while the cell itself has
       // the focus, never a control inside it: `f` and a press put the focus on its link, and
       // words growing around the link would move it from where the reader found it.
-      onFocus={(event) => onFocus(event.currentTarget, event.target === event.currentTarget)}
+      onFocus={(event) => {
+        setHoldsFocus(true);
+        onFocus(event.currentTarget, event.target === event.currentTarget);
+      }}
       onPointerDown={press}
       role="treeitem"
       tabIndex={-1}
@@ -1350,6 +1373,7 @@ function DecisionCell({
               <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-spec-quote="">
                 <div className={`text-sm leading-[21px] ${pageInkText}`} data-node-words="">
                   <RowText
+                    focused={holdsFocus}
                     markdown={decision.words.markdown}
                     source={decision.words.source}
                     tree={decision.words.tree}
@@ -1560,7 +1584,12 @@ function Statement({
             <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
           ) : (
             <>
-              <RowText markdown={node.text} source={node.source} tree={node.tree} />
+              <RowText
+                focused={focused}
+                markdown={node.text}
+                source={node.source}
+                tree={node.tree}
+              />
               {/* A direct child, so the styles draw the trail after the last word. */}
               {trail}
             </>
@@ -1674,7 +1703,7 @@ function OtherRow({
         <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
       ) : (
         <div className={`text-[15px] leading-6 ${pageWordsText}`} data-node-words="" ref={words}>
-          <RowText markdown={node.text} source={node.source} tree={node.tree} />
+          <RowText focused={focused} markdown={node.text} source={node.source} tree={node.tree} />
         </div>
       )}
       <RowReport line={report} />

@@ -22,11 +22,12 @@ import {
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
 /** Whether the CLI's `--dry-run` of a call asks Dispatch what the call's write would answer: a
- *  `dispatch result` record of an issue's check, whose dry run prints the pull-request body line
- *  the record would print, since that line is Dispatch's to write and a copy written here would
+ *  `dispatch result` record of an issue's check, whose dry run prints the result line the record
+ *  would print, since that line is Dispatch's to write and a copy written here would
  *  be a second grammar. Every other dry run, a retraction's and a CI job's record of a check of
  *  the spec files (`project`) included, prints the arguments and writes nothing. A command whose
  *  call asks Dispatch something before it writes asks that too, through its step in the command
@@ -40,11 +41,12 @@ export function dryRunAsksDispatch(tool: string, args: Readonly<Record<string, u
 
 /** `dispatch result`: record one result of one check of an issue's Verification document, or,
  *  with `project`, a CI job's result of a check of the spec files; or, as the CLI's dry run of
- *  an issue's record, ask Dispatch for the pull-request body line the record would print. It
- *  prints the recorded result's id as `dispatch results` prints it, `Result <id>`, which
- *  `--retract` takes. What it prints back of the answer is text a session wrote (a retraction's
- *  reason, a check's words in the pull request line), so it prints by the runner log's one-line
- *  rule (runner-log.ts): no line break of it starts a line. */
+ *  an issue's record, ask Dispatch for the result line the record would print. It prints the
+ *  recorded result's id as `dispatch results` prints it, `Result <id>`, which `--retract` takes,
+ *  and then where the pull request body names the results (`bodyNote`), so that no role copies a
+ *  line into the body after each result. What it prints back of the answer is text a session
+ *  wrote (a retraction's reason, a check's words in the result line), so it prints by the runner
+ *  log's one-line rule (runner-log.ts): no line break of it starts a line. */
 export async function resultCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor } = context;
   if (optionalString(args, "project") !== undefined) {
@@ -57,7 +59,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
       reason: stringArg(args, "reason"),
     });
     const shown = printableStrings(retraction);
-    return {
+    const result: DispatchToolResult = {
       text: `Retracted result ${shown.result_id}. ${actorText(shown.actor)} retracted it at ${shown.created_at}. The reason: ${shown.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
       details: {
         result: retraction.result_id,
@@ -65,6 +67,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
         created_at: retraction.created_at,
       },
     };
+    return withWriteRecipients(result, retraction);
   }
   const issue = stringArg(args, "issue");
   // The command sends no role: Dispatch records the role that the session holds on the issue.
@@ -102,7 +105,7 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
   if (context.input.dryRun === true) {
     const dry = await client.dryRunResult(issue, input);
     return {
-      text: `Nothing was recorded: this is a dry run.\n\nPull request body line:\n${dry.line}`,
+      text: `Nothing was recorded: this is a dry run.\n\nResult line:\n${dry.line}\n\n${bodyNote(issue)}`,
       details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
       ...unsent,
     };
@@ -137,8 +140,8 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     recorded.role_notice === undefined || recorded.role_notice === ""
       ? ""
       : `\n\n${printableLine(recorded.role_notice)}`;
-  return {
-    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nPull request body line:\n${printableLine(recorded.line)}`,
+  const result: DispatchToolResult = {
+    text: `Recorded ${shown.verdict} for check ${shown.check_block_id} of ${shown.check_issue_key} at ${shown.commit_sha}, ${recorder} Result ${shown.id}.${notice}\n\nResult line:\n${printableLine(recorded.line)}\n\n${bodyNote(issue)}`,
     details: {
       issue,
       result: stored.id,
@@ -148,6 +151,11 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     },
     ...unsent,
   };
+  return withWriteRecipients(result, recorded);
+}
+
+function bodyNote(issue: string): string {
+  return `The pull request body holds no result line: its one \`Checks:\` line names \`dispatch results --issue ${issue}\` and the head, and the role that owns the body writes it at its handoff.`;
 }
 
 /** `dispatch results`: each check of an issue's Verification document with every result recorded

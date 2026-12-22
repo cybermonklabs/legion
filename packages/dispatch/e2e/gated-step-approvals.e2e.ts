@@ -47,12 +47,11 @@ function stateActions(page: Page): Locator {
   return page.getByTestId("issue-state-actions");
 }
 
-// @pr: An approval: a gated project's root issue reads each step's own document as approved and changed since, or awaiting.
-test("a root issue of a project gating both steps reads each step's own document: approved and changed since, and awaiting @pr", async ({
+test("a root issue of a project gating both steps reads each step's own document: approved and changed since, and awaiting", async ({
   browser,
 }) => {
   await createProject({ key: "GATESTEPS", name: "Both steps" });
-  expect(await setGatedSteps("GATESTEPS", ["criteria", "spec"])).toEqual({
+  expect(await setGatedSteps("GATESTEPS", ["criteria", "spec"])).toMatchObject({
     project: "GATESTEPS",
     steps: ["criteria", "spec"],
   });

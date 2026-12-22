@@ -13,26 +13,32 @@ import (
 // Source is the policy name of the stored secret the value was read from: a profile's source, and
 // Name itself for a secret served by its own name. The deployment's settings that bind a minted
 // type name stored secrets (BROKER_SERVICE_ACCOUNT_SECRETS, BROKER_AZURE_LOGIN_SECRET), so the
-// google-service-account minter looks its binding up by Source, and the Azure minter requires
-// Source to be its configured secret, with HumanTier true: a profile of that secret mints under
-// its source's binding, whatever its own name.
+// google-service-account minter looks its binding up by Source, and the Azure minter gives the
+// projected token to its configured secret alone, with HumanTier true, and mints every other
+// secret as the Kubernetes ServiceAccount named Source: a profile mints under its source's
+// binding, whatever its own name.
 // Type is the secret's type tag, which the HTTP minters count their attempts under
 // (broker_mint_attempts_total).
 // GitHub is a github-app profile's or access word's scope in effect for this release, which only
 // the github-app minter reads and every other type leaves nil; that minter refuses a request
 // without one, since every GitHub App token the broker mints is a profile's or access word's
 // (policy.ReasonGitHubAppByName).
-// GoogleScopes is a google-service-account secret's scopes as the whole OAuth scope URLs
-// policy.Secret.ScopeURLs answers (a profile's google.scopes, or else its source's scopes tag),
-// and nil both for such a secret that names no scopes and for every other type; the
-// service-account minter then asks Google for the cloud-platform scope alone, which is what it
-// asked for before the tag existed.
+// GoogleScopes is the secret's scopes tag as the whole OAuth scope URLs
+// policy.Secret.ScopeURLs answers (for a google-service-account secret, a profile's google.scopes,
+// or else its source's scopes tag), and nil for a secret that names no scopes and for every type
+// that reads none. The service-account minter asks Google for these scopes, and for the
+// cloud-platform scope alone where there are none, which is what it asked for before the tag
+// existed; the google-login minter holds each token it mints to exactly these scopes, and checks
+// nothing where there are none.
+// Owner is the secret's owner tag as the policy serves it, a profile's its source's: the account
+// the google-login minter holds each token of a login that declares its scopes to.
 type MintRequest struct {
 	Name         string
 	Source       string
 	Type         string
 	HumanTier    bool
 	Value        string
+	Owner        string
 	GoogleScopes []string
 	GitHub       *GitHubScope
 
@@ -99,6 +105,10 @@ type Minted struct {
 	Expires  time.Time
 	Accounts []string
 	LeftOut  map[string][]string
+	// Scopes is, by account (lower-cased, as Accounts writes it), the installation each account's
+	// token is of (TokenScope), for a github-app, github-app-kms or github-installations release;
+	// nil for every other type and for an App's own JSON Web Token, which is of no installation.
+	Scopes map[string]TokenScope
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the
@@ -108,13 +118,16 @@ var (
 	// ErrMintStoredValue: the secret's stored value cannot be minted from (it does not decode, its
 	// key does not parse, it names no App id). Its owner stores a new value.
 	ErrMintStoredValue = errors.New("the stored value cannot be minted from")
-	// ErrMintRefused: the minter refuses the release (an Azure login that is not the configured
-	// human-tier secret, a github-app release that carries no profile's scope), or GitHub or
-	// Google refused (a 4xx that is no 408 and no rate limit, other than GitHub's 422 to a
-	// profile's token: a Google login that needs a new sign-in, an App with no installation on an
-	// account the scope names, a 401 to the App's own JWT). A refusal of the profile's scope is
-	// ErrMintNarrowingRefused, and the one refusal that is about the account alone is
-	// ErrMintNoInstallation.
+	// ErrMintRefused: the minter refuses the release (the configured Azure login secret below
+	// human tier; another Azure login secret whose stored name is no Kubernetes ServiceAccount
+	// name, or while the broker names no cluster issuer or reaches no cluster; a github-app
+	// release that carries no profile's scope), or GitHub, Google or the cluster's Kubernetes API
+	// refused (a 4xx that is no 408 and no rate limit, other than GitHub's 422 to a profile's
+	// token, and the cluster's 404 to the GET of a ServiceAccount the minter then makes and 409 to
+	// its create: a Google login that needs a new sign-in, an App with no installation on an
+	// account the scope names, a 401 to the App's own JWT, a 403 to the broker pod's own
+	// Kubernetes token). A refusal of the profile's scope is ErrMintNarrowingRefused, and the one
+	// refusal that is about the account alone is ErrMintNoInstallation.
 	ErrMintRefused = errors.New("the upstream refused the mint")
 	// ErrMintNarrowingRefused: the profile's scope in effect for the release cannot be served: its
 	// permissions, cut to what an installation holds, leave none but metadata (ErrMintEmptyCut); it
@@ -126,20 +139,25 @@ var (
 	// words are the ones it had for the narrowing a caller once asked for, which a released client
 	// still matches (packages/daemon's appauth).
 	ErrMintNarrowingRefused = errors.New("the narrowing cannot be served")
-	// ErrMintUpstream: GitHub or Google could not be asked or answered no usable reply (the network,
-	// a 5xx, a 408, a rate limit, a body past its cap or one that does not decode, a token GitHub
-	// describes as holding more than its request asked, which GitHubApp.Mint revokes at GitHub
-	// before it refuses), or the broker's Azure projected token is unreadable, malformed or
-	// expired.
-	// The broker's operator looks at the projected volume, egress and the upstream's status.
+	// ErrMintUpstream: GitHub, Google or the cluster's Kubernetes API could not be asked or
+	// answered no usable reply (the network, a 5xx, a 408, a rate limit, a body past its cap or
+	// one that does not decode, a token GitHub describes as holding more than its request asked,
+	// which GitHubApp.Mint revokes at GitHub before it refuses, a TokenRequest token that is no
+	// JWT, has expired or is not of the cluster's issuer), the broker pod cannot reach its
+	// cluster's API (no address, no token, no CA), or the broker's Azure projected token is
+	// unreadable, malformed or expired.
+	// The broker's operator looks at the projected volume, the pod's own ServiceAccount token and
+	// CA, egress and the upstream's status.
 	ErrMintUpstream = errors.New("the upstream could not be asked")
-	// ErrMintNotBound: the google-service-account secret this release names is not bound to the
-	// account its stored value holds — the deployment's BROKER_SERVICE_ACCOUNT_SECRETS names
-	// another account for this secret, or names the secret not at all. Unlike ErrMintStoredValue,
-	// which the secret's owner fixes by storing a new value, this one is the deployment
-	// operator's to fix in that setting, which is why it is a class of its own; the mint is
-	// refused before any credential is resolved and before any call reaches Google.
-	ErrMintNotBound = errors.New("the deployment binds no such account to this secret")
+	// ErrMintNotBound: the secret this release names is not bound to what its stored value holds:
+	// for a google-service-account or anthropic-federation secret, the deployment's
+	// BROKER_SERVICE_ACCOUNT_SECRETS names another account for it, or names it not at all; for a
+	// github-app-kms secret, BROKER_KMS_APP_SECRETS names another Cloud KMS key version, or none.
+	// Unlike ErrMintStoredValue, which the secret's owner fixes by storing a new value, this one is
+	// the deployment operator's to fix in that setting, which is why it is a class of its own; the
+	// mint is refused before any credential is resolved and before any call reaches Google or Cloud
+	// KMS.
+	ErrMintNotBound = errors.New("the deployment binds no such account or Cloud KMS key version to this secret")
 )
 
 // ErrMintEmptyCut is the refusal of a profile whose permissions, cut to what an installation holds,

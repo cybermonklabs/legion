@@ -24,3 +24,12 @@ export function sentAs(hint: string): string {
   }
   return found[0] as string;
 }
+
+/** The one refusal of the corpus prefixed by `code`, as the broker sends it. */
+export function sentWithCode(code: string): string {
+  const found = refusalCorpus.filter((one) => one.startsWith(`${code}:`));
+  if (found.length !== 1) {
+    throw new Error(`the refusal corpus holds ${found.length} refusals with code "${code}"`);
+  }
+  return found[0] as string;
+}

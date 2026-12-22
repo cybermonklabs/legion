@@ -8,7 +8,7 @@
 // route that takes one (internal/dispatch/itemblocks) and returns its refusal unchanged, so a
 // caller refuses exactly what Dispatch refuses rather than approximating it with a reader of its
 // own. NulInJSON is the walk Dispatch's input layer reads every JSON request body with for a
-// U+0000 (internal/dispatch/text), so a caller that stores a body's strings in PostgreSQL finds
+// U+0000, so a caller that stores a body's strings in PostgreSQL finds
 // the string Dispatch would refuse, by the same reading. That splitter and that walk are internal
 // packages, unreachable from another module; this package is the one public door onto them, which
 // is why it exists at all.
@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 // NulInJSON is the first string of the JSON value data that holds U+0000 - a member name or a
@@ -31,7 +32,7 @@ import (
 // when data stops being JSON before one. The caller refuses with its own wording, saying where in
 // value the U+0000 stands in its own count, and never sends value back.
 func NulInJSON(data []byte) (place, value string, found bool) {
-	return text.NulInJSON("", data)
+	return nuljson.NulInJSON("", data)
 }
 
 // Check answers the first rule Dispatch holds body to that it breaks, or nil when it breaks

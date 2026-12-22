@@ -101,7 +101,7 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 		if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.added"}); err != nil {
 			t.Fatalf("add a topic through pod A: %v", err)
 		}
-		if _, err := b.Remove(context.Background(), sessionID, []string{agent, "notifications.team.leaving"}, releasedByItsProcess); err != nil {
+		if _, err := b.Remove(context.Background(), sessionID, []string{agent, "notifications.team.leaving"}, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("unsubscribe through pod B: %v", err)
 		}
 		if got, want := storedTopics(t, a, sessionID), []string{"notifications.team.added"}; !slices.Equal(got, want) {
@@ -180,7 +180,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
 		t.Fatalf("interest future_field after a heartbeat = %q, want [1,2]", got)
 	}
-	if _, err := a.Remove(context.Background(), sessionID, []string{"notifications.team.gone"}, releasedByItsProcess); err != nil {
+	if _, err := a.Remove(context.Background(), sessionID, []string{"notifications.team.gone"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe: %v", err)
 	}
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
@@ -215,7 +215,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 
 	// A hand-back of the role's own topic that states no process may not free a claim naming one,
 	// and marks it handed back instead: another write of the claim.
-	if _, err := a.Remove(context.Background(), sessionID, []string{contracts.RoleTopicPrefix + "keeper"}, RoleReleaseAuthority{}); err != nil {
+	if _, err := a.Remove(context.Background(), sessionID, []string{contracts.RoleTopicPrefix + "keeper"}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand keeper back: %v", err)
 	}
 	claim = storedJSON(t, roles, "keeper")
@@ -289,11 +289,11 @@ func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 			t.Fatalf("store the unreadable claim: %v", err)
 		}
 	})
-	registry.roleKV = bus.NewKeyValue(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
+	registry.roleKV = withTwin(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
 		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", registry.now().UnixMilli())); err != nil {
 			t.Fatalf("rewrite the claim between the reaper's scan and its delete: %v", err)
 		}
-	}}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
+	}}, registry.roleKV)
 	if sweep, err := registry.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0); err != nil || sweep.Reaped != 0 {
 		t.Fatalf("reap role claims = %+v, %v; want none reaped: the claim the scan saw was rewritten", sweep, err)
 	}

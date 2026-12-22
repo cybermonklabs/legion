@@ -600,7 +600,6 @@ function DeliveryControls({
             </>
           ),
           count: chosen.length,
-          label: "Filter",
           onOpenChange: setPanelOpen,
           open: panelOpen,
           stacked: true,
@@ -811,7 +810,14 @@ export function DeliveryPage(): ReactNode {
     // less than its own `min-h-[28rem]`. Where the window is too short for both - 1280x800 and
     // 1280x720 - the page scrolls inside this box, rather than spill past the shell, which made
     // the document scroll on past it and took the shell's Navigation off the top of the screen.
-    <section className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto">
+    // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which Chromium
+    // and WebKit do not: -1 takes that stop away. The header's controls, the chart's and the
+    // list's are the Tab stops that bring each part into view, and the arrow keys scroll the box
+    // from any of them.
+    <section
+      className="flex flex-col gap-3 xl:h-[calc(100dvh-3rem)] xl:overflow-y-auto"
+      tabIndex={-1}
+    >
       {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own. */}
       <header
         className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"
@@ -845,7 +851,7 @@ export function DeliveryPage(): ReactNode {
       </header>
 
       {notConfigured ? (
-        <section aria-labelledby="delivery-setup-heading" className="max-w-4xl">
+        <section aria-labelledby="delivery-setup-heading">
           <h2
             className={`text-base font-semibold ${textPrimaryOnCanvas}`}
             id="delivery-setup-heading"
@@ -947,7 +953,12 @@ export function DeliveryPage(): ReactNode {
           />
 
           {drawn ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-4 xl:flex-row">
+            // Never shorter than the chart it holds. From `xl` the section scrolls the page, and
+            // the end room the foot's floats give it (`hooks/useFootInset.ts`) lands after its
+            // last child's box, this one. A box that shrank below the chart's `min-h-[28rem]`
+            // would leave the chart overflowing it, below that room, under a float at the end of
+            // the scroll.
+            <div className="flex flex-1 flex-col gap-4 xl:flex-row">
               <div className="flex h-[75dvh] min-h-[28rem] min-w-0 flex-col xl:h-auto xl:flex-1">
                 {state.view.mode === "timeline" ? (
                   <Timeline

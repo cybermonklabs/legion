@@ -143,7 +143,7 @@ func movesIntoMerging(t *testing.T, pool *pgxpool.Pool, want []record.MergeForwa
 	}
 	before := mergeForwardMessages(t, pool)
 	applyRefusingNothing(t, pool, readsAfter(6*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: conflictHead})
+		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "retro done", Commit: conflictHead})
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("after retro's completion the issue is in %s, want merging", got)
 	}

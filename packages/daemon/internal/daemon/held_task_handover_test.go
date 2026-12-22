@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -311,7 +312,7 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: heldTaskProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	trees := outboxTreeStore(t, pool, heldTaskRoot)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = keptClaimStore{Store: trees}
@@ -340,9 +341,10 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		log: quietLogger(), pool: pool, dispatchProject: heldTaskProject, records: records, supervisor: sup,
 		notices: &outboxPublisher{}, handlers: []intake.Handler{engine, rig.admission}, engine: engine, trees: trees,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
-		},
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	rig.put(rig.root)
 	rig.put(rig.child)
@@ -362,7 +364,7 @@ func (r *heldTaskRig) put(issue record.Issue) {
 // session that goes on running across the root's park and its next run.
 func (r *heldTaskRig) launchArchitect() {
 	r.t.Helper()
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: r.token, Project: "legion", Tree: heldTaskRoot,
 		Issue: heldTaskRoot, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create the architect claim: %v", err)
@@ -432,11 +434,13 @@ func (r *heldTaskRig) waitForSlot() {
 	r.put(r.root)
 }
 
-// linger is the root closed with its tree lingering, which is where the end of a linger hands a
-// child still in the workflow to Legion (workflow's unfinishedHandOvers).
+// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
+// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
 func (r *heldTaskRig) linger() {
 	r.t.Helper()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
+	// lingerExpired), so the deadline is now, not after it.
+	until := time.Now()
 	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
 	r.put(r.root)
 }
@@ -547,7 +551,7 @@ func (r *heldTaskRig) storedDelivery() *supervise.Delivery {
 // alone, which is the restart path this rewrite has to say the same thing after.
 func (r *heldTaskRig) restoredPending() *supervise.Delivery {
 	r.t.Helper()
-	stored, err := r.trees.EveryClaimOfProject(r.ctx, "legion")
+	stored, err := snapshotClaims(r.ctx, r.trees, "legion")
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

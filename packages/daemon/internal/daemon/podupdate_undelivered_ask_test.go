@@ -73,7 +73,7 @@ func TestPodUpdateAskTheEarlierReleaseQueuedAndMarkedIsDeliveredOnceAfterTheCuto
 	}
 	if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 		Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod,
-		Text: supervise.UpdateTask(claim.RoleImplementer, podUpdateRound, podUpdateDrift, podUpdateBound),
+		Text: supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound),
 	}); err != nil || !written {
 		t.Fatalf("queue the earlier release's ask = %t, %v; want it written", written, err)
 	}
@@ -287,7 +287,7 @@ func TestPodUpdateAskNoHolderOfAnOlderRowLeavesOneDeliveredAskOfTheRound(t *test
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			text := supervise.UpdateTask(claim.RoleImplementer, podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
 			for range 2 {
 				if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 					Role: claim.RoleImplementer, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
@@ -367,7 +367,7 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 			rig.drifts(podUpdateDrift)
 			rig.tick()
 			rig.awaitRound(claim.RoleTester, podUpdateRound)
-			text := supervise.UpdateTask(claim.RoleTester, podUpdateRound, podUpdateDrift, podUpdateBound)
+			text := supervise.UpdateTask(podUpdateRound, podUpdateDrift, podUpdateBound)
 			if written, err := rig.s.plan.enqueue(rig.ctx, podUpdateIssue, record.UpdateAsk{
 				Role: tc.role, Claim: tc.queued, Round: podUpdateRound, Pod: podUpdatePod, Text: text,
 			}); err != nil || !written {
@@ -404,9 +404,9 @@ func TestPodUpdateAsksAClaimWhileAnotherClaimOfItsRoleHasAnAskQueued(t *testing.
 // in all.
 //
 // The negative control is a row that takes the lock with waiting: the run below does not return
-// while the relaunch is held inside its Resume, and the wait for its answer gives up by name at the
-// test binary's deadline (testwait.Receive). On 74ab1cd3, which published with no lock held, the
-// row publishes while the relaunch holds the claim.
+// while the relaunch is held inside its Resume, and the wait for its answer, testwait.Receive,
+// gives up by name. On 74ab1cd3, which published with no lock held, the row publishes while the
+// relaunch holds the claim.
 func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -503,9 +503,18 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()
 	rig.lane.notices = stoppingPublisher{outboxNotices: rig.listener, cancel: stop}
-	if err := rig.lane.execute(stopping, row); err != nil {
-		t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
-	}
+	// A machine whose lock is held answers a wait having published nothing (supervise's
+	// ErrMachineBusy), and the lane runs that row again, as runAsk does.
+	testwait.Eventually(t, "the ask delivered as the daemon stopped to finish", func() bool {
+		err := rig.lane.execute(stopping, row)
+		if errors.Is(err, supervise.ErrMachineBusy) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("the ask delivered as the daemon stopped = %v, want the row finished", err)
+		}
+		return true
+	})
 	if n := rig.deliveredTo(claim.RoleImplementer); n != 1 {
 		t.Fatalf("the implementer's topic was delivered %d asks, want one", n)
 	}

@@ -50,8 +50,8 @@ import { timeLeft, until } from "@legion/test-fixtures/wait";
 // LEGION_* environment against a stand-in daemon, real NATS, and no `--config` overlay and no
 // `async` or `bash` settings in the profile, so the pin's own `--mode rpc` defaults decide.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
-// pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
+// controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where ci.yaml's
+// test-x86_64 leg supplies both (`ompNatsGuard`). The message is published over the core NATS
 // client protocol on a socket rather than through the `nats` package: extensions/legion.test.ts
 // and extensions/legion-role-claim.test.ts replace `nats` for their whole process, and a socket
 // keeps this case green in a run that loads them.

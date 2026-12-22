@@ -14,6 +14,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   installResizeObserver,
   type ResizeControl,
@@ -228,9 +229,11 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     read_through: input.read_through ?? undefined,
     unread_replies: 0,
   }));
+  const { listAgentStates, listAgents } = answerRegistry(() => registry);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
-    spyOn(api, "listAgents").mockImplementation(async () => registry),
+    listAgents,
+    listAgentStates,
     spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
@@ -547,10 +550,17 @@ test("a lingering view leaves the tab's name to the view in front", async () => 
     agent.session_id === PLANNER ? { ...agent, title: "Planner on INFRA-9" } : agent
   );
   await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["agents"] });
+    await queryClient.invalidateQueries({ queryKey: ["agent-states"] });
   });
 
-  await waitFor(() => expect(within(viewOf(PLANNER)).getByText(/Planner on INFRA-9/)).toBeTruthy());
+  // The header names the session; the empty composer's hint names it too, so read the header.
+  await waitFor(() =>
+    expect(
+      within(within(viewOf(PLANNER)).getByTestId("agent-view-header")).getByText(
+        /Planner on INFRA-9/
+      )
+    ).toBeTruthy()
+  );
   expect(document.title).toContain("Reviewer");
   expect(document.title).not.toContain("INFRA-9");
 });
@@ -974,8 +984,8 @@ test("a pane area that narrows in a window of the same width and takes away the 
 // press at the workspace's root (`app.tsx`), then shows the sidebar, which narrows the pane area
 // below two panes' room. React commits that width in a task of its scheduler, which can come after
 // a press that nothing holds has ended, a frame and a task after it (`afterComponents` in
-// `focus-place.ts`). The workspace holds the press from its measure to its next commit, so the
-// focus the narrowing takes from the right pane goes to the left pane.
+// `components/after-components.ts`). The workspace holds the press from its measure to its next
+// commit, so the focus the narrowing takes from the right pane goes to the left pane.
 test("a press armed at the workspace's root, as Shift+S arms it, hands the right pane's focus to the left pane once the pane area it narrowed commits a frame and a task later", async () => {
   mockDispatch();
   renderShell(`/agents/${PLANNER}/live?beside=${REVIEWER}`);

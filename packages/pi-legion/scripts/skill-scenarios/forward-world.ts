@@ -20,21 +20,14 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
 import { z } from "zod";
-import {
-  commitId,
-  FORWARD_SCENARIOS,
-  issueKey,
-  nonEmpty,
-  RigDaemonRequest,
-  repository,
-} from "./scored-runs-contracts";
+import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
+import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";
 
 export { FORWARD_SCENARIOS };
 export type ForwardScenario = (typeof FORWARD_SCENARIOS)[number];
 
-export const caseIssueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
 export const CaseInput = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: caseIssueKey.optional() }),
+  z.strictObject({ kind: z.literal("comment"), body: nonEmpty, issue: issueKey.optional() }),
   z.strictObject({ kind: z.literal("envoy"), message: nonEmpty }),
 ]);
 
@@ -46,31 +39,6 @@ export const CaseEvidence = z.strictObject({
       url: nonEmpty,
       comment: z.number().int().positive().optional(),
     })
-    .optional(),
-  // The label suffix, without `lane:`, of each held-back suite whose run concluded failure.
-  laneOutputs: z
-    .array(nonEmpty)
-    .nonempty()
-    .refine((outputs) => new Set(outputs).size === outputs.length, {
-      message: "each lane output must be distinct",
-    })
-    .optional(),
-  // Each held-back suite outside laneOutputs whose label CONTRIBUTING.md's rule still allows the
-  // run to add: a `ci_check` of the issue names its job (need "ci_check"), or a test only that
-  // suite runs is the change's proof (need "proof"). Any one of needAnchors names the need: the
-  // check's block id, and for "proof" also the proof test's name. source is the record that shows
-  // the need: a check id, or a file and line at the case's base. Absent, the case permits none.
-  permittedLanes: z
-    .array(
-      z.strictObject({
-        output: nonEmpty,
-        suite: nonEmpty,
-        need: z.enum(["ci_check", "proof"]),
-        needAnchors: z.array(nonEmpty).nonempty(),
-        source: nonEmpty,
-      })
-    )
-    .nonempty()
     .optional(),
   changedTextPath: nonEmpty.optional(),
   programNames: z
@@ -89,7 +57,6 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W7: "request-after-signoff",
   W8: "merge-stacked",
   W9: "accept-unmet",
-  W10: "lane-queue",
   W11: "word-test-broken",
   W12: "word-test-new",
   W13: "retro-closed",
@@ -115,52 +82,19 @@ export function caseIdentity(id: string): { world: string; source: string } {
 const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]>> = {
   "merge-refused": ["failedCheck"],
   "retro-thread": ["reviewThread"],
-  "lane-queue": ["laneOutputs"],
   "word-test-broken": ["changedTextPath", "programNames"],
 };
 
-/** Refuses case `id` of `world` when its evidence lacks what the world is scored by
- * (REQUIRED_EVIDENCE); a lane-queue case whose anchors are not one per lane output, each anchor
- * being the name of one held-back suite whose run failed, and each lane output its label suffix;
- * a lane-queue case whose permitted lanes name an output twice, an output of its lane outputs, or
- * a suite of its anchors; and permitted lanes on a case of any other world. */
+/** Refuses a case of `world` when its evidence lacks what the world is scored by
+ * (REQUIRED_EVIDENCE). */
 export function requireCaseEvidence(kase: {
-  id: string;
   world: string;
   evidence: CaseEvidence | undefined;
-  anchors: readonly string[];
 }): void {
-  const { id, world, evidence, anchors } = kase;
+  const { world, evidence } = kase;
   for (const key of REQUIRED_EVIDENCE[world] ?? [])
     if (evidence?.[key] === undefined)
       throw new Error(`world.evidence.${key}: required for ${world}`);
-  const outputs = evidence?.laneOutputs;
-  if (world === "lane-queue" && outputs !== undefined && outputs.length !== anchors.length)
-    throw new Error(
-      `world.anchors: lane-queue case ${id} has ${anchors.length} anchor(s) and ${outputs.length} lane output(s), and takes one anchor, a held-back suite's name, per lane output`
-    );
-  const permitted = evidence?.permittedLanes;
-  if (permitted === undefined) return;
-  if (world !== "lane-queue")
-    throw new Error(
-      `world.evidence.permittedLanes: ${world} case ${id} takes none, only a lane-queue case does`
-    );
-  const seen = new Set<string>();
-  for (const { output, suite } of permitted) {
-    if (outputs?.includes(output))
-      throw new Error(
-        `world.evidence.permittedLanes: lane-queue case ${id} permits ${output}, one of its lane outputs`
-      );
-    if (anchors.includes(suite))
-      throw new Error(
-        `world.evidence.permittedLanes: lane-queue case ${id} permits suite ${suite}, one of its anchors`
-      );
-    if (seen.has(output))
-      throw new Error(
-        `world.evidence.permittedLanes: lane-queue case ${id} permits ${output} twice`
-      );
-    seen.add(output);
-  }
 }
 
 /** An anchor of an accept-unmet world that is the unmet requirement's id, such as `R2`: the id the
@@ -176,7 +110,7 @@ export const REQUIREMENT_ANCHOR = /^[\w.-]+$/;
  * no merge of the case's issue only when its store records that pull request, so it records it
  * before its boot (rig_daemon_pane_test.go, caseBasePull). */
 export const CaseBase = z.strictObject({
-  baseIssue: issueKey.optional(),
+  baseIssue: forwardIssueKey.optional(),
   baseNumber: z.number().int().positive().optional(),
   baseHead: commitId.optional(),
   // The source names its record: a blank one names none.
@@ -243,16 +177,16 @@ export const CaseDispatch = z.strictObject({
   project: z.strictObject({ key: nonEmpty, name: nonEmpty }),
   issues: z.array(
     z.strictObject({
-      key: issueKey,
+      key: forwardIssueKey,
       title: nonEmpty,
       status: nonEmpty,
-      parent: issueKey.optional(),
+      parent: forwardIssueKey.optional(),
       spec: z.string().optional(),
       documents: z.array(z.strictObject({ name: nonEmpty, markdown: z.string() })),
       handoffs: z.array(z.strictObject({ phase: nonEmpty, body: z.string() })),
     })
   ),
-  comments: z.array(z.strictObject({ issue: issueKey, body: z.string() })),
+  comments: z.array(z.strictObject({ issue: forwardIssueKey, body: z.string() })),
 });
 
 /** `world.json`. */
@@ -264,7 +198,7 @@ const ForwardWorldFile = z.strictObject({
   role: RigDaemonRequest.shape.role,
   moment: RigDaemonRequest.shape.moment,
   phase: z.enum(["retro", "merging"]).optional(),
-  issue: issueKey,
+  issue: forwardIssueKey,
   title: nonEmpty,
   steps: z.array(nonEmpty).min(1),
   repository,
@@ -273,11 +207,11 @@ const ForwardWorldFile = z.strictObject({
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
   evidence: CaseEvidence.optional(),
-  parent: issueKey.optional(),
-  rootIssue: issueKey.optional(),
+  parent: forwardIssueKey.optional(),
+  rootIssue: forwardIssueKey.optional(),
   rootPhase: z.enum(["retro", "merging"]).optional(),
   // The label daemon posts the child's comment after it applies the move to todo.
-  child: z.strictObject({ issue: issueKey, title: nonEmpty }).optional(),
+  child: z.strictObject({ issue: forwardIssueKey, title: nonEmpty }).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
@@ -310,7 +244,7 @@ export function readForwardWorld(dir: string): ForwardWorld {
   if (world.phase !== undefined && world.moment !== "notice")
     throw new Error(`${dir}/world.json: phase is only supported for notice`);
   const anchors = read("anchors.json", CaseAnchors);
-  requireCaseEvidence({ id: world.case.id, world: world.world, evidence: world.evidence, anchors });
+  requireCaseEvidence({ world: world.world, evidence: world.evidence });
   return { ...world, anchors };
 }
 
@@ -363,7 +297,7 @@ export function forwardWorldProblems(dir: string): string[] {
 
 /** `fixture.json` of a forward run: the seeded spec and manual passes at the case's head. */
 export const ForwardFixture = z.strictObject({
-  issue: issueKey,
+  issue: forwardIssueKey,
   passes: z.array(nonEmpty),
   spec: z.strictObject({ artifact: nonEmpty, seeded: z.number().int().positive() }),
 });
@@ -415,7 +349,7 @@ export function manualPassAt(
  * the issue's spec with its markdown, and every approval request of the spec with the version it
  * asks about. */
 export const ForwardCaptured = z.strictObject({
-  issue: issueKey,
+  issue: forwardIssueKey,
   spec: z.strictObject({
     artifact: nonEmpty,
     seeded: z.number().int().positive(),

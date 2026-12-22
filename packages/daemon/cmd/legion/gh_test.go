@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/testfifo"
@@ -81,7 +82,7 @@ func legionGh(t *testing.T, env map[string]string, args ...string) (code int, st
 func ghWrapperDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := execfile.Write(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec '"+legionCopy(t)+"' gh \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legionCopy(t))+" gh \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -90,14 +91,15 @@ func ghWrapperDir(t *testing.T) string {
 // legionCommand is the one environment a `legion` command of these tests is given: this test
 // binary as `legion args…` in the working directory dir, with env and nothing of this process's
 // own but PATH, whose head is a pane's `gh` wrapper (ghWrapperDir) unless env names a PATH of its
-// own, and this binary's deadline (testDeadlineEnviron), which bounds what the run waits for. A test
-// that drives the run itself — one that signals it, or starts it under a shell of its own — takes
-// the command and runs it, so that base environment is built in one place.
+// own, and what a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what
+// the run waits for, and an exit with no sleep of the race detector's. A test that drives the run
+// itself — one that signals it, or starts it under a shell of its own — takes the command and runs
+// it, so that base environment is built in one place.
 func legionCommand(t *testing.T, dir string, env map[string]string, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(legionCopy(t), args...)
 	cmd.Dir = dir
-	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, testDeadlineEnviron()...)
+	cmd.Env = append([]string{testMainEnv + "=1", testRoleStateEnv + "=" + t.TempDir(), "PATH=" + ghWrapperDir(t) + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}, legionCopyEnviron()...)
 	for name, value := range env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -106,14 +108,15 @@ func legionCommand(t *testing.T, dir string, env map[string]string, args ...stri
 
 // testGhChildEnviron is what this package's test binary, run as `legion`, hands gh beside the
 // allowlist (ghChildTestEnviron): testMainEnv, so the `gh` wrapper gh's git runs as its credential
-// helper runs this binary as `legion` again, with this binary's deadline (testDeadlineEnviron);
-// every variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the
-// pairs testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of
-// naming them here and nowhere in the binary. The stand-ins tell the guard's visibility read by
-// its argv, as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read
-// is handed on.
+// helper runs this binary as `legion` again, with what a copy takes from this binary
+// (legionCopyEnviron), which also reaches each stand-in real gh that is a copy of it; every
+// variable of environ the stand-in real gh of these tests reads (GH_STANDIN_*); and the pairs
+// testGhChildEnv names. None of these is one ghChildEnviron keeps, which is the point of naming
+// them here and nowhere in the binary. The stand-ins tell the guard's visibility read by its argv,
+// as the real gh would have to (ghStandInPrefix), so no Legion variable naming that read is handed
+// on.
 func testGhChildEnviron(environ []string) []string {
-	out := append([]string{testMainEnv + "=1"}, testDeadlineEnviron()...)
+	out := append([]string{testMainEnv + "=1"}, legionCopyEnviron()...)
 	if roleState := os.Getenv(testRoleStateEnv); roleState != "" {
 		out = append(out, testRoleStateEnv+"="+roleState)
 	}
@@ -226,16 +229,15 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		{[]string{"pr", "list"}, defaultDir},
 		{[]string{"pr", "view", "1", "-R", "acme/widgets", "--help=false"}, filepath.Join(root, "acme")},
 		{[]string{"api", "repos/sjawhar/legion-smoke", "--help=false", "-q", "."}, filepath.Join(root, "sjawhar")},
-		// A command naming one repository, by -R and by `gh api`'s endpoint, is its owner's
-		// directory's too: the owner's lease reaches every repository its installation holds,
-		// so the bundle holds no narrower token to run such a command with.
+		// A command naming one repository runs in its owner's directory unless a rename routes
+		// it elsewhere. Each owner's lease reaches its installation's repositories.
 		{[]string{"pr", "view", "1", "-R", "sjawhar/legion"}, filepath.Join(root, "sjawhar")},
 		{[]string{"api", "repos/sjawhar/legion/pulls/1", "--jq", ".title"}, filepath.Join(root, "sjawhar")},
 		{[]string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/legion-smoke"}, filepath.Join(root, "sjawhar")},
 		{[]string{"repo", "list", "sjawhar"}, filepath.Join(root, "sjawhar")},
-		// A repository of an owner no record of the project names: the bundle holds that owner's
-		// directory because the role's App is installed on the account, and the token in it
-		// reaches every repository of that installation.
+		// A repository of an owner no issue record of the project names, as a pull request
+		// linked on the issue can be: the bundle holds that owner's directory, and the command
+		// is routed by its owner alone.
 		{[]string{"pr", "create", "-R", "example-org/deployment", "--fill"}, filepath.Join(root, "example-org")},
 	} {
 		code, stdout, stderr := legionGh(t, env, tc.args...)
@@ -298,7 +300,7 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 	}
 	// Nor may another wrapper of the machine's own lead PATH: gh would make it its git helper.
 	shims := t.TempDir()
-	if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/sh\nGH_TOKEN=$(cat ~/.token) exec '"+stub+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/sh\nGH_TOKEN=$(cat ~/.token) exec "+shellprefix.Literal(stub)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	shimmed := map[string]string{"PATH": shims + ":" + wrappers + ":" + os.Getenv("PATH")}
@@ -414,15 +416,15 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)
 	starts := filepath.Join(t.TempDir(), "starts")
 	legion := filepath.Join(t.TempDir(), "legion")
-	counting := "#!/bin/sh\necho start >>'" + starts + "'\n[ \"$(wc -l <'" + starts + "')\" -le 4 ] || exit 97\n" +
-		testMainEnv + "=1 exec '" + legionCopy(t) + "' \"$@\"\n"
+	counting := "#!/bin/sh\necho start >>" + shellprefix.Literal(starts) + "\n[ \"$(wc -l <" + shellprefix.Literal(starts) + ")\" -le 4 ] || exit 97\n" +
+		testMainEnv + "=1 exec " + shellprefix.Literal(legionCopy(t)) + " \"$@\"\n"
 	wrappers, elsewhere := t.TempDir(), t.TempDir()
 	shim := filepath.Join(t.TempDir(), "gh")
 	for path, script := range map[string]string{
 		legion:                         counting,
-		filepath.Join(wrappers, "gh"):  "#!/bin/sh\nexec '" + legion + "' gh \"$@\"\n",
-		filepath.Join(elsewhere, "gh"): "#!/bin/sh\nexec '" + legion + "' gh \"$@\"\n",
-		shim:                           "#!/bin/sh\nexec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n",
+		filepath.Join(wrappers, "gh"):  "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " gh \"$@\"\n",
+		filepath.Join(elsewhere, "gh"): "#!/bin/sh\nexec " + shellprefix.Literal(legion) + " gh \"$@\"\n",
+		shim:                           "#!/bin/sh\nexec " + shellprefix.Literal(filepath.Join(wrappers, "gh")) + " \"$@\"\n",
 	} {
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -528,8 +530,8 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 			}
 			record := filepath.Join(t.TempDir(), "read")
 			readsVisibility := "cat >/dev/null 2>&1\n" +
-				leakguard.VisibilityReadVar + "=" + slug + " gh " + strings.Join(leakguard.VisibilityReadArgs(slug), " ") + " >/dev/null 2>'" + record + "'\n" +
-				"echo \"exit $?\" >'" + record + ".status'\nexit 0\n"
+				leakguard.VisibilityReadVar + "=" + slug + " gh " + strings.Join(leakguard.VisibilityReadArgs(slug), " ") + " >/dev/null 2>" + shellprefix.Literal(record) + "\n" +
+				"echo \"exit $?\" >" + shellprefix.Literal(record+".status") + "\nexit 0\n"
 			env := envFor(shim)
 			env["PUBLIC_LEAK_CHECK"] = leakguardtest.Write(t, t.TempDir(), readsVisibility)
 			env[leakguard.RunByRealGhVar] = shim
@@ -552,7 +554,7 @@ func TestLegionGhRefusesARealGhThatRunsLegionGhAgain(t *testing.T) {
 	shimStarts := filepath.Join(t.TempDir(), "shim-starts")
 	countedShim := func(before string) string {
 		path := filepath.Join(t.TempDir(), "gh")
-		script := "#!/bin/sh\necho start >>'" + shimStarts + "'\n" + before + "exec '" + filepath.Join(wrappers, "gh") + "' \"$@\"\n"
+		script := "#!/bin/sh\necho start >>" + shellprefix.Literal(shimStarts) + "\n" + before + "exec " + shellprefix.Literal(filepath.Join(wrappers, "gh")) + " \"$@\"\n"
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -626,7 +628,7 @@ func TestTheRuntimesGhWrappersAreOnesLegionGhAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin"); err != nil {
+	if err := workerbin.Install(root, "/opt/legion state/legion", "/usr/bin:/bin", paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	pane, err := os.ReadFile(filepath.Join(workerbin.LauncherDir(root), "gh"))
@@ -739,7 +741,7 @@ func ghStandInHelp(help string) string {
 	return "#!/bin/sh\nfor last; do :; done\n" +
 		"if [ \"$last\" = --help ]; then\n" +
 		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n"
+		"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n"
 }
 
 // ghRefusal is what the stand-in checks of this package print when they refuse a `legion gh`
@@ -1588,7 +1590,7 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 			script := "#!/bin/sh\nfor last; do :; done\n" +
 				"if [ \"$last\" = --help ]; then\n" +
 				"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-				"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
+				"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n" +
 				"if [ \"$4\" = graphql ]; then\n  :\n" + tc.graphql + "fi\n" +
 				"echo rest >> \"$GH_STANDIN_RECORD\"\n" + tc.rest
 			if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
@@ -1598,10 +1600,11 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The stand-in curl runs with only the names leakguard.TokenChildKeeps keeps, which hold
-			// no GH_STANDIN_RECORD, so its record's path is written into it. It reads the token the
-			// guard hands it on its standard input, as curl does, and keeps none of it.
+			// no GH_STANDIN_RECORD, so its record's path is written into it, one literal shell word
+			// (shellprefix.Literal). It reads the token the guard hands it on its standard input, as
+			// curl does, and keeps none of it.
 			curl := filepath.Join(t.TempDir(), "curl")
-			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> '"+record+"'\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
+			if err := execfile.Write(curl, []byte("#!/bin/sh\ncat >/dev/null\necho curl >> "+shellprefix.Literal(record)+"\n"+cmp.Or(tc.curl, curlUnreached)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			code, stdout, stderr := legionGh(t, map[string]string{
@@ -2020,6 +2023,29 @@ func TestLegionGhKeepsVisibilityAndLogsCalls(t *testing.T) {
 	}
 }
 
+// A call whose environment names no XDG_STATE_HOME writes its line under the home's own state
+// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than writing none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a pane that wrote
+// nothing would leave no record of what its agent asked GitHub for.
+func TestTheGhCallLogFallsBackToHomeLocalState(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	env := map[string]string{"HOME": home, "LEGION_ROLE": "tester", "LEGION_ISSUE": "LEGION-43"}
+
+	appendGhCallLog(env, "acme/widgets", "pr create", "github", 0)
+
+	path := filepath.Join(home, ".local", "state", "legion-gh", "calls.log")
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the call log at %s: %v", path, err)
+	}
+	for _, want := range []string{`role="tester"`, `issue="LEGION-43"`, `repository="acme/widgets"`, `path="pr create"`, `visibility="github"`, "status=0"} {
+		if !strings.Contains(string(log), want) {
+			t.Errorf("the call log line %q does not name %q", log, want)
+		}
+	}
+}
+
 // Concurrent processes share one log and rotate it as one operation, so no appended line that
 // fits after the oversized prior content is lost.
 //
@@ -2317,9 +2343,9 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 	// A row that fails before it reads `legion gh`'s end ends both processes here, by the order of
 	// their events. gh is released. A `legion gh` whose gh never started has nothing that release
 	// reaches, so it is killed at once; one whose gh runs ends with gh, and is killed only if it
-	// has not ended 10 s before the binary's deadline. Then the cleanup waits for the stand-in
-	// itself to be gone, which a killed `legion gh` no longer waits for, so nothing writes into the
-	// row's directories while they are removed.
+	// has not ended when its testwait.Bounded wait gives up. Then the cleanup waits for the
+	// stand-in itself to be gone, which a killed `legion gh` no longer waits for, so nothing writes
+	// into the row's directories while they are removed.
 	ended := false
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0o600)
@@ -2329,7 +2355,7 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(testwait.Bounded(t, 1<<60, 10*time.Second)):
+			case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
 				_ = command.Process.Kill()
 				<-done
 			}
@@ -2364,15 +2390,14 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// gh ends within one tick of its release, and `legion gh` with it; the wait has no fixed span,
-	// and a `legion gh` that never ends fails the row 30 s before the binary's deadline, which the
-	// cleanup's kill then ends.
+	// gh ends within one tick of its release, and `legion gh` with it; one that never ends fails
+	// the row when its testwait.Remaining wait gives up, and the cleanup's kill then ends it.
 	var waited error
 	select {
 	case waited = <-done:
 		ended = true
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
-		t.Fatalf("legion gh did not end after gh was released, to 30 s before the test binary's deadline: %s", readRecord(t, printed.Name()))
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("legion gh did not end after gh was released, before its testwait bound expired: %s", readRecord(t, printed.Name()))
 	}
 	if waited != nil {
 		t.Fatalf("legion gh = %v, want gh's own 0: %s", waited, readRecord(t, printed.Name()))
@@ -2807,6 +2832,50 @@ func TestLegionGhPassesAHelpCallAndOpensNothing(t *testing.T) {
 			}
 			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
 				t.Errorf("the shared check recorded %q, want its one run of the call, %q", got, want)
+			}
+		})
+	}
+}
+
+// A help call of `run watch`, by `--help` or by a `-h` no option of the leaf takes, reaches gh with
+// its arguments as given and prints no polling notice, an interval under the floor among them,
+// since gh only prints for it (ghroute.Target.PrintsOnly), although ghroute.TargetOf names its
+// command `run watch` as it names a call of that leaf: `legion gh run watch 42 --help`, `run watch
+// 42 -h` and `run watch 42 -i 3 --help` run gh with those words alone, print gh's help and leave
+// standard error empty. `legion gh run watch 42` still runs gh with `--interval 60` added and
+// prints the one notice line (ghRunWatchArgs, ghRunWatchNotice). Each call's guard reads the
+// caller's own argv. Every command is read from gh 2.98.0's saved walk (ghHelpStandIn).
+func TestLegionGhRunWatchHelpGetsNoInterval(t *testing.T) {
+	t.Parallel()
+	root, defaultDir := gitCredentialBundle(t)
+	stub := ghHelpStandIn(t)
+	for _, tc := range []struct {
+		name         string
+		args, ghArgs []string
+		stderr       string
+	}{
+		{"--help", []string{"run", "watch", "42", "--help"}, []string{"run", "watch", "42", "--help"}, ""},
+		{"-h", []string{"run", "watch", "42", "-h"}, []string{"run", "watch", "42", "-h"}, ""},
+		{"--help with an interval under the floor", []string{"run", "watch", "42", "-i", "3", "--help"}, []string{"run", "watch", "42", "-i", "3", "--help"}, ""},
+		{"no help", []string{"run", "watch", "42"}, []string{"run", "watch", "42", "--interval", "60"},
+			"legion gh: run watch polls at most once every 60 seconds, to spare the GitHub App's hourly API limit\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records := t.TempDir()
+			ghRecord, checkRecord := filepath.Join(records, "gh"), filepath.Join(records, "check")
+			code, stdout, stderr := legionGh(t, map[string]string{
+				"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root,
+				"PUBLIC_LEAK_CHECK": leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
+				"GH_STANDIN_RECORD": ghRecord, "LEAK_CHECK_RECORD": checkRecord, "XDG_STATE_HOME": filepath.Join(records, "state"),
+			}, tc.args...)
+			if code != 0 || stdout != "the help gh prints\n" || stderr != tc.stderr {
+				t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0, the stand-in's line and stderr %q", tc.args, code, stdout, stderr, tc.stderr)
+			}
+			if got, want := readRecord(t, ghRecord), "gh "+strings.Join(tc.ghArgs, " ")+"\n"; got != want {
+				t.Errorf("gh recorded %q, want its one run of the call, %q", got, want)
+			}
+			if got, want := readRecord(t, checkRecord), ghGuardRun(tc.args); got != want {
+				t.Errorf("the shared check recorded %q, want its one run of the caller's argv, %q", got, want)
 			}
 		})
 	}

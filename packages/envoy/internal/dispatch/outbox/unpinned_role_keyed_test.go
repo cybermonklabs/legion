@@ -8,8 +8,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A copy the comment's one unanswered @role: mention may yet be pinned to goes in the pass that
@@ -34,7 +34,7 @@ func TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey(t *testing
 	const routed = "routed-to-a-session-the-unanswered-mention-may-name"
 	const mentioned = "mentioned-and-held-by-nobody-the-outbox-can-name"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + mentioned
 	route := "role:" + routed
 
@@ -106,7 +106,7 @@ func TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore(t *testing.T) {
 	const first = "mentioned-first-and-held-by-nobody-the-outbox-can-name"
 	const second = "mentioned-second-and-held-by-nobody-the-outbox-can-name"
 	const holder = "ses_holds_the_routed_role_and_claims_the_issue"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	firstTarget, secondTarget := "role:"+first, "role:"+second
 	route := "role:" + routed
 
@@ -157,8 +157,8 @@ func TestTwoUnpinnedRoleMentionsHoldTheirCopiesAsBefore(t *testing.T) {
 	// Both senders resolve, find no session, and fail their attempts, as they do within a round
 	// trip. Nothing is pinned, so the copies are the outbox's and go under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
-	`, commentID); err != nil {
+		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
+	`, commentID, contracts.NoLiveSession); err != nil {
 		t.Fatalf("fail the comment's mentions: %v", err)
 	}
 	dueNow(t, rig.database, comment.ID)
@@ -189,7 +189,7 @@ func TestAForwardWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 	const lapsed = "mentioned-first-whose-attempt-is-past-its-lease"
 	const live = "mentioned-second-whose-attempt-is-live"
 	const holder = "ses_holds_the_routed_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	lapsedTarget, liveTarget := "role:"+lapsed, "role:"+live
 	route := "role:" + routed
 
@@ -232,8 +232,8 @@ func TestAForwardWaitsForALiveUnnamedMentionBesideALapsedOne(t *testing.T) {
 	// Both senders resolve, find no session and fail their attempts: nothing is pinned, so the
 	// copy is the outbox's and goes under the event's own key.
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update comment_deliveries set state = 'failed', error = 'no live session' where comment_id = $1
-	`, commentID); err != nil {
+		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
+	`, commentID, contracts.NoLiveSession); err != nil {
 		t.Fatalf("fail the comment's mentions: %v", err)
 	}
 	dueNow(t, rig.database, comment.ID)

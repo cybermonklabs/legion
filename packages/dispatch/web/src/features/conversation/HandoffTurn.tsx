@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-
 import { api } from "../../api/client";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -14,6 +16,7 @@ import {
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import type { DwellRef } from "../shell/useDwell";
 import { AvatarTurn, TurnPin, UnreadMark } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
@@ -59,9 +62,11 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     return (
       <div className="mt-2 text-sm" data-handoff-raw id={id}>
         <MarkdownBody
+          taskComments={WHOLE_TEXT}
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
           tree={trees !== undefined && Object.hasOwn(trees, "") ? trees[""] : undefined}
+          wholeText
         />
       </div>
     );
@@ -74,14 +79,18 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
           <dd className="min-w-0">
             {shape === "prose" ? (
               <MarkdownBody
+                taskComments={WHOLE_TEXT}
                 markdown={text}
                 surface="conversation-handoff-body"
                 tree={trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined}
+                wholeText
               />
             ) : shape === "json" ? (
               // The session's data, as the JSON it is: the reading list's
               // `conversation-handoff-data`.
-              <pre className={handoffPre}>{text}</pre>
+              <ScrollingText className={handoffPre} name={HANDOFF_DATA_TEXT_LABEL}>
+                {text}
+              </ScrollingText>
             ) : (
               <span className="break-words whitespace-pre-wrap">
                 {/* A number, a boolean or null, as its JSON text: the reading list's
@@ -119,6 +128,7 @@ export function HandoffTurn({
   }, [current]);
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
+  const firstScreen = useTurnFirstScreen();
   return (
     <AvatarTurn
       actions={<TurnPin onPin={onPin} pinned={pinned} />}
@@ -129,7 +139,10 @@ export function HandoffTurn({
     >
       <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
         <AgentName actor={author} className="font-semibold" inline />
-        <Timestamp at={item.handoff.created_at} />
+        {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+        <span {...firstScreen}>
+          <Timestamp at={item.handoff.created_at} />
+        </span>
         <UnreadMark at={item.at} />
       </p>
       <p className={`font-medium ${textPrimaryOnSurface}`}>

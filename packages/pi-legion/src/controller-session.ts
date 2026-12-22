@@ -6,9 +6,13 @@ import {
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
-import type { LegionGrant } from "@legion/contracts/legion-api";
+import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
-import { LegionDaemonApiError, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import {
+  LegionDaemonApiError,
+  type LegionDaemonClient,
+  type StateReader,
+} from "@legion/pi-shared/daemon-client";
 import {
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
@@ -17,8 +21,10 @@ import {
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
+  CONTROLLER_START_TAG,
   clearStartupTurn,
   markStartupTurnPending,
   markStartupTurnSent,
@@ -34,11 +40,6 @@ import {
 } from "./classify";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
 import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
-import {
-  subscribeWatchedTopics,
-  type WatchedTopic,
-  watchedWorkflowsKept,
-} from "./watched-workflows";
 
 /** The daemon API contract this build speaks, which the controller's registration states as
  * `pluginContract` (`daemonContract`, read once as the module loads). */
@@ -66,6 +67,9 @@ export interface ControllerSession {
   readonly startCommand: (context: CommandContext) => Promise<void>;
   readonly isClaimedSession: (sessionID: string) => boolean;
   readonly mintGrant: (sessionID: string) => Promise<LegionGrant>;
+  /** The credential the registered controller session's state reads present: the controller's
+   * claim token and its registration's secret (daemon API contract entry 20261130025255). */
+  readonly reader: (sessionID: string) => StateReader;
   /** The session's stop has begun (`legion.ts` calls it at `session_shutdown`), R24 of
    * dispatch://INFRA-3589: the claim's signal aborts, so a role claim the listener answered 503
    * is not made again, and a claim that fails from then on says nothing: the daemon-launched
@@ -80,7 +84,9 @@ export interface ControllerSession {
 const CLAIM_WIDGET = "legion-controller-claim";
 
 /** How many tries a person's controller claim makes while the listener answers it 503: four
- * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. */
+ * waits of 1, 2, 4 and 8 seconds, then the command fails with the listener's answer. The first
+ * wait is the session's `roleClaimRetryFirstDelayMs` (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS,
+ * 1 s unless a test sets a shorter one), and each wait after it doubles. */
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 /**
@@ -102,6 +108,11 @@ export function createControllerSession(
     readonly daemon: () => LegionDaemonClient;
     readonly persistedTranscript: PersistedTranscript;
     readonly pi: PiApi;
+    /** Takes the registration of the controller the daemon launched, whose `repositorySkills`
+     *  the extension offers the session (`repository-skills.ts`). That controller registers at
+     *  `session_start`, before Oh My Pi asks for the session's skills; the operator's controller
+     *  registers after, and `legion controller start` wrote its skills where Oh My Pi finds them. */
+    readonly repositorySkills?: (registration: LegionControllerRegistration) => void;
   }
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
@@ -111,6 +122,8 @@ export function createControllerSession(
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
+  // The registration's claim and secret, which the session's state reads present.
+  let controllerReader: StateReader | undefined;
   // Whether this process has ever sent LEGION_CONTROLLER_START_MESSAGE.
   let startMessageSent = false;
   // Whether the claim that made the last registration went on to hold the role and its topics: a
@@ -147,56 +160,10 @@ export function createControllerSession(
   // Aborts as the session's stop begins (`stop`): the role claim's signal, and what tells a claim
   // the stop overtook to end quietly (`claimOnce`).
   const stopped = new AbortController();
-  // The watched workflows this process follows: the list its first registration named. The process
-  // keeps it for its whole life, as it keeps its Slack channels (`watchedWorkflowsKept`). It is
-  // undefined until that registration.
-  let watchedWorkflows: readonly WatchedTopic[] | undefined;
-  // The watched topics whose landed notice this process owes: each one it told a session waits
-  // after a 503 and has not yet told landed (`subscribeWatchedTopic`), with the session it told the
-  // wait, or undefined once a failure other than a 503 followed it, so the next 503 tells it again.
-  // A later registration or a session change ends the watched task of the claim that told it, and
-  // a task whose claim's context moved to another session leaves the map as it is, so the map is
-  // the process's: whichever claim's subscription of such a topic lands tells the session it
-  // landed, and a claim for a session the map does not name tells that session the topic waits.
-  const watchedToldWaiting = new Map<string, string | undefined>();
-  // The watched subscriptions of the last claim that finished, which a later registration aborts,
-  // and a session change's re-claim as it starts (`reclaimAfterSessionChange`): the claim they were
-  // made for is replaced, and a claim of the new one makes its own.
-  let watchedSubscriptions: AbortController | undefined;
-
-  /**
-   * Subscribes this process's watched workflows for the session of a claim that has just finished
-   * (`claimWith`), in a task the claim does not wait for (`subscribeWatchedTopics`). Each claim
-   * subscribes the same list for its own session, as each claim subscribes the Slack channels. A
-   * later registration, a session change or the session's stop ends the task. `liveSession` reads
-   * the session the claim's context is on now: a claim that finds it moved off `sessionID` (a
-   * `/new` or `/resume` while the claim ran, past its role claim) starts no task, since the
-   * session change's re-claim found no task of this claim to end, and makes its own.
-   */
-  const subscribeWatchedWorkflows = (
-    sessionID: string,
-    liveSession: () => string,
-    claimToken: string,
-    envoyContext: SessionContext | undefined,
-    topics: readonly WatchedTopic[]
-  ): void => {
-    if (liveSession() !== sessionID) return;
-    const subscriptions = new AbortController();
-    watchedSubscriptions = subscriptions;
-    subscribeWatchedTopics(
-      {
-        pi,
-        sessionID,
-        liveSession,
-        claimToken,
-        envoyContext,
-        stopHeard: () => stopped.abort(),
-        toldWaiting: watchedToldWaiting,
-      },
-      topics,
-      AbortSignal.any([stopped.signal, subscriptions.signal])
-    );
-  };
+  // The first wait before a role claim the listener answered 503 is made again, read once from the
+  // session's own environment, so a bad value warns once per process: 1 s, the wait every
+  // deployment runs on, unless a test sets a shorter one.
+  const retryFirstDelayMs = roleClaimRetryFirstDelayMs(process.env, logger);
 
   const serialised = (task: () => Promise<void>): Promise<void> => {
     claimsQueued += 1;
@@ -291,17 +258,7 @@ export function createControllerSession(
    * too, its own claim's: `/legion-claim-controller` run there is a takeover by hand like any
    * other, which needs the capability and stops before any daemon call without it.
    *
-   * Either launch form, once its claim is done (the daemon's controller after its ready), follows
-   * the project's watched workflows (`watchedWorkflows`) for as long as it holds the role: one
-   * default-branch topic for each event of each entry, the completed runs of that workflow on its
-   * repository's default branch. The list is the one the process's first registration names. The
-   * process keeps that list for its whole life, as it keeps its Slack channels. Each later claim
-   * subscribes it for its own session, a claim after `/new`, `/resume`, `/fork` or `/branch` and a
-   * claim of the same session again included. A later registration that names another list
-   * changes nothing but one log line: the changed list takes effect at the controller's next
-   * launch (`watchedWorkflowsKept`). The topics are subscribed in a task the claim does not wait
-   * for (`subscribeWatchedWorkflows`), so nothing Envoy answers about one of them fails the claim
-   * or exits the process.
+   * Neither launch form follows watched workflows. The daemon's alert route handles those runs.
    *
    * One claim runs at a time, in the order they were asked for: each registration replaces the
    * controller secret the daemon holds, so two claims racing could leave this session holding the
@@ -452,16 +409,11 @@ export function createControllerSession(
     claimComplete = false;
     mintControllerGrant = () =>
       client.controllerGrant({ sessionId: sessionID, secret: registration.secret });
+    controllerReader = { claimToken: registration.claimToken, secret: registration.secret };
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
-    // The registration replaces the one the watched subscriptions running now were made for. The
-    // abort ends their asking, and this claim makes its own once it is done. The list stays the
-    // one the process's first registration named (`watchedWorkflowsKept`).
-    watchedSubscriptions?.abort();
-    watchedSubscriptions = undefined;
-    const watched = watchedWorkflowsKept(watchedWorkflows, registration);
-    watchedWorkflows = watched;
+    if (supervised) deps.repositorySkills?.(registration);
     const envoyContext = "setInterval" in context ? context : undefined;
     // Once per process, ever, and before the role claim and the subscription below, so no card on
     // the role's lane and no wake on the controller topic can race the start turn for the one
@@ -486,25 +438,31 @@ export function createControllerSession(
         startHandedOver = true;
         return;
       }
-      if (context.isIdle?.() === false) {
-        // A follow-up is never marked sent, so a send the host fails clears nothing here; the host
-        // logs the failure itself, and the rejection is taken so that it is not left unhandled.
-        void Promise.resolve(pi.sendUserMessage(startMessage, { deliverAs: "followUp" })).catch(
-          () => undefined
-        );
-      } else {
+      const followUp = context.isIdle?.() === false;
+      if (!followUp) {
         markStartupTurnSent(sessionID);
         startTurnSession = sessionID;
-        // A send the host fails (a prompt it drops before dispatch, or refuses) starts no run, so
-        // no `agent_start` clears the mark: it goes here, so no check the Envoy entry makes after
-        // this holds the session's startup cards for a start that never ran, where a sent mark
-        // holds them for 30 s from the send. Oh My Pi's `sendUserMessage` returns a promise that
-        // rejects when the send fails (`agent-session.ts`), which `PiApi` types as `void`, so the
-        // answer is taken as whatever it is: a promise's rejection clears the mark, and nothing
-        // else does. The host logs the failure itself.
-        void Promise.resolve(pi.sendUserMessage(startMessage)).catch(() =>
-          clearStartupTurn(sessionID)
-        );
+      }
+      // If the host refuses or drops an idle start, no `agent_start` clears its sent mark.
+      // A follow-up has no sent mark to clear. Do not wait for the run before claiming the role.
+      const startFailed = () => {
+        if (!followUp) clearStartupTurn(sessionID);
+      };
+      if (pi.sendUserInput !== undefined) {
+        void pi
+          .sendUserInput(startMessage, {
+            tag: CONTROLLER_START_TAG,
+            ...(followUp && { deliverAs: "followUp" }),
+          })
+          .then((result) => {
+            if (result.handled !== "prompt") startFailed();
+          }, startFailed);
+      } else {
+        void Promise.resolve(
+          followUp
+            ? pi.sendUserMessage(startMessage, { deliverAs: "followUp" })
+            : pi.sendUserMessage(startMessage)
+        ).catch(startFailed);
       }
       startMessageSent = true;
     }
@@ -572,6 +530,7 @@ export function createControllerSession(
                 logger.warn(`[legion] ${line}`);
                 showWaiting(line, error);
               },
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
           : {
@@ -583,6 +542,7 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
+              firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
       );
@@ -648,17 +608,6 @@ export function createControllerSession(
     // A re-claim's refusal or hand-over the widget still shows is out of date once a claim succeeds.
     claimWidget?.clear();
     claimWidget = undefined;
-    // The project's watched workflows, once the rest of the claim is done: after the ready, or
-    // for the operator's controller after its notice topic, and in a task the claim does not wait
-    // for (`subscribeWatchedWorkflows`). The claim's own context says which session the pane is on
-    // now, since `envoyContext` is undefined for a command's context.
-    subscribeWatchedWorkflows(
-      sessionID,
-      () => context.sessionManager.getSessionId(),
-      registration.claimToken,
-      envoyContext,
-      watched
-    );
   };
 
   /**
@@ -694,6 +643,7 @@ export function createControllerSession(
     }
     const sessionID = context.sessionManager.getSessionId();
     if (controllerSessionID === undefined || controllerSessionID === sessionID) {
+      markStartupTurnPending(sessionID);
       await queueClaim(context, { registered: false }, "daemon");
     }
   };
@@ -804,15 +754,6 @@ export function createControllerSession(
       }
       return;
     }
-    // A watched task that exists as this re-claim starts was made for another session or
-    // transcript, so it ends here rather than once the re-claim below has queued and registered,
-    // which it may never do; that re-claim makes its own once it has. This abort reaches only such
-    // a task, and the host moved the session before this runs: what keeps this session from
-    // hearing the old one's attempts, before this abort and after it, is that a watched task tells
-    // nothing once its claim's context is on another session (`subscribeWatchedTopic`), and that a
-    // claim in flight at the change starts none (`subscribeWatchedWorkflows`).
-    watchedSubscriptions?.abort();
-    watchedSubscriptions = undefined;
     const notices: { readonly message: string; readonly level: "info" | "warning" }[] = [];
     let shown = false;
     const notify = (message: string, level: "info" | "warning"): void => {
@@ -917,6 +858,13 @@ export function createControllerSession(
     return mintControllerGrant();
   };
 
+  const reader = (sessionID: string): StateReader => {
+    if (controllerSessionID !== sessionID || controllerReader === undefined) {
+      throw new Error("Controller session is not registered; cannot read the daemon's state");
+    }
+    return controllerReader;
+  };
+
   return {
     claim,
     handleSessionStart,
@@ -925,6 +873,7 @@ export function createControllerSession(
     startCommand,
     isClaimedSession,
     mintGrant,
+    reader,
     stop: () => stopped.abort(),
   };
 }

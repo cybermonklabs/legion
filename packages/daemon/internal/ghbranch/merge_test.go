@@ -71,6 +71,22 @@ func TestMergeReadsTheThreeAnswers(t *testing.T) {
 	}
 }
 
+// Head is the commit a branch stands at, the head a merge that may be sent again sends, and a
+// branch GitHub does not have is an error that names it.
+func TestHeadReadsTheCommitABranchStandsAt(t *testing.T) {
+	g := githubtest.GitRepository(t, "acme", "widgets", "main")
+	api, _ := serveRepo(t, g)
+	repo := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+	c := g.Commit(t, "legion/ACME-1.c", map[string]string{"c.txt": "c\n"}, "c")
+	if got, err := Head(ctx, widgets(api), repo, "legion/ACME-1.c"); err != nil || got != c {
+		t.Fatalf("Head(legion/ACME-1.c) = %q, %v; want %s", got, err, c)
+	}
+	if got, err := Head(ctx, widgets(api), repo, "legion/ACME-1.gone"); err == nil || !strings.Contains(err.Error(), "legion/ACME-1.gone") {
+		t.Fatalf("Head of a branch GitHub lacks = %q, %v; want an error naming it", got, err)
+	}
+}
+
 // A merge's commit message is published on GitHub as the ref name of a create is, so a message
 // the rules the caller hands Merge match is refused before anything is sent: with the fixture's
 // rules (leakguardtest), a message naming the fixture's invented host asks GitHub for nothing, and

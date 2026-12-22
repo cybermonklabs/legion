@@ -37,9 +37,16 @@ func (Backend) Development() bool             { return false }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{keyVariable} }
 
+// OpenVariables are none, and ParseOpen answers cfg: the store opens under the AWS SDK's credential
+// chain, which no BROKER_* variable names.
+func (Backend) OpenVariables() []string { return nil }
+func (Backend) ParseOpen(cfg secretstore.Config, _ func(string) string) (secretstore.Config, error) {
+	return cfg, nil
+}
+
 // OpenStore loads the AWS configuration under the SDK's credential chain, with the broker's logger
 // (awssdk.LoadConfig), and reads through Secrets Manager and KMS (storeOn).
-func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config) (secretstore.Opened, error) {
+func (Backend) OpenStore(ctx context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	awsCfg, err := awssdk.LoadConfig(ctx)
 	if err != nil {
 		return secretstore.Opened{}, fmt.Errorf("load the AWS configuration: %w", err)

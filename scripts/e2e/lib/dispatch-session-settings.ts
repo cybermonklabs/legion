@@ -561,7 +561,12 @@ async function pickerDuringTurn(context: Context): Promise<void> {
     const state = await main.state();
     const running = entries(file)
       .slice(startAt)
-      .some((entry) => entry.type === "message" && entry.message?.role === "assistant");
+      .some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message?.role === "assistant" &&
+          entry.message.stopReason === "toolUse"
+      );
     return state.isStreaming && running ? true : undefined;
   });
   const before = await storedIds(services, S);
@@ -578,35 +583,59 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   );
   await main.settled(prompt, 300_000);
   await idle(main);
-  // Oh My Pi chooses the route that serves a run once, at the run boundary: a model picked while
-  // the run streams serves the next run. So every request of the long prompt's run is on the old
-  // model, the requests the session started after it answered the switch (the run's continuation
-  // once the command returned) included, and the next prompt runs on the picked one.
-  const answeredAt = pickedAt + answeredMs;
-  const run = entries(file)
-    .slice(startAt)
-    .filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
-  const later = run.filter((entry) => (entry.message?.timestamp ?? 0) > answeredAt);
+  // A model picked while a prompt runs serves its next turn: Oh My Pi ends the run before that
+  // turn's request and goes on in a new run on the picked model.
+  const prompted = entries(file).slice(startAt);
+  const switchedAt = Date.parse(
+    prompted.find((entry) => entry.type === "model_change" && entry.model === B)?.timestamp ?? ""
+  );
+  if (Number.isNaN(switchedAt))
+    fail(`the session file records no change to ${B} during the long prompt`);
+  const requests = prompted.filter(
+    (entry) => entry.type === "message" && entry.message?.role === "assistant"
+  );
+  const results = prompted.filter(
+    (entry) => entry.type === "message" && entry.message?.role === "toolResult"
+  );
+  const startedAfter = (entry: Entry) => {
+    const at = entry.message?.timestamp;
+    if (at === undefined)
+      fail(`a request of the long prompt on ${turnModel(entry)} has no start time`);
+    return at > switchedAt;
+  };
+  const earlier = requests.filter((entry) => !startedAfter(entry));
+  const later = requests.filter(startedAfter);
   note(
-    `the long prompt's run: ${run.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason}, started ${(entry.message?.timestamp ?? 0) > answeredAt ? "after" : "before"} the answer)`).join(", ")}`
+    `the long prompt's requests: ${requests.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason}, started ${startedAfter(entry) ? "after" : "before"} the switch)`).join(", ")}; its command results: ${results.map((entry) => (entry.message?.isError ? "error" : "ok")).join(", ") || "none"}`
   );
   expect(
-    turnModel(run[0] as Entry) === A,
-    `the running turn started on ${turnModel(run[0] as Entry)}, want ${A}`
+    earlier.length > 0 && earlier.every((entry) => turnModel(entry) === A),
+    `a request started before the session recorded the switch ran on ${earlier.map(turnModel).join(", ") || "nothing"}, want each on ${A}`
+  );
+  expect(
+    results.length > 0 && results.every((entry) => entry.message?.isError === false),
+    `the long prompt's tool results: ${results.map((entry) => `${entry.message?.toolName} ${entry.message?.isError === false ? "ok" : `error: ${text(entry.message?.content).slice(0, 200)}`}`).join("; ") || "none"}, want at least one and each with no error`
+  );
+  const commandResultAt = results[0]?.message?.timestamp;
+  expect(
+    commandResultAt !== undefined && switchedAt < commandResultAt,
+    `the session recorded the switch at ${new Date(switchedAt).toISOString()} and the command's result at ${commandResultAt === undefined ? "no time" : new Date(commandResultAt).toISOString()}, want the switch while the command ran`
   );
   expect(
     later.length > 0,
-    "the long prompt's run started no request after the switch's answer, so nothing shows which model the run's continuation used"
+    "the long prompt started no request after the session recorded the switch, so nothing shows which model its next turn used"
   );
   expect(
-    run.every((entry) => turnModel(entry) === A),
-    `a request of the running turn ran on ${run.map(turnModel).join(", ")}, want each on ${A}: the route is chosen at the run boundary`
+    later.every((entry) => turnModel(entry) === B) && later.at(-1)?.message?.stopReason !== "error",
+    `a request started after the session recorded the switch ran on ${later.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason})`).join(", ")}, want each on ${B} and the last with no error`
   );
   const body = "Reply with the one word: bravo";
   const next = await promptFromPage(context, main, body);
   expect(
-    next.turns.length > 0 && next.turns.every((turn) => turnModel(turn) === B),
-    `the next turn ran on ${next.turns.map(turnModel).join(", ")}, want ${B}`
+    next.turns.length > 0 &&
+      next.turns.every((turn) => turnModel(turn) === B) &&
+      next.turns.at(-1)?.message?.stopReason !== "error",
+    `the next turn ran on ${next.turns.map((turn) => `${turnModel(turn)} (${turn.message?.stopReason})`).join(", ")}, want each on ${B} and the last with no error`
   );
   await page.shot("picker-during-turn");
   note(`the next prompt, "${body}", ran on ${next.turns.map(turnModel).join(", ")}`);

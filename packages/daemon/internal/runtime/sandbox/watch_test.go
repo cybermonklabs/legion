@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// next is the next observation, failing the test when none arrives before the test binary's
-// deadline (testwait.Context): Observe evaluates on a goroutine of its own, which a loaded machine
-// may take longer than any fixed span to run.
+// next is the next observation, failing the test when none arrives before its testwait.Context
+// ends: Observe evaluates on a goroutine of its own, which a loaded machine may take longer than a
+// short fixed span to run.
 func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	select {
@@ -30,14 +30,15 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 		}
 		return obs
 	case <-testwait.Context(t).Done():
-		t.Fatal("no observation before the test binary's deadline")
+		t.Fatal("no observation before its testwait bound expired")
 	}
 	return runtime.Observation{}
 }
 
 // sameReport is whether b is a repeat of a: the same verdict about the same incarnation. Observe
-// evaluates a claim again whenever anything about its Sandbox or pod reaches the runtime (Observe's
-// doc), and only Gone and NotRecordedProcess take a claim out of the watch, so an Alive, an
+// evaluates a claim again whenever anything about its Sandbox, its pod or its launcher's state
+// reaches the runtime (Observe's doc), and only Gone and NotRecordedProcess take a claim out of the
+// watch, so an Alive, an
 // Uncertain or a StaleAddress may come again at its recorded locator: before a change a test makes
 // reaches the runtime, or, since the runtime evaluates the smallest marked claim first
 // (nextDirty), before another claim's first report. A loaded machine makes a repeat more likely,
@@ -149,6 +150,41 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	})
 }
 
+// A launcher's report that the recorded generation exited reaches the watch when the frame is read,
+// as a change of the claim's pod does: the claim is evaluated at once and reported Gone. Read only at
+// the next probe, which the rig sets an hour away (newRig's ProbeInterval), the report waits for
+// it, and a role process that ends before it is ready is heard of a whole probe interval late.
+func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
+		withoutController())
+	session := g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
+	launcher, _ := serveLauncherPipe(t, session)
+	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}
+	// A write returns once the frame loop has read it, after it handled every frame before it, so
+	// the second write returns with the first state held.
+	sendFrame(t, launcher, running)
+	sendFrame(t, launcher, running)
+	observations, err := g.r.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := sandboxLocator(workerToken, recorded)
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	first := next(t, observations)
+	if first.Kind != runtime.Alive || first.Locator != loc {
+		t.Fatalf("%s at %+v, want Alive at the recorded locator", first.Kind, first.Locator)
+	}
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 1}})
+	obs := nextChange(t, observations, first)
+	if obs.Kind != runtime.Gone || obs.Locator != loc || !strings.Contains(obs.Detail, "reports generation 1 exited (code 1") {
+		t.Fatalf("%s at %+v (%s), want Gone at the recorded locator for the exit the launcher reported", obs.Kind, obs.Locator, obs.Detail)
+	}
+}
+
 // An issue pod killed while no runtime ran is reported Gone the moment a new runtime is told of
 // its claim, stamped with the incarnation recorded before, and nothing is relaunched; a claim in
 // another issue pod that lived through it is Alive at its recorded incarnation (B3, re-adoption).
@@ -183,9 +219,9 @@ func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
 }
 
 // A re-adopted claim whose issue pod lived through the restart but whose role launcher has not
-// yet reconnected (every real launcher redials every second, internal/launcher/launcher.go's
-// reconnectDelay; a fresh listener's first sweep can run before that) is Uncertain, never Gone or
-// NotRecordedProcess, at its unchanged recorded locator, exactly as evaluate() is written
+// yet reconnected is Uncertain, never Gone or NotRecordedProcess, at its unchanged recorded
+// locator. The launcher retries with backoff, so a fresh listener's first sweep can run before
+// the next hello, exactly as evaluate() is written
 // (observe.go: "!connected" is Uncertain) and as the supervisor's judge() is written
 // (supervise/machine.go: Uncertain only counts a streak and re-arms the same probe timer — it
 // starts no deadline, suspends nothing, and relaunches nothing). Once the launcher reports in,
@@ -330,7 +366,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 				t.Fatalf("%s at %+v (open %t) before Observe began evaluating the ended pod, want only a repeat of the first Alive", obs.Kind, obs.Locator, ok)
 			}
 		case <-ended.Done():
-			t.Fatal("Observe never began evaluating the ended pod before the test binary's deadline")
+			t.Fatal("Observe never began evaluating the ended pod before its testwait bound expired")
 		}
 	}
 	if err := g.r.Suspend(g.ctx, loc); err != nil {
@@ -444,8 +480,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if recorded, ok := r2.recorded(workerToken); !ok || recorded != issue {
 		t.Errorf("the watch holds %+v for the drifted pod's claim, want it adopted at %s", recorded, issue.Incarnation)
 	}
-	// The repository cache the first launch made has a lifecycle of its own, which the same sweep
-	// runs (repocache_test.go); nothing of the issue and controller pods is written.
+	// This comparison covers the issue and controller pods, not repository cache maintenance.
 	cache := CacheSandboxName(testProject, spec.Repository)
 	var writes []action
 	for _, w := range g.writes() {

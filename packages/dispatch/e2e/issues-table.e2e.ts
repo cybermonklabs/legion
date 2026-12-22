@@ -2,6 +2,7 @@
  *  patched through the API and read back through `getIssue`, plus a refused write retried from the
  *  store and an interrupted action finished after a reload */
 import type { Issue } from "../web/src/api/types";
+import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import {
   type FakeSession,
@@ -24,6 +25,7 @@ import {
 } from "./api";
 import {
   chooseDisplay,
+  control,
   controlRow,
   displayChoice,
   filterPicker,
@@ -66,6 +68,7 @@ import {
   watchCell,
   watchShown,
 } from "./pick-writes";
+import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -274,7 +277,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
       "true"
     );
     // The shared label parameter remains readable by the Board strip. The chip is read in the
-    // Board's bar: its Filters panel, open by itself while a narrowing is on, lists it again (R8).
+    // Board's bar: its Filter panel, open by itself while a narrowing is on, lists it again (R8).
     await page.getByRole("button", { name: "Board", exact: true }).click();
     await expect(
       controlRow(page).getByRole("button", { name: "Remove Label: frontend filter" })
@@ -1135,13 +1138,13 @@ test("with the bar, the banner and Pending changes shown, the table's last row s
   }
 });
 
-// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). From the xl
-// width up, Pending changes sits at the window's lower right, over the issue page's Review margin,
-// a box of the screen's height whose content does not overflow it. End room in the document's
-// own scroller lets none of that content scroll clear, and only lengthens the page past the
-// shell: at the end of its scroll, the shell's Navigation, sticky at the top, slides up off the
-// screen and leaves an empty band at the foot. So with a refused change pending, an issue page
-// scrolled to its end must keep the Navigation's top on the screen.
+// End room that moves nothing a float lies over (`web/src/hooks/useFootInset.ts`). End room in
+// `body` lies below the shell and only lengthens the page past it: at the end of its scroll, the
+// shell's Navigation, sticky at the top, slides up off the screen and leaves an empty band at the
+// foot. From the xl width up Pending changes stands at the right edge of the page's column
+// (`hooks/useColumnEdges.ts`), whose room is `main`'s own padding, inside the shell. So with a
+// refused change pending, an issue page scrolled to its end must keep the Navigation's top on the
+// screen.
 test("with a refused change pending, an issue page scrolled to its end keeps the shell's Navigation on the screen @foot", async ({
   browser,
 }) => {
@@ -1376,7 +1379,7 @@ test("phone headers, saved widths, popover focus and short-window paging stay us
     // The row holds the search box waited for above, so it is drawn and has a box too.
     const row = await controlRow(page).boundingBox();
     // `ControlRow` draws the trigger in the one commit that draws the search box waited for.
-    const trigger = await page.getByRole("button", { name: /^Filters/ }).boundingBox();
+    const trigger = await page.getByRole("button", { name: /^Filter( · \d+)?$/ }).boundingBox();
     if (!search || !row || !trigger) throw new Error("The control row could not be measured");
     expect(search.x).toBeCloseTo(row.x, 0);
     expect(trigger.x).toBeGreaterThanOrEqual(search.x + search.width);
@@ -2472,6 +2475,40 @@ test("picker keeps a pick on screen: the assignee in the table of an item of the
     expect(await getIssue(issue.key)).toMatchObject({ assignee: "alice" });
     await expect.poll(() => shownInTable.values.at(-1)).toBe("alice");
     await expect(page.locator(`tr[data-issue-row="${issue.key}"]`)).toContainText("alice");
+  } finally {
+    await context.close();
+  }
+});
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): seeding eighteen issues, loading the project List and walking every Tab stop on it.
+test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await Promise.all(
+    Array.from({ length: 18 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Table scroll issue ${index + 1}` })
+    )
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    await page.goto("/projects/CORE/issues");
+    const box = control(page, CONTROL.dataTable).and(page.getByTestId("issues-table-scroll"));
+    await expect(box, "the issues table box is not drawn").toBeVisible();
+    await expect(box.locator("tbody tr[data-issue-row]").first()).toBeVisible();
+    await expect(
+      box.locator("thead button").first(),
+      "the issues table box holds no header control"
+    ).toBeVisible();
+    await expect(
+      box.getByRole("checkbox").first(),
+      "the issues table box holds no row checkbox"
+    ).toBeVisible();
+    await expectRunsPast(box, "the issues table box", { axis: "either" });
+
+    const stops = await walkTabStops(page, { bound: 500 });
+    expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
   } finally {
     await context.close();
   }

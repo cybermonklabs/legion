@@ -36,6 +36,7 @@ afterEach(() => {
 
 const IMPLEMENTING: LegionIssueState = {
   blocked_by: [],
+  needs: [],
   phase: "implementing",
   phase_since: "2026-11-20T18:35:00Z",
   phase_start_seen: true,

@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // providerErrorTaskText is the work the cases below give the claim, so a prompt's own sentence is
@@ -78,6 +80,7 @@ func (h *harness) climbs(sentSoFar int, wait time.Duration) string {
 // The ladder is exact and has no top step that ends it: 30 s, 60 s, 120 s, doubling to 10 minutes
 // and never further apart than that, for as many turns as the provider keeps failing.
 func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	sent := 1
 	for attempt, wait := range []time.Duration{
@@ -99,11 +102,134 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 }
 
+// The Claude Code bridge numbers a prompt's result with its turn report's sequence
+// (StreamPromptResult.TurnSequence), and the daemon orders the result by it against the reports it
+// already holds. An errorless result, completed or aborted, whose turn ended before another turn's
+// refusal ends no run that refusal is part of, and an error result whose turn ended before another
+// turn's clean report adds nothing to the run when the daemon already holds that report, and counts
+// like any other when it arrives first, while its task is still kept on its own retry count. A
+// result numbered after the other report, or naming none as every Oh My Pi result does, ends or
+// counts the run.
+func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
+	t.Parallel()
+	const completed = shimwire.PromptStatusCompleted
+	for _, tc := range []struct {
+		name          string
+		status        string
+		reportRefused bool
+		turnSequence  uint64
+		resultFirst   bool
+		wantRun       int
+	}{
+		{"clean before a later refusal, the refusal first", completed, true, 1, false, 1},
+		{"clean before a later refusal, the result first", completed, true, 1, true, 1},
+		{"aborted before a later refusal, the refusal first", "aborted", true, 1, false, 1},
+		{"clean after the refusal", completed, true, 3, false, 0},
+		{"clean naming no report", completed, true, 0, false, 0},
+		{"error after the clean report", "error", false, 3, false, 1},
+		{"error naming no report", "error", false, 0, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, AgentInvoked: true, DeliveryID: h.pending().ID, Status: tc.status,
+				TurnSequence: tc.turnSequence}
+			if tc.status == "error" {
+				result.Error, result.HTTPStatus = "overloaded_error", 529
+			}
+			answer := func() {
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				h.must(result)
+			}
+			status := 0
+			if tc.reportRefused {
+				status = 529
+			}
+			if tc.resultFirst {
+				answer()
+				h.pluginTurn(2, tc.reportRefused, status)
+			} else {
+				h.pluginTurn(2, tc.reportRefused, status)
+				answer()
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != tc.wantRun || stored != tc.wantRun {
+				t.Fatalf("provider-error run live=%d stored=%d, want %d", live, stored, tc.wantRun)
+			}
+			if tc.status == "error" {
+				if p := h.claim().Pending; p == nil || p.ProviderErrorRetries != 1 {
+					t.Fatalf("the failed prompt's task is %+v, want it kept with one send counted", p)
+				}
+			} else if p := h.claim().Pending; p != nil {
+				t.Fatalf("the prompt's task is %+v, want it retired", p)
+			}
+		})
+	}
+}
+
+// An error result numbered before another turn's clean report counts in no run when the daemon
+// already holds that clean report, and counts like any other when it arrives first. Either way its
+// task keeps its own effect: one that can clear is recorded, kept with one send counted and sent
+// again on the ladder, and one that cannot fails the claim.
+func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
+	t.Parallel()
+	const keptLine = "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again"
+	for _, resultFirst := range []bool{false, true} {
+		name := map[bool]string{false: "clean report first", true: "error result first"}[resultFirst]
+		t.Run(name, func(t *testing.T) {
+			h := workingClaim(t)
+			numbered := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529, Status: "error", TurnSequence: 1}
+			if resultFirst {
+				h.errorTurn(numbered)
+				h.pluginTurn(2, false, 0)
+			} else {
+				h.pluginTurn(2, false, 0)
+				h.errorTurn(numbered)
+			}
+			if live, stored := h.claim().ProviderErrorRun, h.store.load(h.token).ProviderErrorRun; live != 0 || stored != 0 {
+				t.Fatalf("provider-error run live=%d stored=%d, want 0", live, stored)
+			}
+			if p := h.pending(); p.ProviderErrorRetries != 1 {
+				t.Fatalf("the task is %+v, want it kept with one send counted", p)
+			}
+			lines := h.records.of(keptLine)
+			if len(lines) != 1 {
+				t.Fatalf("%d records of %q, want 1", len(lines), keptLine)
+			}
+			if status, ok := lines[0].attr("httpStatus"); !ok || status.Int64() != 529 {
+				t.Fatalf("the recorded error's status is %v (%v), want 529", status, ok)
+			}
+			// The error counts only when it reaches the daemon before the clean report.
+			wantRun := map[bool]int64{false: 0, true: 1}[resultFirst]
+			if run, ok := lines[0].attr("providerErrorRun"); !ok || run.Int64() != wantRun {
+				t.Fatalf("the error was recorded at provider-error run %v (%v), want %d", run, ok, wantRun)
+			}
+			if message := h.climbs(1, promptRetryFirst); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("after %s the claim sent %q, want the task again", promptRetryFirst, message)
+			}
+			if state := h.state(); state != StateWorking {
+				t.Fatalf("the claim is %s, want working", state)
+			}
+		})
+	}
+	t.Run("cannot clear", func(t *testing.T) {
+		h := workingClaim(t)
+		h.pluginTurn(2, false, 0)
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400, Status: "error", TurnSequence: 1})
+		h.wantState(StateFailed)
+		if live := h.claim().ProviderErrorRun; live != 0 {
+			t.Fatalf("provider-error run %d, want 0: the error is numbered before the clean report", live)
+		}
+		if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
+			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
+		}
+	})
+}
+
 // promptRetryDelay is read by nothing else, and the step it is asked for comes from a persisted
 // count: an attempt a restart reads back past the ladder's top is still the top step. Attempts 29
 // to 31 are the ladder past the point where a shift of promptRetryFirst leaves int64: a wait the
 // claim would have taken as "send it again now".
 func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		attempt int
 		want    time.Duration
@@ -117,13 +243,14 @@ func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {
 	}
 }
 
-// A credential error, a rate limit, a timeout and an overload all send the task again, and none
-// costs the claim a prompt failure: chargePrompt retires and then fails a claim past
-// Limits.PromptFailures, which would fail every claim of a project at once in a provider outage
-// — and a credential is the fleet's, so a 401 or a 403 reaches every claim of the project at
-// once (classifyProviderError).
+// A credential error, a rate limit and a timeout all send the task again, as an overload does
+// (TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder), and none costs the claim a
+// prompt failure: chargePrompt retires and then fails a claim past Limits.PromptFailures, which
+// would fail every claim of a project at once in a provider outage — and a credential is the
+// fleet's, so a 401 or a 403 reaches every claim of the project at once (classifyProviderError).
 func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.T) {
-	for _, status := range []int{401, 403, 408, 429, 529} {
+	t.Parallel()
+	for _, status := range []int{401, 403, 408, 429} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := workingClaim(t)
 			sent := 1
@@ -150,6 +277,7 @@ func TestAStatusThatClearsChargesNoPromptBudgetHoweverOftenItHappens(t *testing.
 // to another model. Nothing is waited for first — the prompt's own result is the whole of what
 // the decision reads — so the ladder's first step is armed in the same step the error arrives.
 func TestAStatuslessRefusalIsSentAgainOnTheLadder(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 
 	h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help with that."})
@@ -168,6 +296,7 @@ func TestAStatuslessRefusalIsSentAgainOnTheLadder(t *testing.T) {
 // that is none of a credential (401, 403), a timeout (408) and a rate limit (429). A malformed
 // request is the case this exists for.
 func TestAMalformedRequestFailsTheClaim(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 
 	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
@@ -186,19 +315,20 @@ func TestAMalformedRequestFailsTheClaim(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-// The whole rule, status by status. A 400 to 499 other than 401, 403, 408 and 429 holds the
+// The rule, status by status, beside the tests of the malformed request, the four exceptions and
+// the statusless refusal above. A 400 to 499 other than 401, 403, 408 and 429 holds the
 // issue; every other error — 5xx, the four exceptions, and the statusless turn every
 // content-filter refusal ends in — keeps the task and sends it again. 401 and 403 are a
 // credential, which is the fleet's and not this claim's work: failing every claim whose turn
 // hits one is worse than sending the task again, and the notice at providerErrorRunTold comes
 // at six such turns in a row (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3).
 func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status int
 		holds  bool
 	}{
-		{0, false}, {400, true}, {401, false}, {403, false}, {404, true}, {408, false},
-		{422, true}, {429, false}, {499, true}, {500, false}, {503, false}, {529, false},
+		{404, true}, {422, true}, {499, true}, {500, false}, {503, false},
 	} {
 		t.Run(fmt.Sprintf("HTTP %d", tc.status), func(t *testing.T) {
 			h := workingClaim(t)
@@ -219,59 +349,12 @@ func TestOnlyAClientErrorThatIsNoCredentialNoTimeoutAndNoRateLimitHoldsTheIssue(
 	}
 }
 
-// One turn's error decides that turn and nothing else. A refusal with no status keeps the task
-// and sends it again; the turn that re-sent task runs ends in a malformed request, and that
-// error holds the issue, whatever the turn before it did.
-func TestARefusalThenAMalformedRequestHoldsTheIssue(t *testing.T) {
-	h := workingClaim(t)
-
-	h.errorTurn(StreamPromptResult{Error: "Refusal (reasoning_extraction): I will not help with that."})
-	h.climbs(1, 30*time.Second)
-
-	h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
-
-	h.wantState(StateFailed)
-	if failure := h.claim().Failure; !strings.Contains(failure, "HTTP 400") {
-		t.Errorf("the failure is %q, want the status the provider answered", failure)
-	}
-	// Two prompts: the task itself and the one send the refusal earned. The malformed request is
-	// not sent again at all.
-	h.wantPrompts(2)
-}
-
-// OpenAI's cyber-policy refusal keeps the task and sends it again on the ladder whatever status it
-// came with, as every refusal the plugin falls back from does: the plugin has moved the session to
-// the next model of its chain, so the next send goes to another model. A gateway relays such a
-// refusal as a 503 or a 400, which on its status alone would climb the ladder or fail the claim,
-// and a request Oh My Pi held after one carries no status at all. The task goes again behind a
-// sentence that names the refusal. A daemon before this one failed the claim here instead and
-// sent nothing again.
-func TestACyberPolicyRefusalIsSentAgainOnTheLadderWhateverItsStatus(t *testing.T) {
-	for _, status := range []int{0, 400, 503} {
-		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
-			h := workingClaim(t)
-
-			h.errorTurn(StreamPromptResult{Error: "503 cyber_policy: synthetic refusal text", HTTPStatus: status,
-				Provider: "openai", Model: "gpt-5.5", Code: codeCyberPolicy})
-
-			h.wantNoFailure()
-			if p := h.pending(); p.ProviderErrorRetries != 1 {
-				t.Fatalf("pending %+v, want the task kept and counted one send", p)
-			}
-			message := h.climbs(1, 30*time.Second)
-			if !strings.Contains(message, "cyber_policy") || !strings.HasSuffix(message, providerErrorTaskText) ||
-				strings.Contains(message, "synthetic refusal text") {
-				t.Fatalf("the task went again as %q, want it behind a sentence naming cyber_policy and none of the provider's own words", message)
-			}
-		})
-	}
-}
-
 // A session past Oh My Pi's cost cap is the other class the daemon reads: it can clear when a
 // person raises the cap, and a refused send costs nothing, so the task climbs the ladder as a
 // statusless error does, and the cause is named rather than "a provider error", so the
 // controller's notice says what to raise.
 func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
+	t.Parallel()
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
@@ -280,7 +363,7 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 
 	sent := 1
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
+		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
 		if !strings.Contains(message, "the session's cost cap") {
@@ -313,6 +396,7 @@ const (
 // session, and none of the stop's own text. It fails nothing: a usage limit or reserve that held
 // the models back clears with time, so the task climbs the ladder.
 func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
+	t.Parallel()
 	const want = "no model this session may use can serve its turn (no_route)"
 	if class := classifyProviderError(0, noRouteCode); class.cause != want || class.fails != "" {
 		t.Fatalf("classifyProviderError(0, %q) = %+v, want cause %q and no failure", noRouteCode, class, want)
@@ -339,6 +423,7 @@ func TestANoRouteStopIsNamedByItsClassAndFailsNothing(t *testing.T) {
 // once, naming the class. pi-legion reported such a run clean before, and that report ended the
 // run, so the notice never came while the task went again on the ladder.
 func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *testing.T) {
+	t.Parallel()
 	var reasons []string
 	h := workingClaim(t, func(d *Deps) {
 		d.ProviderErrorRunReached = func(_ Claim, reason string) { reasons = append(reasons, reason) }
@@ -386,6 +471,7 @@ func TestSixNoRouteTurnsWithThePluginsRefusedReportsAreToldOnceAtTheSixth(t *tes
 // by a delivery id that is gone, or move them to the task that replaced it, whose text never
 // named them, to be told at that task's confirmation.
 func TestANewerTaskQueuedWhileTheLadderWaitsReplacesTheTaskItKept(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
@@ -438,6 +524,7 @@ func olderDaemonsLadderStep(d *Delivery) {
 // answers the round; the drop frees the slot, and the round's ask is the sweep's, on the role's
 // topic.
 func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -488,6 +575,7 @@ func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *t
 // of a round the claim is not in now or has left (`holds := !asks || (round ==
 // m.claim.UpdateRound && !m.claim.LeftPodRound(round))`): the ladder then sends the ask again.
 func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasses(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -534,6 +622,7 @@ func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasse
 // retires it. Only the task R2 names is replaced (replaceable);
 // scripts/e2e/provider-error-retry.sh step 5 is this case live.
 func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
@@ -560,6 +649,7 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 // A wait left armed names the task it was armed for. The guard reads that id rather than the
 // kind alone, so a task that replaced the one the wait is for is held by nothing.
 func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
@@ -577,6 +667,7 @@ func TestAWaitLeftArmedForAnOlderTaskHoldsNothing(t *testing.T) {
 // explanation is itself refused when it is sent back
 // (dispatch://INFRA-956/artifact/cause-evidence-md), so none of the provider's words are in it.
 func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		result StreamPromptResult
@@ -619,6 +710,7 @@ func TestTheResentPromptNamesTheStatusAndNoProviderText(t *testing.T) {
 
 // Only a run of provider errors is counted, and a turn that ends with none ends the run.
 func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	h.climbs(1, 30*time.Second)
@@ -648,6 +740,7 @@ func TestATurnThatEndsWithNoProviderErrorEndsTheRun(t *testing.T) {
 // on again until a turn of it ended with no error at all — and the fresh session the controller
 // starts for it (api's freshSession) is what makes the second notice worth having.
 func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	for turn := range providerErrorRunTold {
 		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
@@ -675,6 +768,7 @@ func TestForgettingTheSessionStartsTheRunOfProviderErrorsAgain(t *testing.T) {
 // once, and the run goes on past it: a seventh refused turn counts 7. There is no hold and no
 // attempt limit behind the notice.
 func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
+	t.Parallel()
 	type told struct {
 		claim  Claim
 		reason string
@@ -721,6 +815,7 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 // the task again, because the outbox row that gave it is recorded on the claim
 // (Claim.DeliveredRows). An architect is such a claim.
 func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.T) {
+	t.Parallel()
 	h := workingClaimOf(t, subArchitectClaim())
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
@@ -760,6 +855,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 // goes before the write rather than after it, so no store ever holds a retired claim that
 // still records a round, which is the state a crash between two writes would leave behind.
 func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	c := queuedClaim()
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -801,6 +897,7 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 // here is the one every provider error can end in: the turn the ladder's own send started ended
 // in a malformed request, which holds the issue (classifyProviderError).
 func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()
@@ -829,6 +926,7 @@ func TestAFailureKeepsTheTaskTheLadderKept(t *testing.T) {
 // owed task started would confirm the task that replaced it, and that turn's end would retire
 // the owed task unsent, with its outbox row already recorded as delivered.
 func TestANewerTaskDoesNotReplaceTheLaddersTaskWhosePromptIsInFlight(t *testing.T) {
+	t.Parallel()
 	h := workingClaim(t)
 	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
 	owed := h.pending()

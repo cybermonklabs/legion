@@ -3256,6 +3256,51 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
   }
 });
 
+// The read that brings the reader's new turn answers after the landing is set, and the landing
+// waits for it. A reader who acts in that wait - a press in another field, and words typed there -
+// has put the focus where they want it, and a read that took the focus to their new turn would
+// leave the rest of their words there: the landing ends with the focus where they put it. Here the
+// read answers once the reader has typed, as a slow server answers it.
+test("a reader who moves to another field before their new turn is drawn in the history keeps the focus and the words typed there", async () => {
+  const { box, field, queryClient, restore, writer } = await drawLandingHistory();
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const user = userEvent.setup();
+  const elsewhere = document.body.appendChild(document.createElement("input"));
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+
+  try {
+    result.current.start(true, (node) => field.parentElement?.contains(node) === true);
+    act(() =>
+      writer()?.land({
+        mayFocus: () => result.current.held() !== undefined,
+        to: "newest",
+        under: { id: "m-root", kind: "message" },
+      })
+    );
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    act(() => {
+      queryClient.setQueryData(["issue-messages", KEY], [daemonThread([MINE])]);
+    });
+    await waitFor(() =>
+      expect(
+        box.querySelector('[data-history-item="m-mine"]'),
+        "the read did not draw the reader's new turn"
+      ).not.toBeNull()
+    );
+    expect(
+      document.activeElement,
+      "the read that drew the reader's new turn took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere.value).toBe("ab");
+    expect(writer()?.landing, "the landing outlived the read that drew its turn").toBeUndefined();
+  } finally {
+    unmount();
+    elsewhere.remove();
+    restore();
+  }
+});
+
 // Keeps the send's watch through the read drawing its turn; the module doc of
 // `components/focus-place.ts` states the rule.
 test("a reply's landing leaves the focus where the reader moved before its new turn was drawn", async () => {
@@ -4533,6 +4578,7 @@ function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
     issue: KEY,
     tasks: tasks.map((records) => ({
+      document: null,
       needs: null,
       steps: [...records],
       task: records[0]?.task ?? "default",
@@ -4746,6 +4792,50 @@ describe("the history is the issue's one timeline", () => {
         )
       );
       expect(bodies).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount?.();
+      near.restore();
+      bodies.mockRestore();
+      restoreReads();
+    }
+  });
+
+  // A handoff the issue's Legion daemon wrote for a step names the daemon as its writer and, after
+  // it, the session of the step it reports (step_session), so the line reads who sent it and whose
+  // step it is; a handoff a session wrote of its own step names its writer alone.
+  test("T2b: a handoff the daemon wrote for a step names the step's session after the daemon", async () => {
+    const { restore: restoreReads } = stubHistoryReads([claim(1)]);
+    stepsRead().mockResolvedValue(stepsOf([]));
+    handoffsRead().mockResolvedValue([
+      {
+        ...listedHandoff("by-daemon", 60),
+        author: { id: "legion-daemon:LEG", kind: "session", proven: true },
+        step_session: "fedcba9876543210",
+      },
+      listedHandoff("by-session", 30, 2),
+    ]);
+    const near = installIntersectionObserver();
+    const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+    let unmount: (() => void) | undefined;
+    try {
+      unmount = drawHistory(undefined).unmount;
+      await waitFor(() =>
+        expect(document.querySelector('[data-handoff-line="by-daemon"]')).not.toBeNull()
+      );
+      const daemon = document.querySelector<HTMLElement>('[data-handoff-line="by-daemon"]');
+      const step = daemon?.querySelector<HTMLElement>(
+        '[data-handoff-step-session="fedcba9876543210"]'
+      );
+      expect(step, "the daemon's handoff names no step session").not.toBeNull();
+      expect(step?.textContent?.startsWith(`${CONTROL_LABELS.handoff_for_step} `)).toBe(true);
+      expect(step?.querySelector("[data-agent-name]")).not.toBeNull();
+      expect(daemon?.querySelectorAll("[data-agent-name]")).toHaveLength(2);
+      expect(
+        document
+          .querySelector('[data-handoff-line="by-session"]')
+          ?.querySelector("[data-handoff-step-session]"),
+        "a session's own handoff names a step session"
+      ).toBeNull();
     } finally {
       unmount?.();
       near.restore();
@@ -5187,7 +5277,13 @@ type StepTask = NonNullable<IssueSteps["tasks"]>[number];
 
 /** A task of the plan none of whose steps has run: its one step, a tester, not started. */
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
-  return { needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
+  return {
+    document: null,
+    needs,
+    planned: [{ name: "tester", state: "not started", step: 1 }],
+    steps: [],
+    task,
+  };
 }
 
 /** `count` passed runs of the task `task`, each its own record, `<task>-1` and on. */
@@ -5263,18 +5359,21 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
         task: "docs",
       },
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
         task: "default",
       },
       {
+        document: null,
         needs: ["docs", "default"],
         planned: [{ name: "tester", state: "running", step: 1 }],
         steps: [
@@ -5291,6 +5390,7 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
       },
       waitingTask("cleanup", null),
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",
@@ -5351,6 +5451,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [
           { name: "implementer", state: "passed", step: 1 },
@@ -5371,6 +5472,7 @@ test("each task lists the steps the plan gives it, each with its place, its name
         task: "default",
       },
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",
@@ -5435,6 +5537,7 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
@@ -5500,9 +5603,10 @@ test("a task with no run is drawn where it stands, above every page of runs, and
   const steps = drawRuns(async () => ({
     issue: KEY,
     tasks: [
-      { needs: [], steps: runsOf("docs", 15), task: "docs" },
+      { document: null, needs: [], steps: runsOf("docs", 15), task: "docs" },
       waitingTask("first"),
       {
+        document: null,
         needs: [],
         steps: runsOf("default", 5).map((record) =>
           record.id === "default-5" ? { ...record, report: "default-handoff" } : record
@@ -5510,7 +5614,7 @@ test("a task with no run is drawn where it stands, above every page of runs, and
         task: "default",
       },
       waitingTask("second"),
-      { needs: [], steps: runsOf("release", 5), task: "release" },
+      { document: null, needs: [], steps: runsOf("release", 5), task: "release" },
       waitingTask("third"),
     ],
   }));

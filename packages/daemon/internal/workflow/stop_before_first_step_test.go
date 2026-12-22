@@ -14,13 +14,14 @@ import (
 
 // A recorded issue of no experiment's group that stands before its first step has no plan rows
 // at its generation yet: the first step settles the plan it walks (planFirstStep), the plan its
-// owner gave, which may wait at generation 0, or the project's default steps. stop_task stops every
-// task of such an issue that is not done, so the stop settles that plan as the first step would,
-// under the fact lock, and then stops its task, which stands stopped before its first step: held
-// from admitted, at no act, with plan rows at the issue's generation. A stop of a task that plan
-// does not hold names the plan's tasks and writes nothing. The control is a task that is done,
-// refused TASK_DONE. A person's todo on such a root then takes the stopped task back to its first
-// step's gate and line (waitForFirstStep).
+// owner gave, which may wait at generation 0, or the project's default steps — and for a next
+// change, only a plan given for that change or the default steps. stop_task stops every task of
+// such an issue that is not done, so the stop settles that plan as the first step would, under
+// the fact lock, and then stops its task, which stands stopped before its first step: held from
+// admitted, at no act, with plan rows at the issue's generation. A stop of a task that plan does
+// not hold names the plan's tasks and writes nothing. The control is a task that is done, refused
+// TASK_DONE. A person's todo on such a root then takes the stopped task back to its first step's
+// gate and line (waitForFirstStep).
 func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("a child whose owner's plan waits at generation 0", func(t *testing.T) {
@@ -73,6 +74,31 @@ func TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask(t *testing.T) {
 		if task := taskOf(t, pool, engine, root.Key); after.Phase != phase.Admitted || after.Hold != nil || task.State != record.TaskWaiting || task.Place != (record.TaskPlace{}) {
 			t.Fatalf("after the todo %s stands in %s (hold %+v), its task %s at %+v; want admitted, unheld, the task waiting at no act",
 				root.Key, after.Phase, after.Hold, task.State, task.Place)
+		}
+	})
+
+	t.Run("a next change with an earlier owner's plan refuses the old task and stops default", func(t *testing.T) {
+		rig := newWaitRig(t, "")
+		mergedRoot(t, rig)
+		ownersPlanRows(t, rig, waitRoot, 0, "implementer", "reviewer")
+		rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+		change := rig.started(waitRoot, changeGeneration, 1)
+
+		before := standingOf(t, rig.pool, rig.engine, waitRoot, false)
+		missing := rig.fact(ownersStop(t, change, "a"))
+		if want := intake.TaskNotFound(waitRoot, "a", []string{plan.DefaultTask}); !reflect.DeepEqual(missing.Refusal, want) {
+			t.Fatalf("the stop of the earlier run's task a = %+v, want %+v", missing.Refusal, want)
+		}
+		if after := standingOf(t, rig.pool, rig.engine, waitRoot, false); !reflect.DeepEqual(after, before) || planStandingOf(t, rig.pool, rig.engine, waitRoot, changeGeneration).plan != nil {
+			t.Fatalf("the refused stop changed %s or settled generation %d:\n before %+v\n after  %+v", waitRoot, changeGeneration, before, after)
+		}
+
+		if result := rig.fact(ownersStop(t, change, plan.DefaultTask)); result.Refusal != nil {
+			t.Fatalf("the stop of task default = %+v, want it taken", result.Refusal)
+		}
+		assertStoppedBeforeItsFirstStep(t, rig.pool, rig.engine, waitRoot)
+		if stored := storedPlanOf(t, rig, waitRoot, changeGeneration); stored.Version.Source != record.PlanSourceDefault {
+			t.Fatalf("the settled plan of the next change = %+v, want the default steps", stored.Version)
 		}
 	})
 

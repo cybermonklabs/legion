@@ -46,7 +46,7 @@
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image to measure, by digest, never by
 #                                   tag. The digest is in the `Record digest` step of the
-#                                   `Worker Image` run of the commit measured (docs/kubernetes.md,
+#                                   `Worker Image` run of the commit measured (docs/kubernetes/pin-by-digest-never-by-tag.md,
 #                                   "Pin by digest, never by tag").
 #   --node-selector <key=value>[,…] required: the compute class the Job's pod selects, a class
 #                                   that admits `runtimeClassName: gvisor`, which this Job always
@@ -67,7 +67,7 @@
 #                                   fresh root of R10's at a time, and the fetch rows' clone that
 #                                   lacks the default branch's newer commits, while they run.
 #   --deadline <seconds>            activeDeadlineSeconds on the Job and on its pod template
-#                                   (default 28800; at most 43200, which docs/kubernetes.md allows).
+#                                   (default 28800; at most 43200, which docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows).
 #   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
 #                                   infra-4036-pack-memory-).
 #   --repo <owner>/<name>           the public repository to measure (default
@@ -104,13 +104,12 @@
 #
 # Read the verdict from the probe's own `JOB-RESULT` line and never from the Job's phase: the probe
 # exits 0 on a failed verdict as well, so the Job does not start a whole attempt again to reach the
-# same one, and a Job reports `Succeeded` when its container exited 0 and nothing more
-# (skills/legion-worker/references/tools.md). With a retry, the log read is the newest pod's whole
-# log, read once its container has terminated.
+# same one, and a Job reports `Succeeded` when its container exited 0 and nothing more.
+# With a retry, the log read is the newest pod's whole log, read once its container has terminated.
 #
 # This script is synchronous, runs for as long as the Job does (an hour or more on the default
 # repository), and its clean-up is a trap, so a role that runs it from its own bash tool runs it
-# detached, the way docs/kubernetes.md, "Running a workload in the cluster from a role", sets out:
+# detached, the way docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload in the cluster from a role", sets out:
 # the tool kills a call that runs past its timeout faster than any trap runs. Run it with
 # `--dry-run` first:
 #
@@ -122,7 +121,7 @@
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 set -euo pipefail
 
-job_ttl=3600             # after it finishes; docs/kubernetes.md allows 86400
+job_ttl=3600             # after it finishes; docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows 86400
 pod_wait=900             # for the pod to exist: the compute class makes a machine first
 terminated_wait=300      # for the newest pod's container to have terminated once the Job ended
 poll=10                  # how often the wait reads the Job and its pods
@@ -225,7 +224,7 @@ yaml_quote() {
 }
 
 # A digest and nothing else. A tag is mutable, and a measurement of an image nobody can name again
-# is no measurement (docs/kubernetes.md, "Pin by digest").
+# is no measurement (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$image" ] || refuse "no --image: name the worker image to measure, by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
@@ -237,7 +236,7 @@ quantity='^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$'
 [[ $memory =~ $quantity ]] || refuse "--memory $memory is no quantity"
 [[ $disk =~ $quantity ]] || refuse "--disk $disk is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
-[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows a workload"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -422,7 +421,7 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
 # in the cluster from a role", or one the namespace's admission requires; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <run label> <file>

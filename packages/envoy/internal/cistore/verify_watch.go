@@ -143,6 +143,7 @@ func decodeVerifyRequest(entry kvwatch.Entry) (verifyEntry, bool, error) {
 			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
 			Revision: entry.Revision,
 			Episode:  request.Generation,
+			ClaimID:  request.ClaimID,
 		},
 		created: entry.Created,
 	}, true, nil

@@ -220,7 +220,7 @@ func TestAResumeAndTheCatchUpOfItsLaunchStateOneGateVersion(t *testing.T) {
 	task := r.prompted()
 	publisher := &hookPublisher{}
 	runner := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: mainPathProject, records: r.records, notices: publisher,
-		supervisor: r.sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now }}
+		supervisor: r.sup, project: "legion", gatedSteps: config.DesignGateRootIssues.Steps(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	catchUps := catchUpRows(t, r.pool, r.key)
 	if len(catchUps) != 1 {
 		t.Fatalf("%d catch-ups of %s in the outbox, want the one of the launch", len(catchUps), r.key)
@@ -302,7 +302,7 @@ func TestAHeldTaskNamesTheKeptApprovalAtTheGatesLatestVersionWhenItIsSent(t *tes
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
-		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+		return fmt.Sprintf("version %d", version)
 	}
 	for _, moved := range []bool{true, false} {
 		t.Run(fmt.Sprintf("version 9 written since %t", moved), func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestAHeldTaskSentInAFillWindowKeepsTheKeptApprovalItWithholds(t *testing.T)
 	t.Parallel()
 	const sentence = "A person approved version 7 of the primary document"
 	asks := func(version int) string {
-		return fmt.Sprintf("is now at version %d. Request approval of version %d,", version, version)
+		return fmt.Sprintf("version %d", version)
 	}
 	pair := record.KeptApproval{Step: record.DesignStepSpec, Artifact: resumeDocument, Approved: 7, Latest: 8}
 	for _, decided := range []bool{true, false} {

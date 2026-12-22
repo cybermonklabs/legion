@@ -26,10 +26,11 @@ const ENTRY_FIXTURE_NAME = /^[0-9]{14}_.+\.json$/;
 const DAEMON_API_FIXTURES = join("packages", "contracts", "fixtures", "daemon-api");
 
 /** A plugin's `package.json`, as its host imports it: any manifest, which holds the contract under
- *  `legion` once a pack has written it. The index signature lets a manifest that names no `legion`
- *  pass, which a type of optional properties alone refuses. */
+ *  `legion` once a pack has written it, and for pi-legion the skill directories it ships there
+ *  (`legion.skills`, which the daemon's boot gate reads). The index signature lets a manifest that
+ *  names no `legion` pass, which a type of optional properties alone refuses. */
 export interface PluginManifest {
-  readonly legion?: { readonly daemonApiVersion?: number };
+  readonly legion?: { readonly daemonApiVersion?: number; readonly skills?: readonly string[] };
   readonly [key: string]: unknown;
 }
 

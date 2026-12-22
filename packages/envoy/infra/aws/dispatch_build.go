@@ -30,6 +30,7 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
+	ids                                             pulumi.AnyOutput
 	network                                         taskNetwork       // the network the component made, when it made one
 	groupRules                                      []pulumi.Resource // the rules of the task's group, which the service and each task wait for
 	vpcId                                           pulumi.StringOutput
@@ -43,7 +44,7 @@ type dispatchBuild struct {
 	signInClient                                    *cognito.UserPoolClient
 	files, assets, migration, backupBucket          *s3.Bucket
 	backupKey                                       *kms.Key
-	bootstrap, census, assetCopy                    *local.Command
+	bootstrap, assetCopy                            *local.Command
 	targetGroup                                     *dispatchTargetGroup
 	service                                         *ecs.Service
 	backfillTask, restoreTask, backupTask           *ecs.TaskDefinition
@@ -63,16 +64,15 @@ func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
 
 // keptPolicies orders a child after the operator's secretPolicies.
 func (b *dispatchBuild) keptPolicies() pulumi.ResourceOption {
-	if b.args.SecretPolicies == nil {
-		return pulumi.DependsOn(nil)
-	}
-	return pulumi.DependsOnInputs(b.args.SecretPolicies.ToStringArrayOutput().ApplyT(func([]string) []pulumi.Resource { return nil }).(pulumi.ResourceArrayOutput))
+	return afterPolicies(b.args.SecretPolicies)
 }
 
 // build registers every child, in the order each needs the ones before it.
 func (b *dispatchBuild) build() error {
 	b.region = resolveRegion(b.ctx, "", b.invoke)
-	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
+	caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
+	b.account = caller.AccountId()
+	b.ids = callerIDs(caller, b.region, b.secretAdministrators())
 	var err error
 	if b.args.SubnetIds != nil {
 		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
@@ -88,9 +88,11 @@ func (b *dispatchBuild) build() error {
 	if b.cluster, err = resolveCluster(b.ctx, b.s.name, b.args.ClusterArn, b.tags(""), b.child); err != nil {
 		return err
 	}
-	if b.args.AlarmTopicArn != nil {
-		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	topic := alarmTopicSettings{name: b.s.name, tags: b.tags("")}
+	if b.s.encryptAlarmTopic {
+		topic.key = &alarmTopicKey{ids: b.ids, protect: b.s.protect, disposable: b.s.disposable}
+	}
+	if b.alarmTopic, err = resolveAlarmTopic(b.ctx, b.args.AlarmTopicArn, topic, b.child); err != nil {
 		return err
 	}
 	if err := b.newRoles(); err != nil {
@@ -143,7 +145,7 @@ func (b *dispatchBuild) newTaskGroup() error {
 		// as every task group the components make may (newTaskSecurityGroup), and nothing reaches it.
 		var err error
 		b.taskGroup, b.groupRules, err = newTaskSecurityGroup(b.ctx, b.s.logical("task"), b.s.taskGroupDescription,
-			b.vpcId, b.network.cidrOf(b.ctx, b.invoke), nil, b.tags(""), b.child)
+			b.vpcId, taskIngress{}, b.tags(""), b.child)
 		return err
 	}
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{
@@ -189,36 +191,20 @@ func (b *dispatchBuild) newTaskGroup() error {
 // Each rule joins groupRules, so a task that reaches the peer, as the bootstrap reaches the
 // database on 5432, starts only once both directions are open.
 func (b *dispatchBuild) peerRules(key string, peer pulumi.StringInput, port int, ingressName string) error {
-	if ingressName == "" {
-		ingressName = b.s.logical(key + "-ingress-task")
-	}
-	ingress, err := ec2.NewSecurityGroupRule(b.ctx, ingressName, b.ruleArgs("ingress", peer, b.taskGroup, port), b.child...)
-	if err != nil {
-		return err
-	}
-	b.groupRules = append(b.groupRules, ingress)
-	if port == 443 {
-		return nil
-	}
-	return b.groupRule("task-egress-"+key, "egress", b.taskGroup, peer, port)
+	rules, err := newPeerRules(b.ctx, b.s.name, b.taskGroup, key, peer, port, ingressName, b.child)
+	b.groupRules = append(b.groupRules, rules...)
+	return err
 }
 
 // groupRule registers <name>-<part>, a TCP rule of direction on group for port, to or from source,
 // and adds it to groupRules.
 func (b *dispatchBuild) groupRule(part, direction string, group, source pulumi.StringInput, port int) error {
-	rule, err := ec2.NewSecurityGroupRule(b.ctx, b.s.logical(part), b.ruleArgs(direction, group, source, port), b.child...)
+	rule, err := newGroupRule(b.ctx, b.s.logical(part), direction, group, source, port, b.child)
 	if err != nil {
 		return err
 	}
 	b.groupRules = append(b.groupRules, rule)
 	return nil
-}
-
-func (b *dispatchBuild) ruleArgs(direction string, group, source pulumi.StringInput, port int) *ec2.SecurityGroupRuleArgs {
-	return &ec2.SecurityGroupRuleArgs{
-		Type: pulumi.String(direction), SecurityGroupId: group, SourceSecurityGroupId: source,
-		FromPort: pulumi.Int(port), ToPort: pulumi.Int(port), Protocol: pulumi.String("tcp"),
-	}
 }
 
 // newRoles registers the execution roles whose secrets' policies name them before anything that

@@ -12,33 +12,31 @@ type pendingLockWait struct {
 	accounted time.Time
 }
 
-// LockWaitStarted records time at the acquisition call. The database key is
-// known only when the statement returns. A reentrant or no-row call keeps the
-// portion of its own latency sampled before its last tick, at most that latency.
-// Completion drops its unsampled remainder and counts no take.
-func (r *Registry) LockWaitStarted(label string) func(int64, bool, lockobserve.Outcome) {
+// LockWaitStarted records a blocking call until it takes the lock, fails, or
+// returns without a new take. Sampling retains only elapsed time on that call.
+func (r *Registry) LockWaitStarted(label string, start time.Time) func(time.Time, lockobserve.Outcome) {
 	if r == nil || r.registry == nil {
-		return func(int64, bool, lockobserve.Outcome) {}
+		return nil
 	}
 	if !slices.Contains(r.families["legion_lock_wait_seconds_total"].family.Labels[0].Values, label) {
 		r.refuseLabel("lock", label)
-		return func(int64, bool, lockobserve.Outcome) {}
+		return nil
 	}
 	r.waitMu.Lock()
 	if r.waits == nil {
 		r.waits = make(map[*pendingLockWait]struct{})
 	}
-	wait := &pendingLockWait{label: label, accounted: time.Now()}
+	wait := &pendingLockWait{label: label, accounted: start}
 	r.waits[wait] = struct{}{}
 	r.waitMu.Unlock()
-	return func(_ int64, _ bool, outcome lockobserve.Outcome) {
+	return func(now time.Time, outcome lockobserve.Outcome) {
 		r.waitMu.Lock()
 		defer r.waitMu.Unlock()
 		if _, ok := r.waits[wait]; !ok {
 			return
 		}
 		if outcome == lockobserve.Taken || outcome == lockobserve.Failed {
-			r.accountLockWait(wait, time.Now())
+			r.accountLockWait(wait, now)
 		}
 		if outcome == lockobserve.Taken {
 			r.families["legion_lock_takes_total"].counter.WithLabelValues(label).Inc()

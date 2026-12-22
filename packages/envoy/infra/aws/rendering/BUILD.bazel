@@ -24,7 +24,9 @@ go_test(
         "listener_test.go",
         "metricfilters_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":rendering"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "@com_github_stretchr_testify//require",

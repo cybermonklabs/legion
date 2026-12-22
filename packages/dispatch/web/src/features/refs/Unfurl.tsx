@@ -3,7 +3,6 @@ import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
@@ -20,6 +19,8 @@ import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
+import { targetTextIsWhole } from "./target-text-extent";
+import { WHOLE_TEXT } from "./task-comments";
 import {
   readTextReferences,
   type TextReading,
@@ -112,13 +113,18 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
+              // A block of a document, a comment or a message is a piece cut from inside a whole
+              // text; every other target's text, a part of an ask's among them, is a whole
+              // stored text (`targetTextIsWhole`).
               <MarkdownPreview
+                taskComments={WHOLE_TEXT}
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
                 source={cardRecord(card.route)}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
+                wholeText={targetTextIsWhole(card.route)}
               />
             )}
           </>
@@ -154,10 +160,12 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
           // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
           // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
           <MarkdownPreview
+            taskComments={WHOLE_TEXT}
             className={CARD_BODY_CLASS}
             lines={2}
             markdown={issue.data.body}
             surface="github-reference-card"
+            wholeText
           />
         )}
       </a>
@@ -365,15 +373,19 @@ export function UnfurlRead({
  * from the text alone, and the queries behind the key, the `#id` or the id prefix
  * (`useTextReferences`) are started only for a body that passed it. Almost every body is prose
  * and starts none. The rendered body mounts `UnfurlRead` with its own readings instead
- * (`MarkdownBody`), having started those queries for the links in the text itself.
+ * (`MarkdownBody`), having started those queries for the links in the text itself. `body` is a
+ * whole stored text, so both readings read it as one (`TextExtent.wholeText`).
  */
 export function Unfurl({ body, source, surface }: UnfurlProps): ReactNode {
   const origins = dispatchOrigins();
-  const written = useMemo(() => readTextReferences(body, { origins }), [body, origins]);
+  const written = useMemo(
+    () => readTextReferences(body, { origins }, { wholeText: true }),
+    [body, origins]
+  );
   const shaped = useMemo(
     () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
-  const { reading } = useTextReferences(shaped ? body : "", source);
+  const { reading } = useTextReferences(shaped ? body : "", source, { wholeText: true });
   return <UnfurlRead body={body} reading={reading} surface={surface} written={written} />;
 }

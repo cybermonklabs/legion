@@ -87,7 +87,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await linger(page, 1.2);
         await highlight(page, turns(page).getByText(/^Signed off\./));
         cue("signoff");
-        await linger(page, 1.2);
+        await linger(page, 2);
         await highlight(page, statusOf(page));
         cue("merge");
         await linger(page, 1.8);
@@ -110,7 +110,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         ).toBeVisible();
       },
       act: async (page, seeded, cue) => {
-        await linger(page, 0.5);
+        await linger(page, 0.7);
         const labels = page.getByRole("button", { name: "Edit labels" });
         await pointTo(page, labels);
         await labels.click();
@@ -131,7 +131,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await todo.click();
         cue("todo");
         await expect(status).toHaveAttribute("data-issue-status", "todo");
-        await linger(page, 1.2);
+        await linger(page, 1.8);
         // The daemon admits it, and its architect claims it: the open page hears both.
         await admit(seeded.next);
         await expect(status).toHaveAttribute("data-issue-status", "in_progress");
@@ -158,44 +158,57 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         await writeDesign(seeded.next, DELIVERY_DATE);
         await page.goto("/");
         await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
-        await expect(
-          row(page, DECISION).getByRole("button", { exact: true, name: "Answer" })
-        ).toBeInViewport({ ratio: 1 });
+        // Below 1280 px, the frame's width included, the Inbox's short row names its question
+        // alone; the reading view the row opens draws the question's card.
+        await expect(row(page, DECISION)).toBeInViewport({ ratio: 1 });
       },
       act: async (page, seeded, cue) => {
         await linger(page, 0.5);
-        const decision = row(page, DECISION);
-        await highlight(page, decision.getByText(DECISION));
+        const question = row(page, DECISION).getByText(DECISION);
+        await highlight(page, question);
         cue("question");
         await linger(page, 1.2);
-        const carrier = decision.getByRole("radio", { name: /^Carrier/ });
+        // The row opens the design in its reading view, the decision's card in it. The decision
+        // offers options and none is picked, so its action reads Ask back until the pick.
+        await question.click();
+        const view = page.getByTestId("inbox-reading-view");
+        const carrier = view.getByRole("radio", { name: /^Carrier/ });
+        await expect(carrier).toBeInViewport({ ratio: 1 });
+        await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
         await highlight(page, carrier);
         await carrier.check();
         cue("pick");
-        const answer = decision.getByRole("button", { exact: true, name: "Answer" });
+        const answer = view.getByRole("button", { exact: true, name: "Answer" });
         await pointTo(page, answer);
         await answer.click();
-        await expect(row(page, DECISION)).toHaveCount(0);
-        await ring(page, page.getByText("Nothing needs you"));
+        // The last question waiting on the viewer answered, the view gives back the list, empty.
+        const clear = page.getByText("Nothing needs you");
+        await expect(clear).toBeVisible();
+        await ring(page, clear);
         cue("answered");
+        await linger(page, 1.7);
         // The answer is held on the ask, which reads answered; the one version it writes changes
         // only the block's state, answerer and time, and the architect then asks for approval.
         await decisionAnswered(seeded.next, DELIVERY_DATE);
         const approval = await requestSpecApproval(seeded.next, DELIVERY_DATE);
-        const card = page.getByTestId(`ask-${approval}`);
-        await expect(card).toContainText("Approval requested");
+        const request = page.locator(`[data-inbox-row="${approval}"]`);
+        const summary = request.getByText(DELIVERY_DATE.approvalSummary, { exact: false });
+        await expect(summary).toBeVisible();
         cue("approval");
-        await highlight(page, card.getByText(DELIVERY_DATE.approvalSummary, { exact: false }));
+        await highlight(page, summary);
         await linger(page, 1.5);
-        const approve = card.getByRole("radio", { name: /^Approve/ });
-        await pointTo(page, approve);
-        await approve.check();
-        const send = card.getByRole("button", { exact: true, name: "Answer" });
-        await pointTo(page, send);
+        // The request's row opens its reading view, whose Approve approves the spec. The ring
+        // moves with the pointer at each step, so none is left over a view that replaced its
+        // target.
+        await summary.click();
+        const approve = view.getByRole("button", { exact: true, name: "Approve" });
+        await highlight(page, approve);
         cue("approve");
-        await send.click();
-        await expect(card).toHaveCount(0);
-        await highlight(page, page.getByText("Nothing needs you"));
+        await approve.click();
+        await expect(request).toHaveCount(0);
+        await expect(clear).toBeVisible();
+        await highlight(page, clear);
+        await linger(page, 0.4);
         cue("clear");
         await linger(page, 1.6);
       },

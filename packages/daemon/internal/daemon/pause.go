@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -38,7 +39,9 @@ import (
 //     the service's Effects, decisions 3 and 22);
 //   - the boot's read of the flag before any claim is restored, and its pass over the claims a
 //     restart finds live while paused (supervision.start, decision 18 and R5);
-//   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4).
+//   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4);
+//   - the flag the Kubernetes runtime's repository cache sweep reads, which keeps no cache while
+//     the project is paused (pauseFlag, sandbox.Options.Paused).
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
 // claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
@@ -93,9 +96,13 @@ type projectPause struct {
 	retry time.Duration
 }
 
-// newProjectPause builds the daemon's pause over st for cfg's project. Its flag reads no pause
-// until the boot loads it (supervision.start). ctx is the daemon's own, which ends when it stops.
-func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, token string, w *workflowRuntime, clock supervise.Clock, log *slog.Logger) (*projectPause, error) {
+// newProjectPause builds the daemon's pause over st for cfg's project, and binds flag, the holder
+// the Kubernetes runtime's repository cache sweep reads the pause through (pauseFlag), to the
+// pause's flag; a daemon whose runtime keeps no repository cache hands it nil. Its flag reads no
+// pause until the boot loads it (supervision.start). ctx is the daemon's own, which ends when it
+// stops.
+func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, token string, w *workflowRuntime, clock supervise.Clock, log *slog.Logger,
+	flag *pauseFlag) (*projectPause, error) {
 	pods, err := st.PodRecordsOf(cfg.Project)
 	if err != nil {
 		return nil, err
@@ -108,7 +115,36 @@ func newProjectPause(ctx context.Context, cfg config.Config, st *store.Store, to
 		Effects: p, Log: log, Now: clock.Now}); err != nil {
 		return nil, err
 	}
+	if flag != nil {
+		flag.bind(p.service.Paused)
+	}
 	return p, nil
+}
+
+// pauseFlag is the seam between the Kubernetes runtime, which prepareSandbox builds before the
+// workflow opens, and the pause's flag (pause.Service.Paused), which exists only once the pause is
+// built with the workflow (newProjectPause): prepareSandbox makes one and hands its paused to the
+// runtime (sandbox.Options.Paused), whose repository cache sweep keeps no cache while the project
+// is paused, and the boot hands it to newProjectPause, which fills it the moment the pause is built
+// (plan.pauseFlag, daemon.run). A holder nothing filled reads the project as running, as a daemon
+// with no workflow, which has no pause, always runs.
+//
+// It is filled once, in the boot's own goroutine, before the runtime is built and so before any
+// sweep reads it: there is nothing to lock, and nothing ever replaces what was filled.
+type pauseFlag struct {
+	read func() (int64, bool)
+}
+
+// bind gives the holder the pause service's flag.
+func (f *pauseFlag) bind(read func() (int64, bool)) { f.read = read }
+
+// paused is the runtime's Options.Paused: the open pause and true while the project is paused, 0
+// and false while it runs or while nothing filled the holder.
+func (f *pauseFlag) paused() (int64, bool) {
+	if f.read == nil {
+		return 0, false
+	}
+	return f.read()
 }
 
 // releaseBackstop is the idle release's backstop where the deployment releases pods
@@ -154,13 +190,13 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // role's unpushed work; and, for a stop that ends after its pause ended, only where no role of the
 // pod is live then (store.IssueHasLiveRoleTx, decision 6) — and its role's open resume closed
 // (store.CloseRoleOpenResumeTx); and either the launch it is owed — a held wake of the pause
-// (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's backstop where the woken claim is its worker, store.OwnsBackstop)
+// (store.PodRecords.TakePodWake with pods.WakePause, which cancels that claim's own backstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
-// steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
-// release's backstop reads (getsBackstop, handed the issue with its running steps,
-// dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
-// whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
-// of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
+// steps that take work, its backstop, where it gets one by the rule a release's backstop reads
+// (getsBackstop, handed the issue with its running steps). That rule
+// selects the claim's stored run (record.Store.RunOfClaim, StepStands) and reads the run and entry
+// the worker serves from the whole claim, as the owed answer does (supervise.Claim.ServingAt).
+// The stop need not resolve a worker by role first: a fresh claim whose first task
 // of the issue's run is not yet delivered serves that task's run and owes its phase. A worker that
 // owes that phase nothing gets no backstop but for the two kinds of such worker that rule keeps,
 // each holding a task of the issue's run and phase that no turn has confirmed, which getsBackstop
@@ -211,7 +247,7 @@ func (p *projectPause) stopped(ctx context.Context, c supervise.Claim, stop supe
 		if err != nil {
 			return err
 		}
-		store.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
+		pg.OnCommit(ctx, func() { p.stopCommitted(c, stop, made) })
 		return nil
 	}); err != nil {
 		return fmt.Errorf("write %s stopped for pause %d: %w", c.Token, stop.Pause, err)
@@ -293,23 +329,13 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		if issue, err = p.records.Issue(ctx, tx, c.Issue); err != nil {
 			return made, pauseStopRefused(err)
 		}
-		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			// The role's one backstop belongs to the claim that works its step (store.OwnsBackstop,
-			// the one rule the release's arm and the backstop's cancel read too), so the stop arms it
-			// only for that worker: a second claim of the role takes the role's one row before the
-			// worker otherwise, and the worker waits with no backstop.
-			worker, err := record.ReadWorkerClaim(ctx, p.records, tx, p.token, c.Issue, c.Role)
+		if !owed && issue != nil && p.backstop > 0 && slices.ContainsFunc(issue.Running, issue.TakesWork) {
+			_, verdict, err := getsBackstop(ctx, p.records, tx, *issue, c)
 			if err != nil {
 				return made, err
 			}
-			if store.OwnsBackstop(c.Token, worker) {
-				_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
-				if err != nil {
-					return made, err
-				}
-				if gets {
-					rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
-				}
+			if verdict == backstopArmed {
+				rec.Backstop = &store.PodWakeBackstop{Project: p.token, Issue: c.Issue, Claim: c.Token, Role: c.Role, ArmedAt: at, DueAt: at.Add(p.backstop)}
 			}
 		}
 	}
@@ -335,7 +361,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if !owed {
 		return made, nil
 	}
-	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, c.Token, pods.WakePause, at, held.ID)
+	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Token, c.Role, pods.WakePause, at, held.ID)
 	if err != nil || !taken {
 		return made, err
 	}
@@ -438,7 +464,7 @@ func (p *projectPause) writeResumeClock(token claim.Token, issue string, role cl
 			<-before
 		}
 		bounded := func(ctx context.Context) error {
-			ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(ctx), readyReleaseTimeout)
+			ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
 			defer cancel()
 			return write(ctx)
 		}
@@ -508,7 +534,7 @@ func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []sto
 			if err != nil || len(caught) == 0 {
 				return err
 			}
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				p.log.Info("pause: the catch-up asked the stop of live roles the pause's transaction did not name",
 					"pause", held.ID, "claims", stopTokens(caught))
 				for _, stop := range caught {
@@ -607,7 +633,8 @@ func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause) {
 // unusedPausePod, or only roles the pod lacks via store.PausePodHold.RolesOnly and
 // pods.IdleView.PauseRolesOnly), the release of an unused held pod (workflow.UnownedPodRelease),
 // which, for a pod-owned disk, takes the pod only after the launcher's all-heads read of its disk
-// (workspace.ReadAllWork) finds nothing that origin lacks. A failed end is logged and the hold stays.
+// (workspace.ReadAllWork) finds nothing that origin lacks. Where a start waits on such a pod, the
+// walk tells the controller (tellPauseHeldWait). A failed end is logged and the hold stays.
 func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 	holds, err := p.store.OpenPausePodHolds(ctx, p.project)
 	if err != nil {
@@ -641,28 +668,34 @@ func (p *projectPause) endLiveHolds(ctx context.Context, ended store.Pause) {
 // holds no suspension, so a turn that ends inside it leaves the role idle and unstopped until the
 // row comes due (decision 4: a restart holds the stop again).
 //
-// Each of the two writes logs what it did as the hook of its own commit.
-func (p *projectPause) askBootStops(ctx context.Context, open store.Pause) error {
+// Each of the two writes logs what it did as the hook of its own commit, and runs on a bound of its
+// own, the context claimCall makes for it of ctx (plan.claimCall at boot).
+func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claimCall func(context.Context, string) (context.Context, context.CancelFunc)) error {
 	at := p.now().UTC()
-	if err := store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	asking, endAsking := claimCall(ctx, askLivePauseStopsCall)
+	err := store.Transact(asking, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		asked, err := p.store.AskLivePauseStops(ctx, open.ID, at, pause.StopRow)
 		if err != nil || len(asked) == 0 {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			p.log.Info("pause: the boot asked the stop of the live roles the project's pause has not stopped",
 				"pause", open.ID, "claims", stopTokens(asked))
 		})
 		return nil
-	}); err != nil {
+	})
+	endAsking()
+	if err != nil {
 		return err
 	}
-	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	expediting, endExpediting := claimCall(ctx, expeditePauseStopsCall)
+	defer endExpediting()
+	return store.Transact(expediting, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		again, err := p.store.ExpeditePauseStops(ctx, open.ID, at)
 		if err != nil || again == 0 {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			p.log.Info("pause: the boot asks again, at once, the stops the project's pause still waits on", "pause", open.ID, "stops", again)
 		})
 		return nil
@@ -711,8 +744,10 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 //     transaction;
 //   - failed or retired, or no machine at all: the stop row ends `failed`.
 //
-// The claim is the row's claim (record.SuperviseRequest.ClaimOf), on the claim's issue
-// (SuperviseRequest.ClaimIssue). Each line the executor writes names the claim's issue.
+// The claim is the row's claim (record.SuperviseRequest.ClaimOf): the claim it names, else its
+// role's own token, on the claim's issue (SuperviseRequest.ClaimIssue), which on a row keyed by the
+// project is the issue its payload names (pause.StopKey). Each line the executor writes names the
+// claim's issue.
 func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.trees == nil {
 		return errors.New("pause stop executor has no store")
@@ -730,10 +765,14 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
-	machine, found := r.supervisor.Machine(token)
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil {
+		return fmt.Errorf("read claim %s for pause %d: %w", token, held.ID, err)
+	}
 	if !found {
 		return r.endPauseStop(ctx, row, issue, held, token, store.PauseStopFailed, "the daemon supervises no claim of the role")
 	}
+	defer release()
 	// The read before the stop is claimToStop's. The read after it is the published view
 	// (supervise.Machine.View), which never waits: what the stop's own decision left.
 	if _, stoppable := claimToStop(machine); !stoppable {
@@ -798,7 +837,7 @@ func (r *outbox) endPauseStop(ctx context.Context, row record.OutboxRow, issue s
 		if err != nil || !ended {
 			return err
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			r.log.Info("outbox pause stop ended its stop row", "row", row.ID, "issue", issue, "claim", string(token),
 				"pause", held.ID, "end", string(end), "why", why)
 		})

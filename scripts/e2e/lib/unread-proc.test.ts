@@ -38,13 +38,17 @@ afterEach(() => {
   }
 });
 
+const skillRig = scriptFunctions(join(root, "packages/pi-legion/scripts/skill-scenarios/rig.sh"));
+
 // The probe runs each walk in a shell with the rigs' helpers sourced and the skill-scenario rig's
-// two taken from its script, and prints one line a walk: its name, its exit status, and the first
-// line it wrote on stderr. `fail` is a driver's, here
-// one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
-// for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
-// each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
-// 1, at "0 sockets listen".
+// two (run_env_pids and stop_env_processes, the sweep its exit handlers run) taken from its script,
+// each a one-line definition (stop_walked, which stop_env_processes runs, comes with the
+// lib/process-tree.sh that lib/rig.sh sources), and prints one line a walk: its name, its exit
+// status, and the last line it wrote on stderr.
+// `fail` is a driver's, here one that prints and returns, so refuse_leftovers' report reaches the
+// line. The two port walks ask for PORT, a port this test listens on (heldPort), so the socket is
+// found in /proc/net/tcp and each walk goes on to the processes it must read; a port nothing
+// listens on ends them earlier, with 1, at "0 sockets listen".
 const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
@@ -55,7 +59,8 @@ fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
 . "$root/scripts/e2e/lib/leftovers.sh"
-eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/,/^}/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
+${skillRig("run_env_pids")}
+${skillRig("stop_env_processes")}
 walk() {
   local name=$1 status=0 said
   shift
@@ -68,6 +73,7 @@ walk stop_marked_processes stop_marked_processes "$work"
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
+walk stop_env_processes stop_env_processes "$work/runs"
 walk refuse_leftovers refuse_leftovers legion-e2e-unread
 `;
 
@@ -111,6 +117,7 @@ perl.test(
       "listening_holders",
       "held_only_by",
       "run_env_pids",
+      "stop_env_processes",
       "refuse_leftovers",
     ]);
     for (const { name, status, said } of got) {
@@ -125,6 +132,9 @@ perl.test(
         /lists no process's fd directory/
       );
     }
+    expect(got.find((walk) => walk.name === "stop_env_processes")?.said).toMatch(
+      /stopped no process of the run under \S+, since none could be named/
+    );
   }
 );
 
@@ -187,7 +197,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(10);
+    expect(got).toHaveLength(11);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
@@ -618,3 +628,93 @@ echo "after the sweep: member $(state "$member")"`
     expect(stopAgent).not.toMatch(/stop_pid "\$1"\n\s+signal_group/);
   }
 });
+
+// A process of the run that runs nothing any more is passed by the walk, though the kernel gives its
+// environment to root: a zombie, here a child its parent never reaps (a bash that execs sleep after
+// it started the child), and one that is exiting. The walk's proc root holds the zombie and its
+// holder, which carries the run's mark, so the walk names the holder and passes the zombie.
+test("procs_naming passes a zombie of the run, whose environment the kernel gives to root, and names its holder", () => {
+  const r = run(`export LEGION_E2E_RUN=$work
+bash -c 'sleep 0.3 & echo $! >"$1"; exec sleep 300' holder "$work/zombie.pid" &
+holder=$!
+until_true 10 "the holder's child" test -s "$work/zombie.pid"
+zombie=$(<"$work/zombie.pid")
+echo "pids $holder $zombie"
+state_of() { local s=; { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || :; s=\${s##*) }; printf '%s' "\${s%% *}"; }
+is_zombie() { [ "$(state_of "$1")" = Z ]; }
+until_true 10 "the holder's child to end unreaped" is_zombie "$zombie"
+[ -r "/proc/$zombie/environ" ] && echo "zombie environ readable" || echo "zombie environ unreadable"
+mkdir "$work/proc"
+ln -s "/proc/$holder" "$work/proc/$holder"
+ln -s "/proc/$zombie" "$work/proc/$zombie"
+status=0
+named=$(proc_root=$work/proc procs_naming "$work" LEGION_E2E_RUN) || status=$?
+echo "walk $status names $(printf '%s' "$named" | cut -d' ' -f1 | tr '\\n' ' ')"
+kill "$holder"`);
+  const pids = pidsIn(/^pids (.*)$/m.exec(r.out)?.[1] ?? "");
+  killed.push(...pids);
+  expect(r.err).toBe("");
+  expect(r.out.replace(/^pids .*\n/m, "")).toBe(
+    `zombie environ unreadable\nwalk 0 names ${pids[0]} \n`
+  );
+});
+
+// A killed process frees its memory before it becomes a zombie: for that while (about 1.2 s at
+// 3 GiB on a loaded devbox) its state reads R, its size (field 23 of its stat) reads 0 and the
+// kernel gives its environment to root, as a zombie's. A walk that met one there took it for a live
+// process of the run it could not read and failed with 2 (T37 of controller-p0-run.test.ts, at
+// a Dispatch the capture had just killed). The row kills a child of 512 MiB, waits for that
+// window, and asks the walk's two judgments of an unreadable environment, unread_may_carry and
+// run_descendant, inside it: the child's line reaches this shell, so only its exit passes it. Each
+// attempt counts only when the child is still inside the window after both answers; the whole
+// walk takes longer than the window on a loaded host, its judgments a few milliseconds. A kernel
+// that shows no sizes (field 23 reads 0 for this process too) cannot tell an exiting process, so
+// there the row is skipped outside CI and failed under GITHUB_ACTIONS, naming why (hostGate).
+const ownSize = Number(
+  readFileSync("/proc/self/stat", "utf8")
+    .replace(/^[\s\S]*\) /, "")
+    .split(" ")[20]
+);
+const exiting = hostGate({
+  programs: ["perl"],
+  reason:
+    ownSize > 0
+      ? ""
+      : "this kernel shows no process size in /proc/<pid>/stat (field 23), so an exiting process cannot be told",
+});
+exiting.test(
+  "the walk's judgments pass a process of the run that is exiting, whose memory is gone and whose environment the kernel gives to root",
+  () => {
+    const r = run(`export LEGION_E2E_RUN=$work
+shell_start=$(proc_start $$)
+stat_fields() { local s=; { IFS= read -r -d '' s <"/proc/$1/stat"; } 2>/dev/null || :; if [ -n "$s" ]; then read -r -a fields <<<"\${s##*) }"; else fields=(gone); fi; }
+for attempt in 1 2 3 4 5; do
+  perl -e '$x = "x" x (512 << 20); open(my $f, ">", $ARGV[0]); close $f; sleep 300' "$work/ready.$attempt" &
+  child=$!
+  echo "pids $child"
+  until_true 30 "the child's memory" test -e "$work/ready.$attempt"
+  kill -KILL "$child"
+  stat_fields "$child"
+  while [ "\${fields[0]}" != gone ] && [ "\${fields[0]}" != Z ] && [ "\${fields[20]}" != 0 ]; do stat_fields "$child"; done
+  if [ "\${fields[0]}" = gone ] || [ "\${fields[0]}" = Z ]; then wait "$child" 2>/dev/null; continue; fi
+  carry=0
+  unread_may_carry "$child" "$shell_start" || carry=$?
+  descendant=0
+  run_descendant "$child" "$shell_start" || descendant=$?
+  readable=yes
+  [ -r "/proc/$child/environ" ] || readable=no
+  stat_fields "$child"
+  after=\${fields[0]}/\${fields[20]:-}
+  wait "$child" 2>/dev/null
+  case $after in gone/* | Z/*) continue ;; esac
+  echo "inside the exit window: environ readable $readable; unread_may_carry $carry; run_descendant $descendant"
+  exit 0
+done
+echo "no attempt read the child inside its exit window"`);
+    killed.push(...pidsIn(r.out.match(/^pids .*$/gm)?.join(" ") ?? ""));
+    expect(r.err).toBe("");
+    expect(r.out.replace(/^pids .*\n/gm, "")).toBe(
+      "inside the exit window: environ readable no; unread_may_carry 1; run_descendant 1\n"
+    );
+  }
+);

@@ -6,6 +6,7 @@
  * page's address imports that module and not this one.
  */
 import { shortSessionId } from "@legion/contracts/actor-label";
+import { INBOX_THREAD_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { hasControlCharacter, itemFromSearch } from "@legion/contracts/dispatch-href";
 import {
@@ -21,7 +22,6 @@ import { dispatchOrigins } from "../../api/origins";
 import type { Artifact } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
-import { INBOX_ROW_TYPES } from "../inbox/list-row";
 import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
@@ -103,11 +103,18 @@ export type InboxSort = (typeof INBOX_SORTS)[number];
 export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
-/** Which of the reader's two lists is shown, the View menu's **Show**: their Inbox - every
- *  undismissed row, read or not - or what they have dismissed out of it. `inbox` is the default
- *  and is left out of the address, where the other is `?show=dismissed`. */
-export const INBOX_SHOWS = ["inbox", "dismissed"] as const;
+/** Which of the reader's two lists is shown: their Inbox - every undismissed row, read or not -
+ *  or Done, the threads they dismissed out of it and the asks they answered or replied to, which
+ *  the Done control in the Inbox's head opens. `inbox` is the default and is left out of the
+ *  address, where the other is `?show=done`. */
+export const INBOX_SHOWS = ["inbox", "done"] as const;
 export type InboxShow = (typeof INBOX_SHOWS)[number];
+
+/** Done's one narrowing of its own, **Answered by** (`?answered_by=`): the answered asks whose
+ *  answer an agent made through a personal token of the reader's that holds `approve` (`agent`),
+ *  and every other answered ask (`you`). Either keeps answered asks alone. */
+export const INBOX_ANSWERED_BY = ["agent", "you"] as const;
+export type InboxAnsweredBy = (typeof INBOX_ANSWERED_BY)[number];
 
 /** The value every filter uses for a row the field says nothing about: an issue with no
  *  priority, a thread with no urgency, a row belonging to no project. */
@@ -127,7 +134,7 @@ export const INBOX_FILTER_VOCABULARY: Readonly<
 > = {
   priority: INBOX_PRIORITY_VALUES,
   project: undefined,
-  type: INBOX_ROW_TYPES,
+  type: INBOX_THREAD_TYPES,
   urgency: INBOX_URGENCY_VALUES,
 };
 
@@ -339,8 +346,8 @@ export function parseAgentArtifactPath(
  *  The builder lives in `features/refs` with the other paths the app builds, so a page links to
  *  a machine without importing `features/machines`; it is in this module and not in
  *  `page-routes.ts` because the shell does not read it. */
-export function buildMachinePath(host: string): string {
-  return `/machines/${encodeURIComponent(host)}`;
+export function buildMachinePath(machine: string): string {
+  return `/machines/${encodeURIComponent(machine)}`;
 }
 
 /** The `?component=` the Architecture pane holds its selected component in, the page a

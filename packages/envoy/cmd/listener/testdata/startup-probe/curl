@@ -4,4 +4,10 @@
 # not written by the test, so no test writes an executable that another test's fork can hold open
 # when this one runs it (ETXTBSY, Go issue 22315).
 printf '%s\n' "$*" >"$CURL_ARGS"
-cat "$SCRAPE"
+exec 3<"$SCRAPE" || exit 1
+while IFS= read -r line <&3; do
+    printf '%s\n' "$line"
+done
+if [ -n "$line" ]; then
+    printf '%s' "$line"
+fi

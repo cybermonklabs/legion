@@ -26,9 +26,7 @@ import { asUser } from "./users";
 const MODELS = ["anthropic/model-a", "anthropic/model-b", "openai/model-c"];
 const LEVELS = ["auto", "low", "medium", "high"];
 
-/** A live session of the row's own: the relay's replay and responder are process-global, so a
- *  session another row seeded would carry that row's frames into this one. The numbers follow
- *  `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
+/** The numbers follow `agent-view-settings.e2e.ts`'s rows, which use 1 to 10. */
 function liveSession(row: number): FakeSession {
   return {
     capabilities: ["aside", "btw", "steer"],
@@ -180,8 +178,7 @@ function answer(sessionID: string, messageID: string, body: string): Promise<unk
 // SLOW(>=2s): two switches through the fake Envoy and back, each read from the server, in every
 // engine the rule has to hold in.
 // @webkit @firefox: a closed select's `change` dispatched inside the key's own task.
-// @pr: A write a person makes: the header picker must step without switching the session, and Enter must switch it once.
-test("the arrows move a header picker's choice without switching the session, and Enter switches it once @webkit @firefox @pr", async ({
+test("the arrows move a header picker's choice without switching the session, and Enter switches it once @webkit @firefox", async ({
   browser,
 }) => {
   const session = liveSession(11);

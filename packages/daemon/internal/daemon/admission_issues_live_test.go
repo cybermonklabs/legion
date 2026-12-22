@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -78,7 +79,12 @@ type admissionIssuesLive struct {
 	acceptingPR int
 	// architect is the root's architect session, registered once over the daemon's own routes.
 	architect *admissionIssuesArchitect
-	// seq numbers the check settlements this run publishes, so each carries a snapshot of its own.
+	// seq is the Dispatch sequence of the newest issue event this run published (publishStatus).
+	// It starts at 1, the last_seq the Dispatch stand-in answers for every issue
+	// (liveDispatch.issueBody), so every event lies past the reading a route's status write was
+	// fenced on, as Dispatch's fence puts the event of that write: an event of the issue at or
+	// below that reading is none of the write's, and leaves its row to hold the issue's later
+	// events (intake's PendingOwnWrite).
 	seq int
 }
 
@@ -123,7 +129,7 @@ func newAdmissionIssuesLive(t *testing.T) *admissionIssuesLive {
 	r := &admissionIssuesLive{
 		liveProof: proof, rt: rt, built: &built{},
 		root: proof.cfg.Project + "-1", childOne: proof.cfg.Project + "-2", childTwo: proof.cfg.Project + "-3",
-		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1,
+		accepting: proof.cfg.Project + "-4", acceptingPR: int(number) + 1, seq: 1,
 	}
 	r.seedTrees()
 	o := fakeRuntime(r.rt, r.built)
@@ -183,7 +189,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
@@ -197,11 +203,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -343,7 +349,7 @@ func (r *admissionIssuesLive) grant() string {
 func (r *admissionIssuesLive) quoted(what string) api.State {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s, want 200", status, body)
 	}

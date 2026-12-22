@@ -26,6 +26,9 @@
     },
     "to": {
       "$ref": "#/components/schemas/ReasoningEnd"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

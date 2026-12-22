@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A fixed-mode listener's main client, on which its durable is created and bound, makes no create
@@ -48,7 +49,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			ctx := context.Background()
 			admin := testnats.Connect(t, uri)
 			t.Cleanup(admin.Close)
-			if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+			if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
 			client, err := bus.ConnectOwningStream([]string{uri})
@@ -65,7 +66,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			durable := bus.ListenerDurable("marker-gate-" + id.New())
 			handler := func(msg *natsgo.Msg) { _ = msg.Ack() }
-			sub, err := startListenerSubscription(client, durable, handler)
+			sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 			if err != nil {
 				t.Fatalf("the start's bind after the marker read: %v", err)
 			}
@@ -73,7 +74,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			js, err := admin.JetStream()
+			js, err := admin.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,7 +90,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 
 			var refusedUnread bool
 			for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-				sub, err := startListenerSubscription(client, durable, handler)
+				sub, err := startListenerSubscription(t.Context(), client, durable, handler)
 				refusedUnread = refusedUnread || errors.Is(err, bus.ErrMarkerUnread)
 				if err == nil {
 					_ = sub.Unsubscribe()
@@ -98,7 +99,7 @@ func TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker(t *testing.T) 
 			}
 			check := testnats.Connect(t, uri)
 			t.Cleanup(check.Close)
-			checkJS, err := check.JetStream()
+			checkJS, err := check.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,34 +143,106 @@ func TestARegistrationTheMarkerGateRefusesNamesTheMarker(t *testing.T) {
 	}
 }
 
+// A registration that comes after the session consumers' connection reconnected, while the
+// reconnect hook's read of the cutover marker is still out, reads the marker itself on the new
+// connection within its own budget, and is answered 200 with its consumer once that read answers
+// that the cutover did not convert the store. The relay in front of the connection drops the
+// hook's read, which then waits out its own bound, so nothing but the registration's own read can
+// open the gate within the row. The control is a sentinel the listener cannot read (the server's
+// STREAM.INFO answer stored over it): the registration's own read fails too, and the registration
+// is refused 503 consumer_error naming the marker, with nothing written and no consumer created.
+func TestARegistrationAfterAReconnectReadsTheMarkerItself(t *testing.T) {
+	t.Parallel()
+	const markerRead = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	for _, tc := range []struct {
+		name       string
+		unreadable bool
+	}{
+		{name: "a sentinel that says not converted"},
+		{name: "control: a sentinel the listener cannot read", unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			url := testnats.URL(t)
+			admin := testnats.Connect(t, url)
+			t.Cleanup(admin.Close)
+			if _, err := consumernames.CreateSessionBucket(ctx, admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
+				t.Fatalf("create the selection bucket: %v", err)
+			}
+			client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+			if err != nil {
+				t.Fatalf("connect the listener: %v", err)
+			}
+			t.Cleanup(client.Close)
+			relay := startSubjectStallRelay(t, url)
+			rig := newSessionConsumerRigWithConnections(t, client, url, relay.relayed, nil, nil)
+			holdRouteBounds(rig.deps)
+			consumers := rig.deps.consumers.consumers
+			consumers.GateOnMarker(func(err error) { t.Errorf("the reconnect stopped the listener: %v", err) })
+			if err := consumers.ReadMarker(ctx); err != nil {
+				t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
+			}
+			if tc.unreadable {
+				storeStreamInfoOverTheSentinel(t, admin)
+			}
+			relay.stallFirst(1, markerRead)
+			if err := consumers.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the session consumers' connection: %v", err)
+			}
+			testwait.Next(t, "the relay to drop the reconnect hook's read of the marker", &relay.swallowed, func(subject string) bool {
+				return subject == markerRead
+			})
+
+			const sessionID = "ses_marker_after_reconnect"
+			body := consumerRegistration(sessionID, "epoch-1")
+			if tc.unreadable {
+				refusal := rig.refusedSubscribe(t, body)
+				refusal.requireRefused(t, http.StatusServiceUnavailable, deliveryReasonConsumerError)
+				if !strings.Contains(refusal.Error, consumernames.SentinelKey) {
+					t.Fatalf("the refusal over an unreadable sentinel = %s; want it naming the marker %s", refusal.raw, consumernames.SentinelKey)
+				}
+				rig.requireNothingWritten(t, sessionID)
+				if info, err := rig.consumers.Info(ctx, sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+					t.Fatalf("the consumer of %s after the refusal = %+v (%v); want none", sessionID, info, err)
+				}
+				return
+			}
+			answer := rig.subscribe(t, body)
+			if answer.Delivery == nil || answer.Delivery.Mode != deliveryModeConsumer {
+				t.Fatalf("the registration after the reconnect = %s; want consumer delivery", answer.raw)
+			}
+			if _, err := rig.consumers.Info(ctx, sessionID); err != nil {
+				t.Fatalf("the consumer of %s after the registration: %v", sessionID, err)
+			}
+		})
+	}
+}
+
 // storeStreamInfoOverTheSentinel has the server store its STREAM.INFO answer for the selection
-// bucket's stream under the sentinel's key, through a request's reply subject, and waits until the
-// sentinel reads as malformed.
+// bucket's stream under the sentinel's key, through a request's reply subject, and waits through
+// the shared wait (testwait.Until) until the sentinel reads as malformed, each read made under the
+// shared wait's context (testwait.Context) and not the five seconds the store gives a read whose
+// context has no deadline, as internal/bus's copy of this helper does.
 func storeStreamInfoOverTheSentinel(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.STREAM.INFO.KV_"+consumernames.SessionBucket, "$KV."+consumernames.SessionBucket+"."+consumernames.SentinelKey, nil); err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		_, err := store.State(context.Background())
-		if errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the stored answer never made the sentinel unreadable: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	ctx := testwait.Context(t)
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
+	testwait.Until(t, "the stored answer to make the sentinel unreadable", func() (string, bool) {
+		_, err := store.State(ctx)
+		return fmt.Sprintf("the read answered %v", err), errors.Is(err, consumernames.ErrMalformedSentinel) && strings.Contains(err.Error(), "unknown field")
+	})
 }
 
 // markTheCutoverDone writes the selection bucket's sentinel with the cutover's done marker, as the
 // cutover's convert does.
 func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	ctx := context.Background()
-	js, err := conn.JetStream()
+	ctx := testwait.Context(t)
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +254,7 @@ func markTheCutoverDone(t *testing.T, conn *natsgo.Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := consumernames.NewKVStore(consumernames.ConnRequester{Conn: conn})
+	store := consumernames.NewKVStore(bus.ConnRequester{Conn: conn})
 	state, err := store.State(ctx)
 	if err != nil {
 		t.Fatal(err)

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -29,9 +30,9 @@ import (
 // deadline passes by hand once that pid is recorded and is the child's, a running `sleep`
 // (ghroutetest.RecordedHelper): a fixed bound of a second could stop the stand-in's shell before a
 // loaded machine had let it record anything, and a recorded pid that were not the child's would
-// let the last check pass with no child seen. The read must end, refused, with the test binary's
-// deadline as the only bound on the wait, and the child must be gone with it. The remotes read is
-// ghroute.ReadGitRemotes, whose first git is `git remote -v`.
+// let the last check pass with no child seen. The read must end, refused, before testwait.Receive
+// gives up, and the child must be gone with it. The remotes read is ghroute.ReadGitRemotes, whose
+// first git is `git remote -v`.
 func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
@@ -55,18 +56,17 @@ func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 			answered := make(chan error, 1)
 			go func() { answered <- tc.read(deadline) }()
 			var pid int
-			testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll, "the stand-in git to start its child and record its pid",
-				func() bool {
-					var running bool
-					pid, running = ghroutetest.RecordedHelper(child, childSeconds)
-					return running
-				})
+			testwait.Eventually(t, "the stand-in git to start its child and record its pid", func() bool {
+				var running bool
+				pid, running = ghroutetest.RecordedHelper(child, childSeconds)
+				return running
+			})
 			deadline.pass()
 			err := testwait.Receive(t, tc.name+" whose git never answers and whose child holds its output to end once its deadline passed", answered)
 			if err == nil || !strings.Contains(err.Error(), tc.refused) {
 				t.Fatalf("%s = %v, want a refusal naming %q", tc.name, err, tc.refused)
 			}
-			testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, testBoundMargin), testwait.Poll,
+			testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
 				fmt.Sprintf("git's child (pid %d) to end with the read's stop: want the stop to reach git's whole process group", pid),
 				func() bool { return !ghroutetest.HelperRunning(pid, childSeconds) })
 		})
@@ -136,14 +136,14 @@ func gitConfigPairsOf(t *testing.T, block []string) [][2]string {
 	return pairs
 }
 
-// The git gh runs takes of its caller's GIT_CONFIG_COUNT pairs only those the runtime itself sets
-// or a reviewer's git reads (workspace.ReviewGitConfig), key and value alike, a key cased otherwise
-// matching as git matches it, and then ghForcedGitConfig: http.sslVerify on and submodule recursion
+// The git gh runs takes of its caller's GIT_CONFIG_COUNT pairs only those the runtime itself sets,
+// key and value alike, a key cased otherwise matching as git matches it, and then
+// ghForcedGitConfig: http.sslVerify on and submodule recursion
 // off. Every other pair the caller names, a proxy, a CA, sslVerify off, a URL rewrite, an include,
 // another credential helper, an ssh command, another hooks path, or submodule recursion on, is
 // dropped however it is cased or scoped. A count past the pairs the environment holds reads the
 // pairs there, and a count that is no count reads none.
-func TestGhChildGitConfigKeepsOnlyTheRuntimesAndAReviewersPairs(t *testing.T) {
+func TestGhChildGitConfigKeepsOnlyTheRuntimesPairs(t *testing.T) {
 	t.Parallel()
 	runtime := sandbox.GitConfigPairs()
 	cased := slices.Clone(runtime)
@@ -163,8 +163,6 @@ func TestGhChildGitConfigKeepsOnlyTheRuntimesAndAReviewersPairs(t *testing.T) {
 		{"submodule.sub.fetchRecurseSubmodules", "true"},
 	}
 	interleaved := append(append(slices.Clone(foreign[:4]), runtime...), foreign[4:]...)
-	reviewer := slices.Concat(runtime, workspace.ReviewGitConfig())
-	reviewerInterleaved := slices.Concat(foreign[:4], reviewer, foreign[4:])
 	withCount := func(count string, pairs [][2]string) []string {
 		return append(gitConfigEnviron(pairs)[1:], "GIT_CONFIG_COUNT="+count)
 	}
@@ -175,7 +173,6 @@ func TestGhChildGitConfigKeepsOnlyTheRuntimesAndAReviewersPairs(t *testing.T) {
 	}{
 		{"the runtime's pairs", gitConfigEnviron(runtime), runtime},
 		{"the runtime's pairs among a caller's own", gitConfigEnviron(interleaved), runtime},
-		{"a reviewer's pairs among a caller's own", gitConfigEnviron(reviewerInterleaved), reviewer},
 		{"a runtime key cased otherwise", gitConfigEnviron(cased), cased},
 		{"a caller's pairs alone", gitConfigEnviron(foreign), nil},
 		{"no block", nil, nil},
@@ -193,21 +190,16 @@ func TestGhChildGitConfigKeepsOnlyTheRuntimesAndAReviewersPairs(t *testing.T) {
 	}
 }
 
-// A reviewer's `legion gh` runs git in the reviewer's own clone, a fetch for `gh pr checkout`
-// among them, and that git starts no automatic maintenance whatever the clone's own configuration
-// says: under the environment `legion gh` hands it from a reviewer's (the runtime's pairs, then
-// workspace.ReviewGitConfig), git reads gc.auto=0 and maintenance.auto=false in a repository whose
-// own configuration sets gc.auto=1 and maintenance.auto=true. A caller's pair that is neither the
-// runtime's nor the reviewer's is still dropped: the caller's gc.auto=1 and maintenance.auto=true
-// after the reviewer's pairs, which git would otherwise read last.
-func TestGhChildGitConfigGivesAReviewersGitNoAutomaticMaintenance(t *testing.T) {
+// The git gh runs reads the shared clone's persisted maintenance settings, without a role-only
+// environment. A caller's maintenance pairs are not runtime pairs and do not override the clone.
+func TestGhChildGitConfigKeepsPersistedCloneMaintenance(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
-	repo := repositoryWith(t, []string{"gc.auto", "1"}, []string{"maintenance.auto", "true"})
-	pairs := slices.Concat(sandbox.GitConfigPairs(), workspace.ReviewGitConfig(), [][2]string{{"gc.auto", "1"}, {"maintenance.auto", "true"}})
-	caller := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, workspace.ReviewGitEnv(pairs)...)
+	repo := repositoryWith(t, []string{"gc.auto", "0"}, []string{"maintenance.auto", "false"})
+	pairs := append(sandbox.GitConfigPairs(), [2]string{"gc.auto", "1"}, [2]string{"maintenance.auto", "true"})
+	caller := append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, gitConfigEnviron(pairs)...)
 	env := ghChildEnviron(caller, nil)
 	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
 		cmd := exec.Command("git", "config", "--get", key)
@@ -218,7 +210,7 @@ func TestGhChildGitConfigGivesAReviewersGitNoAutomaticMaintenance(t *testing.T) 
 			t.Fatalf("git config --get %s under gh's environment: %v", key, err)
 		}
 		if got := strings.TrimSpace(string(out)); got != want {
-			t.Errorf("gh's git in a reviewer's clone reads %s=%s, want %s", key, got, want)
+			t.Errorf("gh's git reads %s=%s, want the persisted %s", key, got, want)
 		}
 	}
 }
@@ -250,7 +242,7 @@ func repositoryWith(t *testing.T, settings ...[]string) string {
 // The git gh runs, under the environment `legion gh` hands it, reads the repository's own
 // configuration and its command line, and nothing a caller names otherwise: not the caller's
 // ~/.gitconfig, $XDG_CONFIG_HOME/git/config or the file its GIT_CONFIG_GLOBAL names, not its
-// GIT_CONFIG_PARAMETERS, and of its GIT_CONFIG_COUNT pairs only the runtime's and a reviewer's
+// GIT_CONFIG_PARAMETERS, and of its GIT_CONFIG_COUNT pairs only the runtime's
 // (ghChildGitConfig). Each of those names a proxy here, which would be handed the token gh's
 // credential helper answers, and turns submodule recursion on, which would fetch a submodule with
 // its own configuration; the command line holds the runtime's pairs and ghForcedGitConfig alone,
@@ -314,7 +306,11 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 // refused, naming the key and the file and never the value: git reads it before the command line,
 // and a URL-scoped one beats every entry there. A Legion clone's own helpers, actions/checkout's
 // extraheader, a key on the command line, a global file the environment never lets git read, and
-// a directory that is no repository pass. A configuration git cannot read is refused.
+// a directory that is no repository pass. A configuration git cannot read is refused. A
+// repository that sets extensions.worktreeConfig is refused whether or not a worktree of it is a
+// sparse checkout, and the refusal names first the route that keeps such a checkout's settings,
+// gh run from a directory in no git repository, and names unsetting the extension, which every
+// worktree shares, only for a repository no worktree of which keeps settings in config.worktree.
 func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 	// Not parallel: it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
@@ -349,6 +345,13 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 	if err := config.Close(); err != nil {
 		t.Fatal(err)
 	}
+	sparse := repositoryWith(t)
+	isolatedGit(t, sparse, "sparse-checkout", "set", "--no-cone", "/kept/")
+	besideSparse := repositoryWith(t)
+	isolatedGit(t, besideSparse, "-c", "user.name=Legion test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init")
+	linked := filepath.Join(t.TempDir(), "linked")
+	isolatedGit(t, besideSparse, "worktree", "add", linked)
+	isolatedGit(t, linked, "sparse-checkout", "set", "--no-cone", "/kept/")
 	for _, tc := range []struct {
 		name   string
 		dir    string
@@ -378,6 +381,8 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 		{name: "an include on linked worktrees", dir: repositoryWith(t, []string{"includeIf.gitdir:**/worktrees/**.path", included}), want: "sets includeif.gitdir:**/worktrees/**.path, an include"},
 		{name: "a configuration for each worktree", dir: repositoryWith(t, []string{"extensions.worktreeConfig", "true"}), want: "sets extensions.worktreeconfig, which gives each worktree"},
 		{name: "no configuration for each worktree", dir: repositoryWith(t, []string{"extensions.worktreeConfig", "false"})},
+		{name: "a sparse checkout, whose settings that configuration for each worktree holds", dir: sparse, want: "run gh from a directory in no git repository instead, with -R <owner>/<repo>"},
+		{name: "a worktree beside a sparse checkout, whose settings unsetting it drops as well", dir: besideSparse, want: "only if no worktree of the repository keeps settings in its config.worktree"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.dir)
@@ -558,7 +563,9 @@ func TestGhChildGitRecursesIntoNoSubmodule(t *testing.T) {
 	// says whether the proxy read a credential, and what git printed.
 	sends := func(dir, helper string, env, command []string) (bool, string) {
 		proxy.take()
-		cmd := exec.Command(git, append([]string{"-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=" + helper, "-c", "credential.interactive=false"}, command...)...)
+		// git runs a `!` helper through the shell, so the path under the test's temporary directory
+		// is one shell word.
+		cmd := exec.Command(git, append([]string{"-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!" + shellprefix.Literal(helper), "-c", "credential.interactive=false"}, command...)...)
 		cmd.Dir, cmd.Env = dir, env
 		out, _ := cmd.CombinedOutput()
 		for _, r := range proxy.take() {
@@ -653,7 +660,7 @@ func TestGhRepoGitConfigRefusalSeesWhatALaterGitReads(t *testing.T) {
 	// asGh runs args in dir as gh's git runs them and says whether the proxy read a credential.
 	asGh := func(dir string, args ...string) (bool, string) {
 		proxy.take()
-		cmd := exec.Command(git, append([]string{"-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=" + helper, "-c", "credential.interactive=false"}, args...)...)
+		cmd := exec.Command(git, append([]string{"-c", "credential.https://github.com.helper=", "-c", "credential.https://github.com.helper=!" + shellprefix.Literal(helper), "-c", "credential.interactive=false"}, args...)...)
 		cmd.Dir, cmd.Env = dir, env
 		out, _ := cmd.CombinedOutput()
 		for _, r := range proxy.take() {

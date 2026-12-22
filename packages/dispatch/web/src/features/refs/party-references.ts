@@ -42,12 +42,13 @@ export interface DraftParties {
 }
 
 /** The parties `body` names, each as the reference naming it stands in the text: a party
- *  written in a code context names nobody and is neither. */
+ *  written in a code context names nobody and is neither. `body` is a draft, the whole text the
+ *  write stores, so it is read as one (`TextExtent.wholeText`), as the server will read it. */
 export function draftParties(body: string): DraftParties {
   const targets: string[] = [];
   const seen = new Set<string>();
   let named = false;
-  for (const found of readTextReferences(body).references) {
+  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
     const route = found.route;
     if (found.inCode || route === undefined || !isPartyRoute(route)) continue;
     named = true;
@@ -239,10 +240,12 @@ function linkTail(
  * closes, no `[` before it opens one, a picture's caption aside - and a blank line ends every
  * bracket open before it. Code holds no link syntax, so what the text's code contexts hold
  * (`codeRanges`) is passed over. Every tail is read through the one set of stops the text has
- * (`tailStops`), built at its first `](`, so a text that writes none builds none.
+ * (`tailStops`), built at its first `](`, so a text that writes none builds none. `body` is a
+ * whole text read from its start - a draft, or a window `headRefs` cuts from a text's start - so
+ * its code is read as a whole text's (`TextExtent.wholeText`).
  */
 function readInlineLinks(body: string): readonly InlineLink[] {
-  const code = codeRanges(body);
+  const code = codeRanges(body, { wholeText: true });
   const links: InlineLink[] = [];
   const openers: { at: number; picture: boolean }[] = [];
   // Every opener below this index that is not a picture's was open when a link closed, and so
@@ -364,12 +367,12 @@ export function inLinkWords(
  *  address - or undefined where it never does. A reference a code context holds mentions
  *  nobody, so none is found there: the one caller takes the mention it finds out of the draft
  *  (`seededDraft`), and the text inside a fence is the reader's own, not an address this
- *  channel owes. */
+ *  channel owes. `body` is that draft, read as the whole text it is (`TextExtent.wholeText`). */
 export function partyMentionSpan(
   body: string,
   target: string
 ): { end: number; start: number } | undefined {
-  for (const found of readTextReferences(body).references) {
+  for (const found of readTextReferences(body, {}, { wholeText: true }).references) {
     const route = found.route;
     if (
       found.inCode ||

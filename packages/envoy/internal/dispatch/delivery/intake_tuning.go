@@ -55,11 +55,12 @@ type intakeTuning struct {
 	// real clock or a fake (INFRA-3149's ruling,
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
-	// headWriteMaxDeliveries is how many deliveries an envelope whose head row could not be stored
-	// gets before deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
+	// headWriteMaxDeliveries is how many deliveries an envelope whose own write failed (a head row
+	// that could not be stored, or a settlement's mark that could not be written) gets before
+	// deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
-	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope
-	// whose head row could not be stored, which deliver hands back with that delay
+	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope whose
+	// own write failed (a head row or a settlement's mark), which deliver hands back with that delay
 	// (intakeDelivery.handBackOwn): headWriteRedeliverAfter. It is the server's own span (a delayed
 	// negative acknowledgement), which no clock of this module reaches, so a row that waits for the
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.
@@ -68,6 +69,12 @@ type intakeTuning struct {
 	// (heldDurable.finishTakeOver): addDurable, unless a test fails the create after its delete, or
 	// answers a durable that resumed a deleted one's state (resumeFirstCreate).
 	createDurable func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
+	// fallbackRetry is how long after the connection's grant refused the durable's config
+	// (heldDurable.refused) the intake delivers from the fallback's config before its check takes
+	// the durable over again with its own (heldDurable.check): intakeFallbackRetry, on the hold's
+	// clock. A row shortens it rather than moving a fake past it, since a move that long would pass
+	// the hold's loss deadline (intakeHoldTTL) before a renewal could land.
+	fallbackRetry time.Duration
 	// callWait is how long callNATS waits for a call's answer, in nanoseconds, on the tuning's
 	// callClock: bus.ConnLockWait. The tests' tuning holds it at no bound (math.MaxInt64), so each
 	// call is waited for whatever its time, and a test that asserts the give-up sets production's
@@ -116,6 +123,11 @@ type intakeTuning struct {
 	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
 	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
+	// recordWatchAttached, when set, runs each time the CI record watch has started its watch of
+	// the bucket and before it marks every issue with an open head (recordWatch.watch), so a test
+	// writes between the two or waits for an attach rather than for a span of the clock. Nil
+	// outside tests.
+	recordWatchAttached atomic.Pointer[func()]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
 	// as it is at that moment, which is what those lines went to before, so a program that sets
@@ -137,6 +149,7 @@ func newIntakeTuning() *intakeTuning {
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
+		fallbackRetry:           intakeFallbackRetry,
 		log:                     slog.Default(),
 	}
 	tuning.callWait.Store(int64(bus.ConnLockWait))

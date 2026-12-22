@@ -958,7 +958,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "the removed gateway block",
 			body: kubernetesFile + "    gateway:\n      url: https://middleman.internal.example\n      audience: operator-audience\n      service_account: legion-worker\n      token_expiry_seconds: 600\n",
-			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes.md, Operator configuration)",
+			want: "runtime.kubernetes.gateway was removed (LEGION-270): configure pods with runtime.kubernetes.pod (docs/kubernetes/operator-configuration.md, Operator configuration)",
 		},
 		{
 			name: "a member named twice",
@@ -1249,14 +1249,14 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name: "skills_repository naming a repository",
 			body: kubernetesFile + "    skills_repository: acme/agent-skills\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
 		},
 		{
 			// describedMembers leaves a null member out, so the key written with no value is
 			// refused too, rather than read as unset.
 			name: "skills_repository with no value",
 			body: kubernetesFile + "    skills_repository:\n",
-			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes.md, Configuration); delete the key",
+			want: "runtime.kubernetes.skills_repository was removed: a role installs its skills with Oh My Pi's own commands in runtime.kubernetes.setup (docs/kubernetes/configuration.md, Configuration); delete the key",
 		},
 		{
 			name: "session_store omitted",
@@ -2008,8 +2008,8 @@ func TestLoadForValidationAcceptsTheStopTimeoutFloorAndTmuxBelowIt(t *testing.T)
 // A pod's own IP changes on every restart, so a `runtime: kubernetes` daemon's bind is allowed to
 // become a listen-only address (0.0.0.0 included) once advertise_host names the stable, pod-facing
 // address instead — a Kubernetes Service's DNS name included, since openSupervision's shimAddress
-// (internal/daemon/daemon.go) builds every pod's `--connect` from it and the listener's port, and
-// sandbox.configure needs only a dialable host:port, never an IP.
+// (internal/daemon/daemon_supervision.go) builds every pod's `--connect` from it and the listener's
+// port, and sandbox.configure needs only a dialable host:port, never an IP.
 func TestLoadForValidationAcceptsBindUnspecifiedWithAdvertiseHost(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesWith(
 		"bind: 10.0.0.5",
@@ -2108,7 +2108,6 @@ projects:
 gates:
   design: off
 admission_cap: 2
-review_round_cap: 3
 linger_hours: 0.3
 instructions: /tmp/stage4b/instructions.md
 github_apps:
@@ -2244,12 +2243,12 @@ func TestAgentSecretsBlockRefusals(t *testing.T) {
 }
 
 // runtime.kubernetes.agent_secrets.exchange_audience is the audience of a second projected token
-// every enrolled pod carries, the one the secrets broker's exchange trades for a broker token
-// (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets block, so a file that sets it
-// and names no broker is refused for the broker it names none of; it may not be empty, and it may
-// not be the enrollment's own audience, since the broker verifies the two at different routes and
-// the cluster admits one projected volume per audience. Unset, the block settles as it did before
-// the key existed.
+// each enrolled pod carries, the one the secrets broker's exchange
+// trades for a broker token (BROKER_EXCHANGE_K8S_AUDIENCE). It lives inside the agent_secrets
+// block, so a file that sets it and names no broker is refused for the broker it names none of; it
+// may not be empty, and it may not be the enrollment's own audience, since the broker verifies the
+// two at different routes and the cluster admits one projected volume per audience. Unset, the
+// block settles as it did before the key existed.
 func TestExchangeAudienceNeedsAgentSecrets(t *testing.T) {
 	const tf = agentSecretsTokenFile
 	for name, tc := range map[string]struct{ block, want string }{
@@ -2313,7 +2312,6 @@ func TestEnvoyTokenFileIsOptionalWithAgentSecrets(t *testing.T) {
 	)
 	block := "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile
 	for name, body := range map[string]string{
-		"no agent_secrets block":              kubernetesWith(bearer, ""),
 		"agent_secrets, no exchange_audience": kubernetesWith(bearer, "") + block,
 	} {
 		t.Run(name, func(t *testing.T) {

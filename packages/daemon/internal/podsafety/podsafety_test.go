@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// Variables are two of the variables that place a pod's sessions, both reserved to the runtime,
-// and nothing else: another, OMP_CONFIG_ROOT, is not set (the package doc says why), nothing else
-// is set on a pod's agent, so nothing of a repository's .env is held off beyond those two, and no
-// settings overlay of Legion's reaches PI_CONFIG_FILES.
-func TestVariablesAreTheTwoThatPlaceSessions(t *testing.T) {
-	want := []Variable{{Name: "PI_CONFIG_DIR", Reserved: placesSessions}, {Name: "OMP_SESSION_STORAGE", Reserved: placesSessions}}
-	if got := Variables(); !slices.Equal(got, want) {
-		t.Errorf("Variables() = %v, want %v", got, want)
-	}
-}
-
 func envMap(environ []string) map[string]string {
 	env := map[string]string{}
 	for _, pair := range environ {
@@ -403,7 +392,7 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 // the endpoint the repository sets must read the same with Apply and without it.
 func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
 	repo := filepath.Join(dir, "repo")
@@ -466,7 +455,7 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 		"without the shim, under an OMP_CONFIG_ROOT": {configRoot: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testbin.OMPDir(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			stateHome := filepath.Join(dir, "state", "tester")
@@ -500,7 +489,17 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
 			}
-			if logs, err := filepath.Glob(filepath.Join(want, "logs", "omp.*.log")); err != nil || len(logs) == 0 {
+			// Oh My Pi's logs are the names in want's logs directory that match omp.*.log, read from
+			// the directory rather than with filepath.Glob, whose pattern would hold want's path: a
+			// '\' or a '[' there would change what it matches.
+			entries, err := os.ReadDir(filepath.Join(want, "logs"))
+			var logs []string
+			for _, entry := range entries {
+				if matched, _ := filepath.Match("omp.*.log", entry.Name()); matched {
+					logs = append(logs, filepath.Join(want, "logs", entry.Name()))
+				}
+			}
+			if err != nil || len(logs) == 0 {
 				t.Errorf("logs under %s: %v, %v, want Oh My Pi's log there", want, logs, err)
 			}
 			for _, other := range others {

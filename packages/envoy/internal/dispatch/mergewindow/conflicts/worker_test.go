@@ -1,6 +1,7 @@
 package conflicts_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -21,10 +22,13 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -141,6 +145,105 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("worker refused repository %q: %s", repo, response.Status)
+	}
+}
+
+// The worker answers the questions of a repository whose objects GitHub names in SHA-256, whose
+// commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
+// format, a conflicting head is a conflict and a clean one is clean. That holds also on a fresh
+// worker whose first request about the repository names no commit, as the merge bot's delete of
+// its staging refs does: the clone that delete makes is replaced once a request names commits of
+// the other format.
+func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			o := mergewindowtest.NewOriginFormat(t, format)
+			for _, deleteFirst := range []bool{false, true} {
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				client := conflicts.NewClient(server.URL, server.Client())
+				if deleteFirst {
+					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{
+						Repo: "o/r", Refs: []string{"automation/merge-bot/0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/1"}}); err != nil {
+						server.Close()
+						t.Fatalf("the staging-ref delete that comes first: %v", err)
+					}
+				}
+				r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+					{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+				server.Close()
+				if err != nil {
+					t.Fatalf("delete first %v: %v", deleteFirst, err)
+				}
+				if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+					t.Fatalf("delete first %v: answers %+v, want a conflict and a clean head", deleteFirst, r.Answers)
+				}
+			}
+		})
+	}
+}
+
+// A request whose commits are all 40 digits about a SHA-256 repository, which the worker's API
+// takes from its caller, fails, and leaves the clone as it is: only an empty clone, which a
+// request that named no commit made, is replaced for the other format. Replacing a filled one would
+// drop every commit and kept result it holds, so each such request would wipe the repository's
+// work. The next question about commits the clone holds makes no repository.
+func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the first question: %+v, %v; want a conflict", r, err)
+	}
+	before, _ := conflicts.Stats(h, "o/r")
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "clean" {
+		t.Fatalf("the question after it: %+v, %v; want a clean head", r, err)
+	}
+	after, _ := conflicts.Stats(h, "o/r")
+	if after.Git["init"].Calls != before.Git["init"].Calls {
+		t.Errorf("git init ran %d times after the first question, want 0: the clone was replaced", after.Git["init"].Calls-before.Git["init"].Calls)
+	}
+}
+
+// A worker that restarts over the clones of the one before it, as a container restarted in its pod
+// does on the pod's volume, reads a kept clone's object format off the clone: it keeps a SHA-256
+// repository's filled clone and makes its comparison repositories in SHA-256, so it answers that
+// repository's questions with no new clone.
+func TestARestartedWorkerReadsItsKeptCloneFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	gitDir := t.TempDir()
+	ask := func(head string, verdict conflicts.Verdict) conflicts.RepositoryStats {
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+			{Head: o.SHA(head), Protected: o.SHA("p11")}}})
+		if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != verdict {
+			t.Fatalf("%s: %+v, %v; want %s", head, r, err, verdict)
+		}
+		stats, _ := conflicts.Stats(h, "o/r")
+		return stats
+	}
+	ask("m_conflict", "conflict")
+	restarted := ask("m_new", "clean")
+	if calls := restarted.Git["init"].Calls; calls != 1 {
+		t.Errorf("the restarted worker ran git init %d times, want 1 (its one comparison repository)", calls)
 	}
 }
 
@@ -290,6 +393,208 @@ func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	}
 }
 
+func TestAConflictWorkerHTTPErrorDoesNotExposeAClippedCredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_boundary_fixture_credential_must_not_be_returned"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, strings.Repeat("x", 512-len(token)/2)+token)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatal("worker HTTP error did not preserve its failure status")
+	}
+	if strings.Contains(err.Error(), token[:len(token)/2]) {
+		t.Fatal("conflict client exposed a credential fragment clipped from the worker HTTP error")
+	}
+}
+
+func TestAConflictWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_repeated_fixture_credential_must_not_be_returned"
+	const diagnostic = "worker refused fetch"
+	for _, tc := range []struct {
+		echoes       int
+		clippedBytes int
+	}{
+		{echoes: 2, clippedBytes: len(token) / 2},
+		{echoes: 4, clippedBytes: len(token) - 1},
+		{echoes: 8, clippedBytes: 3},
+	} {
+		t.Run(fmt.Sprintf("%d echoes and %d boundary bytes", tc.echoes, tc.clippedBytes), func(t *testing.T) {
+			t.Parallel()
+			prefix := diagnostic + ": " + strings.Repeat(token+" ", tc.echoes)
+			// The last echo crosses the raw read bound, not just the 512-byte display bound.
+			lastStart := 512 + len(token) - tc.clippedBytes
+			body := prefix + strings.Repeat("x", lastStart-len(prefix)) + token
+			worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req conflicts.Request
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode worker request: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/conflicts" || req.FetchToken != token {
+					t.Error("worker did not receive the conflict request's credential")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(w, body)
+			}))
+			t.Cleanup(worker.Close)
+			client := conflicts.NewClient(worker.URL, worker.Client())
+			_, err := client.Conflicts(t.Context(), conflicts.Request{
+				Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+				Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+			})
+			if err == nil {
+				t.Fatal("worker HTTP error did not fail the conflict read")
+			}
+			_, tail, hasDiagnostic := strings.Cut(err.Error(), diagnostic)
+			if !strings.Contains(err.Error(), "502") || !hasDiagnostic {
+				t.Fatalf("worker error lost its failure status or safe diagnostic: %v", err)
+			}
+			if strings.Contains(err.Error(), token[:tc.clippedBytes]) {
+				t.Fatal("conflict client exposed a credential fragment after repeated echoes shortened the worker error")
+			}
+			if len(diagnostic)+len(tail) > 512 {
+				t.Fatalf("worker diagnostic has %d bytes, want at most 512", len(diagnostic)+len(tail))
+			}
+		})
+	}
+}
+
+func TestAConflictWorkerHTTPErrorKeepsValidUTF8AtTheReadBoundary(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_utf8_boundary_fixture_credential_not_in_body"
+	const diagnostic = "worker refused fetch: "
+	body := diagnostic + strings.Repeat("x", 511-len(diagnostic)) + "€" + "tail"
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, body)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	_, err := client.Conflicts(t.Context(), conflicts.Request{
+		Repo: "acme/widgets", FetchToken: token, Base: strings.Repeat("a", 40),
+		Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+		t.Fatalf("worker error = %v, want status 502 and safe leading diagnostic", err)
+	}
+	if !utf8.ValidString(err.Error()) {
+		t.Fatalf("worker error contains invalid UTF-8: %q", err.Error())
+	}
+}
+
+func TestAConflictWorkerClientScrubsConcurrentRequestsWithTheirOwnCredentials(t *testing.T) {
+	t.Parallel()
+	const conflictToken = "ghs_concurrent_conflict_fixture_credential"
+	const forwardToken = "ghs_concurrent_forward_fixture_credential"
+	const diagnostic = "fetch refused using"
+	arrived := make(chan struct{})
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req conflicts.Request
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode worker request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if calls.Add(1) == 2 {
+			close(arrived)
+		}
+		select {
+		case <-arrived:
+		case <-r.Context().Done():
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprintf(w, "%s %s", diagnostic, req.FetchToken)
+	}))
+	t.Cleanup(worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	results := make(chan error, 2)
+	go func() {
+		_, err := client.Conflicts(t.Context(), conflicts.Request{
+			Repo: "acme/widgets", FetchToken: conflictToken, Base: strings.Repeat("a", 40),
+			Questions: []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	go func() {
+		_, err := client.ForwardMerges(t.Context(), conflicts.ForwardMergeRequest{
+			Repo: "acme/widgets", FetchToken: forwardToken, Base: strings.Repeat("a", 40),
+			Pairs: []conflicts.ForwardMergePair{{From: strings.Repeat("1", 40), To: strings.Repeat("2", 40)}},
+		})
+		results <- err
+	}()
+	for range 2 {
+		err := testwait.Receive(t, "both concurrent worker calls to return", results)
+		if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), diagnostic) {
+			t.Errorf("concurrent worker error = %v, want status 502 and safe diagnostic", err)
+		}
+		if err != nil && (strings.Contains(err.Error(), conflictToken) || strings.Contains(err.Error(), forwardToken)) {
+			t.Error("a shared client exposed a concurrent request's credential")
+		}
+	}
+}
+
+func TestAConflictWorkerAnswerReadErrorDoesNotExposeACredential(t *testing.T) {
+	t.Parallel()
+	const token = "ghs_answer_read_boundary_fixture_credential_must_not_leak"
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err == nil {
+			_, _ = io.Copy(io.Discard, req.Body)
+			_ = req.Body.Close()
+		}
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n%s\r\n\r\n", token)
+	}()
+
+	transport := &http.Transport{}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := conflicts.NewClient("http://"+listener.Addr().String(), &http.Client{Transport: transport})
+	_, err = client.Conflicts(t.Context(), conflicts.Request{
+		Repo:       "acme/widgets",
+		FetchToken: token,
+		Base:       strings.Repeat("a", 40),
+		Questions:  []conflicts.Question{{Head: strings.Repeat("1", 40), Protected: strings.Repeat("2", 40)}},
+	})
+	testwait.Receive(t, "the peer to finish its malformed chunked trailer", served)
+	if err == nil || !strings.Contains(err.Error(), "read the conflict worker's answer") {
+		t.Fatalf("worker answer-read error = %v, want answer-read error", err)
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Fatal("conflict client answer-read error exposed the request fetch credential")
+	}
+	if !strings.Contains(err.Error(), "[redacted]") {
+		t.Fatalf("worker answer-read error = %q, want [redacted] marker", err.Error())
+	}
+	if unwrapped := errors.Unwrap(err); unwrapped != nil {
+		t.Fatalf("worker answer-read error unexpectedly unwrapped to %T", unwrapped)
+	}
+}
+
 // TestWorkerKeepsTheFetchTokenOutOfItsFiles fetches with a token and finds it in no file the
 // worker wrote, a failed fetch's answer included.
 func TestWorkerKeepsTheFetchTokenOutOfItsFiles(t *testing.T) {
@@ -347,11 +652,12 @@ func TestWorkerFetchesOnlyWhatItLacks(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	// A chain of 200 commits on main, one tree, each pushed under a fixture ref.
-	tree := o.Git(t, work, "rev-parse", o.SHA("main")+"^{tree}")
-	chain := []string{o.SHA("main")}
-	for i := range 200 {
-		chain = append(chain, o.Git(t, work, "commit-tree", "-p", chain[len(chain)-1], "-m", fmt.Sprintf("chain %d", i), tree))
+	links, parent := make([]mergewindowtest.ImportedCommit, 200), o.SHA("main")
+	for i := range links {
+		links[i] = mergewindowtest.ImportedCommit{Parent: parent, Message: fmt.Sprintf("chain %d", i)}
+		parent = fmt.Sprintf("#%d", i)
 	}
+	chain := append([]string{o.SHA("main")}, o.Import(t, work, links...)...)
 	o.Push(t, work, chain[1:]...)
 	gitDir := t.TempDir()
 	clone := filepath.Join(gitDir, "o", "r")
@@ -457,16 +763,20 @@ func TestAnswersStayWithinTheirBounds(t *testing.T) {
 	// that each change every one of them, and answers the base and the head.
 	conflicting := func(names []string) (base, head string) {
 		t.Helper()
-		commit := func(parent, text string) string {
-			t.Helper()
+		files := func(text string) map[string]string {
 			files := make(map[string]string, len(names))
 			for _, name := range names {
 				files[name] = text + "\n"
 			}
-			return o.Commit(t, work, parent, text, files)
+			return files
 		}
-		root := commit(o.SHA("main"), "root")
-		return commit(root, "main"), commit(root, "head")
+		shas := o.Import(t, work,
+			mergewindowtest.ImportedCommit{Parent: o.SHA("main"), Message: "root", Files: files("root")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "main", Files: files("main")},
+			mergewindowtest.ImportedCommit{Parent: "#0", Message: "head", Files: files("head")})
+		root, base, head := shas[0], shas[1], shas[2]
+		o.Push(t, work, root, base, head)
+		return base, head
 	}
 	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 8))
 	defer server.Close()
@@ -900,12 +1210,12 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	letGo := sync.OnceFunc(func() { _ = hold.Close() })
 	t.Cleanup(letGo)
 	stub := filepath.Join(dir, "upload-pack")
-	script := fmt.Sprintf("#!/bin/sh\n: > '%s'\nread -r line < '%s'\n: > '%s'\nexit 1\n", started, fifo, ended)
+	script := fmt.Sprintf("#!/bin/sh\n: > %s\nread -r line < %s\n: > %s\nexit 1\n", shellword.Word(started), shellword.Word(fifo), shellword.Word(ended))
 	if err := testexec.WriteFile(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(gitDir, "o", "r")
-	o.Git(t, clone, "config", "remote.origin.uploadpack", stub)
+	o.Git(t, clone, "config", "remote.origin.uploadpack", shellword.Word(stub))
 	mergeTrees := func() int64 {
 		st, _ := conflicts.Stats(h, "o/r")
 		return st.Git["merge-tree"].Calls
@@ -1173,13 +1483,8 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	if f.Answers[0].Error != "" {
 		t.Fatalf("the forward-merge answer that starts the pass: %+v", f.Answers[0])
 	}
-	var stopped time.Time
-	select {
-	case <-reached:
-		stopped = time.Now()
-	case <-time.After(time.Minute):
-		t.Fatal("no maintenance pass reached its repack")
-	}
+	testwait.Receive(t, "a maintenance pass to reach its repack", reached)
+	stopped := time.Now()
 
 	// A fetch and comparisons while the pass is stopped in its repack.
 	askBoth(conflicts.Question{Head: o.SHA("m_samename"), Protected: o.SHA("p17")}, conflicts.Question{Head: o.SHA("m_apart"), Protected: o.SHA("p12")})

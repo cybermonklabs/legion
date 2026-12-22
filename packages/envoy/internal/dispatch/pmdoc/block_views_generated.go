@@ -248,6 +248,25 @@ func CheckOf(node *Node) CheckView { return CheckOfValues(&node.Attrs.Block) }
 // CheckOfValues views a block's attributes, an opener's attributes, or a patch.
 func CheckOfValues(values *BlockValues) CheckView { return CheckView{values: values} }
 
+func (v CheckView) Branches() (string, bool) {
+	value, ok := (*v.values)["branches"].(string)
+	return value, ok
+}
+
+func (v CheckView) SetBranches(value string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["branches"] = value
+}
+
+// ClearBranches removes the attribute and reports whether it was present.
+func (v CheckView) ClearBranches() bool {
+	_, present := (*v.values)["branches"]
+	delete(*v.values, "branches")
+	return present
+}
+
 func (v CheckView) CICheck() (string, bool) {
 	value, ok := (*v.values)["ci_check"].(string)
 	return value, ok

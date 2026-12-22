@@ -23,7 +23,7 @@ import {
 import { itemOf, waitingOf } from "./dashboard-support";
 import { blockId, indexedBlockAsk, setSheet } from "./editor";
 import type { FakeModelRule } from "./fake-model";
-import { modelRequests } from "./fake-model-helpers";
+import { modelRequests, releaseModelCalls } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
@@ -454,9 +454,30 @@ async function recordedQuestion(
  *  the prompt's own sentence). */
 export function rewriteRule(
   text: string,
-  { contains = REWRITE_PROMPT, delayMs }: { contains?: string; delayMs?: number } = {}
+  {
+    contains = REWRITE_PROMPT,
+    delayMs,
+    held,
+  }: { contains?: string; delayMs?: number; held?: boolean } = {}
 ): FakeModelRule {
-  return { contains, model: REWRITE_DEFINE_MODEL, reply: { delayMs, text } };
+  return { contains, model: REWRITE_DEFINE_MODEL, reply: { delayMs, held, text } };
+}
+
+/** Releases a Rewrite whose pending state the row has finished reading. The page can show that
+ * state before the request reaches the stand-in, so wait for the request as well. */
+export async function releaseHeldRewrite(): Promise<void> {
+  await expect
+    .poll(async () =>
+      (await modelRequests()).some(
+        (call) =>
+          call.model === REWRITE_DEFINE_MODEL &&
+          call.text.includes(REWRITE_PROMPT) &&
+          call.answeredAt === undefined &&
+          call.releasedAt === undefined
+      )
+    )
+    .toBe(true);
+  expect(await releaseModelCalls(), "the stand-in held exactly one Rewrite").toBe(1);
 }
 
 /** The stand-in's definition of `words` for any Define, citing `links`. */
@@ -530,6 +551,8 @@ export interface RewriteEdit {
       readonly asked_by: Actor;
       readonly agent_answer: boolean;
       readonly reason?: string;
+      /** On a refine's edit alone: the wording before the run's first rewrite. */
+      readonly original?: { readonly body?: string };
     };
   };
   readonly type: string;
@@ -568,20 +591,21 @@ export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<vo
   await card.page().locator(`[data-ask-menu] [data-ask-menu-item="${item}"]`).click();
 }
 
-/** Starts Ask back on the question `card` draws: the item of the menu its split button's chevron
- *  opens. The box keeps any text it holds, and the split button's action then reads Ask back. */
-export async function startAskBack(card: Locator): Promise<void> {
-  await pressMenuItem(card, "ask-back");
-  await expect(card.locator("[data-ask-answer]")).toHaveAttribute("data-asking-back", "true");
-  await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
+/** Sends what the answer box of `card` holds as a question back, in one press: the split button's
+ *  action where it reads Ask back - an ask that offers options, with none picked - and the menu's
+ *  Ask back otherwise, which sends it the same way. */
+export async function sendAskBack(card: Locator): Promise<void> {
+  const action = card.locator("[data-ask-action]");
+  // The action's label is drawn with the card, from the ask's options and pick alone, never later.
+  if ((await action.textContent())?.trim() === "Ask back") await action.click();
+  else await pressMenuItem(card, "ask-back");
 }
 
-/** Asks the question `card` draws back with `text`: Ask back from the menu, the text in the box,
- *  and the split button's action, which sends it as a comment in the ask's thread. */
+/** Asks the question `card` draws back with `text`: the text in the box, and the one press that
+ *  sends it as a comment in the ask's thread (`sendAskBack`). */
 export async function askBack(card: Locator, text: string): Promise<void> {
-  await startAskBack(card);
   await card.locator("[data-ask-answer]").fill(text);
-  await card.locator("[data-ask-action]").click();
+  await sendAskBack(card);
 }
 
 /** Opens the popover the asker's name opens on `card` (`PanelTrigger`, its chevron beside the

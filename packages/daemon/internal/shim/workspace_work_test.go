@@ -22,16 +22,12 @@ import (
 // legion/<workIssue>, which the pod's clone tracks.
 const workIssue = "INFRA-945"
 
-// The read answers whether the issue workspace holds work that no branch or tag on origin holds,
-// read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
-// clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
-// that clone. Each subtest makes one state of the workspace with the command a role runs and
-// holds the shim's answer to what spec R1 counts as work: a commit under a working copy or a
-// local bookmark that origin does not hold, or a change in the working copy, where a commit with
-// no change and no description is no work, and a commit a fetch left visible or a side head no
-// working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
-// nothing of it.
+// The real shim reads an issue workspace with real jj. Legion's clone keeps unreachable commits,
+// so the read must distinguish locally made side heads from heads that a fetch left visible.
+// A local tag alone does not prove that origin holds its target: the pod can import a fetched
+// Git tag without jj recording the remote that supplied it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
+	useCommandBudget(t)
 	for _, fixture := range []struct {
 		name string
 		// make leaves the workspace in the fixture's state and answers the work commits the read
@@ -65,10 +61,10 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.jj(f.ws, "git", "push", "-R", f.ws, "--bookmark", "legion/"+workIssue)
 			return nil
 		}},
-		{name: "7 a side head with no bookmark beside a new working copy is no work", make: func(f *workFixture) []string {
+		{name: "7 a side head with no bookmark beside a new working copy is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
 			f.requireVisibleHead(head, "the side head jj new left")
-			return nil
+			return []string{head}
 		}},
 		{name: "8 the same side head under a local bookmark is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
@@ -109,6 +105,72 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			}
 			return nil
 		}},
+		{name: "11 a described empty side head jj new -m left is work", make: func(f *workFixture) []string {
+			f.jj(f.ws, "new", "-R", f.ws, "main", "-m", "planned work")
+			planned := f.commit("@")
+			f.jj(f.ws, "new", "-R", f.ws, "main")
+			f.requireVisibleHead(planned, "the described empty commit jj new left")
+			return []string{planned}
+		}},
+		{name: "12 a side head over the role's own unpushed commit lists both", make: func(f *workFixture) []string {
+			f.write("first.txt")
+			f.jj(f.ws, "commit", "-R", f.ws, "-m", "first unpushed work")
+			first := f.commit("@-")
+			head := f.sideHead()
+			f.requireVisibleHead(head, "the side head jj new left")
+			return []string{head, first}
+		}},
+		{name: "13 a side head held only by a local tag is work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "tag", "local-only", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the local tag does not reach %s: tags() & it is %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only tag %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "14 a side head held by a tag jj fetched from origin is no work", make: func(f *workFixture) []string {
+			head := f.sideHead()
+			f.git(f.clone, "push", "--quiet", "origin", head+":refs/tags/remote-only")
+			f.jj(f.clone, "git", "fetch", "-R", f.clone)
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != head {
+				f.t.Fatalf("the origin tag does not reach %s: %q", head, got)
+			}
+			return nil
+		}},
+		{name: "15 an imported local tag later deleted leaves its side head as work", make: func(f *workFixture) []string {
+			tree := f.git(f.clone, "rev-parse", "main^{tree}")
+			head := f.git(f.clone, "commit-tree", tree, "-p", "main", "-m", "local imported work")
+			f.git(f.clone, "tag", "local-temporary", head)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.git(f.clone, "tag", "-d", "local-temporary")
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			f.requireVisibleHead(head, "the commit the local tag left")
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("origin already reaches the local-only commit %s: %q", head, got)
+			}
+			return []string{head}
+		}},
+		{name: "16 a Git tag fetched under the pod's no-tag policy is still work to the shim", make: func(f *workFixture) []string {
+			f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "remotes.origin.fetch-tags", "~*")
+			f.git(f.clone, "config", "remote.origin.tagOpt", "--no-tags")
+			tree := f.git(f.remote, "rev-parse", "main^{tree}")
+			head := f.git(f.remote, "commit-tree", tree, "-p", "main", "-m", "archived work")
+			const tag = "refs/tags/archive/fetched-with-git"
+			f.git(f.remote, "update-ref", tag, head)
+			f.git(f.clone, "fetch", "--quiet", "origin", tag+":"+tag)
+			f.jj(f.clone, "git", "import", "-R", f.clone)
+			if got := f.jjRead("tags() & " + head); got != head {
+				f.t.Fatalf("the fetched tag does not reach %s: %q", head, got)
+			}
+			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
+				f.t.Fatalf("jj unexpectedly recorded the Git-fetched tag as origin's: %q", got)
+			}
+			return []string{head}
+		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			f := newWorkFixture(t)
@@ -144,6 +206,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 // the shim's read leaves it out: no work, where the read given no head counts H and the idle
 // release would keep the pod for ever.
 func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
+	useCommandBudget(t)
 	f := newWorkFixture(t)
 	f.write("feature.txt")
 	f.jj(f.ws, "commit", "-R", f.ws, "-m", "the pull request's change")
@@ -182,6 +245,7 @@ func TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames(t *testing.T) {
 // remote has (its control: the read without the snapshot of each task's working copy, which reads
 // the edit as no work).
 func TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit(t *testing.T) {
+	useCommandBudget(t)
 	for _, part := range []string{"read", "retry.2"} {
 		t.Run(part, func(t *testing.T) {
 			f := newWorkFixture(t)
@@ -219,7 +283,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 
 	p.sendLine(t, `{"type":"workspace-work","id":7,"issue":"INFRA-945","timeoutMs":1000}`)
 	shim.log.await(t, "refusing a malformed workspace-work frame", 1)
-	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: 1000})
+	p.send(t, shimwire.WorkspaceWork{Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
 	shim.log.await(t, "refusing a workspace-work frame", 1)
 	p.send(t, shimwire.GetState{ID: "after"})
 	if answer, ok := p.next(t).(shimwire.Response); !ok || answer.ID != "after" {
@@ -239,6 +303,7 @@ func TestAMalformedWorkspaceWorkFrameReachesNoAgent(t *testing.T) {
 // (ASVS v5.0.0-15.2.2). The connection then carries the next answer, and Oh My Pi reads nothing
 // of the read.
 func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.T) {
+	useCommandBudget(t)
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\nexit 3\n",
 		2*shimwire.MaxFrameBytes)
@@ -256,7 +321,7 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 	p := daemon.accept(t)
 	p.open(t)
 
-	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: 120_000})
+	p.send(t, shimwire.WorkspaceWork{ID: "read-2", Issue: workIssue, TimeoutMs: commandBudgetMillis(t)})
 	got, ok := p.next(t).(shimwire.WorkspaceWorkResult)
 	if !ok || got.ID != "read-2" || got.OK {
 		t.Fatalf("the shim answered %#v, want the refusal of read-2", got)
@@ -281,10 +346,11 @@ func TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon(t *testing.
 // workFixture is one remote and an issue pod laid out on it as provisioning lays it out: the
 // pod's colocated clone, which tracks the remote's main and the issue's branch and keeps
 // unreachable commits as Legion's clones do (workspace's ensureFetchConfiguration), and the issue
-// workspace added to that clone, in the directory workspace.Location gives the issue, from whose
-// name the shim reads its issue's own branch (startsAtBranch, workspace.TaskDir). Every command is
-// real git or jj under the fixture's isolated home, which the shim under test is given too
-// (workspaceCommand, docs/testing.md).
+// workspace added to that clone, both in the directories workspace.Location gives the issue: the
+// shim reads its issue's own branch from the workspace's name (startsAtBranch, workspace.TaskDir),
+// and the read the clone's Git directory from the layout. Every command is real git or jj under
+// the fixture's isolated home, which the shim under test is given too (workspaceCommand,
+// docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md).
 type workFixture struct {
 	t                             *testing.T
 	root, home, remote, clone, ws string
@@ -304,10 +370,10 @@ func newWorkFixture(t *testing.T) *workFixture {
 	}
 	f := &workFixture{
 		t: t, root: root, home: filepath.Join(root, "home"), remote: filepath.Join(root, "remote"),
-		clone: filepath.Join(root, "clone"), ws: located.Dir,
+		clone: located.Clone, ws: located.Dir,
 	}
 	seed := filepath.Join(root, "seed")
-	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.ws)} {
+	for _, dir := range []string{f.home, f.remote, seed, filepath.Dir(f.clone), filepath.Dir(f.ws)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +425,7 @@ func (f *workFixture) read(mergedHeads ...string) shimwire.WorkspaceWorkResult {
 	f.t.Helper()
 	var got shimwire.WorkspaceWorkResult
 	f.ask(shimwire.TypeWorkspaceWork, func(p *peer) {
-		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: 120_000, MergedHeads: mergedHeads})
+		p.send(f.t, shimwire.WorkspaceWork{ID: "read-1", Issue: workIssue, TimeoutMs: commandBudgetMillis(f.t), MergedHeads: mergedHeads})
 		var ok bool
 		got, ok = p.next(f.t).(shimwire.WorkspaceWorkResult)
 		if !ok || got.ID != "read-1" {

@@ -1,5 +1,7 @@
 package metrics
 
+import "github.com/sjawhar/legion/daemon/internal/platform/pg"
+
 // Kind is the Prometheus type of a family.
 type Kind string
 
@@ -51,11 +53,16 @@ func owned(name, source string, bound int) Label {
 // collectors add their own families directly to the same registry.
 func Catalogue() []Family {
 	consumer := fixed("consumer", string(ConsumerDispatch), string(ConsumerGitHub), string(ConsumerWake))
-	lock := fixed("lock", "fact_turn", "apply_fact", "outbox_lifecycle", "catch_up", "hook_prompts", "give_up_notice", "pause_issue", "migrate", "merge_read", "project", "leader")
-	kind := owned("kind", "outbox", 44)
+	lock := fixed("lock", "fact_turn", "tree", "barrier", "core_project", "outbox_lifecycle", "catch_up", "hook_prompts", "give_up_notice", "pause_issue", "migrate", "merge_read", "project", "leader", "claim_index_build")
+	kind := owned("kind", "outbox", 64)
+	classValues := make([]string, 0, len(pg.ClassTable))
+	for _, c := range pg.ClassTable {
+		classValues = append(classValues, string(c.Name))
+	}
+	class := fixed("class", classValues...)
 	phase := owned("phase", "phase", 14)
 	role := owned("role", "role", 8)
-	route := owned("route", "route", 65)
+	route := owned("route", "route", 80)
 	frame := owned("class", "frame", 44)
 	app := owned("app", "app", 3)
 	purpose := fixed("purpose", string(KubeLaunch), string(KubeRelease), string(KubeReconcile), string(KubeCredential), string(KubeHello), string(KubeProbe))
@@ -73,13 +80,15 @@ func Catalogue() []Family {
 		family("intake_messages_total", Counter, Eager, nil, consumer, fixed("outcome", string(IntakeDelivered), string(IntakeFiltered), string(IntakeApplied), string(IntakeRedelivered), string(IntakeGaveUp)), fixed("scope", string(ScopeOwn), string(ScopeWatched), string(ScopeOther))),
 		family("db_statement_seconds_total", Counter, Eager, nil),
 		family("db_pool_connections", Gauge, Eager, nil, fixed("state", "acquired", "idle", "constructing")),
-		family("db_pool_acquire_seconds", Histogram, Eager, LatencyBuckets),
+		family("db_connections_in_use", Gauge, Eager, nil, class),
+		family("db_connection_wait_seconds", Histogram, Eager, pg.WaitBuckets, class),
 		family("lock_wait_seconds_total", Counter, Eager, nil, lock),
 		family("lock_hold_seconds_total", Counter, Eager, nil, lock),
 		family("lock_takes_total", Counter, Eager, nil, lock),
 		family("lock_refusals_total", Counter, Eager, nil, lock),
 		family("outbox_oldest_eligible_seconds", Gauge, Event, nil, kind),
 		family("outbox_rows", Gauge, Event, nil, kind, fixed("state", string(OutboxDue), string(OutboxLeased), string(OutboxBackoff), string(OutboxHeld), string(OutboxAwaitingPod))),
+		family("outbox_unreadable_rows", Gauge, Eager, nil, owned("kind", "unreadable_kind", kind.Bound+1)),
 		family("outbox_effects_total", Counter, Eager, nil, kind, fixed("outcome", string(OutboxDone), string(OutboxRetry), string(OutboxGaveUp))),
 		family("effect_goroutines", Gauge, Eager, nil),
 		family("live_claims", Gauge, Eager, nil, role, owned("state", "claim_state", 11)),

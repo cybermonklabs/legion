@@ -29,13 +29,14 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import type { Agent, AskUrgency } from "../../api/types";
+import type { AskUrgency } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
+import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
@@ -66,18 +67,21 @@ import {
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
-import { type AgentText, useAgentText } from "../refs/AgentName";
+import { useAgentText, useCachedAgentText } from "../refs/AgentName";
+import {
+  type AgentRow,
+  addressNames,
+  readAgentStates,
+  useAgentRows,
+  useAgentStates,
+} from "../refs/agent-registry";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { textSourceOf } from "../refs/text-references";
-import {
-  useFieldTextarea,
-  useQuoteIntake,
-  useQuotePlacement,
-  withQuote,
-} from "../threads/quote-reply";
+import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
+import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import {
   retriesUnderItsKey,
   SendExpiredError,
@@ -102,6 +106,7 @@ import {
 import { ComposerReplyRow } from "./ComposerReplyRow";
 import { ComposerOutlineUploadStatus, ComposerSendState } from "./ComposerSendState";
 import {
+  effectiveTargetsOf,
   oneOrMany,
   resolveOutbound,
   resolveOutboundDelivery,
@@ -168,6 +173,7 @@ import {
 } from "./composer-words";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { sendOnEnter } from "./held-composer";
+import { heldText } from "./held-sends";
 import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
@@ -190,8 +196,8 @@ import {
   unedited,
   waitsBesideComment,
 } from "./send-request";
+import { resetTextareaHistory } from "./textarea-history";
 import { useUnsentDrafts } from "./unsent-drafts";
-import { useAgents } from "./useAgents";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
@@ -253,7 +259,9 @@ function ComposerDiscardQuestion({
 }
 
 /** While Send refuses, the line under it says why - on screen, for a reader with no pointer to
- *  hover it - and once the draft can go, how to send it. */
+ *  hover it. A draft that can go leaves the line empty: how to send is on the help page, not on
+ *  the box. The empty line keeps one line's height, so a one-line reason - the empty draft's, as
+ *  a send lands - does not grow the box, which would move a page scrolled past it. */
 function ComposerSendHint({
   footId,
   footTone,
@@ -264,8 +272,8 @@ function ComposerSendHint({
   readonly submitReason: string | undefined;
 }): ReactNode {
   return (
-    <p className={`text-xs ${footTone}`} id={footId}>
-      {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
+    <p className={`min-h-[1lh] text-xs ${footTone}`} id={footId}>
+      {submitReason}
     </p>
   );
 }
@@ -278,21 +286,22 @@ function keptCheckLine(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-/** What the composer shows for `refusal`, which ended the send `request`: the host's own words,
- *  where it has some about the mark this send names - the margin's, when the server refused the
- *  send for a mark it cannot see and the margin could not write that mark again - else, for a send
- *  that ended without Dispatch's verdict, what became of it in the words of what it is
- *  (`sendKind`), since the refusal's own words are a message's, and what its Retry does by the
- *  send's method (`sendMethod`), as every surface says it (`stoppedWriteNote`): a reload
- *  interrupted it before any request of it went out, so it was not sent; its key is spent, so a
- *  Retry is a new write; or it stopped after its request went out, so Dispatch has not confirmed
- *  it; else the words of a refusal written for the reader (the server's missing anchor, a stopped
- *  send the reader carried to another address, a text past a bound Dispatch holds it to, a text
- *  holding a decision block), else the page's wording around what went wrong
- *  (`COMPOSER_WORDS.refused`). */
+/** What the composer shows for `refusal`, which ended the send `request`, or refused the read a
+ *  send waited on before any request of it was held (`useComposerSend`'s `prepare`), when there
+ *  is no `request`: the host's own words, where it has some about the mark this send names - the
+ *  margin's, when the server refused the send for a mark it cannot see and the margin could not
+ *  write that mark again - else, for a send that ended without Dispatch's verdict, what became of
+ *  it in the words of what it is (`sendKind`), since the refusal's own words are a message's, and
+ *  what its Retry does by the send's method (`sendMethod`), as every surface says it
+ *  (`stoppedWriteNote`): a reload interrupted it before any request of it went out, so it was not
+ *  sent; its key is spent, so a Retry is a new write; or it stopped after its request went out, so
+ *  Dispatch has not confirmed it; else the words of a refusal written for the reader (the server's
+ *  missing anchor, a stopped send the reader carried to another address, a text past a bound
+ *  Dispatch holds it to, a text holding a decision block), else the page's wording around what
+ *  went wrong (`COMPOSER_WORDS.refused`). */
 function refusalMessage(
   refusal: Error,
-  request: SentRequest,
+  request: SentRequest | undefined,
   anchor: ComposerAnchor | undefined,
   anchorRefusal: AnchorRefusal | undefined
 ): string {
@@ -300,7 +309,11 @@ function refusalMessage(
   if (anchorMissing && anchorRefusal !== undefined && anchorRefusal.markId === anchor?.mark_id) {
     return anchorRefusal.text;
   }
-  if (refusal instanceof SendStoppedError && !(refusal instanceof SendMovedError)) {
+  if (
+    request !== undefined &&
+    refusal instanceof SendStoppedError &&
+    !(refusal instanceof SendMovedError)
+  ) {
     const words = SEND_KIND_WORDS[sendKind(request)];
     return stoppedWriteNote(words.what, words.made, {
       method: sendMethod(request),
@@ -413,10 +426,8 @@ export interface OutlineAnswers {
 }
 
 /** What the issue page's box is named by, in its host's words: the form, the field by what it
- *  writes, the list of who the write is delivered to, and the field's description, which says
- *  what the line's keys do. */
+ *  writes, and the list of who the write is delivered to. */
 export interface OutlineNames {
-  readonly description: string;
   readonly field: { readonly ask: string; readonly comment: string; readonly edit: string };
   readonly form: string;
   readonly targets: string;
@@ -427,15 +438,16 @@ function isOutlineRefusalCode(code: string | undefined): code is OutlineRefusalC
   return OUTLINE_REFUSAL_CODES.some((known) => known === code);
 }
 
-/** What the issue page's box says of `refusal`, which ended the send `request`, in its host's
- *  words (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
+/** What the issue page's box says of `refusal`, which ended the send `request` - or refused the
+ *  read a send waited on, when there is no `request` (`refusalMessage`) - in its host's words
+ *  (`OutlineAnswers`): a send that ended without Dispatch's verdict by how it ended - one a
  *  reload interrupted before any request of it went out, and a stopped one the reader carried to
  *  another address, by what it is (`sendKind`) - a refusal by its code, and one sentence for every
  *  other end - never Dispatch's own words. A sentence that names how many hours Dispatch keeps a
  *  write's key is joined around them (`KEY_HOURS`), as `moved` is around where the send went. */
 function outlineRefusalMessage(
   refusal: Error,
-  request: SentRequest,
+  request: SentRequest | undefined,
   answers: OutlineAnswers
 ): string {
   if (refusal instanceof SendMovedError) {
@@ -443,7 +455,7 @@ function outlineRefusalMessage(
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
   if (refusal instanceof SendExpiredError) return answers.stopped.expired;
-  if (refusal instanceof SendInterruptedError)
+  if (request !== undefined && refusal instanceof SendInterruptedError)
     return answers.stopped.interrupted[sendKind(request)];
   if (refusal instanceof SendStoppedError) {
     const { after, before } = answers.stopped.unconfirmed;
@@ -557,9 +569,8 @@ export interface OutlineLook {
   /** The kinds the line writes; none while it has a target, which takes a comment, or while the
    *  issue is closed. */
   readonly kinds: readonly OutlineKind[];
-  /** What the form, the field and the list of who the write is delivered to are named by, and
-   *  what the field's description says of its keys, in the host's words (`OutlineNames`). With
-   *  none, the composer's own names, and the field has no description. */
+  /** What the form, the field and the list of who the write is delivered to are named by, in
+   *  the host's words (`OutlineNames`). With none, the composer's own names. */
   readonly names?: OutlineNames;
   /** The words the reference picker in the line draws (`RefPickerWords`). With none, the
    *  picker's own. */
@@ -695,7 +706,10 @@ export interface HostDraft {
 }
 
 interface MentionComposerProps {
-  readonly agents?: readonly Agent[];
+  /** The registry rows the delivery-mode check reads, where the host already holds them; else the
+   *  composer reads them itself (`composerReadsAgents`): the state rows of the parties the draft
+   *  names or the thread delivers to, and the full list while its picker is open. */
+  readonly agents?: readonly AgentRow[];
   /** How the quote of the post a reply answers names its author: `live`, as everywhere, or
    *  `cache`, from the registry the cache already holds, which starts no agents read when the
    *  composer draws (`ReplyQuote`). */
@@ -873,6 +887,7 @@ export function MentionComposer({
   stoppedAside,
   takeAutoFocus,
 }: MentionComposerProps): ReactNode {
+  const queryClient = useQueryClient();
   /** The statement the issue page's box comments on: part of the address the composer shows, as
    *  its reply is. */
   const statement = outline?.anchor;
@@ -915,7 +930,7 @@ export function MentionComposer({
       edit !== undefined &&
       held.status === "refused" &&
       offeredBesideComment(held.request, held.refusal)
-        ? offerRefused(held.draft.draft)
+        ? offerRefused(heldText(held))
         : replaceDraft(held.draft.draft),
   });
   const inInbox = outgoing.inboxThreadId !== undefined;
@@ -992,28 +1007,25 @@ export function MentionComposer({
    *  with the request that supplied them - where the reader did not type it, so their next edit
    *  is measured from here (`previousBody`). */
   const replaceDraft = useCallback((draft: Draft) => {
+    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
+    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
     setBody(draft.body);
     previousBody.current = draft.body;
     followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
     setReplacement(draft.replacement ?? "");
   }, []);
   /** A Quote reply's words (`threads/quote-reply.ts`), at the end of the draft, with the cursor on
-   *  the empty line under them once the field holds them (`useQuotePlacement`). */
+   *  the empty line under them once the field holds them (`useQuotePlacement`). The composer
+   *  records them as it records a draft it puts in the field, not as the reader's edit
+   *  (`onBodyChange`), so the reader's next edit is measured from here. */
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
-    (blocks: readonly string[]) => {
-      const quoted = withQuote(previousBody.current, blocks);
-      if (quoted === null) return;
-      previousBody.current = quoted.text;
-      followedBlocks.current = followEdit(
-        followedBlocks.current,
-        quoted.text,
-        undefined,
-        undefined
-      );
-      setBody(quoted.text);
-      placeQuote(quoted);
-    },
+    (blocks: readonly string[]) =>
+      placeQuote(blocks, (quoted) => {
+        previousBody.current = quoted;
+        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
+        setBody(quoted);
+      }),
     [placeQuote]
   );
   const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
@@ -1061,12 +1073,7 @@ export function MentionComposer({
   // and a refusal about the old mark says nothing about the new one. A quote anchor (a closed
   // issue's document) has no mark.
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
-  const live = useAgents(composerReadsAgents(suppliedAgents, owner), pickerOpen);
-  const agents = suppliedAgents ?? live.agents;
-  const text = useAgentText();
-  // Only for the delivery mode each addressed session advertises (`targetOptions`): the rows a
-  // pick offers are the picker's own read (`useRefPicker`).
-  const options = useMemo(() => mentionOptions(agents, text), [agents, text]);
+  const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   /** Drawn as the issue page's box at the foot of its outline (`OutlineLook`). */
   const outlined = outline !== undefined;
@@ -1081,6 +1088,11 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
+  // Filled by `DraftPills` while it is mounted: a press that begins in the composer holds the
+  // pills as they are drawn until its click has run, so a References section drawn meanwhile does
+  // not move an upload's Retry and Send from under the pointer. Boxes that draw no pills leave
+  // this empty and do nothing on a press.
+  const pillsHold = useRef<(() => void) | undefined>(undefined);
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
   // pick, or a reply that moves the message to another channel - the live draft takes the new
@@ -1114,7 +1126,6 @@ export function MentionComposer({
   // held to that read, and has the host's list of comments read again too (`commentListKey`). It
   // reads as the refusal comes, and as an editor mounts over one, whose host may hold the older
   // body still.
-  const queryClient = useQueryClient();
   const changedSave =
     edit !== undefined &&
     outgoing.held?.status === "refused" &&
@@ -1212,16 +1223,17 @@ export function MentionComposer({
   // An Inbox reply's press, which the Inbox keeps from its answer until its list draws the read
   // that answer brought (`useInboxComposerHold`); undefined anywhere else.
   const inboxListHold = useInboxComposerHold(outgoing.inboxThreadId);
-  // Inbox replies keep the captured press through their read, and on until the Inbox's list draws
-  // it. Compose's focus hold ends when its send becomes late, without releasing its draft or
-  // adding an Inbox read.
+  // Inbox replies keep the current preparation's press, even over a refused send, then the send's
+  // captured press through its write and read, and on until the Inbox's list draws that read.
+  // Compose's focus hold ends when its send becomes late, without releasing its draft or adding an
+  // Inbox read.
   useHeldThroughAnswer(
     (inInbox && (sending || inboxListHold !== undefined)) ||
       heldThroughAnswer(heldSend, outgoing.sending, outgoing.held),
     inInbox
-      ? outgoing.held === undefined
-        ? (inboxListHold ?? null)
-        : (outgoing.held.focus ?? null)
+      ? (outgoing.preparingFocus ??
+          (outgoing.held === undefined ? inboxListHold : outgoing.held.focus) ??
+          null)
       : undefined
   );
   const refusedKind = isRefusedKind(closed, kind);
@@ -1250,7 +1262,7 @@ export function MentionComposer({
   endTargetNow.current = endTarget;
   const closeOrAskNow = useRef(closeOrAsk);
   closeOrAskNow.current = closeOrAsk;
-  const appendToField = useAppendToField(setBody, previousBody);
+  const appendToField = useAppendToField(field, setBody, previousBody);
   // Whether this composer edits is the host's (`hostEdit`), whatever body the editor read since.
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -1359,9 +1371,27 @@ export function MentionComposer({
   const preparedParties = preparedComment?.parties;
   const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
   const preparedBody = preparedComment?.body ?? body;
+  // Delivery notices need addressed sessions' modes even while the picker is closed.
+  // Candidate rows belong to the picker, which reads the full list only while open.
+  const readsAgents = composerReadsAgents(suppliedAgents, owner);
+  useAgentRows(readsAgents && pickerOpen);
+  // Debouncing avoids reads for partially typed addresses. An empty draft releases its names
+  // at once, and removed parties are not retained in the page's set (`keep: false`).
+  // Send awaits unanswered states, including a send before the debounce fires.
+  const targets = effectiveTargetsOf(owner, replyTo, sendParties).join("\n");
+  const namedTargets = useSettled(targets, targets === "" ? 0 : SEARCH_DEBOUNCE_MS);
+  const parties = useAgentStates(addressNames(namedTargets.split("\n")), readsAgents, {
+    keep: false,
+  });
+  const agents = suppliedAgents ?? parties.agents;
+  const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */
-  const composedRequest = (sentBody = body, sentReplacement = replacement) =>
+  const composedRequest = (
+    sentBody = body,
+    sentReplacement = replacement,
+    sentPlainMode = plainMode
+  ) =>
     composeRequest(
       {
         anchor,
@@ -1370,7 +1400,7 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: plainMode,
+        plainDelivery: sentPlainMode,
         replyTo,
         saveEdit,
         statement,
@@ -1443,9 +1473,9 @@ export function MentionComposer({
   /** Sends the draft as it stands, its whole request frozen here (`sentRequestOf`), so nothing
    *  done after this call can change where it goes. Until the server answers, one fieldset holds
    *  every control that could change or discard the draft; the held send covers that hold in this
-   *  task before React draws the fieldset held. From here on the held send keeps the draft, so the
-   *  unsent copy under the send name goes. A comment its host prepares goes as prepared, and not
-   *  at all while the host refuses it; the field's own text is what a refusal gives back. An edit
+   *  task before React draws the fieldset held. A capability read keeps the unsent copy until
+   *  the held-send store takes the request. A comment its host prepares goes as prepared, and
+   *  not at all while the host refuses it; a refusal gives the field's own text back. An edit
    *  no read holds yet - the editor's read failed - sends nothing: the press reads the comment
    *  again (`useEditBlocks`' Retry), the reader's text staying in the field, and a press once that
    *  read is in saves held to it. */
@@ -1457,16 +1487,31 @@ export function MentionComposer({
     const visible = readBody();
     const prepared = visible === body ? preparedComment : prepareComment(visible);
     if (prepared !== undefined && prepared.refusal !== null) return;
+    const sentBody = prepared?.body ?? visible;
+    const sentParties = prepared?.parties ?? draftParties(sentBody);
+    const sentTargets = effectiveTargetsOf(owner, replyTo, sentParties);
+    // A command, a picked mode, an edit, an ask or a message reply already decides its mode
+    // without this read. Otherwise a missing answer must not become a default Send.
+    const waitsForStates =
+      readsAgents &&
+      edit === undefined &&
+      kind !== "ask" &&
+      replyTo?.parentKind !== "message" &&
+      heldPicked === undefined &&
+      sentTargets.length > 0 &&
+      resolveOutbound(sentBody, { ...delivery, parties: sentParties }).body === sentBody &&
+      (sentTargets.join("\n") !== namedTargets || !parties.current);
+    const sentPlainMode = resolvePlainDelivery(owner, replyTo, sentParties, options).plainMode;
     outgoing.send(
       (refused) => {
         hostDraft?.onSend?.();
         dismissDiscardPrompt();
         closePicker();
-        forgetUnsent();
+        if (!waitsForStates) forgetUnsent();
         const request = sentRequestOf(
           hosted,
           refused,
-          composedRequest(prepared?.body ?? visible, readReplacement())
+          composedRequest(sentBody, readReplacement(), sentPlainMode)
         );
         if (
           isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
@@ -1479,7 +1524,29 @@ export function MentionComposer({
         }
         return request;
       },
-      prepared === undefined ? undefined : { body: visible, replacement }
+      prepared === undefined ? undefined : { body: visible, replacement },
+      waitsForStates
+        ? async (request) => {
+            // An unedited retry under its original key keeps the mode of the original send.
+            if (request === outgoing.held?.request) {
+              forgetUnsent();
+              return request;
+            }
+            const addressed = draftParties(request.draft.body);
+            const rows = await readAgentStates(
+              queryClient,
+              addressNames(effectiveTargetsOf(request.owner, request.replyTo, addressed))
+            );
+            const { plainMode } = resolvePlainDelivery(
+              request.owner,
+              request.replyTo,
+              addressed,
+              mentionOptions(rows, labels)
+            );
+            forgetUnsent();
+            return { ...request, plainDelivery: plainMode };
+          }
+        : undefined
     );
   };
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
@@ -1682,6 +1749,7 @@ export function MentionComposer({
       // arms the form's hand-off on a press as a held send does.
       heldSend={heldSend || inInbox}
       outlined={outlined}
+      pillsHold={pillsHold}
       pressCapture={submitPress}
       submit={submit}
     >
@@ -1704,7 +1772,6 @@ export function MentionComposer({
           statementLook={statementLook}
           submitReason={submitReason}
           takeAway={takeAway}
-          text={text}
         />
       ) : (
         <ComposerControls
@@ -1728,6 +1795,7 @@ export function MentionComposer({
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
           pills={pills}
+          pillsHold={pillsHold}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -1830,7 +1898,8 @@ function ComposerSendStateSection({
   readonly deletedReply: string | undefined;
   readonly discard: () => void;
   readonly elsewhere: string | undefined;
-  /** The request of the send this composer holds, out or refused, whose refusal is said. */
+  /** The request of the send this composer holds, out or refused, whose refusal is said; none
+   *  where a refused preparation holds no send (`useComposerSend`'s `prepare`). */
   readonly held: SentRequest | undefined;
   readonly homes: DraftHomes;
   readonly inline: boolean;
@@ -1852,12 +1921,10 @@ function ComposerSendStateSection({
   // an older build kept that the comment does not hold (`changedSave`), say nothing of their
   // own: the edit waits beside the newer body, or is back in the field, and the next Save
   // is held to the body read again. An edit an older build kept whose read failed, or which
-  // the reader stopped, says so in place of the refusal (`keptCheckRefusal`).
+  // the reader stopped, says so in place of the refusal (`keptCheckRefusal`). A refused
+  // preparation may have no held send, and says its refusal without one (`refusalMessage`).
   const refusalText =
-    refusal === undefined ||
-    held === undefined ||
-    changedSave !== undefined ||
-    keptEdit === "unchecked"
+    refusal === undefined || changedSave !== undefined || keptEdit === "unchecked"
       ? undefined
       : (statementTwice ??
         (answers === undefined
@@ -2003,7 +2070,6 @@ function OutlineControls({
   statementLook,
   submitReason,
   takeAway,
-  text,
 }: {
   readonly awayTakes: ComponentProps<typeof ComposerGoneStatementOffers>["goneTakes"];
   readonly controls: SharedControls;
@@ -2022,7 +2088,6 @@ function OutlineControls({
   readonly statementLook: OutlineLook["statements"];
   readonly submitReason: string | undefined;
   readonly takeAway: ComponentProps<typeof ComposerGoneStatementOffers>["onTake"];
-  readonly text: Pick<AgentText, "sessionShown">;
 }): ReactNode {
   const {
     body,
@@ -2039,6 +2104,7 @@ function OutlineControls({
     setPickerOpen,
     writes,
   } = controls;
+  const text = useAgentText(body, writes, outline.names !== undefined);
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
@@ -2061,13 +2127,13 @@ function OutlineControls({
       <div className={`${pageComposer.line} flex-wrap`}>
         <MentionField
           body={body}
-          description={outline.names?.description}
           fieldRef={field}
           held={sending}
           issueKey={pickerIssue}
           label={bodyLabel}
           labelHidden
           look={pageComposer.field}
+          newlineKey="Shift+Enter"
           onChange={onBodyChange}
           onDrop={homes.drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
@@ -2098,6 +2164,10 @@ function OutlineControls({
             kinds={outline.kinds}
             onKindChange={onKindChange}
           />
+          {/* Send names the line that already says its reason: the line under the box
+              (`outlineReason`), or the line a press drew (`pressedReason`). Until a press, and
+              once the draft changes the reason, no line says it, so Send keeps the reason on a
+              hidden line of its own (`RefusableButton`). */}
           <RefusableButton
             busy={controls.sendBusy}
             look="page-send"
@@ -2106,7 +2176,9 @@ function OutlineControls({
             refusalShownBy={
               outlineReason !== undefined && submitReason === outlineReason
                 ? controls.footId
-                : pressedReasonId
+                : pressedReason === undefined
+                  ? undefined
+                  : pressedReasonId
             }
             type="submit"
             wordsMark={controls.sendMark}
@@ -2116,7 +2188,7 @@ function OutlineControls({
         </div>
       </div>
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
-          as its description: empty, and off screen, until that press. */}
+          as its description from that press on: empty, and off screen, until then. */}
       <p
         className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
         id={pressedReasonId}
@@ -2287,6 +2359,7 @@ function ComposerControls({
   kindSwitch,
   optionLabelFields,
   pills,
+  pillsHold,
   replacement,
   replacementField,
   replyQuote,
@@ -2308,6 +2381,7 @@ function ComposerControls({
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
+  readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
@@ -2412,7 +2486,6 @@ function ComposerControls({
       <ComposerFoot
         compact={compact}
         footId={controls.footId}
-        footTone={tones.foot}
         held={controls.sending}
         hint={
           <ComposerSendHint
@@ -2422,6 +2495,7 @@ function ComposerControls({
           />
         }
         pills={pills}
+        pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}

@@ -45,6 +45,8 @@ type Registry struct {
 	installations     map[Installation]struct{}
 	installationLimit int
 	pool              *poolCollector
+	classes           *classCollector
+	unreadable        *unreadableCollector
 	pods              *podCollector
 	stepClock         atomic.Pointer[stepClockCell]
 }
@@ -100,6 +102,8 @@ func (s Sets) values(l Label, build BuildInfo) []string {
 	switch l.FromSet {
 	case "outbox":
 		return s.OutboxKinds
+	case "unreadable_kind":
+		return append(slices.Clone(s.OutboxKinds), "unknown")
 	case "phase":
 		return s.Phases
 	case "role":
@@ -219,6 +223,7 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 	r.sets = sets
 	reg := prometheus.WrapRegistererWith(prometheus.Labels{"project": project}, r.registry)
 	reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	classes := &classCollector{}
 	for _, family := range catalogue {
 		labels := make([]string, len(family.Labels))
 		for i, label := range family.Labels {
@@ -234,6 +239,11 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 			case "legion_db_pool_connections":
 				r.pool = newPoolCollector(family.Name, family.Help)
 				reg.MustRegister(r.pool)
+			case "legion_db_connections_in_use":
+				classes.inUse = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+			case "legion_outbox_unreadable_rows":
+				r.unreadable = &unreadableCollector{desc: prometheus.NewDesc(family.Name, family.Help, labels, nil), kinds: sets.OutboxKinds}
+				reg.MustRegister(r.unreadable)
 			case "legion_pods":
 				r.pods = newPodCollector(family.Name, family.Help)
 				reg.MustRegister(r.pods)
@@ -242,6 +252,10 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 				reg.MustRegister(v.gauge)
 			}
 		case Histogram:
+			if family.Name == "legion_db_connection_wait_seconds" {
+				classes.wait = prometheus.NewDesc(family.Name, family.Help, labels, nil)
+				break
+			}
 			v.histogram = prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: family.Name, Help: family.Help, Buckets: family.Buckets}, labels)
 			reg.MustRegister(v.histogram)
 		}
@@ -261,6 +275,10 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 			}
 			create(0, nil)
 		}
+	}
+	if classes.inUse != nil || classes.wait != nil {
+		r.classes = classes
+		reg.MustRegister(classes)
 	}
 	r.families["legion_build_info"].gauge.WithLabelValues(build.Version, build.Commit).Set(1)
 	return r
@@ -289,7 +307,7 @@ func (r *Registry) Handler() http.Handler {
 type LockObserver = lockobserve.Observer
 
 func (r *Registry) LockObserver() LockObserver { return r }
-func (r *Registry) LockWaited(label string, _ int64, _ bool, wait time.Duration, took bool) {
+func (r *Registry) LockWaited(label string, wait time.Duration, took bool) {
 	if r == nil || r.registry == nil {
 		return
 	}

@@ -15,20 +15,24 @@ go_library(
 go_test(
     name = "fakegcs_test",
     srcs = ["fake_test.go"],
-    data = glob(["testdata/**"]),
-    embed = [":fakegcs"],
-    # Its tests start NATS containers through the runner's Docker (testnats), and run the host go
-    # in the checkout (testcheckout) with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    data = glob(["testdata/**"]) + [
+        "@com_google_cloud_go_storage//internal/test/conformance:service-account",
+        "@com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json",
     ],  # keep
+    deadline = 900,  # keep
+    embed = [":fakegcs"],
+    env = {
+        "LEGION_STORAGE_SERVICE_ACCOUNT": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:service-account)",
+        "LEGION_STORAGE_V4_SIGNATURES": "$(rlocationpath @com_google_cloud_go_storage//internal/test/conformance:v4_signatures.json)",
+    },  # keep
+    # The signing fixtures are declared inputs from the pinned Storage module and the double
+    # serves on a loopback listener of the test's own, so the test reads nothing outside its
+    # runfiles and runs in the sandbox.
+    tags = ["x86_64"],  # keep
     deps = [
-        "//packages/daemon/internal/testnats",
+        "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
         "@com_google_cloud_go_storage//:storage",
-        "@org_golang_google_api//googleapi",
-        "@org_golang_google_api//iterator",
     ],
 )

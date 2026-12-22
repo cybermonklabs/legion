@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Store is the shared Dispatch database handle.
@@ -45,47 +46,47 @@ type Store struct {
 	// returns, so this is the one place the session that applied the statement can be asked
 	// whether it held a transaction around it. Nil, as Open leaves it, runs nothing.
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
-	// locking is the store's one lock discipline: a run of migrate takes its copy for the run
-	// (pgmigrate.Locking.ForRun), and every runner call of the migrate path that the pgmigrate
-	// package offers as a method of pgmigrate.Locking (Pin, PinSession, Exec, ExecNonTransactional,
-	// RetryLockTimeouts and RetryVersionTableLockTimeouts) runs on that copy, so the run's one retry
-	// budget, which only its timed-out attempts and the pauses between them spend, and each
-	// attempt's cut cover them all. Its Timeout is the lock_timeout each lock wait of a
-	// transactional migration's statements and of the runner's own statements runs under; the
-	// runner's first lock waits under the lesser of it and pgmigrate.FirstLockTimeout; and it
-	// bounds the close of a connection the runner ends (closeBounded). Its IndexBuildTimeout is the
-	// lock_timeout each lock wait of a concurrent build or drop, and of the drop of a build's
-	// leftover, runs under. Its RetryBudget is what a run's timed-out attempts and pauses may spend.
-	// Its Deadline is the end that the bound on the restore of a concurrent build's or drop's
-	// session settings and the bounds of a holder's diagnosis take in place of their durations
-	// (pgmigrate.Locking.Deadline).
-	// Its Clock is the clock of the runner's pause between two attempts, of what the run's budget
-	// spends and of the attempt's cut, its lock watch, the bounds of a holder's diagnosis and the
-	// bound on the restore of a concurrent build's or drop's session settings, which pgmigrate reads
-	// from it itself (a nil Clock as clock.Real()), and of lockMigrations' pause between two tries
-	// of the advisory key, of the held time a search items fill batch answers (fillSearchItemsBatch)
-	// and of the issue_sessions fill's retry pause after a batch's nowait lock failed
-	// (fillIssueSessionsBatch), which clk reads from the same field; closeBounded's bound does not
-	// read it and runs on the time package. A Store Open returns runs the zero Locking, pgmigrate's
-	// production discipline: pgmigrate.LockTimeout, pgmigrate.IndexBuildLockTimeout, retries within
-	// pgmigrate.LockTimeoutRetryBudget and the real clock. Only a test sets it, to shorten or
-	// lengthen a bound, such as a concurrent build's or the retries' budget, and to run the runner's
+	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
+	// sets them; the zero value, as Open leaves it, runs nothing.
+	retirementHooks retirementHooks
+	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
+	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
+	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
+	// index build and drop lock waits. RetryBudget bounds time spent in timed-out attempts and
+	// pauses. Deadline bounds holder diagnosis and the restore of build or drop session settings.
+	// Clock drives the runner's timers, watch, diagnosis and build settings restore, the
+	// advisory-key polling, the search index watch's pool wait and the fill timers. closeAndDrop
+	// instead uses the wall clock. A store returned by Open uses pgmigrate's zero Locking:
+	// LockTimeout, IndexBuildLockTimeout, retries within LockTimeoutRetryBudget and the real clock.
+	// Only a test changes the bounds or runs the
 	// timers on a clocktest.Fake that it moves past the timer it waits out, so how long the machine
 	// takes decides nothing.
 	locking pgmigrate.Locking
 }
 
-// clk is the clock of lockMigrations' pause between two tries of the migration key, of the held
-// time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions fill's
-// retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other timer of
-// the store: the Clock of locking, the clock a test set, or clock.Real where none is set, as in
-// every Store Open returns. pgmigrate reads the same field itself for the runner's own timers, a
-// nil Clock as clock.Real() too (locking's doc lists them).
+// clk is the clock of lockMigrations' pause between two tries of the migration key, of the search
+// index build's lock watch's wait for a connection of the shared pool (searchIndexWatchConn), of
+// the held time a search items fill batch answers (fillSearchItemsBatch) and of the issue_sessions
+// fill's retry pause after a batch's nowait lock failed (fillIssueSessionsBatch), and of no other
+// timer of the store: the Clock of locking, the clock a test set, or clock.Real where none is set,
+// as in every Store Open returns. pgmigrate reads the same field itself for the runner's own
+// timers, a nil Clock as clock.Real() too (locking's doc lists them).
 func (s *Store) clk() clock.Clock {
 	if s.locking.Clock == nil {
 		return clock.Real()
 	}
 	return s.locking.Clock
+}
+
+// lockTimeout is the bound the store gives each wait of its own that pgmigrate's lock discipline
+// bounds for the runner: the close of a connection whose session state is unknown (closeAndDrop),
+// the search index build's wait for a connection of the shared pool for its lock watch
+// (searchIndexWatchConn), and the read and the close that end an outlived build
+// (logOutlivedBuildEnd, buildOutlivingContext). It is the Timeout of locking, the one a test set,
+// or pgmigrate.LockTimeout where none is set, as in every Store Open returns, which is every
+// deployment.
+func (s *Store) lockTimeout() time.Duration {
+	return cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout)
 }
 
 // Every file in migrations, so the store's tests judge each one with pgmigrate.Load
@@ -96,50 +97,90 @@ func (s *Store) clk() clock.Clock {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
-// poolSizeParam is the connection-string parameter Open refuses. Open fixes MaxConns at
-// sharedPoolSize, so a connection string that asks for a pool size is asking for something
-// that will not happen, and ignoring it silently would leave the operator tuning a number
-// nobody reads.
+// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
+// ceiling from production's sizes or a test budget, not the connection string. Silently
+// ignoring a connection string's pool size would leave the operator tuning a number nobody
+// reads.
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
-// keeps whatever minimums the connection string sets, and only the rooms and health pools
-// override them, deliberately and per pool (Pool.separate).
+// keeps whatever minimums the connection string sets, and every separate pool resets both
+// minimums to zero (Pool.openSeparateLocked).
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
-// Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
-// string that names its database. Its pool is PoolConfig's, so every connection it opens scans
-// timestamptz in UTC and carries sessionSettings, as every connection opened from Pool.Config
-// does; each also adds each statement and each wait for a connection a request makes to that
-// request's access-log line (requestTimer), and gives back a large statement's encoded arguments
-// when it returns to its pool (argumentReleaser). The pools Pool.separate copies from its
-// configuration do all four. A URL holding an "@" after its user part, where a password holding
-// an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
-// (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
-// URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
-// since Dispatch logs it.
-func Open(ctx context.Context, databaseURL string) (*Store, error) {
-	return open(ctx, databaseURL, productionPoolSizes)
+// OpenOption configures the database pools Open creates.
+type OpenOption func(*openOptions)
+
+type openOptions struct {
+	budget             int
+	hasBudget          bool
+	maxConnIdleTime    time.Duration
+	hasMaxConnIdleTime bool
 }
 
-// OpenWithin is Open for a test process that may open budget connections to Postgres in all: each
-// pool PoolSizes names is sized to fit it (ScaledPoolSizes), so the Dispatch processes a test suite
-// starts fit a test server too small for production's sizes. cmd/dispatch calls it only under
+// WithPoolBudget scales the pools Open creates so a test process opens no more than budget
+// connections to Postgres in all (ScaledPoolSizes), so the Dispatch processes a test suite starts
+// fit a test server too small for production's sizes. cmd/dispatch passes it only under
 // DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
 // below MinBudget is refused.
-func OpenWithin(ctx context.Context, databaseURL string, budget int) (*Store, error) {
-	sizes, err := ScaledPoolSizes(budget)
-	if err != nil {
-		return nil, err
+func WithPoolBudget(budget int) OpenOption {
+	return func(options *openOptions) {
+		options.budget = budget
+		options.hasBudget = true
 	}
-	return open(ctx, databaseURL, sizes)
 }
 
-// open is Open with each pool PoolSizes names at sizes.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, error) {
+// WithMaxConnIdleTime retires idle connections in Open's shared pool and every pool copied from
+// its configuration (Pool.separate, Pool.healthPool and Pool.Config) after idle, and sets their
+// HealthCheckPeriod to max(idle/5, time.Second). cmd/dispatch passes it only under
+// DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_IDLE set, which no deployment sets. A non-positive
+// duration is refused.
+func WithMaxConnIdleTime(idle time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.maxConnIdleTime = idle
+		options.hasMaxConnIdleTime = true
+	}
+}
+
+// Open connects to databaseURL and verifies the database is reachable. The pool's size is
+// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
+// string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
+// PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
+// as every connection opened from Pool.Config does; each also adds each statement and each wait
+// for a connection a request makes to that request's access-log line (requestTimer), and gives
+// back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
+// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
+// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
+// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
+// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
+// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
+// parse answers too), since Dispatch logs it.
+func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
+	var options openOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&options)
+		}
+	}
+	sizes := productionPoolSizes
+	if options.hasBudget {
+		var err error
+		sizes, err = ScaledPoolSizes(options.budget)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
+		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
+	}
+	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+}
+
+// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
+// idle retirement applied before the shared pool is created.
+func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -149,14 +190,18 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes) (*Store, err
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the pool is fixed at %d in code (store.sharedPoolSize). Remove the parameter",
-			poolSizeParam, sharedPoolSize)
+			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
+			poolSizeParam, sizes.Shared)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
 	config.MaxConns = sizes.Shared
+	if maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = maxConnIdleTime
+		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
@@ -322,15 +367,72 @@ func Migrations() fs.FS {
 	return migrationFiles
 }
 
-// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, or LoadBuilt's
-// refusal of it and no migration, and makes that load once per process, at its first call: every
-// later call answers the same slice, or the same error. Every Migrate and MigrateThrough of the
-// process shares the slice, so nothing that applies it writes to the slice or to its elements'
-// fields: prepareVersionTable, applyMigration and the pgmigrate functions they hand it to only
-// read them.
+// embeddedMigrations answers the embedded set as pgmigrate.LoadBuilt reads it, with the earlier
+// text each edited file records as applied (earlierTexts), or the refusal of it and no migration,
+// and makes that load once per process, at its first call: every later call answers the same
+// slice, or the same error. Every Migrate and MigrateThrough of the process shares the slice, so
+// nothing that applies it writes to the slice or to its elements' fields: prepareVersionTable,
+// applyMigration and the pgmigrate functions they hand it to only read them.
 var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
-	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	set, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	if err := pgmigrate.RecordEarlierTexts(set, earlierTexts); err != nil {
+		return nil, err
+	}
+	return set, nil
 })
+
+// MigrateVersions applies unrecorded migrations in version order. It reads the files at the
+// root of fsys, or the embedded set if fsys is nil. Nil versions selects all migrations.
+// An empty, non-nil list selects none. If the set cannot be loaded or lacks a listed version,
+// no migration is applied.
+// A database copy needs exactly the versions its source recorded because migrations merge out
+// of version order. The next boot's Migrate applies every version the copy has not recorded.
+func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) error {
+	load := embeddedMigrations
+	if fsys != nil {
+		load = func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(fsys, ".") }
+	}
+	migrations, err := s.loadSet(load)
+	if err != nil {
+		return err
+	}
+	if versions == nil {
+		return s.applyPending(ctx, migrations, func(int) bool { return true })
+	}
+	requested := make(map[int]bool, len(versions))
+	for _, version := range versions {
+		requested[version] = false
+	}
+	for _, migration := range migrations {
+		if _, ok := requested[migration.Version]; ok {
+			requested[migration.Version] = true
+		}
+	}
+	var unknown []int
+	for version, found := range requested {
+		if !found {
+			unknown = append(unknown, version)
+		}
+	}
+	if len(unknown) > 0 {
+		slices.Sort(unknown)
+		if fsys == nil {
+			return fmt.Errorf("no embedded migration carries these versions: %v (none applied)", unknown)
+		}
+		return fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
+	}
+	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
+// EmbeddedMigrations is a copy of the embedded set as Migrate applies it (embeddedMigrations), for
+// a test that reads what the runner records of a file (pgmigrate.Migration.AppliedChecksum).
+func EmbeddedMigrations() ([]pgmigrate.Migration, error) {
+	set, err := embeddedMigrations()
+	return slices.Clone(set), err
+}
 
 // MigrationText is the whole text of the embedded forward migration numbered version, comments
 // included, as the runner applies it. It refuses a version no embedded forward migration carries,
@@ -351,6 +453,18 @@ func MigrationText(version int) (string, error) {
 	return string(text), nil
 }
 
+// MigrationCount is how many forward migrations the embedded set holds, read as Migrate reads them
+// (pgmigrate.LoadBuilt): the count a cold migration of an empty database applies. The command that
+// times that migration (cmd/coldmigration) prints it beside the time from here rather than from a
+// second copy of the set.
+func MigrationCount() (int, error) {
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		return 0, fmt.Errorf("migrations refused: %w", err)
+	}
+	return len(migrations), nil
+}
+
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and
 // bytes, in path order: the set Migrate applies digests the same wherever it is built, and any edit
 // to a file, or a file added or removed, moves the digest. It covers the files alone, not the
@@ -358,7 +472,7 @@ func MigrationText(version int) (string, error) {
 // leaves every file as it is keeps the digest. storetest names the template it migrates once on a
 // server, and clones for each test, by it, so a tree with other migrations never clones a template
 // migrated by a different set; a template the earlier runner built is dropped by hand where the
-// runner changes (docs/testing.md, "A database a Go test creates").
+// runner changes (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 func MigrationsDigest() (string, error) {
 	h := sha256.New()
 	err := fs.WalkDir(migrationFiles, "migrations", func(path string, entry fs.DirEntry, err error) error {
@@ -425,27 +539,43 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 }
 
 // migrateSet applies the set load answers through version, or the whole set where version is
-// math.MaxInt. It refuses a store without a pool before it calls load, whatever the set, and a set
-// load refuses before it touches the database.
+// math.MaxInt.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
-	if s == nil || s.Pool == nil {
-		return fmt.Errorf("migrate: store pool required")
-	}
-	migrations, err := load()
+	migrations, err := s.loadSet(load)
 	if err != nil {
-		return fmt.Errorf("migrations refused, none applied: %w", err)
+		return err
 	}
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
+	return s.applyPending(ctx, migrations, func(v int) bool { return v <= version })
+}
+
+// loadSet answers the set load reads. It refuses a store without a pool before it calls load,
+// whatever the set, and a set load refuses before it touches the database.
+func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate.Migration, error) {
+	if s == nil || s.Pool == nil {
+		return nil, fmt.Errorf("migrate: store pool required")
+	}
+	migrations, err := load()
+	if err != nil {
+		return nil, fmt.Errorf("migrations refused, none applied: %w", err)
+	}
+	return migrations, nil
+}
+
+// applyPending applies, in version order, each migration of the loaded set that selected admits
+// and the version table does not record. The table is judged against the whole set, not only the
+// versions selected.
+func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
 	run := s.locking.ForRun()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
+		if !selected(migration.Version) {
+			continue
 		}
 		// The prepare read these as recorded under the key, in the transaction that judged every
 		// row of the table against this whole set, so this runner applies them no second time and
@@ -466,43 +596,62 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 
 // migrationLockKey is the advisory key every Dispatch runner takes, session-level, on a
 // connection that serves nothing else while it is held: prepareVersionTable and
-// applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on its own
-// hijacked connection. The auto-deployer (deploy/scripts/autodeploy.sh, schema_applied) polls the
-// same key before reading schema_migrations and reads only once a try of its own is granted, so a
-// migration in flight when it starts is waited out only if it ends inside the deployer's
-// 60-second deadline. That read ends within those 60 seconds, since each try's own timeout is
-// the smaller of 60 seconds and the time the deadline leaves; a migration still holding the key
-// then is not waited out at all - that read fails and the deployer refuses to deploy rather than
-// read behind a held key. A change of key must change both:
+// applyMigrationOnce through inMigrationLockTx, applyNonTransactionalMigration on a connection of
+// the shared pool it closes rather than give back (freeKeyThenClose). The auto-deployer
+// (deploy/scripts/autodeploy.sh, schema_applied) polls the same key before reading
+// schema_migrations and reads only once a try of its own is granted, so a migration in flight when
+// it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
+// within those 60 seconds, since each try's own timeout is the smaller of 60 seconds and the time
+// the deadline leaves; a migration still holding the key then is not waited out at all - that read
+// fails and the deployer refuses to deploy rather than read behind a held key. A change of key
+// must change both:
 // TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
 // only one of the two moves.
 const migrationLockKey int64 = 8150001
 
-// migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
-// two tries for the key, the pause doubling from the first to the longest (migrationLockBackoff).
-// The first is short enough that a boot queued behind a migration of a few hundred milliseconds
-// starts within a tick of it, and the backoff keeps a boot queued behind a concurrent index build,
-// which runs for minutes, from asking the database twenty times a second for all of them.
+// migrationKeyName is how an error names migrationLockKey.
+const migrationKeyName = "the migration key"
+
+// KeyPollFirstPause and KeyPollMaxPause are the pause schedule of a poll for a session-level
+// advisory key another session holds: lockMigrations' poll for migrationLockKey, and the boot's
+// for SearchIndexLockKey (cmd/dispatch's buildSearchIndexesAtBoot), each pause twice the one
+// before it up to KeyPollMaxPause (NextKeyPollPause). The first is short enough that a boot queued
+// behind a migration of a few hundred milliseconds, or behind another boot's builds of the search
+// indexes on a small table, starts within a tick of it, and the backoff keeps a boot queued behind
+// a concurrent index build, which runs for minutes, from asking the database twenty times a second
+// for all of them.
 const (
-	migrationLockFirstPause = 50 * time.Millisecond
-	migrationLockMaxPause   = time.Second
+	KeyPollFirstPause = 50 * time.Millisecond
+	KeyPollMaxPause   = time.Second
 )
 
-// migrationLockBackoff is lockMigrations' schedule of pauses between two tries for the key, read
-// by the pause it last took (Next): migrationLockFirstPause doubling to migrationLockMaxPause.
-var migrationLockBackoff = retry.Backoff{Base: migrationLockFirstPause, Cap: migrationLockMaxPause}
+// migrationLockBackoff is the shared schedule for both advisory-key polls.
+var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMaxPause}
 
-// lockMigrations takes migrationLockKey on conn, session-level, by polling: one
-// pg_try_advisory_lock statement, and, while another runner holds the key, a sleep on the store's
-// clock (clk) with nothing open on the connection before the next try, the pause doubling from
-// the first to the longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a
-// migration it must not run twice has to be; it ends when the key is granted or when ctx does,
-// and a boot that waits at all says so in the log, because a silent unbounded wait tells an
+// NextKeyPollPause is the pause after pause in a poll for a session-level advisory key: twice
+// pause, at most KeyPollMaxPause, or KeyPollFirstPause when pause is not positive.
+func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
+
+// lockMigrations takes migrationLockKey on conn, session-level, by polling (pollSessionKey).
+func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
+	return s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName)
+}
+
+// migrationLockName is how the boot's log lines name migrationLockKey.
+const migrationLockName = "the migration advisory lock"
+
+// pollSessionKey takes key on conn, session-level, by polling: one pg_try_advisory_lock
+// statement, and, while another runner holds the key, a sleep on the store's clock (clk) with
+// nothing open on the connection before the next try, the pause doubling from the first to the
+// longest (migrationLockBackoff). The wait is unbounded, as a boot's wait for a migration it must
+// not run twice has to be; it ends when the key is granted or when ctx does, and a boot that waits
+// at all says so in the log, naming the key by name, because a silent unbounded wait tells an
 // operator nothing. The span the log gives is read on the wall clock: it is the boot's own, for an
-// operator, and no test reads it.
+// operator, and no test reads it. lockMigrations and withSessionKey take their keys through it:
+// migrationLockKey, and clickHouseMigrationLockKey (WithClickHouseMigrationKey).
 //
 // The try goes with pgx.QueryExecModeExec, one round trip with no named statement: the reset
-// that ends each locked transaction (unlockMigrations, pgmigrate.ResetSession) empties the pooled
+// that ends each locked transaction (unlockSessionKey, pgmigrate.ResetSession) empties the pooled
 // connection's statement cache, so a cached try would be prepared again for every migration. pgx
 // sends the key as text with no type, and Postgres reads it as the bigint of the one form of
 // pg_try_advisory_lock that takes one argument.
@@ -515,26 +664,26 @@ var migrationLockBackoff = retry.Backoff{Base: migrationLockFirstPause, Cap: mig
 // reports as a deadlock (SQLSTATE 40P01) and both boots fail on. Polling from the client is what
 // breaks the cycle: between two tries the waiter has no statement and no snapshot open, so the
 // holder's build sees it out at once.
-func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
+func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
 		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, migrationLockKey).Scan(&granted); err != nil {
-			return fmt.Errorf("lock migrations: %w", err)
+		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+			return fmt.Errorf("take %s: %w", name, err)
 		}
 		if granted {
 			if waited {
-				slog.Info("dispatch: the migration advisory lock was granted after a wait",
-					"key", migrationLockKey, "waited", time.Since(started).String())
+				slog.Info("dispatch: "+name+" was granted after a wait",
+					"key", key, "waited", time.Since(started).String())
 			}
 			return nil
 		}
 		if !waited {
 			waited = true
-			slog.Info("dispatch: another runner holds the migration advisory lock; waiting for it",
-				"key", migrationLockKey)
+			slog.Info("dispatch: another runner holds "+name+"; waiting for it",
+				"key", key)
 		}
 		if err := s.clk().Sleep(ctx, pause); err != nil {
 			return err
@@ -543,17 +692,26 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
-// inMigrationLockTx runs fn under migrationLockKey, inside a transaction of its own on the
-// connection that holds the key, and owns the whole sequence around it in one fixed order:
-// acquire a pooled connection, mark the context as holding it, take the key by polling
-// (lockMigrations), begin, run fn, end the transaction, release the key, reset the connection's
-// session so a migration's leftover setting does not reach the pool's next caller
-// (unlockMigrations, pgmigrate.ResetSession, run after the unlock has answered true and before the
-// release), and give the connection back - or, where the connection's lock state is unknown, close
-// it out of the pool.
+// inMigrationLockTx runs fn under migrationLockKey (withSessionKey), inside a transaction of its
+// own on the connection that holds the key.
 //
 // fn follows pgx.BeginFunc's rule: nil commits, an error rolls back.
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+	})
+}
+
+// withSessionKey runs fn while a connection of the pool holds key, session-level, and owns the
+// whole sequence around it in one fixed order: acquire a pooled connection, mark the context as
+// holding it, take the key by polling (pollSessionKey), run fn on that connection, release the
+// key, reset the connection's session so a migration's leftover setting does not reach the pool's
+// next caller (unlockSessionKey, pgmigrate.ResetSession, run after the unlock has answered true and
+// before the release), and give the connection back - or, where the connection's lock state is
+// unknown, close it out of the pool. name says which key in the log lines and errors. The Postgres
+// runner holds migrationLockKey through it (inMigrationLockTx), and the ClickHouse runner
+// clickHouseMigrationLockKey (WithClickHouseMigrationKey).
+func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -561,9 +719,9 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 	// From here the caller holds a connection of this pool, so the pool refuses it a second one
 	// exactly as it refuses one asked for inside a transaction (ErrNestedAcquire). The mark goes
 	// on after the acquisition, which would otherwise refuse itself.
-	ctx, unmark := HoldsConnection(ctx)
+	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	if err := s.lockMigrations(ctx, conn.Conn()); err != nil {
+	if err := s.pollSessionKey(ctx, conn.Conn(), key, name); err != nil {
 		// This connection may hold the key: a server-side error can arrive after the grant - a
 		// pg_cancel_backend caught at the executor's next interrupt check, say - and the statement
 		// that failed is then the one that took it. Unlocking instead would not settle that, since
@@ -573,26 +731,29 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 		// ends the session and the key with it, and costs one connection on a path whose boot has
 		// failed anyway. A key granted here is then free only once Postgres has ended the session's
 		// backend, which the close does not wait for, so the next try for it, this boot's or
-		// another's, can be refused until then and waits in lockMigrations' poll. (A cancelled Go
+		// another's, can be refused until then and waits in pollSessionKey. (A cancelled Go
 		// context needs none of this - pgx closes the socket - but it cannot be told apart from the
 		// rest here either.)
-		s.closeBounded(ctx, conn.Hijack())
+		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer unlockMigrations(conn)
-	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
+	defer unlockSessionKey(conn, key, name)
+	return fn(ctx, conn)
 }
 
-// migrationUnlock is the statement unlockMigrations and freeKeyThenClose free migrationLockKey
-// with. duty sends it in pgx's cache mode, so it is cached on every pooled connection the runner
-// held the key on until that connection's reset clears it
+// keyUnlock is the statement every session-level advisory key of the store is freed with:
+// migrationLockKey and clickHouseMigrationLockKey by unlockSessionKey, and migrationLockKey and
+// SearchIndexLockKey by freeKeyThenClose. duty sends it in pgx's cache
+// mode, so it is cached on every pooled connection
+// the runner held the key on until that connection's reset clears it
 // (TestMigrateClearsThePgxStatementCacheItReset). freeKeyThenClose sends it in exec mode, one
 // round trip, on a connection it closes next.
-const migrationUnlock = "select pg_advisory_unlock($1)"
+const keyUnlock = "select pg_advisory_unlock($1)"
 
-// unlockMigrations gives migrationLockKey and conn back through duty.FreeSessionLockThenReset,
-// which returns conn to the pool only once Postgres answers true, so a connection that may still
-// hold the key never serves another caller and holds every later boot's migrations behind it.
+// unlockSessionKey gives key and conn back through duty.FreeSessionLockThenReset, which returns
+// conn to the pool only once Postgres answers true, so a connection that may still hold the key
+// never serves another caller and holds every later runner behind it. name says which key in its
+// log lines.
 //
 // It passes pgmigrate.ResetSession, which runs between the unlock and the release: a migration's
 // own text can run a SET without LOCAL, and its stored code can call set_config(…, false), either
@@ -605,61 +766,71 @@ const migrationUnlock = "select pg_advisory_unlock($1)"
 // the cancelled context, and the session's end releases the key. Every other error is an ERROR,
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
-func unlockMigrations(conn *pgxpool.Conn) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, migrationUnlock, migrationLockKey)
+func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
-		slog.Info("dispatch: the migration advisory lock's connection was closed before the unlock; its session ended the key",
-			"key", migrationLockKey, "error", err)
+		slog.Info("dispatch: "+name+"'s connection was closed before the unlock; its session ended the key",
+			"key", key, "error", err)
 	default:
-		slog.Error("dispatch: the migration advisory lock was not released; its connection leaves the pool",
-			"key", migrationLockKey, "error", err)
+		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
+			"key", key, "error", err)
 	}
 }
 
-// closeBounded closes conn on a context a cancelled ctx does not cancel, bounded like each lock
-// wait of this runner: by its lock discipline's Timeout (locking), pgmigrate.LockTimeout where the
-// store sets none, as in every deployment. The bound runs on the wall clock, not on the store's
-// clock: it guards a transport that has failed, which no test waits out, and on a fake clock that a
-// test never moves it would bound nothing, as pgmigrate's lock watch says of the bound on the close
-// of its own connection. Its callers are this runner's own: a failed lock, which hands over the
-// connection it hijacked out of the pool (inMigrationLockTx, applyNonTransactionalMigration), and
-// freeKeyThenClose, which ends the concurrent build's own connection.
-func (s *Store) closeBounded(ctx context.Context, conn *pgx.Conn) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), cmp.Or(s.locking.Timeout, pgmigrate.LockTimeout))
+// closeAndDrop ends pooled, a connection of a pool whose session state is unknown or holds what no
+// later caller may meet: it closes the connection, then releases it, which a closed connection
+// makes the pool drop rather than hand on. Until the close the connection is one of the pool's,
+// which ConnectionsPerProcess counts; pgxpool's Hijack would free its place in the pool for another
+// while it was still open, so no caller here hijacks one while its process serves
+// (TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool holds that for the search index build's
+// two). The close runs on a context a cancelled ctx does not cancel, bounded by bound: the store's
+// lockTimeout for the runner's callers, like each of its lock waits. The bound runs on the wall
+// clock, not on the store's clock: it guards a transport that has failed, which no test waits out,
+// and on a fake clock that a test never moves it would bound nothing, as pgmigrate's lock watch says
+// of the bound on the close of its own connection. Its callers: a failed lock, whose connection may
+// hold the key (inMigrationLockTx, applyNonTransactionalMigration, BuildSearchIndexes, and the
+// display tree partition key's holdTextTreePartitionKey), and freeKeyThenClose, which ends a
+// connection that held a key once it has tried to free it.
+func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), bound)
 	defer cancel()
-	_ = conn.Close(cleanup)
+	_ = pooled.Conn().Close(cleanup)
+	pooled.Release()
 }
 
-// freeKeyThenClose ends the connection applyNonTransactionalMigration holds migrationLockKey on:
-// it frees the key with migrationUnlock and reads Postgres's answer, then closes conn
-// (closeBounded). The unlock is what has the key free when the step returns. A close alone frees
-// it only once Postgres has ended the connection's backend, which pgx's Close does not wait for, so
-// the runner's next step, or a boot after this one, could be refused the key and wait in
-// lockMigrations' poll for a session whose client is gone. The close follows whatever the unlock
-// answers: the build's session state is unknown after it, and the connection never goes back to
-// the pool.
+// freeKeyThenClose ends pooled, a connection that holds key, session-level, whose session state is
+// unknown after the work it held the key for: applyNonTransactionalMigration's, which holds
+// migrationLockKey, and BuildSearchIndexes', which holds SearchIndexLockKey. name says which in its
+// errors. It frees the key with keyUnlock and reads Postgres's answer, then closes the connection
+// and drops it from the pool (closeAndDrop). The unlock is what has the key free when the caller
+// returns. A close alone frees it only once Postgres has ended the connection's backend, which
+// pgx's Close does not wait for, so the runner's next step, a boot after this one or the next try
+// of the search index build could be refused the key and wait for a session whose client is gone.
+// The close follows whatever the unlock answers: the session state is unknown after it, and the
+// connection never goes back to the pool.
 //
-// The unlock runs under a duty.LeaseCall of its own, the bound unlockMigrations' unlock has, and
-// never on ctx, so a cancelled boot's key is freed too. It cannot free the key on a connection pgx
-// has already closed, as it closes one whose context ended inside a statement, nor on a broken
+// The unlock runs under a duty.LeaseCall of its own, the bound unlockSessionKey's unlock has, and
+// never on ctx, so a cancelled caller's key is freed too. It cannot free the key on a connection
+// pgx has already closed, as it closes one whose context ended inside a statement, nor on a broken
 // transport, nor where it answers false. The key then goes with the session, once Postgres ends
 // it, and a caller can meet it held until then; the error says the key was not freed, for the
-// caller to join to the step's own.
-func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
-	defer s.closeBounded(ctx, conn)
+// caller to join to its own.
+func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
+	defer closeAndDrop(ctx, pooled, s.lockTimeout())
+	conn := pooled.Conn()
 	if conn.IsClosed() {
-		return fmt.Errorf("the migration key %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", migrationLockKey)
+		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
 	unlock, cancel := duty.LeaseCall()
 	defer cancel()
 	var freed bool
-	if err := conn.QueryRow(unlock, migrationUnlock, pgx.QueryExecModeExec, migrationLockKey).Scan(&freed); err != nil {
-		return fmt.Errorf("the migration key %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", migrationLockKey, err)
+	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {
+		return fmt.Errorf("%s %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", name, key, err)
 	}
 	if !freed {
-		return fmt.Errorf("the migration key %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", migrationLockKey)
+		return fmt.Errorf("%s %d was not freed: pg_advisory_unlock answered false, so whatever the closed session holds is held until Postgres ends that session", name, key)
 	}
 	return nil
 }
@@ -697,9 +868,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
-// that judgment read as recorded, which the runner applies nothing for (migrateThrough). From its
-// commit the table holds every identity column, which each migration's recheck relies on: it
-// selects them by name rather than read the table's columns again (pgmigrate.RecheckRecorded).
+// that judgment read as recorded, which the runner applies nothing for (migrateThrough). This
+// transaction gives the table each identity column it lacks before that judgment
+// (pgmigrate.EnsureIdentityColumns), so that judgment, and each migration's recheck after the
+// commit (pgmigrate.RecheckRecorded, in applyMigrationOnce), select the columns by name: a boot
+// reads the table's columns from information_schema.columns here alone, not again before each
+// migration.
 //
 // The callback pins its transaction first (the store's Locking's Pin), as applyMigrationOnce's
 // does, so every statement the runner sends on its version table runs under one set of values:
@@ -816,7 +990,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		// The key was released after prepareVersionTable judged the table, so another process may
 		// have recorded any version since. RecheckRecorded judges this version's row where there is
 		// one, and, before this migration applies, every row against the whole set again, so no
-		// migration is applied while the table records a version the set refuses.
+		// migration is applied while the table records a version the set refuses. It reads the rows
+		// with the identity columns named, which prepareVersionTable ensured, and reads no catalog.
 		applied, recorded, err := pgmigrate.RecheckRecorded(ctx, tx, versionTable, migrations, migration)
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
@@ -837,31 +1012,30 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	return nil
 }
 
-// executeError is a migration's failure to execute, read as "execute migration: <err>". It renders
-// that message when the message is read, not when the error is made: RetryLockTimeouts fills in a
-// lock timeout's holder diagnosis only after the attempt's transaction has rolled back
-// (pgmigrate.DiagnoseLockTimeout), after this wrap, and a message fmt.Errorf wrote here would leave
-// the diagnosis out of the boot's error and its WARN lines.
+// executeError renders its message when read, after RetryLockTimeouts has filled any deferred
+// holder diagnosis. An eagerly formatted wrapper would omit that diagnosis.
 type executeError struct{ err error }
 
 func (e executeError) Error() string { return "execute migration: " + e.err.Error() }
 
 func (e executeError) Unwrap() error { return e.err }
 
-// applyNonTransactionalMigration owns its connection so a cancellation or failed cleanup cannot
-// return a session-level advisory lock to the pool. Session and transaction advisory locks on the
-// same key conflict, so this excludes older runners and schema-version readers too. The key is held
-// until the statement and its separate version record finish, or the step fails, and then freed
-// before the connection is closed and the step returns (freeKeyThenClose). An unlock that does not
-// free it is an error of the step: joined to the step's own error, which errors.As and errors.Is
-// still find, so a lock timeout is still tried again and a cancelled boot still reads as cancelled;
-// or, after a step that succeeded, the step's error, so the boot fails naming the key, and the next
-// boot finds the version recorded once the closed session has ended and freed the key.
+// applyNonTransactionalMigration owns its connection, which it closes and drops from the pool
+// rather than give back (freeKeyThenClose, closeAndDrop), so a cancellation or failed cleanup
+// cannot return a session-level advisory lock to the pool. Session and transaction advisory locks
+// on the same key conflict, so this excludes older runners and schema-version readers too. The key
+// is held until the statement and its separate version record finish, or the step fails, and then
+// freed before the connection is closed and the step returns (freeKeyThenClose). An unlock that
+// does not free it is an error of the step: joined to the step's own error, which errors.As and
+// errors.Is still find, so a lock timeout is still tried again and a cancelled boot still reads as
+// cancelled; or, after a step that succeeded, the step's error, so the boot fails naming the key,
+// and the next boot finds the version recorded once the closed session has ended and freed the
+// key.
 //
 // This connection never goes back to the pool, so it needs no session reset: a migration's own SET
 // or its stored code's set_config(…, false) dies with the connection that freeKeyThenClose closes,
 // and reaches no later caller. A change that gave this connection back to the pool would have to
-// reset its session first, as inMigrationLockTx does through unlockMigrations
+// reset its session first, as inMigrationLockTx does through unlockSessionKey
 // (pgmigrate.ResetSession), or that leftover would reach the pool's next caller.
 //
 // The key is taken by polling here too (lockMigrations), and this is the site whose build the
@@ -871,21 +1045,21 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 	if err != nil {
 		return err
 	}
-	conn := pooled.Hijack()
+	conn := pooled.Conn()
 	if err := s.lockMigrations(ctx, conn); err != nil {
 		// As inMigrationLockTx's failed lock: the key may have been granted, and no unlock can
 		// tell, so the close alone ends it.
-		s.closeBounded(ctx, conn)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
 		return err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, conn); keyErr != nil {
+		if keyErr := s.freeKeyThenClose(ctx, pooled, migrationLockKey, migrationKeyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
 	// The check below and the version insert name schema_migrations without its schema.
 	// PinSession gives the session the values that RESET gives session_authorization, role and
-	// search_path, whatever session the pooled connection this one was hijacked from brings, and
+	// search_path, whatever session the pooled connection brings, and
 	// bounds the check and the insert by the store's Timeout, as Pin
 	// bounds the transactional runner's. No restore follows: freeKeyThenClose closes the connection
 	// once the migration is recorded, so no later caller meets the pinned session.

@@ -33,7 +33,7 @@ import (
 const podUpdateLogLine = "api: the controller asked for the replacement of an issue's pod"
 
 // podUpdateRoute is the daemon's own HTTP handler serving the controller's pod update through a
-// rig's supervision, as daemon.go wires it (api.Options.RequestPodUpdate), and the controller
+// rig's supervision, as daemon_api.go wires it (api.Options.RequestPodUpdate), and the controller
 // grant the requests carry.
 type podUpdateRoute struct {
 	t       *testing.T
@@ -146,8 +146,7 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	rows := map[claim.Role]int{}
 	for _, ask := range rig.asks() {
 		rows[ask.Role]++
-		// The text names what the role's push keeps, so each role's is its own (main's #5161).
-		text := supervise.UpdateTask(ask.Role, podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+		text := supervise.UpdateTask(podUpdateRound, requestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
 		if ask.Round != podUpdateRound || ask.Pod != podUpdatePod || ask.Text != text {
 			t.Errorf("the ask to the %s = %+v, want round %s of pod %s with the text:\n%s", ask.Role, ask, podUpdateRound, podUpdatePod, text)
 		}

@@ -9,7 +9,7 @@
 // which issue_resolved_priority_test.go holds.
 //
 // The tests send their writes from the credentials of one inventory (p0Inventory): those of
-// newLegionStatusRigOn with R26's setting off, and three personal tokens. They need
+// newLegionStatusRigOn, and three personal tokens. They need
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
@@ -293,9 +293,11 @@ var p0IssueWrites = map[string]p0IssueWrite{
 // each with its reason. The list is closed: an operation found outside it and outside
 // p0IssueWrites fails TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero by name.
 var p0PriorityFilters = map[string]string{
-	"POST /api/v1/me/inbox/dismiss": "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
-	"POST /api/v1/me/inbox/read":    "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
-	"PATCH /api/v2/me/marks":        "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and no issue's priority",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and no issue's priority",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its {filter, set} form marks, and no issue's priority",
 }
 
 // openAPIMethods are the keys of an OpenAPI path item that name an operation.
@@ -444,7 +446,7 @@ func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 			operation, strings.Join(found[operation], ", "))
 	}
 
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	inventory := p0Inventory(t, rig)
 	for _, operation := range writes {
 		write := p0IssueWrites[operation]
@@ -551,7 +553,7 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 // the shared token's session is no architect of it (J2 of dispatch://INFRA-5793).
 func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared := rig.credential(t, legionSharedToken)
 	root := rig.personIssue(t, map[string]any{"priority": 0}).Key
 	if made := readP0Issue(t, rig.database, root); !isP0(made.priority) {
@@ -591,7 +593,7 @@ func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 // own priority 0.
 func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared := rig.credential(t, legionSharedToken)
 	for _, patch := range []struct {
 		name     string
@@ -649,7 +651,7 @@ func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T
 // ISSUE_CHANGED from a browser. No refusal changes the issue.
 func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	shared, browser := rig.credential(t, legionSharedToken), rig.credential(t, legionBrowserSignIn)
 	refusals := []struct {
 		credential legionCredential

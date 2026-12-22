@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // armTakeover sets deps's holdRead hook to make another process the publisher hold's holder
@@ -182,7 +183,8 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(fake))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

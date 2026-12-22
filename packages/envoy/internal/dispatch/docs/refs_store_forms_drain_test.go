@@ -63,6 +63,7 @@ func TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQue
 	for queue, owed := range map[string]map[string]time.Time{
 		"refs_forms_owed":           formsOwedRows(t, database),
 		"refs_store_forms_owed":     storeFormsOwedRows(t, database),
+		"refs_result_forms_owed":    resultFormsOwedRows(t, database),
 		"refs_decisions_forms_owed": decisionsFormsOwedRows(t, database),
 	} {
 		if len(owed) != 0 {

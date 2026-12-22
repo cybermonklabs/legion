@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"cloud.google.com/go/iam/apiv1/iampb"
 	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
@@ -83,6 +84,10 @@ type FakeSecretManager struct {
 	// ran under (Intercept). methods is the method each call named, in the same order.
 	Authorizations []string
 	Methods        []string
+	// Deadlines is, in the same order, the time each call had left of its deadline when it reached
+	// the fake (its context's Deadline, which the caller's deadline sets over gRPC), and 0 for a
+	// call that carried none.
+	Deadlines []time.Duration
 	// RefuseAccess, when not OK, is the code every AccessSecretVersion answers: PERMISSION_DENIED
 	// as IAM answers a sign-in without secretmanager.versions.access, or any other failure;
 	// accesses counts the AccessSecretVersion calls, answered or refused.
@@ -111,6 +116,11 @@ func (f *FakeSecretManager) Intercept(ctx context.Context, req any, info *grpc.U
 	f.Mu.Lock()
 	f.Authorizations = append(f.Authorizations, authorization)
 	f.Methods = append(f.Methods, method)
+	var left time.Duration
+	if deadline, ok := ctx.Deadline(); ok {
+		left = time.Until(deadline)
+	}
+	f.Deadlines = append(f.Deadlines, left)
 	refused := f.Refuse != "" && authorization == f.Refuse
 	code, after, before, text := f.RefuseMethods[method], f.AnswerAfter[method], f.BeforeCall, f.RefuseText
 	f.Mu.Unlock()
@@ -294,7 +304,19 @@ func (f *FakeSecretManager) AddSecretVersion(_ context.Context, req *secretmanag
 	}
 	number := len(entry.Versions) + 1
 	name := req.GetParent() + "/versions/" + strconv.Itoa(number)
-	version := &secretmanagerpb.SecretVersion{Name: name, State: secretmanagerpb.SecretVersion_ENABLED}
+	// The version's replication status, as the real API reports it: a secret whose replication
+	// names a customer-managed key reports that key's version on every version it holds, and one
+	// on Google's default key reports no customer-managed key at all. The GCP store reads this
+	// field to decide whether a secret is on the deployment's key (Store.onKey), so a fake that
+	// left it empty would make every version a writer adds here read as Google's default key.
+	status := &secretmanagerpb.ReplicationStatus_AutomaticStatus{}
+	if key := entry.Secret.GetReplication().GetAutomatic().GetCustomerManagedEncryption().GetKmsKeyName(); key != "" {
+		status.CustomerManagedEncryption = &secretmanagerpb.CustomerManagedEncryptionStatus{KmsKeyVersionName: key + "/cryptoKeyVersions/3"}
+	}
+	version := &secretmanagerpb.SecretVersion{
+		Name: name, State: secretmanagerpb.SecretVersion_ENABLED,
+		ReplicationStatus: &secretmanagerpb.ReplicationStatus{ReplicationStatus: &secretmanagerpb.ReplicationStatus_Automatic{Automatic: status}},
+	}
 	entry.Versions = append(entry.Versions, version)
 	entry.Payloads = append(entry.Payloads, req.GetPayload().GetData())
 	return version, nil

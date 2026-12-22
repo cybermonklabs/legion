@@ -222,18 +222,20 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 
 // sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
 // same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome column has no counterpart in main's
-// query. row_answer, the ask row's own answer beside answer, is held to main's answer before it
-// is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
+// and null only where main's is. The command outcome and targeted columns have no counterpart in
+// main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
+// it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
 // through Errorf for each difference, and answers false where no row can be compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	t.Helper()
-	outcome := got.column("command_outcome")
-	if outcome < 0 {
-		t.Errorf("%s answers no command_outcome column", subject)
-		return false
+	for _, added := range []string{"command_outcome", "targeted"} {
+		index := got.column(added)
+		if index < 0 {
+			t.Errorf("%s answers no %s column", subject, added)
+			return false
+		}
+		got = got.without(index)
 	}
-	got = got.without(outcome)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)

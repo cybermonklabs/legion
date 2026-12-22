@@ -51,6 +51,45 @@ func TestPostSendsJSONAndAnswersWithTheStatus(t *testing.T) {
 	}
 }
 
+// GetRaw asks for GitHub's raw media type with the installation token and answers the body as
+// GitHub sent it, which is no JSON, and it sends its GET whole even on a client with ETags: a 404,
+// as any answer other than 2xx, is an *Answer naming the path without its query.
+func TestGetRawAnswersTheBodyGitHubSentUnderTheRawMediaType(t *testing.T) {
+	const file = "# Not JSON\n\n{ a brace and a \"quote\"\n"
+	var conditional atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("If-None-Match") != "" {
+			conditional.Store(true)
+		}
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Accept") != rawAccept {
+			http.Error(w, `{"message":"bad request"}`, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/repos/acme/widgets/contents/held.md" || r.URL.Query().Get("ref") != "release/v7.1" {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"held"`)
+		_, _ = w.Write([]byte(file))
+	}))
+	defer server.Close()
+	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets", Scope: "implement read acme", ETags: NewETags(1 << 20)}
+
+	for range 2 {
+		if got, err := client.GetRaw(context.Background(), "/contents/held.md?ref=release%2Fv7.1"); err != nil || got != file {
+			t.Fatalf("GetRaw = %q, %v; want the file's bytes as GitHub sent them", got, err)
+		}
+	}
+	if conditional.Load() {
+		t.Fatal("GetRaw sent a conditional GET, want every GET whole")
+	}
+	_, err := client.GetRaw(context.Background(), "/contents/missing.md?ref=main")
+	var answer *Answer
+	if !errors.As(err, &answer) || answer.Status != http.StatusNotFound || answer.Path != "/contents/missing.md" {
+		t.Fatalf("GetRaw of a missing file = %v, want an *Answer for /contents/missing.md with 404", err)
+	}
+}
+
 // RetryAfter reads GitHub's rate limit from the error a call returns, wrapped or not: an *Answer
 // for an answer other than 2xx. It names how long GitHub asks the caller to wait and the budget
 // the limit spent: a Retry-After, a limit that reports no primary budget spent, or one whose

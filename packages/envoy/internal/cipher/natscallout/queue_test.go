@@ -4,10 +4,14 @@ package natscallout
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,7 +153,7 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 }
 
 // holdingDecision holds the decision for holder's token until release, even if its budget ends.
-func holdingDecision(holder *session) (decide decideFunc, entered <-chan struct{}, release func()) {
+func holdingDecision(holder *session) (decide DecideFunc, entered <-chan struct{}, release func()) {
 	signal, gate := make(chan struct{}), make(chan struct{})
 	decide = func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == holder.token {
@@ -167,18 +171,18 @@ func holdingDecision(holder *session) (decide decideFunc, entered <-chan struct{
 func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startDebugCalloutServer(t, keys)
+	server, url := startPatientDebugCalloutServer(t, keys)
 	holder, waiter := newSession(t, "ses_stuck", 15*time.Minute), newSession(t, "ses_waiting", 15*time.Minute)
 	start := time.Now()
 	fake := clocktest.New(start)
 	deps := Deps{Clock: fake, Introspect: introspector(holder, waiter)}
 	decide, entered, release := holdingDecision(holder)
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
-	t.Cleanup(release)
+	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackground(t, url, holder)
+	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	waited := connectSessionInBackground(t, url, waiter)
+	waited := connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t))
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == 1
@@ -251,60 +255,85 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	require.Zero(t, asked.Load(), "the broker was asked about a token whose wait had spent its budget:\n%s", log.String())
 }
 
-// A request past the waiting bound is refused within half a second, naming the bound.
-// The hub must read the replica's refusal while the slot and queue remain full; its own
-// timeout would not prove that the replica refused the request.
+// A request past the waiting bound is refused while the slot's holder still holds it and the
+// queue is full, naming the bound. The hub must read the replica's refusal before the release;
+// its own timeout would not prove that the replica refused the request. The test holds the
+// holder's and the waiters' requests across its own steps, so their hub and clients wait until
+// just before the test binary's deadline (startPatientDebugCalloutServer, patientTimeout).
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startDebugCalloutServer(t, keys)
+	server, url := startPatientDebugCalloutServer(t, keys)
 	holder, extra := newSession(t, "ses_holder", 15*time.Minute), newSession(t, "ses_extra", 15*time.Minute)
 	waiters := sessionsNamed(t, "ses_waiting", 2)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
 	start := time.Now()
+	fake := clocktest.New(start)
 	deps := Deps{
-		Clock:      clocktest.New(start),
+		Clock:      fake,
 		Introspect: introspector(append([]*session{holder, extra}, waiters...)...),
 		Log:        slog.New(slog.NewTextHandler(log, nil)),
 		Metrics:    NewMetrics(registry),
 	}
 	decide, entered, release := holdingDecision(holder)
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
-	t.Cleanup(release)
+	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackground(t, url, holder)
+	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	results := make(chan []error, 1)
-	go func() {
-		errs, _ := connectAll(t, url, waiters)
-		results <- errs
-	}()
+	var waited []<-chan error
+	for _, waiter := range waiters {
+		waited = append(waited, connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t)))
+	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == int64(len(waiters))
 	})
+	// Each request the replica queues for the slot arms its decision budget on the fake clock,
+	// which never moves here, and one it refuses at the waiting bound arms none.
+	budget := start.Add(decideBudget)
+	queued := 1 + len(waiters)
+	fake.AwaitArmedCountAt(t, "the holder's and the waiters' decision budgets", budget, queued)
 
-	var err error
-	var took time.Duration
-	testwait.Returns(t, "extra client's refusal", func() {
-		began := time.Now()
-		_, err = connectSession(t, url, extra, nil)
-		took = time.Since(began)
-	})
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the request past the waiting bound was admitted after %s", took)
-	require.Less(t, took, 500*time.Millisecond, "the request past the waiting bound was answered after %s: it waited rather than being refused at once", took)
+	refused := connectSessionInBackground(t, url, extra)
+	// The wait ends on any refusal the hub reads, on its give-up, on another decision budget, or on
+	// an extra client's result that is no refusal, so a request that waited for the slot, or that
+	// the replica admitted without queueing it, fails at once. A refusal can reach the client before
+	// the hub logs its read (hubReadRefusals), so on a refusal the wait goes on to the hub's read.
 	reason := waitingRefusal(2).Reason
-	read := testwait.Until(t, "the hub reads the waiting-bound refusal or gives up", func() (int, bool) {
-		n := hubReadRefusals(server, reason)
-		return n, n > 0 || hubGaveUps(server) > 0
+	var extraResult error
+	extraEnded := false
+	read := testwait.Until(t, "the hub reads a refusal or gives up, the replica queues the request, or the extra client ends unrefused", func() (int, bool) {
+		if !extraEnded {
+			select {
+			case extraResult = <-refused:
+				extraEnded = true
+			default:
+			}
+		}
+		unrefused := extraEnded && !errors.Is(extraResult, nats.ErrAuthorization)
+		log := server.Log()
+		return hubReadRefusalsIn(log, reason), unrefused || hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0 || armedAt(fake, budget) > queued
 	})
-	require.Equal(t, 1, read, "the hub gave up instead of reading the replica's waiting-bound refusal")
+	armed := armedAt(fake, budget)
+	require.Equal(t, queued, armed, "the request past the waiting bound was queued for the slot instead of refused: %d decision budgets armed at %s, want %d", armed, budget.Format(time.RFC3339Nano), queued)
+	if !extraEnded {
+		extraResult = testwait.Receive(t, "extra client's refusal", refused)
+	}
+	require.ErrorIs(t, extraResult, nats.ErrAuthorization, "the request past the waiting bound was not refused")
+	var readLines []string
+	for line := range strings.Lines(server.Log()) {
+		if strings.HasPrefix(line, hubReadLine) {
+			readLines = append(readLines, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	require.Equal(t, 1, read, "the hub did not read exactly one refusal with the waiting bound's reason %q: it read %q and gave up %d times", reason, readLines, hubGaveUps(server))
 	require.EqualValues(t, len(waiters), service.waiting.Load(), "the queued requests stopped waiting before release")
 	release()
 	require.NoError(t, testwait.Receive(t, "holder's client result", held), "the slot's holder was refused")
-	for index, err := range testwait.Receive(t, "both waiters' client results", results) {
-		require.NoError(t, err, "waiter %d of the bound was refused", index)
+	for index, result := range waited {
+		require.NoError(t, testwait.Receive(t, "a waiter's client result", result), "waiter %d of the bound was refused", index)
 	}
 	service.Close()
 	require.Equal(t, 1, refusedFor(t, registry, labelWaitingBound), "the refusal was not counted under its label")
@@ -380,15 +409,104 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 // connectSessionInBackground lets the test act on the request before the client gets its answer.
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
+	return connectSessionInBackgroundWithin(t, url, s, 10*time.Second)
+}
+
+// connectSessionInBackgroundWithin is connectSessionInBackground with the client's connect deadline
+// at timeout (connectSessionWithin).
+func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, timeout time.Duration) <-chan error {
+	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		nc, err := connectSession(t, url, s, nil)
+		nc, err := connectSessionWithin(t, url, s, nil, timeout)
 		if err == nil {
 			nc.Close()
 		}
 		result <- err
 	}()
 	return result
+}
+
+// releaseHolderAtCleanup releases the held decision when t's cleanups run, before the replica
+// closes, and has the hub read every answer the replica writes before the hub stops: its stop waits
+// for each callout it has no answer to until its authorization timeout (nats-server v2.15.4
+// auth_callout.go:616-623), which the patient hub (startPatientDebugCalloutServer) ends only just
+// before the test binary's alarm. A replica that the test closed itself was closed after every
+// client had its result, so the hub had read every answer. Otherwise the cleanup drains the
+// replica's subscription, as Close does, and waits until its last delivery has returned
+// (delivered): no request is delivered after that, so none adds to service.wait while the cleanup
+// waits on it. Once every answer is written it flushes the replica's connection: the hub reads an
+// answer in that connection's read loop (processReply, auth_callout.go:399, :507), so when the
+// flush's PONG returns it has read every answer written before the PING. A request still on its
+// way after the drain gets no answer, and the hub waits for it until the patient timeout. Close
+// then finds the subscription already drained, and goes on as after a drain of its own.
+func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		release()
+		if service.conn.IsClosed() {
+			return
+		}
+		if err := service.sub.Drain(); err != nil {
+			t.Errorf("the replica's subscription did not drain: %v", err)
+			return
+		}
+		testwait.Receive(t, "the replica's last delivery to return", service.delivered)
+		answered := make(chan struct{})
+		go func() {
+			service.wait.Wait()
+			close(answered)
+		}()
+		testwait.Receive(t, "the replica to write every answer it started", answered)
+		if err := service.conn.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Errorf("the replica's connection did not flush its answers to the hub: %v", err)
+		}
+	})
+}
+
+// startPatientDebugCalloutServer is startDebugCalloutServer with the hub's authorization timeout at
+// patientTimeout, for a test that holds callout requests across steps of its own: the hub then
+// times none of them out while the test runs, where the deployed two seconds would race those steps
+// against the machine's load. It fails the test unless the hub's /varz reports that timeout.
+func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
+	t.Helper()
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	timeout := patientTimeout(t)
+	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
+	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+	return server, url
+}
+
+// patientTimeout is the time left before the test binary's deadline less 15 s, in whole seconds:
+// past testwait's give-up, 30 s before the deadline, so the hub times out no request that a wait of
+// the test still waits on, and before the binary's alarm, so a callout that no answer reaches ends
+// before it and the run ends at its own failure; in a failing run, a callout that starts more than
+// 15 s after the hub can outlast the alarm, and the run then still ends failed, at the alarm. It
+// fails the test at once when that is not above the deployed hub's timeout
+// (testnats.CalloutAuthTimeout). Under -timeout 0 there is no deadline, as testwait's doc says of
+// its own waits, so it is a day.
+func patientTimeout(t *testing.T) time.Duration {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		return 24 * time.Hour
+	}
+	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
+	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
+		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
+	}
+	return timeout
+}
+
+// armedAt is how many of fake's pending timers are due at at.
+func armedAt(fake *clocktest.Fake, at time.Time) int {
+	n := 0
+	for _, due := range fake.Armed() {
+		if due.Equal(at) {
+			n++
+		}
+	}
+	return n
 }
 
 // deliveryHold is one replica's delivery hold (replicaHoldDelivery): made before the replica and
@@ -484,7 +602,7 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startQuickCalloutServer(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	recorder := newRedialRecorder()
 	probes := sessionsNamed(t, "ses_probe", 20)
 	sessions := sessionsNamed(t, "ses_after", 20)
@@ -492,11 +610,12 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	deciding, gate := make(chan struct{}), make(chan struct{})
 	entered := sync.OnceFunc(func() { close(deciding) })
 	release := sync.OnceFunc(func() { close(gate) })
-	closing := startTuned(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	watch := newClosingWatch(server, sessions)
+	closing := startTuned(t, url, keys, deps, watch.wrap(func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		entered()
 		<-gate
 		return Decide(ctx, deps, services, req)
-	}, replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
+	}), replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
 	t.Cleanup(hold.release)
 	t.Cleanup(release)
 	hold.arm()
@@ -521,10 +640,11 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
 	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
 	require.False(t, closing.sub.IsValid(), "the closing replica retained its authorization subscription across reconnect")
+	watch.connected(t, closing.conn)
 	hold.release()
 	testwait.Receive(t, "the released request entered its decision", deciding)
 
-	requireEachAdmittedWithin(t, url, sessions, time.Second, "after the hub returned", "the closing replica took its request")
+	requireEachAdmittedAwayFrom(t, url, watch, "after the hub returned", "the closing replica took its request")
 	release()
 	testwait.Receive(t, "the closing replica's Close to return", closed)
 }
@@ -533,19 +653,21 @@ func TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup(t *testing.T) {
 // the drain ends, nats.go removes it only on the client side. Close must close the connection
 // before waiting for decisions, or the hub keeps routing to a replica with no subscriber.
 // Keep delivery held until the reconnect and flush confirm the hub saw the subscription again.
-// New clients must be admitted while the first decision remains held.
+// Once the drain ends, the connection must close, on the client and in the hub's own listing,
+// while the first decision remains held; new clients must then be admitted.
 func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startQuickCalloutServer(t, keys)
+	server, url := testnats.StartWithCalloutServer(t, keys)
 	recorder := newRedialRecorder()
 	long := newSession(t, "ses_long", 15*time.Minute)
 	probes := sessionsNamed(t, "ses_probe", 20)
 	sessions := sessionsNamed(t, "ses_after", 20)
 	deps := Deps{Introspect: introspector(append(append(probes, sessions...), long)...)}
 	decide, deciding, release := holdingDecision(long)
-	closing := startTuned(t, url, keys, deps, decide, replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
+	watch := newClosingWatch(server, sessions)
+	closing := startTuned(t, url, keys, deps, watch.wrap(decide), replicaHoldDelivery(hold), replicaRedialWait(recorder.take))
 	t.Cleanup(hold.release)
 	t.Cleanup(release)
 	// The closing replica is the only one in the group yet, so it takes this request.
@@ -571,14 +693,19 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	require.NoError(t, staying.Ready(testwait.Context(t)))
 	awaitStatus(t, "the closing replica reconnected", nats.CONNECTED, closing.conn)
 	require.NoError(t, closing.conn.FlushWithContext(testnats.Context(t)))
+	// Read before the hold's release lets the drain end, after which Close closes this connection.
+	watch.connected(t, closing.conn)
 	hold.release()
 	testwait.Until(t, "the closing replica's drain to end", func() (bool, bool) {
 		valid := closing.sub.IsValid()
 		return valid, !valid
 	})
+	testwait.Until(t, fmt.Sprintf("the closing connection (cid %d) to close while its first decision is held, on the client and in the hub's /connz", watch.cid), func() (string, bool) {
+		status, closedOnHub := closing.conn.Status(), len(watch.listed(t, "closed")) == 1
+		return fmt.Sprintf("the client reads it %s, and the hub lists it closed: %t", status, closedOnHub), status == nats.CLOSED && closedOnHub
+	})
 
-	requireEachAdmittedWithin(t, url, sessions, time.Second, "after the drain ended", "the hub routed its request to the closing replica")
-	awaitStatus(t, "the closing connection to close while its first decision is held", nats.CLOSED, closing.conn)
+	requireEachAdmittedAwayFrom(t, url, watch, "after the drain ended", "the hub routed its request to the closing replica")
 	release()
 	testwait.Receive(t, "the closing replica's Close to return", closed)
 }
@@ -596,18 +723,138 @@ func awaitStatus(t *testing.T, what string, want nats.Status, conns ...*nats.Con
 	})
 }
 
-func requireEachAdmittedWithin(t *testing.T, url string, sessions []*session, bound time.Duration, when, why string) {
-	t.Helper()
+// closingWatch watches a closing replica the hub must send none of sessions' requests to, two
+// ways: the replica's decisions record each of those requests that reaches them (wrap), and the
+// hub's own count of what it delivered on the replica's connection (deliveries) is read before the
+// first of sessions connects and after each (requireEachAdmittedAwayFrom). A request sent there
+// then fails the test by name, and not only as the refusal its client gets once the hub's
+// authorization timeout passes, which a slow answer from the staying replica gets alike.
+type closingWatch struct {
+	server   *testnats.Server
+	sessions []*session
+	// ids is each session's id, by its token.
+	ids map[string]string
+	// cid is the client id the hub gave the replica's connection (connected).
+	cid     uint64
+	mu      sync.Mutex
+	decided []string
+}
+
+func newClosingWatch(server *testnats.Server, sessions []*session) *closingWatch {
+	ids := make(map[string]string, len(sessions))
 	for _, s := range sessions {
+		ids[s.token] = s.id
+	}
+	return &closingWatch{server: server, sessions: sessions, ids: ids}
+}
+
+// wrap is decide, first recording each of the sessions' requests that reaches it. It records no
+// other request, so the request the replica holds from before the sessions connect is not counted.
+func (w *closingWatch) wrap(decide DecideFunc) DecideFunc {
+	return func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if id, ok := w.ids[req.Token]; ok {
+			w.mu.Lock()
+			w.decided = append(w.decided, id)
+			w.mu.Unlock()
+		}
+		return decide(ctx, deps, services, req)
+	}
+}
+
+// decisions is the id of each of the sessions whose request reached wrap so far, in the order
+// they reached it.
+func (w *closingWatch) decisions() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.decided)
+}
+
+// connected reads the client id the hub gave the replica's connection, conn. A reconnect gives it
+// a new one, so a test calls this once conn has reconnected, while conn is still open.
+func (w *closingWatch) connected(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	cid, err := conn.GetClientID()
+	require.NoError(t, err, "the closing replica's client id on the hub")
+	w.cid = cid
+}
+
+// connzConnection is a connection as the hub's /connz lists it with subs=detail.
+type connzConnection struct {
+	CID           uint64            `json:"cid"`
+	Subscriptions []hubSubscription `json:"subscriptions_list_detail"`
+}
+
+// hubSubscription is one subscription of a connection as the hub's /connz lists it with
+// subs=detail. Msgs is how many messages the hub has delivered to it: nats-server adds one for each
+// message it delivers to the subscription.
+type hubSubscription struct {
+	Subject string `json:"subject"`
+	Queue   string `json:"qgroup"`
+	Sid     string `json:"sid"`
+	Msgs    int64  `json:"msgs"`
+}
+
+// listed is the replica's connection as the hub's /connz lists it among its connections in state
+// (open, closed or all), or none where the hub lists no such connection there. The hub keeps a
+// closed connection's subscriptions as they stood when it closed. The monitoring URL is read each
+// time, since a restart gives the hub a new monitoring port.
+func (w *closingWatch) listed(t *testing.T, state string) []connzConnection {
+	t.Helper()
+	response, err := http.Get(w.server.MonitorURL() + "/connz?subs=detail&state=" + state + "&cid=" + strconv.FormatUint(w.cid, 10))
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode, "the hub's /connz")
+	var connz struct {
+		Connections []connzConnection `json:"connections"`
+	}
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&connz))
+	for _, connection := range connz.Connections {
+		require.Equal(t, w.cid, connection.CID, "the hub's /connz answered another connection than %d", w.cid)
+	}
+	return connz.Connections
+}
+
+// deliveries is each subscription to authSubject of the replica's connection, by sid, as the hub
+// lists it now, open or closed, so a connection that closed before the read keeps its count.
+func (w *closingWatch) deliveries(t *testing.T) map[string]hubSubscription {
+	t.Helper()
+	subs := map[string]hubSubscription{}
+	for _, connection := range w.listed(t, "all") {
+		for _, sub := range connection.Subscriptions {
+			if sub.Subject == authSubject {
+				subs[sub.Sid] = sub
+			}
+		}
+	}
+	return subs
+}
+
+// requireEachAdmittedAwayFrom connects each of watch's sessions in turn. After each connect, and
+// before it requires that session admitted, it requires that the hub sent its request nowhere on
+// the closing replica's connection: neither a delivery there that the hub counted since the
+// connect before, nor a decision of the closing replica's for it.
+func requireEachAdmittedAwayFrom(t *testing.T, url string, watch *closingWatch, when, why string) {
+	t.Helper()
+	before := watch.deliveries(t)
+	for _, s := range watch.sessions {
 		var err error
-		var took time.Duration
 		testwait.Returns(t, s.id+"'s admission "+when, func() {
-			began := time.Now()
 			_, err = connectSession(t, url, s, nil)
-			took = time.Since(began)
 		})
+		after := watch.deliveries(t)
+		var delivered []string
+		for _, sid := range slices.Sorted(maps.Keys(after)) {
+			if sub := after[sid]; sub.Msgs > before[sid].Msgs {
+				delivered = append(delivered, fmt.Sprintf("%s in queue %s (sid %s): %d before the connect, %d after", sub.Subject, sub.Queue, sid, before[sid].Msgs, sub.Msgs))
+			}
+		}
+		decided := watch.decisions()
+		if len(delivered) > 0 || len(decided) > 0 {
+			t.Fatalf("%s's request was delivered to the closing replica's connection %s. The hub's deliveries on that connection (cid %d): %v. The sessions whose requests the closing replica decided: %v. %s's connect returned: %v",
+				s.id, when, watch.cid, delivered, decided, s.id, err)
+		}
 		require.NoError(t, err, "%s was refused %s: %s", s.id, when, why)
-		require.Less(t, took, bound, "%s waited %s to be admitted", s.id, took)
+		maps.Copy(before, after)
 	}
 }
 

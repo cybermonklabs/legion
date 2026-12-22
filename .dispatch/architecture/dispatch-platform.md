@@ -10,6 +10,7 @@ paths:
   - packages/envoy/internal/dispatch/config
   - packages/envoy/internal/dispatch/dashboard
   - packages/envoy/internal/dispatch/routes
+  - packages/envoy/internal/dispatch/githuboauth
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
@@ -17,6 +18,7 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/internal/dispatch/tables

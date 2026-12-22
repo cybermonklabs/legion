@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -53,7 +53,7 @@ func (s DeliverySettings) Production() Production {
 }
 
 // Job is the run's production job: among listed jobs, the earliest-completing one whose conclusion
-// as a production deploy is success, the first by name among those completing together. When no
+// as a production deploy passed (passed), the first by name among those completing together. When no
 // listed job qualifies, it falls back to the first listed job in compareRunJobs' order, so callers
 // still read a failed, skipped, or incomplete production job. Neither depends on the order jobs
 // holds them in.
@@ -67,8 +67,7 @@ func (p Production) Job(jobs []DeliveryRunJob) *DeliveryRunJob {
 		if first == nil || compareRunJobs(*job, *first) < 0 {
 			first = job
 		}
-		conclusion := p.Conclusion(*job)
-		if conclusion == nil || *conclusion != DeliveryJobConclusionSuccess || job.CompletedAt == nil {
+		if !passed(p.Conclusion(*job)) || job.CompletedAt == nil {
 			continue
 		}
 		if selected == nil || finishesBefore(*job, *selected) {
@@ -81,20 +80,25 @@ func (p Production) Job(jobs []DeliveryRunJob) *DeliveryRunJob {
 	return first
 }
 
-// Conclusion is job's conclusion as a production deploy reads it: skipped for a job that succeeded
-// having applied nothing (read for the rule's apply step, whose own conclusion is not success,
-// absent included), and the job's own conclusion otherwise, which is every job when the rule names no
-// step, and a job read for another step or stored before steps were (ApplyStep nil).
+// Conclusion is job's conclusion as a production deploy reads it: skipped for a job that passed
+// having applied nothing (read for the rule's apply step, which did not pass, absent included),
+// and the job's own conclusion otherwise, which is every job when the rule names no step, and a
+// job read for another step or stored before steps were (ApplyStep nil).
 func (p Production) Conclusion(job DeliveryRunJob) *DeliveryJobConclusion {
-	if p.ApplyStep == nil || job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess ||
-		job.ApplyStep == nil || *job.ApplyStep != *p.ApplyStep {
+	if p.ApplyStep == nil || !passed(job.Conclusion) || job.ApplyStep == nil || *job.ApplyStep != *p.ApplyStep {
 		return job.Conclusion
 	}
-	if job.ApplyStepConclusion != nil && *job.ApplyStepConclusion == DeliveryJobConclusionSuccess {
+	if passed(job.ApplyStepConclusion) {
 		return job.Conclusion
 	}
 	skipped := DeliveryJobConclusionSkipped
 	return &skipped
+}
+
+// passed reports whether conclusion, a stored conclusion or none, is a pass by the one table of
+// conclusion classes (cievidence.Conclusion.Class); none, a job or run not concluded, is no pass.
+func passed[C ~string](conclusion *C) bool {
+	return conclusion != nil && cievidence.Conclusion(*conclusion).Class() == cievidence.ClassPass
 }
 
 // DeliveryPullRequest is one population pull request (LEGION-294's rule): authored by one of
@@ -152,9 +156,9 @@ var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindP
 type DeliveryRunConclusion string
 
 const (
-	DeliveryRunConclusionSuccess   = DeliveryRunConclusion(githubapp.ConclusionSuccess)
-	DeliveryRunConclusionFailure   = DeliveryRunConclusion(githubapp.ConclusionFailure)
-	DeliveryRunConclusionCancelled = DeliveryRunConclusion(githubapp.ConclusionCancelled)
+	DeliveryRunConclusionSuccess   = DeliveryRunConclusion(cievidence.ConclusionSuccess)
+	DeliveryRunConclusionFailure   = DeliveryRunConclusion(cievidence.ConclusionFailure)
+	DeliveryRunConclusionCancelled = DeliveryRunConclusion(cievidence.ConclusionCancelled)
 )
 
 // DeliveryRunConclusions are the non-null conclusions delivery_runs stores (mapRunConclusion).
@@ -166,11 +170,11 @@ var DeliveryRunConclusions = []DeliveryRunConclusion{DeliveryRunConclusionSucces
 type DeliveryJobConclusion string
 
 const (
-	DeliveryJobConclusionSuccess   = DeliveryJobConclusion(githubapp.ConclusionSuccess)
-	DeliveryJobConclusionFailure   = DeliveryJobConclusion(githubapp.ConclusionFailure)
-	DeliveryJobConclusionCancelled = DeliveryJobConclusion(githubapp.ConclusionCancelled)
-	DeliveryJobConclusionSkipped   = DeliveryJobConclusion(githubapp.ConclusionSkipped)
-	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(githubapp.ConclusionTimedOut)
+	DeliveryJobConclusionSuccess   = DeliveryJobConclusion(cievidence.ConclusionSuccess)
+	DeliveryJobConclusionFailure   = DeliveryJobConclusion(cievidence.ConclusionFailure)
+	DeliveryJobConclusionCancelled = DeliveryJobConclusion(cievidence.ConclusionCancelled)
+	DeliveryJobConclusionSkipped   = DeliveryJobConclusion(cievidence.ConclusionSkipped)
+	DeliveryJobConclusionTimedOut  = DeliveryJobConclusion(cievidence.ConclusionTimedOut)
 )
 
 // DeliveryJobConclusions are the non-null conclusions delivery_run_jobs stores (mapJobConclusion).
@@ -193,12 +197,12 @@ type CheckRunProof struct {
 
 // ProofOfCheckRun is the CheckRunProof of a check run that concluded conclusion, by its class.
 func ProofOfCheckRun(conclusion string) CheckRunProof {
-	switch githubapp.Conclusion(conclusion).Class() {
-	case githubapp.ClassPass:
+	switch cievidence.Conclusion(conclusion).Class() {
+	case cievidence.ClassPass:
 		return CheckRunProof{Verdict: model.CIStatePass}
-	case githubapp.ClassFail:
+	case cievidence.ClassFail:
 		return CheckRunProof{Verdict: model.CIStateFail}
-	case githubapp.ClassNotCompleted:
+	case cievidence.ClassNotCompleted:
 		return CheckRunProof{Case: CICaseNotCompleted}
 	default:
 		return CheckRunProof{Case: conclusion}

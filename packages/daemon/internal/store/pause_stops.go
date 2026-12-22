@@ -188,16 +188,15 @@ type PauseStopRecord struct {
 // RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
 // dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
 // the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
-// stop owes no launch (ArmPodBackstopTx) — a role owed a launch comes back by that launch, whose
-// held wake cancels the role's backstop where the woken claim is its worker (PodRecords.TakePodWake, OwnsBackstop). It answers whether this was
+// stop owes no launch. A held wake cancels only that claim's backstop. It answers whether this was
 // the stop's first record, as RecordPauseStoppedTx does: a stop recorded again writes no second
 // hold and no second backstop. The stop transaction (internal/daemon's projectPause.stopTx) and a
 // cancel of a release made while the project is paused (stopReleasedForPause) record their stops
 // through it, so the two write one set of records.
 func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (bool, error) {
-	if b := rec.Backstop; b != nil && (b.Issue != rec.Stop.Issue || b.Role != rec.Stop.Role) {
-		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s, not of its own issue and role",
-			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role)
+	if b := rec.Backstop; b != nil && (b.Issue != rec.Stop.Issue || b.Role != rec.Stop.Role || b.Claim != rec.Stop.Claim) {
+		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s (%s), not of its own claim",
+			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role, b.Claim)
 	}
 	first, err := RecordPauseStoppedTx(ctx, tx, rec.Pause, rec.Stop, rec.At, rec.LaunchOwed)
 	if err != nil || !first {
@@ -209,7 +208,7 @@ func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (boo
 		}
 	}
 	if rec.Backstop != nil && !rec.LaunchOwed {
-		if err := ArmPodBackstopTx(ctx, tx, *rec.Backstop); err != nil {
+		if err := armPodBackstop(ctx, tx, *rec.Backstop); err != nil {
 			return false, err
 		}
 	}
@@ -314,8 +313,8 @@ func (s *Store) StoppedByAPause(ctx context.Context, project, issue string, toke
 // heldPodDeleted is the moment a pause's hold of issue's pod last ended because the pod was
 // deleted (project_pause_pod_holds.ended_why 'deleted', PausePodHoldDeleted), $1 being the project
 // token and $2 the issue, and -infinity where no hold ended so. Four acts end a hold so, each once
-// the pod is gone: an issue's suspension for a close, a park, a linger or a production check's
-// look, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
+// the pod is gone: an issue's suspension for a close, a park, a linger or its last production
+// check's close, a release's teardown (both through internal/daemon's podDeleted), a tree's cleanup
 // (endTreePausePodHoldsTx), and the finish of a replacement that took the pod
 // (FinishPodReplacement). Of these, only the teardown records a release. A hold's project is the
 // pause's Dispatch key, which the token lowercases.
@@ -392,7 +391,7 @@ const (
 // caller wakes the lifecycle lane of each key once the transaction commits.
 func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) ([]string, error) {
 	rows, err := tx.Query(ctx, `update outbox set next_at = $4
-		where `+pauseStopRows+` and split_part(issue, '-', 1) = $1 and (issue = $2 or payload->>'issue' = $2)
+		where `+pauseStopRows+` and project = $1 and (issue = $2 or payload->>'issue' = $2)
 		and payload->>'role' = $3 and next_at > $4 returning issue`,
 		project, issue, string(role), at)
 	if err != nil {

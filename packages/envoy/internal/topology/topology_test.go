@@ -147,9 +147,18 @@ func (h *hub) settle(t *testing.T, stores []topology.Store) {
 		config := store.Config()
 		h.cluster.AwaitStream(t, store.Name(), strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 		for _, consumer := range store.Consumers {
-			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
 		}
 	}
+}
+
+// consumerCopies is how many copies a declared consumer of store holds once settled: its own
+// replica count, or its stream's where it declares none.
+func consumerCopies(store topology.Store, consumer topology.Consumer) int {
+	if consumer.Config.Replicas == 0 {
+		return store.Config().Replicas
+	}
+	return consumer.Config.Replicas
 }
 
 // stream is the admin's read of stream's configuration.
@@ -191,7 +200,12 @@ func (h *hub) remakeStream(t *testing.T, stream string, change func(*nats.Stream
 // consumer is the admin's read of consumer's configuration on stream.
 func (h *hub) consumer(t *testing.T, stream, consumer string) nats.ConsumerConfig {
 	t.Helper()
-	info, err := h.admin.ConsumerInfo(stream, consumer)
+	var info *nats.ConsumerInfo
+	err := testnats.AwaitReply(t, fmt.Sprintf("read consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+		var err error
+		info, err = h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+		return err
+	})
 	if err != nil {
 		t.Fatalf("read consumer %s on %s: %v", consumer, stream, err)
 	}
@@ -209,17 +223,64 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 }
 
 // remakeConsumer has the admin delete consumer on stream and make it again with change, for a
-// change the server makes on no update.
+// change the server makes on no update. Each of its requests waits testnats' readWait at most, and
+// is sent again while it draws no answer (testnats.AwaitReply): its read of the consumer, the
+// delete and AddConsumer, whose read of the consumer before its create (nats.go v1.55.0
+// jsm.go:447-471) can draw no answer from any member. The consumer's leader answers the delete
+// once it has applied the removal, and the meta leader can apply it later; until then the meta
+// leader holds the assignment, and it leaves the read unanswered while its copy still names the
+// deleted leader, and answers the 503 of error code 10008, which AwaitReply sends again too, once
+// that copy knows no leader and its JetStream has run 10 s; the other members hold no assignment
+// to answer for (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless).
+//
+// A retry's not-found answer can mean only an in-flight tombstone, before the removal is
+// committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
+// consumer is absent before AwaitMetaApplied snapshots the commit index and waits for every
+// member, so AddConsumer cannot mistake the old configuration for a conflicting consumer.
 func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
-	if err := h.admin.DeleteConsumer(stream, consumer); err != nil {
+	sends := 0
+	err := testnats.AwaitReply(t, fmt.Sprintf("delete consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+		sends++
+		return h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
+	})
+	if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
+		// Unlike a successful delete acknowledgement, this answer does not prove the removal
+		// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
+		testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
+			err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+				_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+				return err
+			})
+			if errors.Is(err, nats.ErrConsumerNotFound) {
+				return "consumer not found", true
+			}
+			if err != nil {
+				t.Fatalf("confirm removal of consumer %s on %s: %v", consumer, stream, err)
+			}
+			return "the applied consumer is still present", false
+		})
+		h.cluster.AwaitMetaApplied(t)
+	} else if err != nil {
 		t.Fatalf("delete consumer %s on %s: %v", consumer, stream, err)
 	}
 	change(&config)
-	if _, err := h.admin.AddConsumer(stream, &config); err != nil {
+	err = testnats.AwaitReply(t, fmt.Sprintf("make consumer %s on %s again", consumer, stream), func(wait time.Duration) error {
+		_, err := h.admin.AddConsumer(stream, &config, nats.MaxWait(wait))
+		return err
+	})
+	if err != nil {
 		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
 	}
+	// The new consumer's first leader answers the create, and a member can still lag behind the
+	// meta log then, holding the deleted consumer's assignment; once its copy of the deleted group
+	// knows no leader and its JetStream has run 10 s, it answers every read of the consumer at once
+	// with the 503 of error code 10008 (nats-server v2.15.1 jsConsumerInfoRequest,
+	// isGroupLeaderless). The row reads the consumer next, through check or reconcile, so the
+	// remake ends once every member has applied the meta group's log (AwaitMetaApplied), as
+	// docs/testing/a-request-after-a-delete-on-a-cluster.md has a request after a delete wait.
+	h.cluster.AwaitMetaApplied(t)
 }
 
 // writeSubjects are the JetStream API's subjects of every create, update and delete of a stream or
@@ -281,7 +342,7 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 
 // On an empty hub the apply makes the revisions stream and Dispatch's durable with the declared
 // settings, field by field, and the topology metadata on the stream, and returns one change for
-// each store and consumer it made.
+// each store and consumer it made, ClickHouse's durable on the CI events stream among them.
 func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -292,6 +353,12 @@ func TestApplyMakesTheRevisionsStreamAndDispatchsDurable(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
+		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
+		{Stream: "OBJ_envoy_intake_bodies"},
 	}
 	if !slices.Equal(changes, want) {
 		t.Fatalf("the apply returned %v, want %v", changes, want)
@@ -480,7 +547,7 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
 		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
 		for _, consumer := range store.Consumers {
-			config := consumerAsCreated(consumer.Config, declared.Replicas)
+			config := consumerAsCreated(consumer.Config)
 			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
 			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
 		}
@@ -552,23 +619,26 @@ func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
 	return config
 }
 
-// consumerAsCreated is config, a row's consumer configuration, on a stream of streamReplicas
-// copies, with each field the row leaves at Go's zero value at the value nats-server v2.15.1
-// fills in on a create (setConsumerConfigDefaults, server/consumer.go:611): the durable's name as
-// its name, -1 for an unset redelivery limit, an ack wait of 30 seconds for explicit
-// acknowledgement, and the stream's replicas.
-func consumerAsCreated(config nats.ConsumerConfig, streamReplicas int) nats.ConsumerConfig {
+// consumerAsCreated is config, a row's consumer configuration, with each field the row leaves at
+// Go's zero value at the value nats-server v2.15.1 fills in on a create (setConsumerConfigDefaults,
+// server/consumer.go:611): the durable's name as its name, -1 for an unset redelivery limit, and an
+// ack wait of 30 seconds and a limit of 1,000 deliveries not yet acknowledged for explicit
+// acknowledgement. A replica count of 0 stays 0: the server keeps it and gives the consumer its
+// stream's copies (ConsumerConfig.replicas, server/consumer.go:426).
+func consumerAsCreated(config nats.ConsumerConfig) nats.ConsumerConfig {
 	if config.Name == "" {
 		config.Name = config.Durable
 	}
 	if config.MaxDeliver <= 0 {
 		config.MaxDeliver = -1
 	}
-	if config.AckWait == 0 && (config.AckPolicy == nats.AckExplicitPolicy || config.AckPolicy == nats.AckAllPolicy) {
-		config.AckWait = 30 * time.Second
-	}
-	if config.Replicas == 0 {
-		config.Replicas = streamReplicas
+	if config.AckPolicy == nats.AckExplicitPolicy || config.AckPolicy == nats.AckAllPolicy {
+		if config.AckWait == 0 {
+			config.AckWait = 30 * time.Second
+		}
+		if config.MaxAckPending == 0 {
+			config.MaxAckPending = 1000
+		}
 	}
 	return config
 }
@@ -770,6 +840,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
 				t.Fatalf("delete stream %s: %v", tasks, err)
 			}
+			// The stream's leader answered the delete once it applied the removal. Check's read of
+			// the stream is its own, which the test cannot send again, and only the meta leader
+			// answers it as not found, once it has applied the removal too.
+			h.cluster.AwaitMetaApplied(t)
 		}, tasks, "", "", true},
 		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
 	}
@@ -1424,12 +1498,13 @@ func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
 	}
 }
 
-// withoutConsumers is stores with no declared consumer, for a wait (settle) on what an apply in the
-// fresh consumer-name mode made, which holds no consumer.
-func withoutConsumers(stores []topology.Store) []topology.Store {
+// withoutFreshlyNamed is stores with no declared consumer their creators name afresh in the fresh
+// consumer-name mode, for a wait (settle) on what an apply in that mode made, which holds none of
+// them.
+func withoutFreshlyNamed(stores []topology.Store) []topology.Store {
 	bare := slices.Clone(stores)
 	for i := range bare {
-		bare[i].Consumers = nil
+		bare[i].Consumers = slices.DeleteFunc(slices.Clone(bare[i].Consumers), func(c topology.Consumer) bool { return c.FreshlyNamed })
 	}
 	return bare
 }
@@ -1453,10 +1528,9 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	return names
 }
 
-// In the fresh consumer-name mode Dispatch makes its durable under a fresh name, so the apply on an
-// empty hub makes the four stores and no consumer, and returns exactly the four; Check then owes
-// the durable to Dispatch on one line and counts no difference.
-func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+// The fresh-mode apply omits only Dispatch's durable; Check owes it to Dispatch.
+// A missing fixed-name durable is a difference, not owed.
+func TestApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	changes, err := h.applyIn(t, topology.Declared(), reconcile.FreshNames)
@@ -1468,11 +1542,17 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 		{Stream: "KV_envoy_listener"},
 		{Stream: "ENVOY_MEASURE"},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "ENVOY_CI_EVENTS"},
+		{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
+		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
+		{Stream: "OBJ_envoy_intake_bodies"},
 	}
 	if !slices.Equal(changes, want) {
-		t.Fatalf("the fresh-mode apply returned %v, want exactly the four stores %v", changes, want)
+		t.Fatalf("the fresh-mode apply returned %v, want %v", changes, want)
 	}
-	h.settle(t, withoutConsumers(topology.Declared()))
+	h.settle(t, withoutFreshlyNamed(topology.Declared()))
 	if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
 		t.Fatalf("after the fresh-mode apply %s holds the consumers %v, want none", topology.CIRevisionsStream, consumers)
 	}
@@ -1482,7 +1562,7 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	if err != nil || len(changes) > 0 {
 		t.Fatalf("a second fresh-mode apply returned changes %v and error %v, want neither", changes, err)
 	}
-	watch.requireNone(t, "a fresh-mode apply with every declared consumer missing")
+	watch.requireNone(t, "a fresh-mode apply with Dispatch's durable missing")
 
 	differences, owed := h.checkIn(t, topology.Declared(), reconcile.FreshNames)
 	if len(differences) > 0 {
@@ -1494,6 +1574,15 @@ func TestApplyMakesNoDurableInTheFreshMode(t *testing.T) {
 	}
 	if line, want := owed[0].String(), "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"; line != want {
 		t.Fatalf("the owed line reads %q, want %q", line, want)
+	}
+
+	if err := h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete %s: %v", topology.ClickHouseCIDurable, err)
+	}
+	h.cluster.AwaitMetaApplied(t)
+	differences, owed = h.checkIn(t, topology.Declared(), reconcile.FreshNames)
+	if wantMissing := []reconcile.Difference{{Stream: "ENVOY_CI_EVENTS", Consumer: "clickhouse-ci"}}; !slices.Equal(differences, wantMissing) || !slices.Equal(owed, wantOwed) {
+		t.Fatalf("Check in the fresh mode without ClickHouse's durable returned the differences %v and owed %v, want exactly %v and %v", differences, owed, wantMissing, wantOwed)
 	}
 }
 
@@ -1513,8 +1602,9 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 }
 
 // In the fresh consumer-name mode Check compares an existing fixed-name durable as in the fixed
-// mode, every key of it. Apply reconciles a differing ack wait and each setting no row declares in
-// place, moving each back to the server's default and keeping the consumer's creation time and
+// mode, every key of it. Apply reconciles a differing ack wait, a lower limit of deliveries not yet
+// acknowledged than the row's, which it raises, and each setting no row declares in place, moving
+// each back to the row's value or the server's default and keeping the consumer's creation time and
 // every other setting, and Check then reports neither a difference nor an owed consumer.
 func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	t.Parallel()
@@ -1529,7 +1619,7 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			t.Fatalf("Check in the fresh mode returned the differences %v and owed %v, want neither", differences, owed)
 		}
 	})
-	t.Run("an ack wait of 1 minute and settings no row declares", func(t *testing.T) {
+	t.Run("an ack wait of 1 minute, a lower limit of unacknowledged deliveries and settings no row declares", func(t *testing.T) {
 		t.Parallel()
 		h := startHub(t)
 		h.durableMade(t, func(c *nats.ConsumerConfig) {
@@ -1552,7 +1642,7 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			Field: "ack_wait", Declared: "2m0s", Deployed: "1m0s",
 		}
 		var want []changeKey
-		for _, field := range []string{"ack_wait", "description", "headers_only", "max_ack_pending", "max_batch", "max_bytes", "max_expires", "metadata.topology-test"} {
+		for _, field := range []string{"ack_wait", "max_ack_pending", "description", "headers_only", "max_batch", "max_bytes", "max_expires", "metadata.topology-test"} {
 			want = append(want, changeKey{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, field})
 		}
 		if !slices.Equal(differenceKeys(differences), want) || differences[0] != ackWait {
@@ -1650,6 +1740,10 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			if len(changes) > 0 {
 				t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
 			}
+			// The meta leader answered Apply's update from the removal it holds in flight
+			// (jsClusteredConsumerRequest), and may not have applied it yet: the consumer list below
+			// is its applied assignments, and Check's read of the durable is Check's own.
+			h.cluster.AwaitMetaApplied(t)
 			if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
 				t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
 			}

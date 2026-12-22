@@ -9,10 +9,12 @@ export const PRIORITY_WRITE_ROUTES = [
   ["POST", "/api/v2/issues"],
   ["PATCH", "/api/v2/issues/{key}"],
 ] as const;
-// These two inbox operations use priority as a filter; neither writes an issue's priority.
+// These inbox operations use priority as a filter; none writes an issue's priority.
 export const PRIORITY_FILTER_ROUTES = [
   ["POST", "/api/v1/me/inbox/read"],
+  ["POST", "/api/v1/me/inbox/read-by-type"],
   ["POST", "/api/v1/me/inbox/dismiss"],
+  ["POST", "/api/v1/me/inbox/dismiss-by-type"],
 ] as const;
 
 export const CREDENTIAL_ROUTES = [
@@ -84,6 +86,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
   ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add"]],
+  ["POST", "/issues/{key}/lenses", ["findings.[]", "verdict"]],
   ["POST", "/issues/{key}/results", ["negative_control", "observed", "run", "surface"]],
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
@@ -119,7 +122,6 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     ["measurement", "reference", "standard", "taken_where", "value"],
   ],
-  ["POST", "/api/v1/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
   ["POST", "/api/v1/issues/{key}/nodes/{id}/findings", "none", ["text"]],
   ["POST", "/api/v1/issues/{key}/risks", "none", ["early_warning", "heading", "prevention"]],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/versions", "none", ["summary"]],
@@ -128,6 +130,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
+  ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   ["POST", "/api/v2/session-groups", "none", ["name"]],
   ["PATCH", "/api/v2/session-groups/{id}", "none", ["name"]],

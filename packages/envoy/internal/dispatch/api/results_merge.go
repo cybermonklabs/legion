@@ -52,11 +52,15 @@ type mergeAnswer struct {
 // mergeTimeFills is one results read's memo of the merged pull request rows it refreshed from
 // GitHub (refreshMerge), by the row's repository, lowercased, and number: listCheckResults makes it
 // before deriveCIResults, and the comparisonReader holds the same one (comparisonReader.fills), so
-// the read refreshes no row twice, whichever reader asked first.
+// the read refreshes no row twice, whichever reader asked first. messages is the read's memo of
+// its commit-message reads (comparisonReader.messages), which a refresh pages a pull request's
+// commits through, so a refresh and a discovery of one read that name one pull request page its
+// commits once.
 type mergeTimeFills struct {
 	refreshed map[mergeRow]refreshedMerge
 	readOnly  bool
 	answers   *delivery.HeadAnswers
+	messages  *delivery.CommitMessageReads
 	// generation changes after each once-per-row refresh, which may also change attribution.
 	generation uint64
 }
@@ -118,17 +122,17 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 	}
 	var refreshErr error
 	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, repo, number, s.resultsNow(), *fills.answers)
+		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, fills.messages, repo, number, s.resultsNow(), *fills.answers)
 		fills.answers.Add(pulls)
 		refreshErr = err
 	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, repo, number, s.resultsNow())
+		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
 	}
 	var learned refreshedMerge
-	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, s.deps.Renames.Canonical(repo), number, *fills.answers)
+	pull, found, err := delivery.MergedPullRequestOf(ctx, s.deps.Store.Pool, repo, number, *fills.answers)
 	if err != nil {
 		slog.Warn("dispatch: read a refreshed merged pull request", "repo", repo, "number", number, "error", err)
 	} else {
@@ -144,7 +148,8 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 
 // newerMerge orders merged pull requests newest merge first, as delivery lists them: the later
 // time of merge first, a row holding no time after every row that holds one, and the higher number
-// first between two of one time or of none.
+// first between two of one time or of none. Rows of one time and one number keep delivery's
+// order (delivery.NewestMergeFirst) through inMergeOrder's stable sort.
 func newerMerge(a, b delivery.MergeTime) int {
 	switch {
 	case a.MergedAt != nil && b.MergedAt != nil && !a.MergedAt.Equal(*b.MergedAt):

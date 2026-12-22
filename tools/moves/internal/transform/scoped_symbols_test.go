@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// twoModuleLegs is a legs file shaped like .github/go-legs.yaml: a header comment, then one
-// section per module, each listing its packages by module-relative path.
+// twoModuleLegs is a legs file keyed by module directory: a header comment, then one section per
+// module, each listing its packages by module-relative path.
 const twoModuleLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.
 packages/daemon:
@@ -81,7 +81,7 @@ other:
 // that name those packages.
 func twoModuleFiles() map[string]string {
 	files := map[string]string{
-		".github/go-legs.yaml":              twoModuleLegs,
+		".github/legs.yaml":                 twoModuleLegs,
 		".github/other-legs.yaml":           twoModuleOtherLegs,
 		".github/workflows/docs-pages.yaml": twoModuleDocsPages,
 		".github/scripts/legs.py":           twoModuleLegsScript,
@@ -100,7 +100,7 @@ func twoModuleFiles() map[string]string {
 // envoyScopedMap moves envoy's internal/redact and internal/clock up a level, with its symbols
 // written relative to the envoy module and scoped to it.
 func envoyScopedMap() manifest.Manifest {
-	targets := []string{".github/go-legs.yaml", ".github/other-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py", ".github/scripts/paths.txt"}
+	targets := []string{".github/legs.yaml", ".github/other-legs.yaml", ".github/workflows/docs-pages.yaml", ".github/scripts/legs.py", ".github/scripts/paths.txt"}
 	return manifest.Manifest{
 		ID: "20261207120000-envoy-redact", Kind: manifest.FileRename,
 		Sources:      []string{"packages/envoy/internal/redact", "packages/envoy/internal/clock"},
@@ -136,7 +136,7 @@ func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 		name  string
 		check func(t *testing.T)
 	}{
-		{"go-legs: the envoy section is rewritten and the daemon section and the header are not", func(t *testing.T) {
+		{"legs: the envoy section is rewritten and the daemon section and the header are not", func(t *testing.T) {
 			want := strings.Replace(twoModuleLegs, `  envoy-go:
     1:
       - internal/redact
@@ -148,7 +148,7 @@ func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
       - clock
       - clock/clocktest
 `, 1)
-			testrepo.SameLines(t, ".github/go-legs.yaml", testrepo.Show(t, dir, got, ".github/go-legs.yaml"), strings.TrimSuffix(want, "\n"))
+			testrepo.SameLines(t, ".github/legs.yaml", testrepo.Show(t, dir, got, ".github/legs.yaml"), strings.TrimSuffix(want, "\n"))
 		}},
 		{"docs-pages: the envoy path is rewritten and the daemon path is not", func(t *testing.T) {
 			want := strings.Replace(twoModuleDocsPages, "'packages/envoy/internal/redact/**'", "'packages/envoy/redact/**'", 1)

@@ -48,7 +48,7 @@ import (
 // A Dispatch of a release before read requests lists verify requests alone (verifyRequestKeys), so
 // it reads none of these and leaves each in the bucket until its TTL; a listener of a release
 // before them decodes one as a record stored under another key than its own and keeps none of it
-// (decodeState).
+// (DecodeState).
 const (
 	// readKeyPrefix begins every read request's key: readKeyPrefix, then the head's record key,
 	// five tokens as a verify request has (isRequestKey).
@@ -107,7 +107,8 @@ type readRequest struct {
 // requestRead writes the read request of head where the bucket holds none pending, and answers
 // whether it wrote one. It is a create, never a put: a request another replica wrote, or this one
 // wrote before Dispatch read it, is the same read, and writing it again would only move its
-// revision.
+// revision. The create is sent under ctx (bus.KeyValue.CreateWithin), as every write kvCall leaves
+// running when ctx ends is.
 func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, error) {
 	buf, err := json.Marshal(readRequest{Kind: readKeyPrefix, Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA})
 	if err != nil {
@@ -115,7 +116,7 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 	}
 	kv := s.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
-	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.Create(key, buf) })
+	_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) { return kv.CreateWithin(ctx, key, buf) })
 	if bus.IsCASConflict(err) {
 		return false, nil
 	}
@@ -125,7 +126,9 @@ func (s *Store) requestRead(ctx context.Context, head contracts.CIHead) (bool, e
 // ReadRequests lists every read request the bucket holds, each with the revision it holds it at,
 // which DoneReading deletes it at. It reads them in one watch, within ctx and RecordWait on the
 // writer's clock, and a watch that ends before it has delivered every request is an error. A
-// value that does not name the head of its own key asks for no read.
+// value that does not name the head of its own key asks for no read. The watch's stop, once it has
+// delivered every request, ends at the loss of its connection (bus.KeyWatcher.Stop), so a listing
+// whose consumer delete the loss cut off answers at the loss and not at that delete's 5 s.
 func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, error) {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -156,12 +159,16 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 
 // DoneReading deletes head's read request if the bucket still holds it at revision, the one the
 // caller read and answered. A request written since is a newer one, which the delete leaves for
-// the next read, and a request already gone is no error.
+// the next read, and a request already gone is no error. The delete is sent under ctx
+// (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as DoneVerifying's is and
+// for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.Delete(key, nats.LastRevision(revision))
+		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil
@@ -208,16 +215,18 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	z.queue.set(key, ask.nextAt)
 }
 
-// askOwedReads writes each read request owed (oweReadLocked) and logs it. A write that fails is
-// written again after readAskRetry, while the record still holds the snapshot it was owed for.
-func (z *summarizer) askOwedReads(logger *logging.Logger, now int64) {
+// askOwedReads writes each read request owed (oweReadLocked) and logs it. Each write is sent within
+// ctx, the summary loop's, and RecordWait on the store's clock, so the loop's end ends a write in
+// flight. A write that fails is written again after readAskRetry, while the record still holds the
+// snapshot it was owed for.
+func (z *summarizer) askOwedReads(ctx context.Context, logger *logging.Logger, now int64) {
 	z.mu.Lock()
 	owed := z.owedReads
 	z.owedReads = nil
 	z.mu.Unlock()
 	for _, read := range owed {
-		ctx, cancel := z.store.clock.WithTimeout(context.Background(), RecordWait)
-		written, err := z.store.requestRead(ctx, read.head)
+		write, cancel := z.store.clock.WithTimeout(ctx, RecordWait)
+		written, err := z.store.requestRead(write, read.head)
 		cancel()
 		fields := []slog.Attr{
 			slog.String("owner", read.head.Owner),

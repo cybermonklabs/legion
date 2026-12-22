@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -485,11 +485,16 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			('CORE-1', 6, 'ask.asked_of', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false, now()),
 			('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
 			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false, now()),
-			-- The removal of an untouched scratch document, which states its node gone.
+			-- The removal of an untouched scratch document by a release before this one, whose row
+			-- went with it and whose node the release or the orphan sweep states gone.
 			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now()),
+			-- An artifact.removed of the document as this build's delete appends one, whose row
+			-- stays: nothing states its node gone, and the term artifact_removed does not count it.
+			('CORE-1', 9, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact', jsonb_build_object('id', $4::text)), false, now()),
 			-- A settlement's flag of a block of the spec that fails the strict read.
-			('CORE-1', 9, 'block.invalid', '{"kind":"user","id":"alice"}',
+			('CORE-1', 10, 'block.invalid', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false, now())
 	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
@@ -700,8 +705,8 @@ func compareWritten(a, b writtenKind) int {
 }
 
 // The drives of the store's writers over the history seedSizedHistory wrote, each named by the
-// site of the register of the store's writers it drives (lockstep.StoreWriteCallSites), and by
-// what it drives that site over where the test drives one site twice.
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -869,8 +874,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
 		// The block-index tick's sweep of a document a build before this one removed, stating
-		// nothing: the node it leaves standing behind no row, stated gone as this build's removal
-		// states it, which the term artifact_removed counts.
+		// nothing: the node it leaves standing behind no row, stated gone as a release whose
+		// removal states the node gone states it, which the term artifact_removed counts.
 		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -987,7 +992,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 			wrote[drive.Name] = strings.Join(kinds, ", ")
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(lockstep.StoreWriteCallSites())) {
+	for _, site := range slices.Sorted(maps.Keys(graphstoretest.StoreWriteCallSites())) {
 		for _, drive := range drives {
 			if slices.Contains(drive.Sites, site) {
 				t.Logf("store writer %s, run by the drive %s, which appended %s", site, drive.Name, wrote[drive.Name])

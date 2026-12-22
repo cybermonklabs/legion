@@ -293,7 +293,7 @@ func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Tree, issue.Title, issue.Phase = issue.Key, issue.Key, phase.Admitted
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 		}
 		for key, drawn := range map[string]Assignment{
 			"AAA-1": {Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random", DrawnAt: &drawnAt},

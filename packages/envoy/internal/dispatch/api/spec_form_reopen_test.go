@@ -18,6 +18,10 @@ import (
 // again, which leaves its document owed at the reopen.
 const withdrawnDecision = "\n:::ask{#close-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
+// specFormTreeTemplate is the template of the tree each row of
+// TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves clones (clonedSpecFormTree).
+const specFormTreeTemplate = "api spec form tree under ACME-1 (clonedSpecFormTree)"
+
 // A reopen and the repair pass each open an approval request again and, in the same transaction,
 // move it to the latest version of each document that a settlement wrote while the issue was
 // closed (docs.Service.FollowClosedIssueVersions). Each judges the versions that the request
@@ -56,7 +60,8 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 			broken := fault.node != control.node
 			name := path + ", " + fault.name + ", in an edit while the issue is closed"
 			t.Run(name, func(t *testing.T) {
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
+				t.Parallel()
+				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond}, nil)
 				documents := tree.deps.Docs.(*docs.Service)
 				issue := createFormIssue(t, tree.handler, tree.root, name, fault.document(fault.clean))
 				request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, issue.PrimaryArtifactID, nil)).Ask.ID
@@ -112,10 +117,11 @@ func TestAReopenJudgesTheVersionsThatTheRequestNamesOnceItMoves(t *testing.T) {
 				name, edit = "a reopen that leaves "+owed+", a broken edit while the issue is closed", fault.broken
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				unsettled := owed == "an edit not yet settled"
 				// Drive settlement explicitly so the timer cannot move the approval
 				// before the test reads the version selected by the reopen.
-				tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour})
+				tree := clonedSpecFormTree(t, specFormTreeTemplate, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour}, nil)
 				documents := tree.deps.Docs.(*docs.Service)
 				body := fault.document(fault.clean)
 				if !unsettled {

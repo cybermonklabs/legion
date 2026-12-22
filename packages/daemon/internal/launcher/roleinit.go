@@ -65,7 +65,7 @@ type RoleCover struct {
 // roleCoverFlags is the one table that carries a cover on a command line: the flag each directory
 // is named by, what an error calls it, the help the flag prints, the default the worker image
 // lays out, and where the directory sits in the value. `legion launcher role-init`,
-// `volume-trim-delete`, `workspace-read` and `pack-refs` register their cover from it
+// `volume-trim-delete`, `workspace-read`, `pack-refs` and `watchman` register their cover from it
 // (RoleCoverFlags) and the command line of each is written from it (RoleCover.flags), so a
 // directory one is told and another is not is a directory none of them can be given.
 var roleCoverFlags = []struct {
@@ -322,12 +322,13 @@ type RoleInitConfig struct {
 }
 
 // MicroVMFlag is the flag `legion launcher` itself, `legion launcher role-init`, `legion launcher
-// volume-trim-delete`, `legion launcher workspace-read` and `legion launcher pack-refs` are each
-// told a microVM pod by: the pod builder renders it on a microVM pod's launcher (runtime/sandbox's
-// microVMLauncher), the launcher writes it on each of its subcommands' command lines from
-// Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch, packLaunch), and all five
-// commands register it under this name with MicroVMFlagUsage, the subcommands beside their cover
-// (RoleCoverFlags). It is a bool, which CoverFlagSet, a table of directories, does not register.
+// volume-trim-delete`, `legion launcher workspace-read`, `legion launcher pack-refs` and `legion
+// launcher watchman` are each told a microVM pod by: the pod builder renders it on a microVM pod's
+// launcher (runtime/sandbox's microVMLauncher), the launcher writes it on each of its subcommands'
+// command lines from Config.MicroVM (roleInitLaunch, trimDeleteLaunch, workspaceReadLaunch,
+// packLaunch, watchmanLaunch), and all six commands register it under this name with
+// MicroVMFlagUsage, the subcommands beside their cover (RoleCoverFlags). It is a bool, which
+// CoverFlagSet, a table of directories, does not register.
 const (
 	MicroVMFlag      = "microvm"
 	MicroVMFlagUsage = "the pod runs in a GKE Sandbox microVM rather than under gVisor"
@@ -376,11 +377,12 @@ func requireLauncherNamespace(command string) error {
 }
 
 // requireLaunched refuses, naming command, a process run anywhere but where the launcher starts
-// it: role-init, the cache trimmer's deleter, the launcher's workspace read and the init of the git
-// lock sweep's pack each make this check before they mount anything, so none run by hand mounts
-// anything or starts anything. Told it runs in a microVM pod (microVM, MicroVMFlag), where it is
-// no init, it refuses unless it runs in the one-uid user namespace the launcher's clone makes
-// (requireLauncherNamespace); otherwise unless it is the init of a PID namespace of its own.
+// it: role-init, the cache trimmer's deleter, the launcher's workspace read, the init of the git
+// lock sweep's pack and the init of the pod's watchman each make this check before they mount
+// anything, so none run by hand mounts anything or starts anything. Told it runs in a microVM pod
+// (microVM, MicroVMFlag), where it is no init, it refuses unless it runs in the one-uid user
+// namespace the launcher's clone makes (requireLauncherNamespace); otherwise unless it is the init
+// of a PID namespace of its own.
 func requireLaunched(command string, microVM bool) error {
 	if microVM {
 		return requireLauncherNamespace(command)
@@ -481,8 +483,8 @@ func RoleInit(stop context.Context, cfg RoleInitConfig) error {
 // directories under the roles directory, and the log of a test database under the roles directory
 // with its empty mount point under the fixed root. The home is an empty directory on dir's volume
 // and the home mounts directory carries no mount. CheckRoleNamespaces lays its probe out with it,
-// and so does the review clone's harness (reviewclonereplay), which runs a legion binary's real
-// role-init over it as the launcher runs one, so both run role-init over the same layout.
+// and so does the legacy cross-release review-clone harness (reviewclonereplay), which runs a
+// legion binary's real role-init over the same layout.
 func LayOutRole(dir, role string) (RoleCover, error) {
 	cover := RoleCover{
 		RolesDir: filepath.Join(dir, "roles"), Home: filepath.Join(dir, "home"),
@@ -664,23 +666,15 @@ func (p *roleProcess) start() error {
 // RoleNamespaceAttr is the clone a gVisor pod's launcher starts each generation's role-init with
 // (roleNamespaceAttr, newRoleProcess): a user, mount, PID and IPC namespace of its own, the
 // caller's uid and gid mapped to root inside them with setgroups off, in a process group of its
-// own. The review clone's harness (reviewclonereplay) starts a legion binary's real role-init with
-// it, so that role-init runs in the namespaces the launcher gives every role.
+// own. The legacy cross-release review-clone harness (reviewclonereplay) starts a legion binary's
+// real role-init with it, in the namespaces the launcher gives every role.
 func RoleNamespaceAttr() (*syscall.SysProcAttr, error) { return roleNamespaceAttr(false) }
 
-// CompiledOnPath is the first executable named name on PATH that is a compiled program
-// (lookpath.Kind), "" when there is none: the image's own git and jj, behind its wrappers. The
-// reviewer's role-init takes the git and jj of its provision by it (roleWorkspace), and the review
-// clone's harness (reviewclonereplay) takes its own by it, so the harness runs the git and jj
-// role-init runs.
+// CompiledOnPath is the first compiled executable named name on an absolute PATH entry,
+// or "" when there is none. Recorded-object preparation and the legacy cross-release
+// review-clone harness use the same lookup for the image's tools behind their wrappers.
 func CompiledOnPath(name string) string {
-	found, _ := lookpath.Others(os.Getenv("PATH"), name, "")
-	for _, tool := range found {
-		if _, compiled, err := lookpath.Kind(tool.Path); err == nil && compiled {
-			return tool.Path
-		}
-	}
-	return ""
+	return lookpath.CompiledOn(os.Getenv("PATH"), name)
 }
 
 // parseStatus reads the wait status role-init wrote to its status pipe: the shim's own, so the

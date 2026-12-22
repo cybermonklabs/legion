@@ -3,7 +3,7 @@
 import { DISPATCH_WRITING_BOXES, type DispatchWritingBox } from "@legion/contracts";
 
 import { searchResponse } from "../web/src/__tests__/search-fixture";
-import type { Issue, SearchResult } from "../web/src/api/types";
+import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
 import { setLiveSessions } from "./agents";
@@ -51,7 +51,8 @@ import {
   SESSION_TITLE,
   seedReferenceWorld,
 } from "./reference-surfaces";
-import { searchPath } from "./search";
+import { spendPageClock } from "./round-trips";
+import { searchable, searchPath } from "./search";
 import { expect, type Locator, test } from "./test";
 import { asUser, signIn } from "./users";
 import { NO_MATCH } from "./writing-boxes";
@@ -105,6 +106,8 @@ test("the three triggers select their own kinds and keyword search answers first
         searched.push(url.searchParams.get("q") ?? "");
       }
     });
+    // The page's clock, which the absence window below runs, from the load on.
+    await page.clock.install();
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
 
@@ -119,10 +122,10 @@ test("the three triggers select their own kinds and keyword search answers first
     await expect(parties.getByRole("group")).toHaveCount(0);
     await field.fill(`@${SESSION_TITLE}`);
     await expect(parties.getByRole("option", { name: SESSION_TITLE }).first()).toBeVisible();
-    // An absence window: the pause tier fires MEANING_PAUSE_MS after the last keystroke, so a
-    // search this door made is out well within twice that, and a read never made leaves nothing.
-    await page.waitForTimeout(2 * MEANING_PAUSE_MS);
-    expect(searched, "the @ door searched").toEqual([]);
+    // An absence window: the pause tier fires MEANING_PAUSE_MS after the last keystroke, so the
+    // pause is spent on the page's clock, and once the read after it has come back, a search this
+    // door made has reached the listener.
+    await spendPageClock(page, MEANING_PAUSE_MS, () => searched.length, 0, "the @ door searched");
     // The control: the same words behind `[[` reach the listener, so it sees a search when one
     // is made.
     await field.fill(`[[${SESSION_TITLE}`);
@@ -133,17 +136,29 @@ test("the three triggers select their own kinds and keyword search answers first
       .poll(() => pickerRows(parties))
       .toEqual([`Agents: ${SESSION_TITLE}`, `Roles: ${ROLE_TOKEN}`]);
 
-    // A text match beginning with the number cannot outrank the issue with that number.
+    // A text match beginning with the number cannot outrank the issue with that number. The match
+    // is searchable first, so the ranking is read with it in the answer.
     const number = world.target.key.split("-")[1];
-    await createIssue({ project: "CORE", title: `${number} reasons to warm the cache` });
+    const reasons = await createIssue({
+      project: "CORE",
+      title: `${number} reasons to warm the cache`,
+    });
+    await searchable("reasons", "issue", reasons.key);
     const numbered = await openFresh(field, `#${number}`);
     await expect.poll(() => firstRow(numbered)).toBe(`Issues: ${world.target.title}`);
 
+    // Six documents that name the key, each searchable before the key is typed, so the ranking
+    // is read with them in the answer.
+    const notes: string[] = [];
     for (let index = 0; index < 6; index++) {
-      await createProjectDocument("CORE", {
+      const { artifact } = await createProjectDocument("CORE", {
         content: `Notes on ${world.target.key} and ${world.target.key}.`,
         name: `Cache notes ${index}`,
       });
+      notes.push(artifact.id);
+    }
+    for (const id of notes) {
+      await searchable("notes", "document", id);
     }
     const graph = await openFresh(field, `[[${world.target.key}`);
     await expect.poll(() => firstRow(graph)).toBe(`Issues: ${world.target.title}`);
@@ -393,6 +408,8 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
       }
       await route.continue().catch(() => undefined);
     });
+    // The page's clock, which the absence window below runs, from the load on.
+    await page.clock.install();
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
     const list = refPicker(page);
@@ -444,10 +461,16 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     await field.pressSequentially(" on");
     await expect(field).toHaveValue("see #12 and on");
     // An absence window: a list or a search for `12 and on` would come within the pause tier's
-    // wait, and neither leaves anything to poll for when it does not come.
-    await page.waitForTimeout(2 * MEANING_PAUSE_MS);
+    // wait, so the pause is spent on the page's clock, and once the read after it has come back,
+    // such a search has reached the route and what the timers queued has been drawn.
+    await spendPageClock(
+      page,
+      MEANING_PAUSE_MS,
+      () => asked.filter((words) => words.startsWith("12 and ")).length,
+      0,
+      "a search for `12 and on` went out"
+    );
     await expect(twelve).toHaveCount(0);
-    expect(asked.filter((words) => words.startsWith("12 and "))).toEqual([]);
 
     // Escape closes the list and leaves the trigger the reader typed, and the list stays shut
     // while the reader writes on after it. The unit rows are useRefPicker.test.tsx's "Escape
@@ -500,7 +523,7 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
 });
 
 // SLOW(>=2s): the one reference world, and the Conversation loaded twice, each time with every
-// read of the agent list held, or refused, from the page's first.
+// read of the full agent list, which the @ picker reads while it is open, held or refused.
 test("a space keeps @ open while the agent list is out, lists the role once it answers, and says when it failed", async ({
   browser,
 }) => {
@@ -789,15 +812,17 @@ test("each box the writing list leaves without a picker opens none at any door",
         await box.fill(`${door}cache`);
         await expect(box).toHaveValue(`${door}cache`);
         // An absence window: a mounted picker draws its list on the keystroke's own render, well
-        // inside the pause tier's wait, and a list that never comes leaves nothing to poll.
-        await page.waitForTimeout(MEANING_PAUSE_MS);
-        await expect(list, `${door} in ${name}`).toHaveCount(0);
+        // inside the pause tier's wait, so the pause is spent on the page's clock, and once the
+        // read after it has come back, what the keystroke and the timers queued has been drawn.
+        await spendPageClock(page, MEANING_PAUSE_MS, () => list.count(), 0, `${door} in ${name}`);
       }
       reached.add(name);
     };
 
     // The control: the same door in the priority's description, a covered box on the same page,
-    // opens the list, so the reading below can see one.
+    // opens the list, so the reading below can see one. The page's clock, which each absence
+    // window runs, from the first load on.
+    await page.clock.install();
     await page.goto(`/priorities/${priority.id}`);
     await page.getByRole("textbox", { exact: true, name: "Description" }).click();
     await page.keyboard.type("@cache");
@@ -888,6 +913,8 @@ for (const trigger of ["@", "#", "[["] as const) {
   }) => {
     const document = await DOCUMENT_PAGES[0].seed(`${ANCHOR}\n`);
     const candidates = new Map<string, string>();
+    // The issues `#` and the documents `[[` find by their words, from the search.
+    const searched: { id: string; kind: SearchResultKind }[] = [];
     for (const suffix of ["alpha", "beta"]) {
       const title = `Keyboard ${suffix}`;
       if (trigger === "@") {
@@ -895,13 +922,19 @@ for (const trigger of ["@", "#", "[["] as const) {
       } else if (trigger === "#") {
         const issue = await createIssue({ project: "CORE", title });
         candidates.set(`Issues: ${title}`, `dispatch://${issue.key}`);
+        searched.push({ id: issue.key, kind: "issue" });
       } else {
         const { artifact } = await createProjectDocument("CORE", {
           content: "A document the keyboard can pick.\n",
           name: `${title}.md`,
         });
         candidates.set(`Documents: ${artifact.name}`, `dispatch://CORE/artifact/${artifact.slug}`);
+        searched.push({ id: artifact.id, kind: "document" });
       }
+    }
+    // Each is searchable before the row types its words.
+    for (const { id, kind } of searched) {
+      await searchable("Keyboard", kind, id);
     }
     if (trigger === "@") {
       await setLiveSessions(

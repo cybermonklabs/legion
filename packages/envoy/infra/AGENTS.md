@@ -1,13 +1,16 @@
 # envoy-infra
 
-The Go module `github.com/sjawhar/envoy/infra`:
-the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register).
+The Go module `github.com/sjawhar/envoy/infra`, whose Pulumi components deploy Envoy.
+`packages/envoy/ARCHITECTURE.md`, "The infrastructure module", holds what the module holds and the packages it may import.
 Operators read `README.md`, which also has the commands and the tests; `docs/nats-hub.md` says how the NATS hubs run.
 
 ## Rules
 
 - The module is in the root `go.work` with `packages/daemon`, `packages/envoy` and `tools`, which resolves one version of each dependency for every module, the versions Bazel builds and tests at.
   Work on it from the repository root, or from `packages/envoy/infra`, which reads the same `go.work`; a `go.work` of the module's own would give go a version selection that Bazel cannot follow.
+
+- `frontdoor-tailscale/servetest` is a Go module of its own, outside `go.work`, on Tailscale's newer Go, and only the front-door image's build runs it (`frontdoor-tailscale/frontdoor-tailscale.Dockerfile`).
+  Do not add it to `go.work`: its `tailscale.com` requirement would move the versions every workspace module builds with.
 
 - Change dependencies in this module's `go.mod` and `go.sum`, then run `go work sync` at the repository root and commit what it writes: CI refuses a `go.mod` that does not hold the workspace's versions (`.github/scripts/check-go-work-sum.sh`).
   Pulumi shares those versions with the Legion daemon, the Envoy binaries and `tools`: a Pulumi upgrade that needs a newer version of a shared dependency moves theirs too, and a newer version one of them needs moves Pulumi's.
@@ -18,8 +21,6 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 - Change the watchdog's create and delete texts, the hub's cloud-config text and the permission sets in `core/permissions.go` only with their goldens in `testdata/`:
   a change reruns create on every host, or replaces every VM hub and rewrites every clustered hub's `auth.conf`.
-
-- A NATS subject Envoy sends gets an exported name in `packages/envoy/internal/bus`, and the permission sets are built from those names, so a client and its grant share one spelling.
 
 ## Writing a component
 

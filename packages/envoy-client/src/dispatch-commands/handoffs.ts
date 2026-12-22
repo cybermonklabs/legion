@@ -2,6 +2,7 @@ import type { Handoff, HandoffSummary } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { type CommandContext, type DispatchToolResult, optionalNumber, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /** `dispatch handoff-write`: record this phase's handoff on the issue. */
 export async function handoffWriteCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -22,15 +23,18 @@ export async function handoffWriteCommand(context: CommandContext): Promise<Disp
     // The description names ISSUE_CLOSED and CAP_EXCEEDED, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  return {
-    text: `Recorded the ${recorded.phase} handoff of ${recorded.issue_key}, version ${recorded.version} (id ${recorded.id})`,
-    details: {
-      issue: recorded.issue_key,
-      phase: recorded.phase,
-      version: recorded.version,
-      handoff: recorded.id,
+  return withWriteRecipients(
+    {
+      text: `Recorded the ${recorded.phase} handoff of ${recorded.issue_key}, version ${recorded.version} (id ${recorded.id})`,
+      details: {
+        issue: recorded.issue_key,
+        phase: recorded.phase,
+        version: recorded.version,
+        handoff: recorded.id,
+      },
     },
-  };
+    recorded
+  );
 }
 
 /** `dispatch handoff-read`: the newest handoff of one phase, or the version named. */
@@ -65,9 +69,11 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
     // HANDOFF_NOT_FOUND is named in the description, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  // One line about the record, then the body exactly as stored.
+  // One line about the record, then the body exactly as stored. A handoff the issue's Legion
+  // daemon wrote as itself for a step names that step's session after the daemon (step_session).
+  const forStep = handoff.step_session === undefined ? "" : ` for session ${handoff.step_session}`;
   return {
-    text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)} at ${handoff.created_at}\n${handoff.body}`,
+    text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)}${forStep} at ${handoff.created_at}\n${handoff.body}`,
     details: {
       issue: handoff.issue_key,
       phase: handoff.phase,

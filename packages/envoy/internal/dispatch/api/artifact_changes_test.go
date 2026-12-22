@@ -691,7 +691,7 @@ func TestAChangeSetNamesNoBlockUnderAnIDNeitherStoredVersionCarries(t *testing.T
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			changes, err := compareVersions(tc.before, tc.after)
+			changes, err := compareVersions(tc.before, tc.after, nil)
 			if err != nil {
 				t.Fatalf("compare the two versions: %v", err)
 			}

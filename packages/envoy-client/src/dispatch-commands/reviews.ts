@@ -10,6 +10,7 @@ import {
   stringArg,
 } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /**
  * `dispatch review`: approve one version of an issue's document, or request changes on it, in the
@@ -50,18 +51,21 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
       : [
           `It also answered the open approval request (ask ${review.ask_id}), so Dispatch recorded the same verdict on every document that request named, each at the version the request named for it. Dispatch answered with the review of ${artifact.name} alone, so no other document's review is shown here; ${commandLine("dispatch_doc_read", { issue })} --artifact <document> prints the approval each of them now reads.`,
         ];
-  return {
-    text: [
-      `Recorded the review of ${artifact.name} (document id ${artifact.id}): ${review.state} at version ${review.version}, by ${actorText(review.actor)}.`,
-      ...(review.reason === null ? [] : [`Reason: ${JSON.stringify(review.reason)}`]),
-      ...answered,
-    ].join("\n"),
-    details: {
-      issue,
-      artifact: artifact.id,
-      version: review.version,
-      state: review.state,
-      ...(review.ask_id === null ? {} : { ask: review.ask_id }),
+  return withWriteRecipients(
+    {
+      text: [
+        `Recorded the review of ${artifact.name} (document id ${artifact.id}): ${review.state} at version ${review.version}, by ${actorText(review.actor)}.`,
+        ...(review.reason === null ? [] : [`Reason: ${JSON.stringify(review.reason)}`]),
+        ...answered,
+      ].join("\n"),
+      details: {
+        issue,
+        artifact: artifact.id,
+        version: review.version,
+        state: review.state,
+        ...(review.ask_id === null ? {} : { ask: review.ask_id }),
+      },
     },
-  };
+    review
+  );
 }

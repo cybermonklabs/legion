@@ -194,6 +194,10 @@ type Rig struct {
 	// signing key they are minted under.
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
+	// secondIssuer and secondKey are WithSecondPodIssuer's second cluster and the key its tokens
+	// are minted under; nil for a Rig of one cluster.
+	secondIssuer *oidctest.Issuer
+	secondKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
 	// and each account WithPersonPod names, as the service it names.
 	serviceLogins map[string]enroll.ServiceLogin
@@ -212,12 +216,15 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease          time.Duration
-	maxConns       int
-	minters        map[string]requests.Minter
-	accessLifetime time.Duration
-	personPods     []personPod
-	projectAccess  *projectaccess.Client
+	lease               time.Duration
+	maxConns            int
+	minters             map[string]requests.Minter
+	accessLifetime      time.Duration
+	personPods          []personPod
+	exchangeAccounts    string
+	exchangeJobAccounts string
+	podRegistrars       api.PodRegistrars
+	projectAccess       *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -228,6 +235,8 @@ type rigConfig struct {
 	holdRequiresDeadline bool
 	profiles             string
 	edge                 bool
+	// secondPodIssuer is WithSecondPodIssuer.
+	secondPodIssuer bool
 	// edgeDeviceLimit is the edge's bucket every caller of a device authorization shares
 	// (api.Edge.DeviceLimit); nil is api.DefaultEdgeDeviceLimit.
 	edgeDeviceLimit *ratelimit.Limit
@@ -243,6 +252,22 @@ type rigConfig struct {
 	secretStore secretstore.Store
 	storeName   string
 	storeFields map[string]string
+	// storePrefix, when set (WithSecretsPrefix), is the prefix the broker reads its store's
+	// secrets under and GET /v1/settings names, in place of policytest.Prefix.
+	storePrefix string
+	// openStore, when set (WithOpenedSecretStore), is the store's backend, which the broker opens
+	// as cipherd does, in place of secretStore.
+	openStore secretstore.Backend
+	// rereadBudget, when set (WithRereadBudget, WithOpenedSecretStore), is the store's whole fleet
+	// reread budget the broker's reread buckets derive from (api.NewRereadRate), as cipherd's do;
+	// unset, the api's default limits.
+	rereadBudget *ratelimit.Limit
+	// storeCheck, when set (WithStoreCheck), runs once the broker's store is open and before its
+	// first read; its error stops the rig.
+	storeCheck func(ctx context.Context) error
+	// observe, when set (WithObserver), sees each call the Rig's own address takes before the
+	// broker answers it.
+	observe func(*http.Request)
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -272,6 +297,16 @@ func WithEdgeDeviceLimit(limit ratelimit.Limit) Option {
 // for a test of what the edge does with a login its pre-check refused and its login opened.
 func WithEdgeDeviceLogin(wrap func(api.DeviceLoginFunc) api.DeviceLoginFunc) Option {
 	return func(c *rigConfig) { c.edge, c.edgeDeviceLogin = true, wrap }
+}
+
+// WithSecondPodIssuer names a second cluster beside the Rig's own issuer, as a broker with
+// BROKER_K8S_OIDC_ISSUER=first=<own>,second=<second> and BROKER_EXCHANGE_K8S_ISSUER=first,second
+// does: a registration's pod token and a pod's subject token of either verify, each against the
+// issuer it names. Every exchange entry, service login and listed caller names no issuer, so each
+// takes the first alone, as the broker reads such an entry; SecondSubjectToken and a
+// DelegationSubject's SecondCluster mint the second issuer's tokens.
+func WithSecondPodIssuer() Option {
+	return func(c *rigConfig) { c.secondPodIssuer = true }
 }
 
 // ProviderOption changes the OAuth provider NewOAuthProvider constructs. It stays variadic so
@@ -313,10 +348,11 @@ func WithSecondCluster(second *oidctest.Issuer) ProviderOption {
 // of its own over google, a machine's identity token taken for GoogleMachineAudience and a
 // person's for GooglePersonAudience, and beside them the two writers oauth.ExchangeConfig requires
 // of such a broker, the machine's launcher credential (enroll.Service.MachineCredentials) and the
-// person's sign-in (enroll.PersonSignIns), each writing in the exchange's own transaction, as the
-// oauth package's person fixture wires them. It lists one fleet, GoogleMachineAccount's, and no
-// sign-in domain, so no person's trade is admitted past its tokens' checks. NewOAuthProvider fails
-// t when it is given beside a registry NewRig built, which holds no Google issuer.
+// person's sign-in (enroll.Service.PersonSignIns), each writing in the exchange's own
+// transaction, as the oauth package's person fixture wires them. It lists one fleet,
+// GoogleMachineAccount's, and no sign-in domain, so no person's trade is admitted past its tokens'
+// checks. NewOAuthProvider fails t when it is given beside a registry NewRig built, which holds no
+// Google issuer.
 func WithGoogleIssuer(google *oidctest.Issuer) ProviderOption {
 	return func(c *providerConfig) { c.google = google }
 }
@@ -338,6 +374,13 @@ func WithPoolMaxConns(n int) Option {
 // upstream; none by default.
 func WithMinters(minters map[string]requests.Minter) Option {
 	return func(c *rigConfig) { c.minters = minters }
+}
+
+// WithObserver calls observe with each call the Rig's own address takes, before the broker answers
+// it, so a test counts the calls a client made of a route: a refusal the broker answers writes
+// nothing to its store for the test to read.
+func WithObserver(observe func(*http.Request)) Option {
+	return func(c *rigConfig) { c.observe = observe }
 }
 
 // WithDispatchAccess wires the rig's broker to Dispatch at baseURL as cmd/cipherd wires one whose
@@ -421,6 +464,47 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 	return func(c *rigConfig) { c.secretStore, c.storeName, c.storeFields = store, name, fields }
 }
 
+// WithSecretsPrefix has the broker read its store's secrets under prefix, and GET /v1/settings
+// name it, in place of policytest.Prefix: a store that refuses that prefix, such as 1Password,
+// whose prefix is a title prefix of lowercase letters, digits and hyphens, holds its secrets under
+// a prefix of its own.
+func WithSecretsPrefix(prefix string) Option {
+	return func(c *rigConfig) { c.storePrefix = prefix }
+}
+
+// WithRereadBudget has the broker derive its reread buckets from budget, a store's whole fleet
+// reread budget (secretstore.Backend.RereadBudget), through api.NewRereadRate, as cipherd does
+// for the store it mounts, in place of the api's default limits: a test of a store whose budget is
+// tighter than the default meets the limits that store runs at.
+func WithRereadBudget(budget ratelimit.Limit) Option {
+	return func(c *rigConfig) { c.rereadBudget = &budget }
+}
+
+// WithOpenedSecretStore has the broker open its store as cipherd does (cmd/cipherd/main.go):
+// backend's configuration parsed from this process's environment under the rig's prefix
+// (WithSecretsPrefix), as BROKER_SECRETS_PREFIX, and opened with the broker's logger, the rig's
+// database (store.Store.SecretStoreDatabase) and the wall clock. GET /v1/settings names the
+// store and the parsed configuration's settings fields (secretstore.Config.Settings), and the
+// reread buckets derive from the entry's RereadBudget, as cipherd wires both. A test of a real
+// store thus meets the broker's own path to it. Any refusal fails t; the store is closed when t
+// ends.
+//
+// The backend is the caller's: ciphertest links no store of its own, so a test of one store does
+// not link the others' clients. A test that mounts the store cipherd would looks it up itself
+// (backends.Lookup).
+func WithOpenedSecretStore(backend secretstore.Backend) Option {
+	return func(c *rigConfig) { c.openStore = backend }
+}
+
+// WithStoreCheck has the rig run check once the broker's store is open and before anything reads
+// it: after WithOpenedSecretStore's configuration and open, with their refusals, and before the
+// policy's first load, which is the store's first List. An error from check fails t with it, and
+// the rig starts nothing that reads the store. A live test passes the check its vault must pass
+// before any item call, after the settings a broker would refuse have refused it.
+func WithStoreCheck(check func(ctx context.Context) error) Option {
+	return func(c *rigConfig) { c.storeCheck = check }
+}
+
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
@@ -453,17 +537,34 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		policytest.Secret("TEST_SECRET", operator, policy.TierHuman, "test-secret-v1"),
 		policytest.Secret("TEST_AUTO_SECRET", operator, policy.TierAgent, "test-auto-secret-v1"),
 	}
-	// The broker's store: WithSecretStore's, or a memory store holding the two fixtures.
+	// The broker's store: WithOpenedSecretStore's, opened as cipherd opens it, WithSecretStore's,
+	// or a memory store holding the two fixtures; each under the rig's prefix.
+	prefix := policytest.Prefix
+	if config.storePrefix != "" {
+		prefix = config.storePrefix
+	}
 	var local *memory.Store
 	secretStore, storeName, storeFields := config.secretStore, config.storeName, config.storeFields
-	if secretStore == nil {
+	switch {
+	case config.openStore != nil && secretStore != nil:
+		t.Fatal("ciphertest: WithSecretStore and WithOpenedSecretStore each give the broker its store; give one")
+	case config.openStore != nil:
+		var budget ratelimit.Limit
+		secretStore, storeName, storeFields, budget = openSecretStore(t, config.openStore, prefix, st)
+		config.rereadBudget = &budget
+	case secretStore == nil:
 		local = memory.New(fixtures...)
 		secretStore, storeName = local, memory.Name
+	}
+	if config.storeCheck != nil {
+		if err := config.storeCheck(testwait.Context(t)); err != nil {
+			t.Fatalf("ciphertest: the %s store is open, and its check refused it before its first read: %v", storeName, err)
+		}
 	}
 	// The policy's metrics as main wires them: the store-read counter before the first load,
 	// which NewCurrent takes, and the gauge of unservable secrets once NewCurrent has answered.
 	// The loader serves a secret tagged with a project only where the broker can ask Dispatch
-	// whether that project is private, as main's does (policy.Loader.ProjectChecks).
+	// whether that project is private, as main's does (policy.Configuration.ProjectChecks).
 	// Its profiles are WithProfiles's file, or none.
 	registry := metrics.New()
 	// The Dispatch client keeps each person answer in this rig's store and counts on its registry,
@@ -472,14 +573,22 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		config.projectAccess.Keep(st, slog.Default(), registry)
 	}
 	loader := policytest.Loader(secretStore)
-	loader.ProjectChecks = config.projectAccess != nil
+	loader.Configuration.Prefix = prefix
+	loader.Configuration.ProjectChecks = config.projectAccess != nil
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
-	cur := policytest.Metered(t, loader, registry)
+	cur := policytest.BoundMetered(t, loader, st, registry, nil)
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	var handler http.Handler = mux
+	if config.observe != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config.observe(r)
+			mux.ServeHTTP(w, r)
+		})
+	}
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	// The edge's server, made before anything is built on its URL, as srv is for the Rig's own.
 	var edgeMux *http.ServeMux
@@ -493,15 +602,26 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
+	var second *oidctest.Issuer
+	var secondKey *oidctest.Key
+	// loginIssuers is what each service login and listed caller names: none beside one bare
+	// issuer URL, and the first issuer alone beside a second, as the broker reads an entry that
+	// names none.
+	var loginIssuers []string
+	if config.secondPodIssuer {
+		second = oidctest.New(t)
+		secondKey = second.PublishKey(t, "second-signing-key")
+		loginIssuers = []string{"first"}
+	}
 
-	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon"}}
+	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon", Issuers: loginIssuers}}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
 	// setting unset does. Each mapped account logs in with its own token as its service, as
 	// config.Load requires.
 	podOperators := map[string]string{}
 	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service}
+		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service, Issuers: loginIssuers}
 		podOperators[pod.account] = pod.person
 	}
 	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
@@ -517,6 +637,10 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for _, pod := range []string{WorkerAccount, ExchangeRolesAccount, ExchangeAccount} {
 		podRegistrars[api.PodRegistrar{Registrar: DaemonAccount, Pod: pod}] = struct{}{}
 	}
+	for pair := range config.podRegistrars {
+		podRegistrars[pair] = struct{}{}
+		serviceLogins[pair.Registrar] = enroll.ServiceLogin{Service: "legion-daemon", Issuers: loginIssuers}
+	}
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
@@ -524,12 +648,18 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
-	booted := newIdentities(t, issuer, nil, nil)
+	booted := newIdentities(t, issuer, nil, second, map[string]string{
+		"BROKER_EXCHANGE_ACCOUNTS":     config.exchangeAccounts,
+		"BROKER_EXCHANGE_JOB_ACCOUNTS": config.exchangeJobAccounts,
+	})
 	identities := booted.Registry
-	enr := &enroll.Service{
+	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
 		Subjects: identities, Policy: identities.Policy(),
+	}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
@@ -548,7 +678,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators, Subjects: identities, Issuers: booted.Issuers,
+		Persons: enr, Subjects: identities, Issuers: booted.Issuers,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
 	// The request machine reads a credential's project from the same entries the exchange mints
@@ -581,19 +711,27 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		c.accessLifetime, c.dispatchSignIn = config.accessLifetime, !config.dispatchSignInOff
 	})
 	provider := NewOAuthProvider(t, st, issuer, providerOptions...)
-	mach := &machine.Service{
+	mach, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: cur,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
 	}
 	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
 	pods := identities.Pods().Kind()
+	apiCaller := func(name string) api.Account {
+		account := Caller(t, name)
+		account.Issuers = loginIssuers
+		return account
+	}
 	deps := api.Deps{
 		PublicURL: srv.URL,
 		APIAccounts: map[identity.Account]api.Account{
-			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
-			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
+			{Kind: pods, Address: APIAccount}:      apiCaller(APICaller),
+			{Kind: pods, Address: ListenerAccount}: apiCaller(ListenerCaller),
 		},
 		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
 		// listed caller present tokens of the same issuer for the same audience.
@@ -601,9 +739,14 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
-		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
+		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
+	}
+	// The reread buckets of WithRereadBudget's or the opened store's budget, as cipherd builds
+	// them from the store it mounts; otherwise the api's default limits.
+	if config.rereadBudget != nil {
+		deps.RereadRate = api.NewRereadRate(*config.rereadBudget, slog.Default())
 	}
 	api.Register(mux, deps)
 	if config.edge {
@@ -622,13 +765,42 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Secrets:   local,
 		Registry:  registry,
 		Policy:    cur,
-		podIssuer: issuer, podKey: podKey,
+		podIssuer: issuer, podKey: podKey, secondIssuer: second, secondKey: secondKey,
 		serviceLogins: serviceLogins, podOperators: podOperators,
 		deps: deps, providerOptions: providerOptions,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	return rig
+}
+
+// openSecretStore opens backend as cmd/cipherd opens the store it mounts: its configuration
+// parsed from this process's environment under prefix, its open settings read from the same
+// environment (Backend.ParseOpen, as config.Load reads them), and OpenStore lent the broker's
+// logger, st's database and the wall clock. It answers the store, its name, the configuration's
+// settings fields and the backend's reread budget, closes the store when t ends, and fails t on any
+// refusal.
+func openSecretStore(t *testing.T, backend secretstore.Backend, prefix string, st *store.Store) (secretstore.Store, string, map[string]string, ratelimit.Limit) {
+	t.Helper()
+	cfg, err := backend.ParseConfig(prefix, os.Getenv)
+	if err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): %v", backend.Name(), err)
+	}
+	if cfg, err = backend.ParseOpen(cfg, os.Getenv); err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): %v", backend.Name(), err)
+	}
+	opened, err := backend.OpenStore(testwait.Context(t), cfg, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
+	if err != nil {
+		t.Fatalf("ciphertest: WithOpenedSecretStore(%q): open the store: %v", backend.Name(), err)
+	}
+	if opened.Close != nil {
+		t.Cleanup(func() {
+			if err := opened.Close(); err != nil {
+				t.Errorf("ciphertest: close the %s store: %v", backend.Name(), err)
+			}
+		})
+	}
+	return opened.Store, backend.Name(), cfg.Settings(), backend.RereadBudget()
 }
 
 // Caller is the account a caller name carries, for an api.Deps a test wires itself as well as for
@@ -655,7 +827,7 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs, with still
 // no sign-in domain. A second cluster issuer names the two first and second, both taken by the
 // exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer) identityboot.Boot {
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -668,6 +840,13 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
 		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
 	}
+	for _, listing := range listings {
+		for setting, value := range listing {
+			if value != "" {
+				env[setting] = value
+			}
+		}
+	}
 	if secondCluster != nil {
 		env["BROKER_K8S_OIDC_ISSUER"] = "first=" + issuer.URL() + ",second=" + secondCluster.URL()
 		env["BROKER_EXCHANGE_K8S_ISSUER"] = "first,second"
@@ -678,12 +857,24 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
+	return bootIdentities(t, env)
+}
+
+// bootIdentities is every identity provider env configures, built through identity/boot as
+// cmd/cipherd builds them, on t's context. A cluster issuer the boot cannot read is read again in
+// the background until that context ends (kubernetes' issuerReads.run), so the reads are told to
+// stop when t ends, as its cleanups begin. Booted on a context that outlived t, such a read went on
+// against the closed issuer's address, and so to whatever server a later test of the binary
+// started on that port, which counted a GET /.well-known/openid-configuration no request of its
+// own had made (INFRA-6469).
+func bootIdentities(t testing.TB, env map[string]string) identityboot.Boot {
+	t.Helper()
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env),
 		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
-	return identities
+	return b
 }
 
 // Identities is a broker's identity registry with no issuer and no entry, built through
@@ -692,13 +883,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 // (Subjects) of another package's rig need, so such a rig names no provider package itself.
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*oidc.Keys, error) {
-		return oidc.NewKeys(ctx, url)
-	})
-	if err != nil {
-		t.Fatalf("identityboot.Open: %v", err)
-	}
-	return identities.Registry
+	return bootIdentities(t, nil).Registry
 }
 
 // ClusterCallers is what the identity registry hands the broker's API for a cluster whose
@@ -721,13 +906,7 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 // issuer signs, held to audience.
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
-		"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
-	if err != nil {
-		t.Fatalf("identityboot.Open: %v", err)
-	}
-	return b
+	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience})
 }
 
 // identitySettings is every identity provider's settings read from env, as the broker reads them
@@ -774,12 +953,6 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if accessLifetime == 0 {
 		accessLifetime = 15 * time.Minute
 	}
-	oauthStore := oauthstore.New(st.Pool)
-	oauthStore.Reused = enroll.RevokeReusedCredential
-	secret, err := oauthStore.Secret(context.Background())
-	if err != nil {
-		t.Fatalf("OAuth secret: %v", err)
-	}
 	if config.identities != nil && (config.google != nil || config.secondCluster != nil) {
 		t.Fatal("ciphertest.WithGoogleIssuer or WithSecondCluster beside a registry NewRig built: that registry holds neither")
 	}
@@ -787,14 +960,27 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if identities == nil {
 		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
 	}
+	// The enrollment service the provider revokes a reused login's credential through and, given
+	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
+	// cmd/cipherd's own one is: its ends cancel pending requests through requests.PendingEnder.
+	enrollments, err := enroll.New(&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	oauthStore := oauthstore.New(st.Pool)
+	oauthStore.Reused = enrollments.RevokeReusedCredential
+	secret, err := oauthStore.Secret(context.Background())
+	if err != nil {
+		t.Fatalf("OAuth secret: %v", err)
+	}
 	exchangeConfig := oauth.ExchangeConfig{
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
 	}
 	if config.google != nil {
-		exchangeConfig.MachineCredentials = (&enroll.Service{Store: st, Subjects: identities, Policy: identities.Policy()}).MachineCredentials()
-		exchangeConfig.PersonSignIns = enroll.PersonSignIns(true)
+		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()
+		exchangeConfig.PersonSignIns = enrollments.PersonSignIns(true)
 	}
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
@@ -1081,12 +1267,23 @@ func (r *Rig) MintAccountToken(t *testing.T, account string, lifetime time.Durat
 // is what lets several pods of one account hold logins at the same time.
 func (r *Rig) MintAccountPodToken(t *testing.T, account, podUID string, lifetime time.Duration) string {
 	t.Helper()
-	claims := r.podIssuer.Claims(account, podAudience)
+	return accountPodToken(t, r.podIssuer, r.podKey, account, podUID, lifetime)
+}
+
+// SecondAccountPodToken is MintAccountPodToken signed by WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondAccountPodToken(t *testing.T, account, podUID string, lifetime time.Duration) string {
+	t.Helper()
+	return accountPodToken(t, r.secondCluster(t), r.secondKey, account, podUID, lifetime)
+}
+
+func accountPodToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string, lifetime time.Duration) string {
+	t.Helper()
+	claims := issuer.Claims(account, podAudience)
 	now := time.Now()
 	claims["iat"] = now.Add(min(lifetime, 0) - 5*time.Second).Unix()
 	claims["exp"] = now.Add(lifetime).Unix()
 	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
-	return r.podIssuer.Mint(t, r.podKey, claims)
+	return issuer.Mint(t, key, claims)
 }
 
 // MintSubjectToken mints a pod's projected ServiceAccount token for account, bound to podUID and
@@ -1094,11 +1291,41 @@ func (r *Rig) MintAccountPodToken(t *testing.T, account, podUID string, lifetime
 // Kubernetes token type. A podUID of "" mints one bound to no pod, which the exchange refuses.
 func (r *Rig) MintSubjectToken(t *testing.T, account, podUID string) string {
 	t.Helper()
-	claims := r.podIssuer.Claims(account, ExchangeAudience)
+	return subjectToken(t, r.podIssuer, r.podKey, account, podUID)
+}
+
+// SecondSubjectToken is MintSubjectToken signed by WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondSubjectToken(t *testing.T, account, podUID string) string {
+	t.Helper()
+	return subjectToken(t, r.secondCluster(t), r.secondKey, account, podUID)
+}
+
+func subjectToken(t *testing.T, issuer *oidctest.Issuer, key *oidctest.Key, account, podUID string) string {
+	t.Helper()
+	claims := issuer.Claims(account, ExchangeAudience)
 	if podUID != "" {
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": podUID}}
 	}
-	return r.podIssuer.Mint(t, r.podKey, claims)
+	return issuer.Mint(t, key, claims)
+}
+
+// PodIssuerURL is the URL of the issuer every token this Rig mints is signed by but the second
+// cluster's: the URL a registration of its pod token records (oauthstore.PodEvidence).
+func (r *Rig) PodIssuerURL() string { return r.podIssuer.URL() }
+
+// SecondPodIssuerURL is the URL of WithSecondPodIssuer's second cluster.
+func (r *Rig) SecondPodIssuerURL(t *testing.T) string {
+	t.Helper()
+	return r.secondCluster(t).URL()
+}
+
+// secondCluster is WithSecondPodIssuer's issuer, failing t on a Rig of one cluster.
+func (r *Rig) secondCluster(t *testing.T) *oidctest.Issuer {
+	t.Helper()
+	if r.secondIssuer == nil {
+		t.Fatal("ciphertest: this Rig names no second cluster: build it WithSecondPodIssuer")
+	}
+	return r.secondIssuer
 }
 
 // MintWorkflowToken mints a continuous-integration workflow run's token as GitHub mints one —

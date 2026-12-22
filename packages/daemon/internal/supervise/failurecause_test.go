@@ -29,6 +29,7 @@ import (
 // spend the last of the budget: the relaunch lives in the replaced daemon's memory and the
 // cause has to live in the claim (Claim.PendingCause).
 func TestAFailedClaimCarriesItsCause(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 
 	t.Run("every event that fails a claim", func(t *testing.T) {

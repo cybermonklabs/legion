@@ -89,12 +89,13 @@ func (s *shim) sinceCommandsEnded() time.Duration {
 // reaches — so no further waiting would end it: it is logged and left, and the shim's exit reaches
 // the daemon rather than being held past the stop grace at which the launcher kills it.
 //
-// The two readings the bound is built from are on two clocks, because they have to be: the wait
-// itself is taken from the shim's own clock (s.clock, which a test drives step by step), and
-// Clock hands out waits and has no reading of the time, so what the commands have already spent
-// is read from this process's monotonic clock instead — as an offset from s.started, which keeps
-// a wall clock stepped mid-stop from making that span negative, which would stretch this wait
-// past the bound it means to give, or enormous, which would leave no wait at all.
+// The two readings the bound is built from are on two clocks: the wait itself is taken from the
+// shim's own clock (s.clock, which a test drives step by step), and what the commands have already
+// spent is read from this process's monotonic clock — as an offset from s.started, which keeps a
+// wall clock stepped mid-stop from making that span negative, which would stretch this wait past
+// the bound it means to give, or enormous, which would leave no wait at all. A test's clock moves
+// only when the test moves it, so its reading (Clock.Now, which the redial log uses) would count
+// the test's steps and not the real time the commands' stop has spent.
 func (s *shim) drainCommands() {
 	if s.commandsInFlight.Load() == 0 {
 		return
@@ -150,7 +151,7 @@ func (s *shim) openWorkspace(verb string, env []string, budget time.Duration) (o
 	if err != nil {
 		return openedWorkspace{}, nil, fmt.Errorf("worker-shim: jj is not on PATH (%s); no jj to %s the workspace with", os.Getenv("PATH"), verb)
 	}
-	ctx, cancel := context.WithTimeout(s.commands, budget)
+	ctx, cancel := s.clock.WithTimeout(s.commands, budget)
 	started := time.Now()
 	start := s.children.Starter()
 	runIn := func(at string, stdin []byte, args ...string) (string, error) {
@@ -187,6 +188,11 @@ func adoptionArgs(jj, dir string) []string {
 }
 
 // describedArgs prints the working copy's commit id when it is described, and nothing otherwise.
+// It snapshots the working copy first, as every jj command without --ignore-working-copy does: the
+// workspace is colocated (a git worktree), and that first step imports a HEAD a git command moved
+// since jj's last command, which puts an undescribed working copy on that commit. Read from jj's
+// recorded state alone, the old working copy could read as described, and the adoption would run
+// `jj new` over the undescribed one, which a push then refuses.
 func describedArgs(jj, dir string) []string {
 	return []string{jj, "log", "-r", `@ ~ description(exact:"")`, "--no-graph", "-T", "commit_id", "-R", dir}
 }
@@ -198,8 +204,12 @@ func describedArgs(jj, dir string) []string {
 // is kept as it is, and the incoming role starts on a fresh one of its own (`jj new`): otherwise
 // its work would land in the previous role's commit, authored by the previous role's App. One read
 // decides which of the two changes the working copy needs, and only that one runs: `jj metaedit
-// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. That read,
-// like any jj command run without --ignore-working-copy, first snapshots the working copy. Both
+// --update-author` on an undescribed @ (adoptionArgs), `jj new` on a described one. The read
+// snapshots the working copy first (describedArgs), and so does the change, like any jj command
+// run without --ignore-working-copy: a snapshot reads every file of it, which on the checkout of a
+// large repository under a slow filesystem takes about a minute. A task's own working copy that is
+// already there takes one more, in the `jj workspace update-stale` that brings it up to date
+// (adoptionDir). Both
 // commands run in the working copy itself, never in the shim's own directory: jj reads the
 // repository of the directory it runs in, whatever -R names, and migrates that repository's legacy
 // configuration (workspace.RunCommand). A failure is answered in workspace.RunCommand's words,
@@ -233,11 +243,10 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 }
 
 // adoptionDir is the working copy the adoption of branch runs in, derived from the role's
-// workspace dir (LEGION_WORKSPACE) and the branch, never from a path the daemon sends: dir itself
-// for "" — the frame of a daemon before the branch — and for the issue's own branch (so a reviewer
-// keeps adopting its own clone for either), and the task's working copy beside the issue's own
-// workspace otherwise (workspace.IssueWorkspace maps a reviewer's clone to its issue's workspace,
-// so nothing is built on the reviewer's clone); a branch of another issue is refused. A task's
+// workspace dir (LEGION_WORKSPACE, the issue's own workspace for every role) and the branch, never
+// from a path the daemon sends: dir itself for "" — the frame of a daemon before the branch — and
+// for the issue's own branch, and the task's working copy beside the issue's own workspace
+// otherwise; a branch of another issue is refused. A task's
 // working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
 // PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
 // the working copy where it is not there, a workspace of the issue's clone on the task's branch as
@@ -254,20 +263,25 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 	if branch == "" {
 		return dir, nil
 	}
-	issue := workspace.IssueWorkspace(dir)
-	target, err := workspace.TaskDir(issue, branch)
+	target, err := workspace.TaskDir(dir, branch)
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
 	}
-	if target == issue {
+	if target == dir {
 		return dir, nil
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: git is not on PATH (%s); no git to make the working copy of %s with", os.Getenv("PATH"), branch)
 	}
-	run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, issue, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	tools := map[string]string{"git": git, "jj": jj}
+	var run workspace.Runner
+	if s.cfg.PodGitConfig {
+		run = workspace.NewPodRunner(s.children.Starter(), s.cfg.Env, budget, tools)
+	} else {
+		run = workspace.NewRunner(s.children.Starter(), budget, tools)
+	}
+	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}

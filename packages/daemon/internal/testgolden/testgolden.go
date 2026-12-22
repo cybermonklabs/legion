@@ -1,8 +1,8 @@
 // Package testgolden holds the one golden-file check the daemon's tests share: Go writes a value's
-// indented JSON to a file with the calling package's `-update` flag, and a test fails where the
-// file differs from what Go writes now, naming the first line that differs and the command that
-// writes the file again. The comparison is byte for byte: nothing is normalised, so a fixture
-// another language's test reads is exactly what Go wrote.
+// indented JSON, or a text as it is, to a file with the calling package's `-update` flag, and a
+// test fails where the file differs from what Go writes now, naming the first line that differs
+// and the command that writes the file again. The comparison is byte for byte: nothing is
+// normalised, so a fixture another language's test reads is exactly what Go wrote.
 package testgolden
 
 import (
@@ -18,12 +18,18 @@ import (
 // writes the file again, which the failure names.
 func Check(t testing.TB, path string, value any, update bool, rewrite string) {
 	t.Helper()
-	encoded := Encode(t, path, value)
+	CheckText(t, path, Encode(t, path, value), update, rewrite)
+}
+
+// CheckText pins text at path as Check pins a value, writing and comparing the bytes as they are:
+// a fixture that is the very text a wire carried, such as a compact JSON payload, is kept so.
+func CheckText(t testing.TB, path string, text []byte, update bool, rewrite string) {
+	t.Helper()
 	if update {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("create the directory of %s: %v", path, err)
 		}
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
+		if err := os.WriteFile(path, text, 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
 		}
 		return
@@ -32,8 +38,8 @@ func Check(t testing.TB, path string, value any, update bool, rewrite string) {
 	if err != nil {
 		t.Fatalf("read %s (run `%s`): %v", path, rewrite, err)
 	}
-	if !bytes.Equal(encoded, held) {
-		line, file, written := FirstDifference(held, encoded)
+	if !bytes.Equal(text, held) {
+		line, file, written := FirstDifference(held, text)
 		t.Fatalf("%s is stale (run `%s`): line %d of the file holds %q, and Go writes %q", path, rewrite, line, file, written)
 	}
 }

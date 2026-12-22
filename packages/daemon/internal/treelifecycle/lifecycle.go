@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/lockobserve"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -46,17 +46,31 @@ var (
 	ErrCleanupReserved = wait.New("tree cleanup is reserved")
 	ErrLifecycleAbsent = errors.New("tree lifecycle is absent")
 	ErrLifecycleClosed = errors.New("tree cleanup is confirmed")
+	// ErrEpochStale refuses work bound to an earlier lifetime, rather than a store read that failed.
+	ErrEpochStale = errors.New("tree lifecycle epoch is stale")
 	// ErrAuthorityHeld is an open lifecycle of the other authority: a workflow root whose key names
 	// a tree the operator opened, or the reverse. It refuses only that tree.
 	ErrAuthorityHeld = errors.New("tree lifecycle is open under another authority")
 )
+
+// staleEpochError keeps the refused tree and epochs in the answer while exposing its cause.
+type staleEpochError struct {
+	tree           string
+	epoch, current uint64
+}
+
+func (e staleEpochError) Error() string {
+	return fmt.Sprintf("check work of tree %s: bound epoch %d is stale; current is %d", e.tree, e.epoch, e.current)
+}
+
+func (staleEpochError) Unwrap() error { return ErrEpochStale }
 
 // Serialize is the same global fact serializer intake.ApplyFact uses. Facts promote other trees
 // under one transaction, so a per-tree lock would introduce a cross-tree lock order. Every non-fact
 // lifecycle operation takes this lock too; pg_advisory_xact_lock is re-entrant in the fact
 // transaction and is released with it.
 func Serialize(ctx context.Context, tx pgx.Tx) error {
-	if err := lockobserve.Fact(ctx, tx); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyApplyFact); err != nil {
 		return fmt.Errorf("serialize tree lifecycle: %w", err)
 	}
 	return nil
@@ -220,7 +234,7 @@ func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint6
 		return err
 	}
 	if bound != epoch {
-		return fmt.Errorf("check work of tree %s: bound epoch %d is stale; current is %d", tree, epoch, bound)
+		return staleEpochError{tree: tree, epoch: epoch, current: bound}
 	}
 	return nil
 }
@@ -257,7 +271,9 @@ func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, author
 
 // CheckReservation proves the physical cleanup caller holds the current reservation epoch. It takes
 // the shared serializer before the lifecycle row, as every lifecycle operation does. The authority
-// was checked when the reservation was taken through its own entry point; the epoch names it.
+// was checked when the reservation was taken through its own entry point; the epoch names it. A
+// reservation whose cleanup has confirmed answers ErrLifecycleClosed, and so does one whose tree
+// has since opened a later epoch: Open opens one only after the cleanup confirmed.
 func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
 	if epoch == 0 {
 		return fmt.Errorf("check cleanup reservation of tree %s: unbound lifecycle epoch", tree)
@@ -269,7 +285,10 @@ func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoc
 	if err != nil {
 		return fmt.Errorf("check cleanup reservation of tree %s: %w", tree, err)
 	}
-	if lifecycle.Epoch != epoch || !lifecycle.CleanupStarted || !lifecycle.CleanupConfirmedAt.IsZero() {
+	switch {
+	case lifecycle.Epoch > epoch, lifecycle.Epoch == epoch && !lifecycle.CleanupConfirmedAt.IsZero():
+		return fmt.Errorf("check cleanup reservation of tree %s at epoch %d: %w", tree, epoch, ErrLifecycleClosed)
+	case lifecycle.Epoch != epoch || !lifecycle.CleanupStarted:
 		return fmt.Errorf("check cleanup reservation of tree %s: reservation is not current", tree)
 	}
 	return nil

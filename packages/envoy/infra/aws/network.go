@@ -211,3 +211,12 @@ func (n taskNetwork) cidrOf(ctx *pulumi.Context, invoke pulumi.InvokeOption) pul
 	}
 	return ec2.LookupVpcOutput(ctx, ec2.LookupVpcOutputArgs{Id: n.vpcId}, invoke).CidrBlock()
 }
+
+// ingressVpcCidr is the VPC CIDR a made task group admits: a made network always admits its VPC, a
+// given one only when fromVpcCidr asks. Nil admits no VPC-wide source.
+func (n taskNetwork) ingressVpcCidr(ctx *pulumi.Context, invoke pulumi.InvokeOption, fromVpcCidr bool) pulumi.StringInput {
+	if n.made == nil && !fromVpcCidr {
+		return nil
+	}
+	return n.cidrOf(ctx, invoke)
+}

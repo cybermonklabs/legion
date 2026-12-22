@@ -1,14 +1,6 @@
 import { afterAll, afterEach, beforeAll } from "bun:test";
 import { randomBytes } from "node:crypto";
-import {
-  accessSync,
-  constants,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  statfsSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { onHookClock, spawnWithinAsync } from "./row-clock";
@@ -30,75 +22,10 @@ export type TemporaryDirectoryOptions = {
    * process printed with the path the fixture returned needs the resolved one.
    */
   real?: boolean;
-  /** The directory the one directory is made in, `tmpdir()` by default; see {@link memoryRoot}. */
+  /** The directory the one directory is made in, `tmpdir()` by default; see `memoryRoot`
+   *  (`./memory-root.ts`). */
   root?: string;
-  /**
-   * Removes the directory in a process of its own that the `afterAll` starts and does not wait
-   * for, in place of the removal the `afterAll` waits for. It is for a directory whose removal can
-   * take long on a slow disk, such as a stack's working directory, which holds the binaries the
-   * stack built: a removal the `afterAll` waits for runs on the limit the file states, and one past
-   * it fails the hook (NO_HOOK_LIMIT says how), for a time that depends on the disk and not on the
-   * code under test. The directory can outlive its scope by the time its removal takes.
-   */
-  removeInBackground?: boolean;
 };
-
-/** What {@link memoryRoot} takes. */
-export type MemoryRootOptions = {
-  need?: number;
-  mountinfo?: string;
-  at?: string;
-};
-
-/**
- * `/dev/shm` where `mountinfo` shows a tmpfs mounted there read-write and without `noexec`, this
- * process may write in and search it, and it has `need` bytes free; else `tmpdir()`, and `tmpdir()`
- * when it cannot read `mountinfo`. The last mount at `/dev/shm` in the file is the one a process
- * sees. A suite that makes or removes many directory entries inside one row's or hook's time passes
- * it as `root`: on a disk other programs share, one creation can take milliseconds, and the suite's
- * time then follows what those programs do. `noexec` is refused because a suite may write programs
- * into its directory and run them. A caller that holds much there passes `need`: the most one run
- * of its suite holds at once, times the runs that may share the host. A tmpfs is often small (a
- * Kubernetes pod's `/dev/shm` is 64 MiB), keeps what a stopped run never removed, and fails a write
- * past its end with ENOSPC; a tmpfs page holds one file's data however short, so the count of files
- * kept at once sets that most, not their size.
- */
-export function memoryRoot(options: MemoryRootOptions = {}): string {
-  const at = options.at ?? "/dev/shm";
-  const need = options.need ?? 0;
-  let text: string;
-  try {
-    text = readFileSync(options.mountinfo ?? "/proc/self/mountinfo", "utf8");
-  } catch {
-    return tmpdir();
-  }
-  // A line is the mount's id, its parent's, the device, the root, the mount point, its options,
-  // optional fields, `-`, then the filesystem type.
-  const mount = text
-    .split("\n")
-    .map((line) => line.split(" "))
-    .filter((fields) => mountPoint(fields[4] ?? "") === at)
-    .at(-1);
-  if (mount === undefined) return tmpdir();
-  const flags = (mount[5] ?? "").split(",");
-  const type = mount[mount.indexOf("-") + 1];
-  if (type !== "tmpfs" || !flags.includes("rw") || flags.includes("noexec")) return tmpdir();
-  try {
-    accessSync(at, constants.W_OK | constants.X_OK);
-    const { bavail, bsize } = statfsSync(at);
-    return bavail * bsize >= need ? at : tmpdir();
-  } catch {
-    return tmpdir();
-  }
-}
-
-/** A mount point as the path it names: mountinfo writes a space, a tab, a newline and a
- *  backslash in it as `\` and three octal digits, so a line still splits on spaces. */
-function mountPoint(field: string): string {
-  return field.replace(/\\([0-7]{3})/g, (_, octal: string) =>
-    String.fromCharCode(Number.parseInt(octal, 8))
-  );
-}
 
 /**
  * Makes one fresh directory and returns its path. `suffix` goes into the directory's name, so a
@@ -218,8 +145,12 @@ export function temporaryDirectories(
  * `mkdtemp` adds. The directory is made exclusively, so `mode` applies to it and a path that
  * somehow exists already fails the file rather than handing two suites one directory.
  *
- * With `removeInBackground` the `afterAll` starts the removal in a process of its own instead of
- * removing the directory itself (see {@link TemporaryDirectoryOptions}).
+ * The `afterAll` waits for the removal, under the hook limit and the clock NO_HOOK_LIMIT
+ * describes, so the directory is gone before the next file runs and before the `bun test`
+ * process ends. A removal it did not wait for could still be running when the process ends:
+ * nothing runs at that end to wait for it, and a Bazel target's runner lists the process's
+ * TMPDIR as soon as the process exits and fails the target on what is there
+ * (`bazel/bun/runner.sh`, `--tmpdir-left-empty`).
  */
 export function temporaryDirectory(
   prefix: string,
@@ -235,28 +166,9 @@ export function temporaryDirectory(
     mkdirSync(directory, { mode: 0o700 });
   }, NO_HOOK_LIMIT);
   afterAll(async () => {
-    if (options.removeInBackground === true) removeInBackground(directory);
-    else await removeEvery([directory]);
+    await removeEvery([directory]);
   }, NO_HOOK_LIMIT);
   return directory;
-}
-
-/**
- * Starts the removal of `directory` in a process of its own (REMOVAL_SCRIPT) and returns at once,
- * so the `afterAll` that calls it takes no time the disk decides. The process is not waited for:
- * it may outlive the `bun test` process, and neither Bun's hook limits nor the file's limit judge
- * it. A directory a `-t` filter or a skipped `describe` never made is nothing to remove. A
- * directory it cannot remove is named on the run's stderr; unlike a hook that throws, it fails no
- * file, since by then the file may be over. It starts in this package's directory, for the reason
- * removeEvery gives.
- */
-function removeInBackground(directory: string): void {
-  Bun.spawn([process.execPath, REMOVAL_SCRIPT, directory], {
-    cwd: import.meta.dir,
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "inherit",
-  }).unref();
 }
 
 /** `-`, the one character the name template trims from a caller's prefix. */

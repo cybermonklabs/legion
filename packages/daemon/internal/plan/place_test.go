@@ -16,9 +16,10 @@ func elementPlace(task string) Place { return Place{Kind: PlaceElement, Task: ta
 
 // under is a task block id that stands directly under the block parent, "" for none, with the
 // sub-owner owner, "" for none. Its `parent` names parent in the plan's document, which FromBlocks
-// reads (ParentOf).
+// reads (ParentOf). A block with no sub-owner names an implementer and a reviewer that attests its
+// work, so Validate refuses it for nothing but its place.
 func under(id, parent, owner string) Block {
-	attributes := map[string]string{"steps": "implementer"}
+	attributes := map[string]string{"steps": "implementer reviewer"}
 	if owner != "" {
 		attributes = map[string]string{"owner": owner}
 	}
@@ -174,8 +175,8 @@ func TestParentOfReadsAParentBeforeTheTree(t *testing.T) {
 
 // FromBlocks reads each task block where Places puts it, and Validate refuses what an element or a
 // task cannot be. A part is a task of the plan with its task in PartOf, and an element is no task,
-// kept in Elements with the block it stands under and what it names of `steps`, `owner` and
-// `merges`. Validate refuses an element that names any of the three, and a task that needs an
+// kept in Elements with the block it stands under and what it names of `steps`, `owner`, `merges`
+// and `issue`. Validate refuses an element that names any of the four, and a task that needs an
 // element, naming both blocks. An element that names none of them is taken, no reason names it, its
 // own `needs` included, and its text is no task's. A `parent` outside the plan's document, a
 // requirement of the spec or a block of another document or issue, puts its block at the top
@@ -206,7 +207,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	// elementReason is Validate's reason for id, an element directly under a, which names names.
 	elementReason := func(id, names string) string {
 		return "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner or merges, and " + id + " names " + names + "."
+			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names " + names + "."
 	}
 	// missingReason is Validate's reason for id, whose Parent no block of version holds.
 	missingReason := func(id, parent string, version int) string {
@@ -221,7 +222,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 	atTheTop := Block{ID: element.ID, Type: element.Type, Text: element.Text,
 		Attributes: map[string]string{"serves": "dispatch://ACME-1/spec#b-r1", "needs": needWord("a")}}
 	gone := Block{ID: "gone", Type: "requirement", Text: "A requirement the plan dropped."}
-	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer", "needs": needWord("t1")}, Text: "What block b says."}
+	needsAnElement := Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer", "needs": needWord("t1")}, Text: "What block b says."}
 	for _, tc := range []struct {
 		name   string
 		blocks []Block
@@ -278,7 +279,7 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		{name: "an element under an element", blocks: []Block{under("a", "", ""), withParent(Block{ID: "a1", Type: TaskBlockType}, "a"), merging(under("a1x", "a1", ""))},
 			placed: map[string]string{"a": ""}, elements: []Element{{ID: "a1", Of: "a", Under: "a"}, {ID: "a1x", Of: "a", Under: "a1", Names: []string{"owner", "merges"}}},
 			refused: []Refusal{{Task: "a1x", Reason: "task block a1x is an element of task a: it stands under a1, an element of a. " +
-				"Legion does not carry out an element, so an element names no steps, owner or merges, and a1x names owner and merges."}}},
+				"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and a1x names owner and merges."}}},
 		{name: "a task that needs an element", blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), needsAnElement},
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{{Task: "b", Reason: "task b needs " + needWord("t1") + ", which is an element of task a. " +
@@ -290,12 +291,12 @@ func TestFromBlocksPlacesEachTaskBlockByItsParent(t *testing.T) {
 		// and refused as such (#4948), and neither as a need of an element.
 		{name: "a need of another issue's block and of another document's with an element's id",
 			blocks: []Block{under("a", "", ""), withParent(Block{ID: "t1", Type: TaskBlockType}, "a"), {ID: "b", Type: TaskBlockType,
-				Attributes: map[string]string{"steps": "implementer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
+				Attributes: map[string]string{"steps": "implementer reviewer", "needs": "dispatch://ACME-2/artifact/plan-md#b-t1 dispatch://ACME-1/spec#b-t1"}}},
 			placed: map[string]string{"a": "", "b": ""}, elements: []Element{{ID: "t1", Of: "a", Under: "a"}},
 			refused: []Refusal{
 				{Task: "b", Reason: "task b needs dispatch://ACME-1/spec#b-t1, which names no task of this plan."},
 				{Task: "b", Reason: "task b needs dispatch://ACME-2/artifact/plan-md#b-t1, which names another issue, ACME-2: " +
-					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two."}},
+					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes."}},
 			check: func(t *testing.T, p Plan) {
 				unresolved, outside := []string{"dispatch://ACME-1/spec#b-t1"}, []string{"dispatch://ACME-2/artifact/plan-md#b-t1"}
 				at := slices.IndexFunc(p.Tasks, func(task Task) bool { return task.ID == "b" })

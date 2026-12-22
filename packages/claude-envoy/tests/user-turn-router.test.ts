@@ -3,11 +3,10 @@
  * (INFRA-1026): the session's own user turn, a command, a pick or a side turn, and the card every
  * refusal keeps.
  */
-import { expect, jest, setDefaultTimeout, test } from "bun:test"
+import { afterAll, beforeAll, expect, jest, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
 import {
@@ -26,8 +25,8 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { until } from "@legion/test-fixtures/wait"
 import {
   HOST_STOPPED,
   MOD_ROUTE_REQUESTS,
@@ -43,9 +42,10 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
-import { startModLink } from "../src/mod-link"
+import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import type { TmuxPaneInput } from "../src/session-title"
+import { recordTakenMessage } from "../src/taken-messages"
 import {
   acceptLanded,
   commandPrintedNothing,
@@ -64,14 +64,24 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
-
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
-setDefaultTimeout(HANG_GUARD_MS)
+import { modSocketScratch } from "./mod-socket-scratch"
+import { recordedTakes } from "./recorded-takes"
 
 const SESSION = "ses_claude"
 const DIRECT = `notifications.agent.${SESSION}`
-const admissionHome = temporaryDirectory("admission-")
+/** The base of the admission rows' mod sockets, made where a socket under it stays inside the
+ *  product's bound (`modSocketScratch`): under a long TMPDIR a bare temporary directory leaves
+ *  the session no socket path at all. */
+let admissionHome: string | undefined
+beforeAll(async () => {
+  admissionHome = await modSocketScratch("admission-")
+})
+afterAll(async () => {
+  if (admissionHome !== undefined) await rm(admissionHome, { recursive: true, force: true })
+})
+/** Each row's state directory, removed after the row; a row ends by waiting for the router's writes
+ *  (`close`), so none lands after the removal. */
+const turnDirectory = temporaryDirectories("claude-envoy-turns")
 const MESSAGE = "33333333-3333-4333-8333-333333333333"
 const REPLY_URL = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
 /** A reply to MESSAGE Dispatch made and gave no copy of its answer for: what every reply of a
@@ -162,9 +172,12 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 }
 
 interface Harness {
-  readonly router: Pick<UserTurnRouter, "prepare"> & {
+  readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
     route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
   }
+  /** Ends the row: waits for every write the router started (`idle`), so none lands after the
+   *  row's directory is removed (`turnDirectory`). */
+  readonly close: () => Promise<void>
   /** The Claude Code session under the router: the card path writes through it too, as this
    *  server's notifier does (`createChannelDelivery`, `../src/envoy-channel-server.ts`). */
   readonly session: ModSession
@@ -205,11 +218,15 @@ async function harness(input: {
    *  recorded, then this is thrown. */
   readonly repliesFail?: Error
   readonly replied?: () => void
+  readonly beforeReply?: () => Promise<void>
+  readonly recordTakes?: boolean
+  /** What a take does instead of the default (written under the directory when `recordTakes`). */
+  readonly taken?: UserTurnRouterOptions["taken"]
   /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
    *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
   readonly servesPicture?: boolean
 }): Promise<Harness> {
-  const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
+  const directory = input.directory ?? turnDirectory()
   const stateFile = userTurnStateFile(directory, SESSION)
   const state = userTurnState(stateFile, await readUserTurnState(stateFile))
   const replies: Harness["replies"] = []
@@ -225,6 +242,12 @@ async function harness(input: {
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
   })
   const router = createUserTurnRouter({
+    taken:
+      input.taken ??
+      (async (take) => {
+        if (!input.recordTakes) return
+        await recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
+      }),
     dispatch: async () =>
       ({
         acceptMessageDelivery: async (id: string, attempt: number) => {
@@ -247,6 +270,7 @@ async function harness(input: {
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
+      await input.beforeReply?.()
       order.push(`reply:${result.body ?? result.error ?? ""}`)
       replies.push({ delivery, ...result })
       replySessions.push(acceptingSessionId)
@@ -269,6 +293,7 @@ async function harness(input: {
   })
   return {
     accepts,
+    close: () => router.idle(),
     directory,
     // As the live view taps the link (`startAgentStream`, `../src/agent-stream-runner`): the
     // Claude Code session sees each event first, then the router.
@@ -280,6 +305,7 @@ async function harness(input: {
     replies,
     replySessions,
     router: {
+      idle: router.idle,
       prepare: router.prepare,
       async route(rendered) {
         const write = await router.prepare(
@@ -409,7 +435,7 @@ for (const row of commandReplies) {
           ])
         }
       } finally {
-        await rm(session.directory, { recursive: true, force: true })
+        await session.close()
       }
     })
   }
@@ -428,7 +454,7 @@ for (const row of commandReplies) {
         command_outcome: row.claudeEffortOutcome ?? "ran",
       })
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 }
@@ -443,7 +469,7 @@ for (const line of ["/cost", "/effort:bogus"]) {
       await waitFor(async () => session.replies.length === 1, "the other command's reply")
       expect(session.replies[0]).toMatchObject({ body: output, command_outcome: "ran" })
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 }
@@ -465,7 +491,7 @@ test("a Send becomes the person's own message only once Dispatch has accepted th
     ])
     expect(session.replies).toEqual([])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -490,7 +516,7 @@ test("an accept that answers 404, throws, or times out leaves the card and puts 
       // The attempt is spent all the same: a later frame naming it is not accepted.
       expect((await readUserTurnState(session.stateFile)).handled).toEqual([`${MESSAGE}#1`])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -518,26 +544,29 @@ test("a frame naming an attempt Dispatch does not confirm never becomes a messag
     expect(mod.calls).toEqual([])
     expect(session.replies).toEqual([])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
 test("the attempts a session handled survive its restart, and the next process refuses them", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turns-"))
+  const directory = turnDirectory()
+  const sessions: Harness[] = []
   try {
     const first = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const before = await harness({ link: first.link, accept: () => accepted("ship it"), directory })
+    sessions.push(before)
     expect(await before.router.route(frame(personSends("ship it")))).toBe(true)
     await before.state.idle()
 
     const second = fakeMod({ "session.message": () => ({ as: "prompt" }) })
     const after = await harness({ link: second.link, accept: () => accepted("ship it"), directory })
+    sessions.push(after)
 
     expect(await after.router.route(frame(personSends("ship it")))).toBe(false)
     expect(after.accepts).toEqual([])
     expect(second.calls).toEqual([])
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    for (const session of sessions) await session.router.idle()
   }
 })
 
@@ -557,7 +586,7 @@ test("a message taken while no row could exist is never recorded as shown, so it
     expect(recorded.handled).toEqual([`${MESSAGE}#1`])
     expect(recorded.rows).toEqual([])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -573,7 +602,11 @@ for (const [name, body] of [
     const mod = fakeMod({
       "session.message": () => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }),
     })
-    const session = await harness({ link: mod.link, accept: () => accepted(body) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
     try {
       expect(await session.router.route(frame(personSends(body)))).toBe(true)
       await waitFor(async () => session.replies.length === 1, "the reply naming the failure")
@@ -587,8 +620,9 @@ for (const [name, body] of [
       expect(mod.madeOf("session.message")).toHaveLength(1)
       expect(mod.madeOf("command.run")).toEqual([])
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 }
@@ -614,7 +648,7 @@ test("the body goes to the mod as the person's own message, and its row is recor
     // on the live view.
     expect(session.state.messageOf("row-1")).toBe(MESSAGE)
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -669,24 +703,7 @@ test("a person's message whose answer was late is one write with the card its re
     expect(written[0]?.eventId).toBe("evt-late")
     expect(written[0]?.message).toEqual({ kind: "person", messageId: MESSAGE, text: "ship it" })
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
-  }
-})
-
-// A message the mod took as the prompt of a new turn answers with the prompt alone and no row
-// of its own: the row Claude Code writes for a prompt is the prompt's, the router recognises
-// the message by its text instead, and nothing is recorded here (`../src/mod-session`,
-// `deliver`).
-test("a body the mod took as a prompt is recorded as no row of its own", async () => {
-  const mod = fakeMod({ "session.message": () => ({ as: "prompt" }) })
-  const session = await harness({ link: mod.link, accept: () => accepted("ship it") })
-  try {
-    expect(await session.router.route(frame(personSends("ship it")))).toBe(true)
-    await session.state.idle()
-
-    expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
-  } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -705,7 +722,7 @@ test("a slash message runs and posts the mod's output as Send", async () => {
     expect(session.replies[0]?.body).toBe(output)
     expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -754,7 +771,7 @@ for (const [body, suffix] of [
       })
       expect(session.replySessions).toEqual([SESSION])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 }
@@ -793,7 +810,7 @@ test("a prepared slash Send runs only at handoff and replies for the session tha
       followUp: false,
     })
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -812,7 +829,7 @@ test("a command whose result puts its output in `context` reaches the person as 
     expect(mod.madeOf("command.run")).toEqual([{ command: "context", token: expect.any(String) }])
     expect(session.replies.map((posted) => posted.body)).toEqual([table])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -838,7 +855,7 @@ test("a command whose result carries no output is answered from the row Claude C
 
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -862,7 +879,7 @@ test("a command that printed nothing is answered saying so rather than with sile
     expect(session.replies.map((posted) => posted.body)).toEqual([commandPrintedNothing("/clear")])
     expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -888,7 +905,7 @@ test("a command Claude Code runs under another name is still answered from that 
 
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -921,7 +938,7 @@ test("a command a person typed at the terminal is not the answer to one still wa
 
     expect(session.replies.map((posted) => posted.body)).toEqual([commandPrintedNothing("/cost")])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -957,7 +974,7 @@ test("a command that has not ended in time is answered that it is waiting, and i
     expect(session.replies[1]?.command_outcome).toBe("ran")
   } finally {
     held.resolve()
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1000,7 +1017,7 @@ test("the refusal that follows a waiting reply for a Send asks Dispatch to post 
     expect(session.replySessions).toEqual([undefined, SESSION])
   } finally {
     held.resolve()
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1021,7 +1038,7 @@ test("a disconnected Claude Code session refuses the slash Send without running 
       followUp: false,
     })
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1039,7 +1056,7 @@ test("a model pick sets the model and answers naming it, with the header refresh
     expect(session.order).toEqual(["refresh", `reply:${modelPicked("anthropic/claude-opus-4-1")}`])
     expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1145,7 +1162,7 @@ test("a pane's pick Claude Code did not set is answered refused, naming why and 
       ])
       expect(session.order).toEqual(["refresh", refusedPick(name, printed)])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -1170,7 +1187,7 @@ test("a pane's pick Claude Code set, a listed model or a full id, is answered na
       ])
       expect(session.order).toEqual(["refresh", `reply:${modelPicked(`anthropic/${name}`)}`])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -1210,7 +1227,7 @@ test("a pane's pick Claude Code set and said more of is answered with its own wo
 
       expect(session.order).toEqual(["refresh", `reply:${printed}`])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -1232,7 +1249,7 @@ test("a terminal session's pick its /config row denied is answered refused, nami
     expect(mod.madeOf("config.set")).toEqual([{ key: "model", value: "probe-missing-model" }])
     expect(session.order).toEqual(["refresh", refusedPick("probe-missing-model", denied)])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1266,7 +1283,7 @@ test("a refused pick whose list of models cannot be read is still answered refus
         refusedPick("probe-missing-model", PROBE_REFUSED, { error }),
       ])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -1285,7 +1302,7 @@ test("a thinking pick sets the effort of every later request and answers naming 
     expect(session.order).toEqual(["picked:high", "refresh", `reply:${thinkingPicked("high")}`])
     expect(session.replies[0]?.command_outcome).toBe("ran")
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1306,7 +1323,7 @@ test("a BTW is answered from the model's fork and adds nothing to the conversati
     // A BTW is no attempt of a person's own turn: nothing of it is spent.
     expect(session.accepts).toEqual([])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1341,7 +1358,7 @@ test("a BTW answer that landed with no answer back is followed by no error reply
     expect(session.warnings).toHaveLength(1)
     expect(session.warnings[0]).toStartWith(`a BTW answer to message ${MESSAGE} landed on Dispatch`)
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1363,7 +1380,7 @@ test("a BTW answer still running on Dispatch gets no replacement error reply", a
       `a BTW answer to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
     )
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1382,7 +1399,7 @@ test("a reply that landed with no answer back is not said to have missed Dispatc
     expect(session.warnings).toHaveLength(1)
     expect(session.warnings[0]).toStartWith(`a reply to message ${MESSAGE} landed on Dispatch`)
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1404,7 +1421,7 @@ test("a reply still running on Dispatch is named on its line with its key", asyn
       `a reply to message ${MESSAGE} ${stillRunningText(true)} on Dispatch under key reply-key`,
     )
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1438,7 +1455,7 @@ test("a reply or a BTW answer Dispatch refused is said not posted, with Dispatch
     expect(session.warnings[1]).toStartWith(`a BTW answer to message ${MESSAGE} was not posted`)
     expect(session.warnings[1]).toContain("ATTEMPT_SETTLED")
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1477,7 +1494,7 @@ for (const [name, failure] of [
         `a reply to message ${MESSAGE} may or may not have been posted`,
       )
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 
@@ -1498,7 +1515,7 @@ for (const [name, failure] of [
         `a BTW answer to message ${MESSAGE} may or may not have been posted`,
       )
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   })
 }
@@ -1527,7 +1544,7 @@ test("an accept that landed with no answer back keeps the card, saying the accep
     expect(mod.calls).toEqual([])
     expect(session.warnings).toEqual([acceptLanded(MESSAGE, landed)])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1557,7 +1574,7 @@ test("in a Legion pane the person's message goes to the bridge's inbox and its r
     })
     expect(session.state.messageOf("row-9")).toBe(MESSAGE)
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1593,7 +1610,108 @@ test("in a Legion pane the row of a message embedding a picture is recognised wi
     })
     expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
+  }
+})
+
+// A recognised row's record and the take it reports are writes the router starts on its own, the
+// take only once the record has landed; a stop waits on `idle`, so it resolves only after both,
+// also for a row recognised while it is already waiting.
+for (const when of ["before", "while"] as const) {
+  test(`the router's idle waits for the take of a row recognised ${when} it waits`, async () => {
+    const held = Promise.withResolvers<void>()
+    let landed = false
+    const session = await harness({
+      link: fakeMod({}).link,
+      taken: async () => {
+        await held.promise
+        landed = true
+      },
+    })
+    const recognise = (): void =>
+      session.observe({
+        kind: "append",
+        uuid: "row-tagged",
+        door: "prompt",
+        origin: { kind: "user" },
+        dispatchMessageId: MESSAGE,
+        message: { type: "user", content: [{ type: "text", text: "tagged words" }] },
+      })
+    try {
+      if (when === "before") recognise()
+      let idled = false
+      const idle = session.router.idle().then(() => {
+        idled = true
+      })
+      if (when === "while") recognise()
+      // The row's record lands here, and its take starts and is held: an `idle` that did not wait
+      // for the take has resolved by the next turn of the event loop.
+      await session.state.idle()
+      const turn = Promise.withResolvers<void>()
+      setImmediate(turn.resolve)
+      await turn.promise
+      expect(idled).toBe(false)
+      held.resolve()
+      await idle
+      expect(landed).toBe(true)
+      expect(session.state.messageOf("row-tagged")).toBe(MESSAGE)
+    } finally {
+      held.resolve()
+      await session.close()
+    }
+  })
+}
+
+// A recovered Send records its row on disk and then its take (`recordRecovered`); the router's
+// `idle`, which a stop awaits, must wait for that take as for any other the router started.
+test("the router's idle waits for the take of a recovered Send", async () => {
+  const held = Promise.withResolvers<void>()
+  let landed = false
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "prompt", uuid: "recovered-row" }),
+  })
+  const text = "a message the stopped session took through its composer"
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, { ready, current, beforeWrite }) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        expect(current()).toBe(true)
+        beforeWrite()
+        return true
+      },
+    },
+    accept: () => accepted(text),
+    taken: async () => {
+      await held.promise
+      landed = true
+    },
+  })
+  try {
+    expect(await session.router.route(frame(personSends(text)))).toBe(true)
+    expect(session.state.messageOf("recovered-row")).toBe(MESSAGE)
+    let idled = false
+    const idle = session.router.idle().then(() => {
+      idled = true
+    })
+    // Every write but the held take has landed by the next turn of the event loop: an `idle` that
+    // did not wait for the take has resolved by then.
+    await session.state.idle()
+    const turn = Promise.withResolvers<void>()
+    setImmediate(turn.resolve)
+    await turn.promise
+    expect(idled).toBe(false)
+    held.resolve()
+    await idle
+    expect(landed).toBe(true)
+  } finally {
+    held.resolve()
+    await session.close()
   }
 })
 
@@ -1614,7 +1732,7 @@ test("a withdrawn bridge delivery never claims a later row containing the same w
     })
     expect(session.state.messageOf("a-later-row")).toBeUndefined()
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1629,6 +1747,7 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
   })
   const text = "@literal-file\nSecond line"
   const session = await harness({
+    recordTakes: true,
     link: mod.link,
     pane: {
       verify: async () => undefined,
@@ -1664,13 +1783,17 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     })
     expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
     expect(answered).toBe(false)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
     expect(await delivery).toBe(true)
     expect((await readUserTurnState(session.stateFile)).rows).toEqual([
       { row: "exact-Claude-row", message_id: MESSAGE },
     ])
+    await until("the recovered terminal take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1731,7 +1854,7 @@ test("after a tmux stop, a message with a picture enters as its text alone and i
       { row: "picture-message-row", message_id: MESSAGE },
     ])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1762,7 +1885,7 @@ test("only the exact stopped prompt refusal reaches the pane guard, and a failed
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
       expect(mod.calls.map((call) => call.call)).toEqual(["session.message"])
     } finally {
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   }
 })
@@ -1804,7 +1927,7 @@ test("a stopped slash message keeps the command route, submits the exact line on
     })
     expect(keys).toEqual(["Enter"])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1843,7 +1966,7 @@ test("a stopped row-only /cost command replies from stdout and claims its echo",
     expect(mod.madeOf("command.run")).toEqual([{ command: "cost", token: expect.any(String) }])
     expect(mod.madeOf("session.message")).toEqual([])
   } finally {
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -1884,7 +2007,7 @@ test("a stopped command captures echo and stdout before composer.run answers", a
     expect(session.replies.map((posted) => posted.body)).toEqual(["Total cost:            $0.0993"])
   } finally {
     finishing.resolve({})
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -2187,7 +2310,7 @@ test.each([
     } finally {
       jest.useRealTimers()
       finishing.resolve({})
-      await rm(session.directory, { recursive: true, force: true })
+      await session.close()
     }
   },
 )
@@ -2250,7 +2373,7 @@ test("an unanswered admission delivers the normal command failure at three secon
   } finally {
     jest.useRealTimers()
     await server.close()
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
 
@@ -2339,6 +2462,218 @@ test("an admitted command keeps the ten-second waiting reply and the ordinary 24
   } finally {
     jest.useRealTimers()
     await server.close()
-    await rm(session.directory, { recursive: true, force: true })
+    await session.close()
   }
 })
+
+for (const [body, mode] of [
+  ["plain Send", "steer"],
+  ["!plain bang input", "aside"],
+] as const) {
+  test(`${mode} becomes take evidence only at the actual Claude terminal row`, async () => {
+    const session = await harness({
+      link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+      accept: () => accepted(body),
+      recordTakes: true,
+    })
+    try {
+      await session.router.route(frame(personSends(body, { mode })))
+      await session.state.idle()
+      // The prompt API can resolve undefined before any row exists.
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      session.observe({
+        kind: "append",
+        uuid: `actual-${mode}`,
+        door: "prompt",
+        origin: { kind: "user" },
+        message: { type: "user", content: [{ type: "text", text: body }] },
+      })
+      await session.state.idle()
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+        { row: `actual-${mode}`, message_id: MESSAGE },
+      ])
+      await until("the actual terminal row's marker", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+test("a pane take is recorded after the bridge took the step, under the original recipient", async () => {
+  const reached = Promise.withResolvers<void>()
+  const bridge = Promise.withResolvers<"taken">()
+  let recipient = SESSION
+  const session = await harness({
+    link: fakeMod({}).link,
+    recordTakes: true,
+    sessionId: () => recipient,
+    accept: () => accepted("pane take"),
+    inbox: async () => {
+      reached.resolve()
+      return bridge.promise
+    },
+  })
+  try {
+    const delivery = session.router.route(frame(personSends("pane take")))
+    await reached.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    recipient = "new-session"
+    bridge.resolve("taken")
+    await delivery
+    await until("the pane take marker", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+    expect(await recordedTakes(session.directory, recipient)).toEqual(new Set())
+  } finally {
+    bridge.resolve("taken")
+    await session.close()
+  }
+})
+
+for (const result of ["withdrawn", "failed"] as const) {
+  test(`a ${result} pane delivery leaves no take`, async () => {
+    const session = await harness({
+      link: fakeMod({}).link,
+      recordTakes: true,
+      accept: () => accepted("never taken"),
+      inbox: async () => {
+        if (result === "failed") throw new Error("bridge disconnected")
+        return { outcome: "withdrawn", reason: "Stop withdrew it" }
+      },
+    })
+    try {
+      const delivery = session.router.route(frame(personSends("never taken")))
+      if (result === "failed") await expect(delivery).rejects.toThrow("bridge disconnected")
+      else expect(await delivery).toBe("withdrawn")
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+for (const landed of [false, true]) {
+  test(`a BTW take follows its posted side answer${landed ? ", including a known-landed write" : ""}`, async () => {
+    const posting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const session = await harness({
+      link: fakeMod({
+        "model.fork": () => ({ isAnswered: true as const, text: "the side answer" }),
+      }).link,
+      recordTakes: true,
+      repliesLand: landed,
+      beforeReply: async () => {
+        posting.resolve()
+        await release.promise
+      },
+    })
+    try {
+      await session.router.route(frame(personSends("side question", { mode: "btw" })))
+      await posting.promise
+      expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      release.resolve()
+      await until("the posted BTW take", async () =>
+        (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+      )
+      expect(session.replies).toHaveLength(1)
+    } finally {
+      release.resolve()
+      await session.close()
+    }
+  })
+}
+
+test("a failed side question's posted error is not a take", async () => {
+  const session = await harness({
+    link: fakeMod({
+      "model.fork": () => {
+        throw new Error("side question failed")
+      },
+    }).link,
+    recordTakes: true,
+  })
+  try {
+    await session.router.route(frame(personSends("side question", { mode: "btw" })))
+    await until("the side question's error", () => session.replies.length === 1)
+    expect(session.replies[0]?.error).toContain("side question failed")
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+  } finally {
+    await session.close()
+  }
+})
+
+test("a command still-running notice is not a take; only the posted final reply records it", async () => {
+  const running = Promise.withResolvers<void>()
+  const postingFinal = Promise.withResolvers<void>()
+  const finalReply = Promise.withResolvers<void>()
+  let posts = 0
+  const session = await harness({
+    link: fakeMod({
+      "command.run": async () => {
+        await running.promise
+        return { text: "final output" }
+      },
+    }).link,
+    accept: () => accepted("/clear"),
+    commandWaitingMs: 1,
+    recordTakes: true,
+    beforeReply: async () => {
+      if (++posts !== 2) return
+      postingFinal.resolve()
+      await finalReply.promise
+    },
+  })
+  try {
+    await session.router.route(frame(personSends("/clear")))
+    // The wait observes the real command-notice timer, not a guessed duration.
+    await until("the still-running notice", () => session.replies.length === 1)
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    running.resolve()
+    await postingFinal.promise
+    expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+    finalReply.resolve()
+    await until("the final command take", async () =>
+      (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+    )
+  } finally {
+    running.resolve()
+    finalReply.resolve()
+    await session.close()
+  }
+})
+
+for (const posted of ["success", "landed", "failed"] as const) {
+  test(`a command with no final acknowledgment gets a local take only if its final reply was posted (${posted})`, async () => {
+    const failure = new Error("the final reply was not posted")
+    const session = await harness({
+      link: fakeMod({
+        "command.run": () => {
+          throw new ModRequestUnansweredError("command acknowledgment lost")
+        },
+      }).link,
+      accept: () => accepted("/clear"),
+      recordTakes: true,
+      repliesLand: posted === "landed",
+      ...(posted === "failed" ? { repliesFail: failure } : {}),
+    })
+    try {
+      await session.router.route(frame(personSends("/clear")))
+      if (posted === "failed") {
+        await until("the failed final post", () => session.warnings.length === 1)
+        expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
+      } else {
+        await until("the posted final reply's take", async () =>
+          (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
+        )
+      }
+      expect(session.replies[0]).not.toHaveProperty("command_outcome")
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+}

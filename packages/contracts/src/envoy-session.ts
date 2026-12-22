@@ -56,10 +56,12 @@ export const SESSION_CLAIM_STALE_MS = 300_000;
 export const LISTENER_CALL_TIMEOUT_MS = 5_000;
 
 /**
- * The delay between one envoy-client attempt and the next: long enough for a listener restarting
- * under the same address to be listening again, short enough to leave the whole call inside its
- * caller's budget. Generated into Go as `contracts.ListenerCallRetryDelay` so a whole call's cost
- * is computed from one number on both sides.
+ * The longest wait between one envoy-client attempt and the next: the client draws each wait
+ * uniformly from half of it to all of it, so sessions whose calls fail together spread their next
+ * attempts over that window. The wait gives a listener restarting under the same address time to
+ * be listening again, and the longest one still leaves the whole call inside its caller's budget.
+ * Generated into Go as `contracts.ListenerCallRetryDelay` so the most a whole call costs is
+ * computed from one number on both sides.
  */
 export const LISTENER_CALL_RETRY_DELAY_MS = 250;
 

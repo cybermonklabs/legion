@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -54,27 +54,21 @@ func verifyCreatesOf(creates []testnats.ConsumerCreate) []testnats.ConsumerCreat
 
 // verifyWatchConsumer is the name of the consumer of the verify requests' watch, nats.go's ordered
 // consumer: the one consumer of the CI bucket's stream that reads the verify keys alone
-// (verifyWatchFilter), beside the listener's watch of every key. A listing that fails fails the
-// test, so one that read nothing is never taken for a stream with no such consumer.
+// (verifyWatchFilter), beside the listener's watch of every key. bus.ListConsumers lists each
+// consumer once, where nats.go's lister answers one twice when another closes while the server
+// reads the page, as a watch's consumer does when a reconnect replaces it. A listing that fails
+// fails the test, so one that read nothing is never taken for a stream with no such consumer.
 func (h *harness) verifyWatchConsumer() string {
 	h.t.Helper()
-	js, err := jetstream.New(h.bus.Connection(), testnats.RequestTimeout(h.t))
+	infos, err := bus.ListConsumers(h.natsGiveUp, h.bus.Connection(), "KV_"+bus.CIStateBucket)
 	if err != nil {
-		h.t.Fatalf("JetStream: %v", err)
+		h.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
-	stream, err := js.Stream(h.natsGiveUp, "KV_"+bus.CIStateBucket)
-	if err != nil {
-		h.t.Fatalf("read the CI bucket's stream: %v", err)
-	}
-	lister := stream.ListConsumers(h.natsGiveUp)
 	var names []string
-	for info := range lister.Info() {
+	for _, info := range infos {
 		if info.Config.FilterSubject == verifyWatchFilter {
 			names = append(names, info.Name)
 		}
-	}
-	if err := lister.Err(); err != nil {
-		h.t.Fatalf("list the CI bucket's consumers: %v", err)
 	}
 	if len(names) != 1 {
 		h.t.Fatalf("the CI bucket's stream carries %d consumers of the verify requests (%v), want the watch's one", len(names), names)
@@ -314,9 +308,7 @@ func TestAfterTheCIBucketIsCreatedAgainTheVerifyListingIsTheNewBuckets(t *testin
 	stale := h.waitListed(old, h.mustPutVerifyRequest(h.ciBucket(), old, 1))
 
 	js := h.bus.JS()
-	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
-		t.Fatalf("delete the CI bucket: %v", err)
-	}
+	bustest.RemoveBucket(t, js, bus.CIStateBucket)
 	// The config the listener's store makes the bucket with (startListener).
 	testnats.RecreateKeyValue(t, js, &nats.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: nats.FileStorage, TTL: time.Hour})
 	fresh := verifyHead(2)

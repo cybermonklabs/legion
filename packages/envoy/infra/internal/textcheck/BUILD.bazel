@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "textcheck",
@@ -14,20 +15,37 @@ go_test(
         "gcp_imports_test.go",
         "test_executables_test.go",
     ],
-    # Host go list reads package sources and module metadata from the tree.
-    # Compiled core/gcp libraries in data would needlessly build cloud providers.
+    # Its go list -deps of core and gcp runs the declared go with its module proxy in the tree of
+    # the files declared here (source_tree, testcheckout): this module's every file, which the fork
+    # lock check also walks, the sources of the Envoy packages core and gcp import (listed_go_srcs)
+    # and the workspace and module files (the go tool's //:go_work). No compiled core or gcp library
+    # is in data, which would build the cloud providers. A file it does not declare is not in the
+    # tree, so it runs in the sandbox and Bazel can reuse its result.
     data = [
+        ":listed_go_srcs",  # keep
         "//packages/envoy/infra:tree",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":textcheck"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The sources of core and gcp and of every package of this repository they import, which
+# textcheck_test's go list -deps reads (bazel/go:srcs.bzl): the infra module's own are in its tree
+# too, the Envoy module's only here. It compiles nothing.
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/infra/gcp",
     ],
 )

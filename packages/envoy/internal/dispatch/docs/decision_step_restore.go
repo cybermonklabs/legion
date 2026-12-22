@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // ErrAnotherBuildLive refuses the decisions step's third phase while processes.Live lists a
@@ -165,7 +165,8 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 		for _, superseded := range result.Superseded {
 			s.log().Info("dispatch: decisions step superseded an approval",
 				"issue", issue, "document", superseded.Document, "review", superseded.Approval.ReviewID,
-				"approved_version", superseded.Approval.ApprovedVersion, "asks", superseded.Asks, "nodes", superseded.Nodes)
+				"approved_version", superseded.Approval.ApprovedVersion, "carries_version", superseded.CarriesVersionText(),
+				"asks", superseded.Asks, "nodes", superseded.Nodes)
 		}
 		for _, rebuilt := range result.Rebuilt {
 			s.log().Info("dispatch: decisions step rebuilt a document's history past the decode cap",
@@ -289,7 +290,7 @@ func (s *DecisionStep) RunByHand(ctx context.Context, project string, convert, d
 	if dryRun && s.documents != nil && s.documents.SchedulesCompaction() {
 		return DecisionPass{}, ErrDryRunSchedulesCompaction
 	}
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	conn, err := s.acquireStepConn(ctx)
 	if err != nil {
 		return DecisionPass{}, err

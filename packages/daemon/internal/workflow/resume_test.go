@@ -23,8 +23,8 @@ func TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, tc := range []struct{ key, by string }{{"LEGION-208", "daemon"}, {"LEGION-209", "unknown"}} {
-		seedIssue(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tc.key, Project: "LEGION", Title: tc.key, Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
+		seedAt(t, pool, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tc.key, Project: "LEGION", Title: tc.key, Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, phase.Implementing)
 		seedSlot(t, pool, record.Slot{Issue: tc.key, Index: i})
 		token, err := claim.NewToken(project, tc.key, claim.RoleImplementer)
 		if err != nil {
@@ -38,7 +38,7 @@ func TestTheBootStartsNoClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 		}
 	}
 
-	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("apply the boot: %v", err)
 	}
 

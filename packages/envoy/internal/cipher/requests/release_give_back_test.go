@@ -102,7 +102,7 @@ func newGiveBackFixtureOf(t *testing.T, rules proxyrules.Rules, file string) *gi
 	app := secrets.GitHubApp{Base: service.URL()}
 	f.Machine = &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, local, file),
+		Policy:     policytest.BoundProfiled(t, local, st, file),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,
@@ -303,29 +303,40 @@ func TestAReleaseDoesNotWaitOnItsGiveBack(t *testing.T) {
 // TestAGiveBackIsHandedTheProfilesValueForm: a release gives each value it hands nobody back with
 // the value form of the GitHub profile it was minted for (Machine.GiveBacks), so the minter's
 // GiveBack reads the value as that form says instead of guessing it from the value's text. APP_KEY
-// of either form, behind the airlock so the session's release gives its token back, is given back
-// as its own form, and the token it minted is revoked at GitHub.
+// of the installations form, behind the airlock so the session's release gives its token back, and
+// APP_KEY of the value-token form, outside the airlock in a release whose grant.used row fails, are
+// each given back as their own form, and the token minted is revoked at GitHub. A value-token
+// profile behind the airlock is served its scope's token, which no give-back takes.
 func TestAGiveBackIsHandedTheProfilesValueForm(t *testing.T) {
 	t.Parallel()
 	appBehind := proxyrules.Rules{Names: []proxyrules.Binding{{Name: "APP_KEY", Kind: "example"}}}
-	for form, profile := range map[string]string{
-		githubname.ValueInstallations: policytest.AppProfile("APP_KEY"),
-		githubname.ValueToken:         `{"name": "APP_KEY", "github": {"accounts": ["` + standInOwner + `"], "permissions": {"metadata": "read"}, "value": "token"}}`,
+	for _, row := range []struct {
+		form, profile string
+		rules         proxyrules.Rules
+		// failing breaks the release's grant.used row, so a release that hands its token to the
+		// session hands it to nobody.
+		failing bool
+	}{
+		{githubname.ValueInstallations, policytest.AppProfile("APP_KEY"), appBehind, false},
+		{githubname.ValueToken, `{"name": "APP_KEY", "github": {"accounts": ["` + standInOwner + `"], "permissions": {"metadata": "read"}, "value": "token"}}`, proxyrules.Rules{}, true},
 	} {
-		t.Run(form, func(t *testing.T) {
-			f := newGiveBackFixtureOf(t, appBehind, policytest.KindsFile(profile))
+		t.Run(row.form, func(t *testing.T) {
+			f := newGiveBackFixtureOf(t, row.rules, policytest.KindsFile(row.profile))
 			giveBack := f.GiveBacks[policy.TypeGitHubApp]
 			var forms []string
 			f.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: func(ctx context.Context, name, value, given string) {
 				forms = append(forms, given)
 				giveBack(ctx, name, value, given)
 			}}
-			if _, err := f.Values(t.Context(), f.grantID, f.enrollmentID, requests.ReleaseCall{}); err != nil {
-				t.Fatalf("Values: %v", err)
+			if row.failing {
+				renameTable(t, f, "audit")
+			}
+			if _, err := f.Values(t.Context(), f.grantID, f.enrollmentID, requests.ReleaseCall{}); (err != nil) != row.failing {
+				t.Fatalf("Values: %v; want a failure %t", err, row.failing)
 			}
 			f.WaitGiveBacks()
-			if len(forms) != 1 || forms[0] != form {
-				t.Fatalf("the give-back was handed the forms %q; want %q once", forms, form)
+			if len(forms) != 1 || forms[0] != row.form {
+				t.Fatalf("the give-back was handed the forms %q; want %q once", forms, row.form)
 			}
 			if minted, live := f.live(t); len(minted) != 1 || len(live) != 0 {
 				t.Fatalf("the release minted %d tokens, %d of them live after the give-back; want one, revoked", len(minted), len(live))

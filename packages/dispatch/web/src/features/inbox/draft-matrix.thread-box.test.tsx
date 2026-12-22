@@ -58,7 +58,6 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -74,11 +73,13 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type {
   Agent,
   Comment,
+  CommentRead,
   IssueDetails,
   Message,
   MessageRead,
@@ -88,7 +89,7 @@ import type {
 import type { SentRequest } from "../conversation/send-request";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { threadSendKey } from "./ThreadBody";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -127,6 +128,11 @@ function rootComment(id: string, issueKey: string): Comment {
     turn: null,
   };
 }
+
+const commentThreads: readonly CommentRead[] = [
+  { comment: rootComment("comment-1", "CORE-1"), replies: [] },
+  { comment: rootComment("comment-9", "CORE-2"), replies: [] },
+];
 
 function commentRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
   return {
@@ -244,8 +250,9 @@ interface Column {
 /** A query client signed in as the reader, holding the two comment threads' roots. */
 function commentsClient(): QueryClient {
   const client = signedInAsReader(newQueryClient());
-  client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
-  client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+  for (const thread of commentThreads) {
+    client.setQueryData(["comment", thread.comment.id], thread);
+  }
   return client;
 }
 
@@ -271,12 +278,10 @@ async function openColumn(
     }),
     // The column reads one field of the issue: whether it is closed.
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    // A newer answer is fetched by invalidating every read, the comments too, which a box drawn
-    // after it reads again.
-    spyOn(api, "listComments").mockImplementation(async (issueKey) => [
-      rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
-    ]),
+    // The tests invalidate the cache after writes, so the thread read must answer again.
+    mockCommentThreadReads(commentThreads),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])

@@ -248,8 +248,7 @@ test("an agent's quote-anchored comment and ask render as highlights in open edi
   }
 });
 
-// @pr: A two-context race: a highlight has to follow the other browser's edits and keep its anchor state.
-test("highlights follow edits in the other browser and preserve their anchor state @pr", async ({
+test("highlights follow edits in the other browser and preserve their anchor state", async ({
   browser,
 }) => {
   await createProject({ key: "FOLLOW", name: "Following highlights" });
@@ -329,8 +328,7 @@ test("highlights follow edits in the other browser and preserve their anchor sta
 });
 
 // SLOW(>=2s): two browser contexts, two suggestion sends and the accept and reject round trips.
-// @pr: The live document's settlement: an accepted suggestion changes the text in both browsers and names a version; a rejected one leaves it.
-test("accepting a suggestion changes the text in both browsers and names a version; rejecting leaves the text @pr", async ({
+test("accepting a suggestion changes the text in both browsers and names a version; rejecting leaves the text", async ({
   browser,
 }) => {
   await createProject({ key: "SUG", name: "Suggestions" });
@@ -789,7 +787,7 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     await setSheet(page, testInfo.project.name, true);
     const card = needsYouCards(page).getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("severity table shape");
-    await expect(card.getByLabel("Your answer")).toBeVisible();
+    await expect(card.getByLabel("Ask a question back")).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`margin-long-options-${testInfo.project.name}.png`),
     });

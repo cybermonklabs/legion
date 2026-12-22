@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -76,7 +77,7 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 		t.Fatalf("the cache's tests drive a real git: %v", err)
 	}
 	wrapper := filepath.Join(dir, "git")
-	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
+	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -180,11 +181,12 @@ func (r *testRunner) transfers() []string {
 // inStaging is whether transfer, one of transfers', is verb (ls-remote or fetch) run on the
 // temporary sibling of the cache's clone at dir (<dir>.clone-*): the cache's first fill reads
 // GitHub's HEAD and fetches the default branch there, then renames it into place
-// (workspace.Fetch). No git clone runs.
+// (workspace.Fetch). No git clone runs. Only the known final verb is split off, so spaces in the
+// git directory remain part of its path.
 func inStaging(transfer, dir, verb string) bool {
-	gitDir, ran, ok := strings.Cut(transfer, " ")
+	gitDir, endsInVerb := strings.CutSuffix(transfer, " "+verb)
 	suffix, staged := strings.CutPrefix(gitDir, "--git-dir="+dir+".clone-")
-	return ok && staged && suffix != "" && !strings.Contains(suffix, "/") && ran == verb
+	return endsInVerb && staged && suffix != "" && !strings.Contains(suffix, "/")
 }
 
 func (r *testRunner) seenTokens() []string {
@@ -516,14 +518,14 @@ func TestTarStreamsTheBareRepositorysRefsAndPacks(t *testing.T) {
 // history is whole.
 func indexed(t *testing.T, dir string) {
 	t.Helper()
-	packs, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "pack-*.pack"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, pack := range packs {
-		index := strings.TrimSuffix(pack, ".pack") + ".idx"
+	packDir := filepath.Join(dir, "objects", "pack")
+	for _, name := range mustReadDir(t, packDir) {
+		if matched, _ := filepath.Match("pack-*.pack", name); !matched {
+			continue
+		}
+		index := filepath.Join(packDir, strings.TrimSuffix(name, ".pack")+".idx")
 		if _, err := os.Stat(index); err != nil {
-			t.Fatalf("the cache streamed %s without its index: %v", filepath.Base(pack), err)
+			t.Fatalf("the cache streamed %s without its index: %v", name, err)
 		}
 	}
 	git(t, dir, "--git-dir="+dir, "fsck", "--connectivity-only")
@@ -542,21 +544,44 @@ func TestTheCachesClonesHistoryStaysPacked(t *testing.T) {
 	}
 }
 
-// A tar asked for while a fetch runs waits for the fetch and streams the state it left, and
-// /healthz keeps answering ready meanwhile: the kubelet's readiness probe never waits on a fetch.
+// A tar asked for while a fetch runs waits for the fetch, and /healthz keeps answering ready
+// meanwhile: the kubelet's readiness probe never waits on a fetch. Once the fetch ends the tar
+// streams the snapshot the cache checked before, with its digest, as every tar does until the
+// check of what the fetch brought ends; after that, a tar streams what the fetch brought.
 func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	opts.Refresh = 50 * time.Millisecond
 	c := start(t, opts)
-	c.ready(t)
-	moved := advance(t, remote, "moved")
+	before := c.ready(t).Head
+	// The hold is armed before the remote moves, so no refresh fetches and checks what moved it
+	// before the held fetch, which brings it.
 	started, release := run.hold()
 	defer release()
+	moved := advance(t, remote, "moved")
 	<-started
+	// The check of what the held fetch brings waits until the tar below is read, so the tar is
+	// taken before any switch to the new snapshot, whenever it reaches the lock.
+	checking, checked := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letCheck := func() { once.Do(func() { close(checked) }) }
+	t.Cleanup(letCheck)
+	run.instead("--objects", func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+		close(checking)
+		select {
+		case <-checked:
+		case <-ctx.Done():
+			return workspace.Result{}, ctx.Err()
+		}
+		return run.runner.Run(ctx, command)
+	})
 
-	streamed := make(chan []byte, 1)
+	type answer struct {
+		body    []byte
+		vouched string
+	}
+	streamed := make(chan answer, 1)
 	request, err := http.NewRequest(http.MethodGet, c.url+"/tar", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -566,12 +591,12 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Error(err)
-			streamed <- nil
+			streamed <- answer{}
 			return
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
-		streamed <- body
+		streamed <- answer{body, response.Header.Get(workspace.VerifiedHistoryHeader)}
 	}()
 	select {
 	case <-streamed:
@@ -582,16 +607,27 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		t.Fatalf("/healthz during the fetch answers %d %+v, want ready", status, health)
 	}
 	release()
-	var body []byte
+	var got answer
 	select {
-	case body = <-streamed:
+	case got = <-streamed:
 	case <-time.After(testTimeout):
 		t.Fatal("the tar never streamed once the fetch ended")
 	}
-	unpacked, _ := unpack(t, bytes.NewReader(body))
+	unpacked, _ := unpack(t, bytes.NewReader(got.body))
 	indexed(t, unpacked)
-	if got := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); got != moved {
-		t.Errorf("the tar's main is %s, want what the fetch brought, %s", got, moved)
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != before || got.vouched == "" {
+		t.Errorf("the tar after the fetch streamed main at %s vouched for %q, want the snapshot checked before the fetch, %s, with its digest", head, got.vouched, before)
+	}
+	testwait.Receive(t, "the check of what the fetch brought", checking)
+	letCheck()
+	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLine(c.log.all(), c.dir(), "since ") })
+	status, after := c.getTar(t)
+	if status != http.StatusOK {
+		t.Fatalf("/tar after the check answers %d", status)
+	}
+	unpacked, _ = unpack(t, bytes.NewReader(after))
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != moved {
+		t.Errorf("the tar's main after the check is %s, want what the fetch brought, %s", head, moved)
 	}
 }
 
@@ -780,7 +816,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}
 	release()
 
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "fetch failed; serving the clone as it was: ")
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
@@ -1292,9 +1328,14 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	pack := filepath.Join(c.dir(), "objects", "pack")
 	partial := filepath.Join(pack, "tmp_pack_Ab12Cd")
 	others := []string{filepath.Join(pack, "tmp_rev_Ef34Gh"), filepath.Join(pack, ".tmp-123-pack-0a1b.pack")}
-	kept, err := filepath.Glob(filepath.Join(pack, "pack-*"))
-	if err != nil || len(kept) == 0 {
-		t.Fatalf("the clone holds no pack to keep: %v", err)
+	var kept []string
+	for _, name := range mustReadDir(t, pack) {
+		if matched, _ := filepath.Match("pack-*", name); matched {
+			kept = append(kept, filepath.Join(pack, name))
+		}
+	}
+	if len(kept) == 0 {
+		t.Fatal("the clone holds no pack to keep")
 	}
 	keep := strings.TrimSuffix(kept[0], filepath.Ext(kept[0])) + ".keep"
 	if err := os.WriteFile(keep, nil, 0o644); err != nil {
@@ -1314,7 +1355,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	removal := func(path string) string {
 		return "removed the partial pack " + filepath.Base(path) + ", which a killed git left"
 	}
-	settled := testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	settled := testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		lines := c.log.all()
 		for _, path := range partials {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || !logged(lines, removal(path)) {
@@ -2171,9 +2212,15 @@ func TestCacheNarrowsAnOldFullVolumeBeforeServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packs, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "pack-*.pack"))
-	if err != nil || len(packs) == 0 {
-		t.Fatalf("the old cache's packs are %q (%v), want at least one", packs, err)
+	packDir := filepath.Join(dir, "objects", "pack")
+	var packs []string
+	for _, name := range mustReadDir(t, packDir) {
+		if matched, _ := filepath.Match("pack-*.pack", name); matched {
+			packs = append(packs, filepath.Join(packDir, name))
+		}
+	}
+	if len(packs) == 0 {
+		t.Fatalf("the old cache's packs are %q, want at least one", packs)
 	}
 	keep := strings.TrimSuffix(packs[0], ".pack") + ".keep"
 	if err := os.WriteFile(keep, nil, 0o644); err != nil {
@@ -2309,6 +2356,7 @@ func TestCacheRepacksAnUnmarkedDefaultBranchVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, filepath.Dir(dir), "clone", "--bare", "--single-branch", "--quiet", remote, dir)
+	git(t, dir, "--git-dir="+dir, "config", "remote.origin.url", workspace.GitHubURL(opts.Repo))
 	assertDefaultBranchOnly(t, dir)
 
 	log := &syncLog{}
@@ -2366,6 +2414,7 @@ func TestCacheFetchRepairsACloneWhoseHeadRefIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	git(t, filepath.Dir(dir), "clone", "--bare", "--quiet", remote, dir)
+	git(t, dir, "--git-dir="+dir, "config", "remote.origin.url", workspace.GitHubURL(opts.Repo))
 	git(t, dir, "--git-dir="+dir, "update-ref", "-d", "refs/heads/main")
 
 	c := cacheOn(t, opts)
@@ -2387,23 +2436,6 @@ func TestCachePreservesAUnicodeWhitespaceDefaultBranch(t *testing.T) {
 	if got, want := cacheRefs(t, c.dir()), []string{"refs/heads/" + branch}; !slices.Equal(got, want) {
 		t.Errorf("the cache's refs are %q, want %q", got, want)
 	}
-}
-
-func TestCacheRepacksAfterTheDefaultBranchHistoryIsRewritten(t *testing.T) {
-	remote := newRemote(t)
-	old := advance(t, remote, "old")
-	run := newTestRunner(t, remote)
-	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
-	c := start(t, opts)
-	if health := c.ready(t); health.Head != old {
-		t.Fatalf("the cache serves %s, want %s before rewriting the default branch", health.Head, old)
-	}
-	rewritten := forcePushMain(t, remote)
-
-	c.waitFor(t, "at the rewritten default branch", func(_ int, health Health) bool { return health.Head == rewritten })
-	narrowedBytes(t, c.log.all(), c.dir())
-	assertTarObjectsAreOnMain(t, c)
 }
 
 // A force-push of the default branch makes the next refresh narrow again, and its repack holds the
@@ -2690,7 +2722,7 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 
 	c := start(t, opts)
 	testwait.Receive(t, "the failed narrowing repack", repack)
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, testTimeout), testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		return logged(c.log.all(), "cache remains unavailable: ")
 	}) {
 		t.Fatalf("the failed narrowing did not name why the cache stayed unavailable: %q", c.log.all())
@@ -2802,6 +2834,8 @@ func branchCommit(t *testing.T, remote, branch, name string, body []byte) string
 	return git(t, work, "rev-parse", "HEAD")
 }
 
+// oldCache models the full bare clone an earlier cache release made from GitHub. The local remote
+// supplies its objects, but its origin records the GitHub URL, not the fixture's temporary path.
 func oldCache(t *testing.T, opts Options, remote string) {
 	t.Helper()
 	dir, err := workspace.CacheRepository(opts.Root, opts.Repo)
@@ -2813,6 +2847,7 @@ func oldCache(t *testing.T, opts Options, remote string) {
 	}
 	git(t, remote, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
 	git(t, filepath.Dir(dir), "clone", "--bare", "--quiet", remote, dir)
+	git(t, dir, "--git-dir="+dir, "config", "remote.origin.url", workspace.GitHubURL(opts.Repo))
 	if got, want := cacheRefs(t, dir), []string{"refs/heads/cold/x", "refs/heads/legion/K", "refs/heads/main", "refs/tags/cold-tag"}; !slices.Equal(got, want) {
 		t.Fatalf("the old cache's refs are %q, want %q", got, want)
 	}
@@ -2849,15 +2884,15 @@ func narrowedBytes(t *testing.T, lines []string, dir string) (int64, int64) {
 	if len(found) != 1 {
 		t.Fatalf("the cache logged %d narrowing lines for %s, want one: %q", len(found), dir, lines)
 	}
-	fields := strings.Fields(found[0])
-	if len(fields) != 4 {
+	fields := strings.Fields(strings.TrimPrefix(found[0], prefix))
+	if len(fields) != 2 {
 		t.Fatalf("the cache logged %q, want narrowed <dir> <bytes before> <bytes after>", found[0])
 	}
-	before, err := strconv.ParseInt(fields[2], 10, 64)
+	before, err := strconv.ParseInt(fields[0], 10, 64)
 	if err != nil {
 		t.Fatalf("the cache logged %q, whose before size is not a byte count: %v", found[0], err)
 	}
-	after, err := strconv.ParseInt(fields[3], 10, 64)
+	after, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil {
 		t.Fatalf("the cache logged %q, whose after size is not a byte count: %v", found[0], err)
 	}
@@ -2871,9 +2906,15 @@ func assertTarObjectsAreOnMain(t *testing.T, c *running) {
 		t.Fatalf("/tar answers %d, want 200", status)
 	}
 	unpacked, _ := unpack(t, bytes.NewReader(body))
-	indexes, err := filepath.Glob(filepath.Join(unpacked, "objects", "pack", "pack-*.idx"))
-	if err != nil || len(indexes) == 0 {
-		t.Fatalf("the tar holds indexes %q (%v), want at least one", indexes, err)
+	packDir := filepath.Join(unpacked, "objects", "pack")
+	var indexes []string
+	for _, name := range mustReadDir(t, packDir) {
+		if matched, _ := filepath.Match("pack-*.idx", name); matched {
+			indexes = append(indexes, filepath.Join(packDir, name))
+		}
+	}
+	if len(indexes) == 0 {
+		t.Fatalf("the tar holds indexes %q, want at least one", indexes)
 	}
 	requireIndexedOnMain(t, unpacked, indexes, "the streamed index")
 }
@@ -2933,13 +2974,15 @@ func forcePushMain(t *testing.T, remote string) string {
 
 func packNames(t *testing.T, dir string) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(dir, "objects", "pack", "pack-*"))
-	if err != nil {
-		t.Fatal(err)
+	packDir := filepath.Join(dir, "objects", "pack")
+	var names []string
+	for _, name := range mustReadDir(t, packDir) {
+		if matched, _ := filepath.Match("pack-*", name); matched {
+			names = append(names, name)
+		}
 	}
-	names := make([]string, 0, len(paths))
-	for _, path := range paths {
-		names = append(names, filepath.Base(path))
+	if len(names) == 0 {
+		t.Fatalf("the cache holds no pack entries in %s", packDir)
 	}
 	return names
 }

@@ -285,3 +285,56 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 		})
 	}
 }
+
+// Dispatch serves a minutes attribute's value, a plan task's size, as the JSON number of whole
+// minutes it holds, and every other attribute's value as a JSON string. PlanDocument holds the
+// number as its decimal text, as the plan document writes it, beside the string attributes, and
+// reads the block's text as it does with no size. The fault is a decoder that takes every value
+// for a string, which fails the whole plan read on the number. A value that is neither a string
+// nor a number fails the read, naming what it is.
+func TestPlanDocumentReadsANumericAttributeValue(t *testing.T) {
+	const markdown = ":::plan_task{#a steps=\"implementer\" size=\"90\"}\nDo the change.\n:::\n"
+	block := func(size any) map[string]any {
+		return map[string]any{
+			"id": "a", "type": "plan_task", "from": 0, "to": len(markdown) - 1, "token": "sha256:a",
+			"references": map[string]int{"comments": 0, "asks": 0},
+			"attributes": []map[string]any{
+				{"name": "steps", "value": "implementer", "kind": "string"},
+				{"name": "size", "value": size, "kind": "minutes"},
+			},
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		switch r.URL.Path + "?" + r.URL.RawQuery {
+		case "/api/v1/artifacts/plan-1/versions/1?blocks=true":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 1, "blocks": []map[string]any{block(90)}})
+		case "/api/v1/artifacts/plan-1/versions/2?blocks=true":
+			writeJSON(t, w, map[string]any{"markdown": markdown, "number": 2, "blocks": []map[string]any{block(true)}})
+		case "/api/v1/artifacts/plan-1?":
+			writeJSON(t, w, map[string]any{"id": "plan-1", "issue_key": "LEGION-12", "slug": "plan-md"})
+		default:
+			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	document, err := client.PlanDocument(context.Background(), "plan-1", 1)
+	if err != nil {
+		t.Fatalf("read a plan whose task carries a numeric size: %v", err)
+	}
+	if len(document.Blocks) != 1 {
+		t.Fatalf("plan document = %+v, want its one task block", document)
+	}
+	task := document.Blocks[0]
+	if want := map[string]string{"steps": "implementer", "size": "90"}; !reflect.DeepEqual(task.Attributes, want) {
+		t.Fatalf("task attributes = %v, want %v: the size as its decimal text", task.Attributes, want)
+	}
+	if task.Text != "Do the change." {
+		t.Fatalf("task text = %q, want its body", task.Text)
+	}
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 2); err == nil || !strings.Contains(err.Error(), "neither a JSON string nor a JSON number") {
+		t.Fatalf("a size served as true = %v, want a refusal naming it", err)
+	}
+}

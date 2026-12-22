@@ -38,8 +38,9 @@ func (r *stepRecordsRig) linkedNumber() int {
 
 func newLinkedWalk(t *testing.T) *linkedWalk {
 	t.Helper()
-	// The broker is taken first: testnats.URL empties it of every stream, and the scratch Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it, which the daemon then consumes Dispatch's events from.
+	// The broker is taken first: testnats.URL empties it of every stream, then
+	// startScratchDispatchOn provisions ENVOY_NOTIFICATIONS on it (testnatsstream.Provision) before
+	// Dispatch starts, and the daemon consumes Dispatch's events from that stream.
 	natsURL := testnats.URL(t)
 	through := behindTheWebhookCheck(t, startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL}))
 	walk := &linkedWalk{stepRecordsRig: newStepRecordsRigWith(t, newLiveProofWith(t, natsURL, false, true), through, 1)}
@@ -49,8 +50,8 @@ func newLinkedWalk(t *testing.T) *linkedWalk {
 
 // behindTheWebhookCheck is scratch as the daemon reaches it through a proxy that answers the check
 // of Dispatch's webhook App (checkWebhookApp) as installed on every repository, which the scratch
-// Dispatch, holding no GitHub App, cannot answer: a repository only a link names is otherwise held
-// unserved (linkUnserved). Every other request reaches scratch as it was sent.
+// Dispatch, holding no GitHub App, cannot answer: otherwise the webhook lookup fails and the link
+// is not read. Every other request reaches scratch as it was sent.
 func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispatch {
 	t.Helper()
 	target, err := url.Parse(scratch.base)
@@ -66,6 +67,8 @@ func behindTheWebhookCheck(t *testing.T, scratch *scratchDispatch) *scratchDispa
 		proxy.ServeHTTP(w, r)
 	}))
 	t.Cleanup(front.Close)
+	// The daemon signs its broker token's proof for the front's URL, which Dispatch takes once told.
+	scratch.acceptProofsAt(front.URL)
 	through := *scratch
 	through.base = front.URL
 	return &through

@@ -22,7 +22,8 @@ go_memstats_mspan_inuse_bytes go_memstats_mspan_sys_bytes go_memstats_next_gc_by
 go_memstats_other_sys_bytes go_memstats_stack_inuse_bytes go_memstats_stack_sys_bytes
 go_memstats_sys_bytes go_sched_gomaxprocs_threads go_threads
 legion_admission_cap legion_admission_pass_seconds legion_admission_slots legion_admission_waiting
-legion_boot_stage_seconds legion_build_info legion_claims_retired_total legion_db_pool_acquire_seconds
+legion_boot_stage_seconds legion_build_info legion_claims_retired_total legion_db_connection_wait_seconds
+legion_db_connections_in_use
 legion_db_pool_connections legion_db_statement_seconds_total legion_effect_goroutines
 legion_fact_apply_seconds legion_facts_applied_total legion_github_content_writes_total
 legion_github_rate_limit legion_github_rate_used legion_github_requests_total legion_head_moves_total
@@ -33,6 +34,7 @@ legion_kube_request_duration_seconds legion_kube_requests_total legion_launch_se
 legion_live_claim_plugin_contract_max legion_live_claim_plugin_contract_min legion_live_claims
 legion_lock_hold_seconds_total legion_lock_refusals_total legion_lock_takes_total legion_lock_wait_seconds_total
 legion_merge_forwards_total legion_outbox_effects_total legion_outbox_oldest_eligible_seconds legion_outbox_rows
+legion_outbox_unreadable_rows
 legion_phase_changes_total legion_pod_first_registration_seconds legion_pod_start_stage_seconds
 legion_pod_starts_total legion_pods legion_review_reasks_total legion_role_start_seconds
 legion_session_connections legion_state_lag_seconds legion_state_page_seconds legion_step_first_turn_seconds
@@ -45,7 +47,7 @@ process_virtual_memory_max_bytes`)
 
 func tenfoldSets() Sets {
 	s := Sets{Apps: []string{"implement", "review"}}
-	for i := range 44 {
+	for i := range 64 {
 		s.OutboxKinds = append(s.OutboxKinds, fmt.Sprintf("kind_%d", i))
 	}
 	for i := range 14 {
@@ -54,7 +56,7 @@ func tenfoldSets() Sets {
 	for i := range 8 {
 		s.Roles = append(s.Roles, fmt.Sprintf("role_%d", i))
 	}
-	for i := range 65 {
+	for i := range 80 {
 		s.Routes = append(s.Routes, fmt.Sprintf("GET /route/%d", i))
 	}
 	for i := range 43 {

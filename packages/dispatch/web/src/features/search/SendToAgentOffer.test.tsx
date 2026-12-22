@@ -59,6 +59,7 @@ function issueDetails(
     artifacts: [],
     assignee: null,
     blocked_by: [],
+    needs: [],
     children: [],
     claim,
     closed_at: null,
@@ -112,7 +113,7 @@ interface Stubs {
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(new Error("no registry"));
+  const listAgentStates = spyOn(api, "listAgentStates").mockRejectedValue(new Error("no registry"));
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
@@ -130,7 +131,7 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
     createAgentMessage,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgents, createAgentMessage]) {
+      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
         stub.mockRestore();
       }
       view.unmount();

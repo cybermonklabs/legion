@@ -6,16 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
+	"time"
 
 	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Introspect is what the broker knows about token, for the introspection route to answer with.
+// IntrospectAs is what the broker knows about token, for reader: the listed caller
+// (BROKER_API_ACCOUNTS) that asks at the introspection route, or the NATS auth service's reader,
+// config.NATSAuthReader(), for a session's token at the hub. Every read of a token names its
+// reader, so none skips the token's binding.
 //
 // It is built on the library's IntrospectToken rather than NewIntrospectionRequest: that one
 // authenticates its caller as an OAuth client, and this route's caller is Dispatch, authenticated
@@ -62,7 +69,56 @@ import (
 // reads it live only while its own row, the launcher credential it names and the machine login's
 // token it was traded from are (oauthstore.Store.GetAccessTokenSession), so a revoke or a retire
 // any broker build made ends it, and the library then reports it inactive.
-func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+//
+// Every active answer, a held one included, says how long it holds (ValidFor, validFor), counted
+// on the broker's clock once the token's checks and the hold's are done, so the not-held deadline
+// the hold answered bounds it: at most oauthwire.MaxValidFor, no later than a second before the
+// token expires or than that deadline, rounded down, and 0 for an answer that names no expiry. A
+// hold revokes nothing, so a held answer is counted as any other. An answer that is not active,
+// and a failure, carry none.
+//
+// A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the readers its entry names
+// alone (ClaimIntrospectors): to a reader that is not one of them it is answered not live, as a
+// token the broker never issued is, before any other claim or the hold is read, so that reader
+// learns nothing more of it, and the answer is logged at WARN naming the reader, the readers the
+// token is bound to and its session, never the token. A token bound to none is live to every
+// reader.
+func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	answer, err := p.introspect(ctx, token, reader)
+	if err != nil || !answer.Active {
+		return answer, err
+	}
+	answer.ValidFor = new(validFor(answer, time.Now()))
+	return answer, nil
+}
+
+// validForSkew is the margin a live answer keeps under its token's expiry: it holds until one
+// second before the token expires and no later.
+const validForSkew = time.Second
+
+// validFor is how long answer, an active answer every check has passed, holds from now, in whole
+// seconds: until the soonest of oauthwire.MaxValidFor from now, validForSkew before the token's
+// expiry, and the person's not-held deadline, rounded down and never below 0. It reads the expiry
+// and the deadline as the answer writes them (exp and not_held_until, whole seconds rounded down),
+// so it never runs past either of them. An absent expiry and the gate's passed-deadline sentinel
+// each grant zero validity, regardless of now.
+func validFor(answer oauthwire.Introspection, now time.Time) int64 {
+	if answer.ExpiresAt == 0 || answer.NotHeldUntil == oauthwire.NotHeldUntilPassed {
+		return 0
+	}
+	left := min(oauthwire.MaxValidFor, time.Unix(answer.ExpiresAt, 0).Add(-validForSkew).Sub(now))
+	if answer.NotHeldUntil != 0 {
+		left = min(left, time.Unix(answer.NotHeldUntil, 0).Sub(now))
+	}
+	if left <= 0 {
+		return 0
+	}
+	return int64(left / time.Second)
+}
+
+// introspect is IntrospectAs's answer before its ValidFor: every check of the token, of its
+// binding to reader and of its person's hold.
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -84,12 +140,31 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 	if !ok || session.DefaultSession == nil {
 		return answer, nil
 	}
+	if bound, recorded := session.Extra[ClaimIntrospectors]; recorded {
+		// A claim that is no string is no list this broker wrote, and names no reader.
+		names, _ := bound.(string)
+		if !slices.Contains(strings.Fields(names), introspectorName(reader)) {
+			sessionName, _ := session.Extra[ClaimSession].(string)
+			slog.Warn("broker: introspection answered a token bound to other accounts as not live",
+				"account", introspectorName(reader), "bound", bound, "session", sessionName)
+			return oauthwire.Introspection{}, nil
+		}
+	}
+	// Ordinary answers stay wire-compatible; only the delegated shape needs these new fields.
+	if session.Extra[ClaimProjectScope] == oauthwire.ProjectScopeDelegated {
+		answer.Subject = session.GetSubject()
+		answer.Act, err = storedTokenActor(session.Extra["act"])
+		if err != nil {
+			return oauthwire.Introspection{}, fmt.Errorf("%w: the delegated token's actor: %w", ErrStoredClaimMalformed, err)
+		}
+	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
 	answer.Session, _ = session.Extra[ClaimSession].(string)
 	answer.Person, _ = session.Extra[ClaimPerson].(string)
+	answer.PersonPod, _ = session.Extra[ClaimPersonPod].(bool)
 	answer.Service, _ = session.Extra[ClaimService].(string)
 	answer.Machine, _ = session.Extra[ClaimMachine].(string)
 	answer.ProjectScope, _ = session.Extra[ClaimProjectScope].(string)
@@ -148,11 +223,15 @@ func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Intr
 
 // withHold is answer with the hold gate's Verdict on the person it names mapped onto it
 // (HoldAnswer): its person or, for a machine login's own token, which names none, the login's
-// operator (session's extraOperator).
+// operator (session's extraOperator), or, for a machine's token traded under a person's session
+// name by the enrolled-key rule, which names none either, that person (ClaimHeldFor).
 func (p *Provider) withHold(ctx context.Context, answer oauthwire.Introspection, session *oauthstore.ExchangeSession) (oauthwire.Introspection, error) {
 	person := answer.Person
 	if person == "" {
 		person, _ = session.Extra[extraOperator].(string)
+	}
+	if person == "" {
+		person, _ = session.Extra[ClaimHeldFor].(string)
 	}
 	if person == "" {
 		return answer, nil
@@ -186,7 +265,7 @@ func HoldAnswer(answer oauthwire.Introspection, v hold.Verdict) (oauthwire.Intro
 	return answer, nil
 }
 
-// HoldUncheckableError is Introspect's failure when the hold gate cannot tell whether Dispatch
+// HoldUncheckableError is IntrospectAs's failure when the hold gate cannot tell whether Dispatch
 // holds the person a live token names (Verdict). Its text is the one the introspection route
 // answers 503 HOLD_UNCHECKABLE with, naming the person and why in fixed words
 // (hold.Verdict.Words); it wraps the gate's own error, which is for the log alone.
@@ -300,4 +379,35 @@ func brokerFailure(err error) error {
 		return cause
 	}
 	return fmt.Errorf("the provider failed the introspection with %s: %s", rfc.ErrorField, rfc.GetDescription())
+}
+
+func storedTokenActor(value any) (*oauthwire.Actor, error) {
+	if value == nil {
+		return nil, nil
+	}
+	claims, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("act is not an object")
+	}
+	actor := &oauthwire.Actor{}
+	for _, field := range []struct {
+		name string
+		into *string
+	}{{"sub", &actor.Subject}, {"client_id", &actor.ClientID}} {
+		if value, present := claims[field.name]; present {
+			text, ok := value.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s is not a string", field.name)
+			}
+			*field.into = text
+		}
+	}
+	if nested, present := claims["act"]; present {
+		raw, err := json.Marshal(nested)
+		if err != nil {
+			return nil, err
+		}
+		actor.Act = raw
+	}
+	return actor, nil
 }

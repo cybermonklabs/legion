@@ -47,10 +47,9 @@ func TestRegionReadsTheRegionItsExtractNamesThroughTheLineItsEndMarkerFinishesOn
 
 // What Region cannot place fails the test, naming it, the extract and the region. Each of these is
 // a region a check would otherwise read wrong while passing: a region no longer named by the
-// test's markers, or named twice, so the guide's lines textcheck holds and the lines read here can
-// part; a start marker gone from the region, one found twice so the first is read whichever was
-// meant, and an end marker found only before the start; and an extract whose shape says no longer
-// where a region begins or ends.
+// test's markers, or named twice; a start marker gone from the region or found twice, so the
+// reader cannot tell which occurrence was meant; an end marker found only before the start;
+// and an extract whose shape no longer says where a region begins or ends.
 func TestRegionFailsNamingWhatItCannotPlace(t *testing.T) {
 	const twoParagraphs = "from: A first paragraph\n" +
 		"to: ends here.\n" +

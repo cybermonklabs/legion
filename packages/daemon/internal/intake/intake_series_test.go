@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -118,16 +120,18 @@ func TestIntakeMessagesCountByOutcomeAndScope(t *testing.T) {
 	github := publish(t, js, "notifications.github.sjawhar.legion.pr.42", []byte(comment))
 	waitAckFloor(t, stream, githubConsumerName(spec.Project), github.Sequence)
 	requireSample(`legion_intake_messages_total{consumer="github",outcome="filtered",project="TEST",scope="own"} 1`)
+	// Main keeps reviews and checks of as-yet unrecorded pull requests. Their intake commits
+	// count as applied, not filtered; neither runs through the workflow handlers here.
 	for i, row := range []struct{ subject, fixture string }{
 		{"notifications.github.sjawhar.legion.pr.42.review", "review.json"},
 		{"notifications.github.sjawhar.legion.pr.42.checks", "checks.json"},
 	} {
 		ack := publish(t, js, row.subject, capturedGitHubEnvelope(t, row.fixture))
 		waitAckFloor(t, stream, githubConsumerName(spec.Project), ack.Sequence)
-		requireSample(fmt.Sprintf(`legion_intake_messages_total{consumer="github",outcome="filtered",project="TEST",scope="own"} %d`, i+2))
+		requireSample(fmt.Sprintf(`legion_intake_messages_total{consumer="github",outcome="applied",project="TEST",scope="own"} %d`, i+1))
 	}
 	wake := publish(t, js, legionWakeSubject, []byte("not-json"))
-	waitAckFloor(t, stream, wakeConsumerName(spec.Project), wake.Sequence)
+	waitAckFloor(t, stream, WakeConsumerName(spec.Project), wake.Sequence)
 	var swept, watchedSweep record.IntakeFailure
 	now := time.Now()
 	err = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -146,12 +150,13 @@ func TestIntakeMessagesCountByOutcomeAndScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&failureSweep{consumers: consumers}).giveUpPassed(ctx, []int64{swept.ID, watchedSweep.ID}, now, 1001); err != nil {
+	sweep := consumers.failureSweep()
+	if err := sweep.giveUpPassed(ctx, []int64{swept.ID, watchedSweep.ID}, now, 1001); err != nil {
 		t.Fatal(err)
 	}
 	requireSample(`legion_intake_messages_total{consumer="dispatch",outcome="gave_up",project="TEST",scope="own"} 3`)
 	requireSample(`legion_intake_messages_total{consumer="dispatch",outcome="gave_up",project="TEST",scope="watched"} 1`)
-	if err := (&failureSweep{consumers: consumers}).giveUpPassed(ctx, []int64{swept.ID, watchedSweep.ID}, now, 1001); err != nil {
+	if err := sweep.giveUpPassed(ctx, []int64{swept.ID, watchedSweep.ID}, now, 1001); err != nil {
 		t.Fatal(err)
 	}
 	requireSample(`legion_intake_messages_total{consumer="dispatch",outcome="gave_up",project="TEST",scope="own"} 3`)
@@ -172,13 +177,14 @@ func TestIntakeMessagesCountByOutcomeAndScope(t *testing.T) {
 		`legion_intake_messages_total{consumer="dispatch",outcome="gave_up",project="TEST",scope="watched"} 1`,
 		`legion_intake_wait_seconds_count{consumer="dispatch",project="TEST"} 11`,
 		`legion_intake_messages_total{consumer="github",outcome="delivered",project="TEST",scope="own"} 3`,
-		`legion_intake_messages_total{consumer="github",outcome="filtered",project="TEST",scope="own"} 3`,
+		`legion_intake_messages_total{consumer="github",outcome="filtered",project="TEST",scope="own"} 1`,
+		`legion_intake_messages_total{consumer="github",outcome="applied",project="TEST",scope="own"} 2`,
 		`legion_intake_messages_total{consumer="wake",outcome="delivered",project="TEST",scope="own"} 1`,
 		`legion_intake_messages_total{consumer="wake",outcome="gave_up",project="TEST",scope="own"} 1`,
 		`legion_intake_wait_seconds_count{consumer="github",project="TEST"} 3`,
 		`legion_intake_wait_seconds_count{consumer="wake",project="TEST"} 1`,
-		`legion_facts_applied_total{project="TEST"} 3`,
-		`legion_fact_apply_seconds_count{project="TEST"} 3`,
+		`legion_facts_applied_total{project="TEST"} 5`,
+		`legion_fact_apply_seconds_count{project="TEST"} 5`,
 	} {
 		if !strings.Contains(body, "\n"+sample+"\n") {
 			t.Errorf("missing sample %q", sample)
@@ -200,7 +206,8 @@ func TestIntakeWaitClampsFutureStreamTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := consumerRun{spec: spec, repositories: spec.Repositories, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements(), metricConsumer: metrics.ConsumerGitHub}
+	run := consumerRun{spec: spec, repositories: spec.Repositories, names: &issueNames{}, remade: &remadeFailures{},
+		refused: NewRecentKeys[string](DroppedSettlementsKept), metricConsumer: metrics.ConsumerGitHub}
 	if !consumeMessage(ctx, message, metadata, run, nil) {
 		t.Fatal("the filtered delivery was not acknowledged")
 	}
@@ -302,17 +309,17 @@ func TestDeliveredFactIncludesDispatchReadBack(t *testing.T) {
 func TestIntakeLagKeepsLastValueOnUnavailable(t *testing.T) {
 	js, stream := metricJetStream(t)
 	standIn := &lagStandIn{JetStream: js}
-	clock := &lagClock{now: time.Now()}
+	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
-	spec.Now = clock.Now
-	consumers, err := OpenConsumers(context.Background(), standIn, migratedPool(t), spec)
+	spec.Clock = clock
+	consumers, err := OpenConsumers(context.Background(), standIn, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	publishStored(t, js, stream, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1))
 	publishStored(t, js, stream, "notifications.github.sjawhar.legion.pr.2", pullRequestOpenedEnvelope(t, 2))
 	awaitWaiting(t, stream, githubConsumerName(spec.Project), 2)
-	clock.advance(10 * time.Second)
+	clock.Advance(10 * time.Second)
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	ctx := metrics.With(context.Background(), reg)
 	if err := consumers.SampleLag(ctx); err != nil {
@@ -360,7 +367,7 @@ func TestIntakeLagKeepsLastValueOnUnavailable(t *testing.T) {
 		t.Fatal("an unavailable consumer changed its last measured gauges")
 	}
 	standIn.info = nil
-	clock.advance(-time.Minute)
+	clock.Set(clock.Now().Add(-time.Minute))
 	if err := consumers.SampleLag(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -73,8 +73,7 @@ async function seedIssue(title: string, head: string) {
 // Verification document of three checks and two recorded results, each result's record route
 // reading through to that fake for the pull request's head, before one load of the tab, which
 // opens the document's live room and draws all three checks with every field of both results.
-// @pr: The Verification tab's own row: every check of the document, each with the results recorded against it.
-test("the Verification tab lists every check of the document, each with the results recorded against it @pr", async ({
+test("the Verification tab lists every check of the document, each with the results recorded against it", async ({
   browser,
 }, testInfo) => {
   const issue = await seedIssue("Verification tab", secondHead);
@@ -507,8 +506,9 @@ A retracted pass stands for nothing.
   }
 });
 
-/** The CI run a `ci_check` check below names. */
-const ciRun = "ci-ok";
+/** The CI run a `ci_check` check below names: a job of its own, since a check naming ci-ok, the
+ *  verdict over every job, is refused, and a ci-ok run from 2026-12-19T02:00:00Z proves nothing. */
+const ciRun = "go-checks";
 
 /** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
  *  the CI run `ciRun`, and the issue's open pull request 7 at `secondHead`, whose head carries
@@ -570,7 +570,7 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
 }) => {
   const issue = await seedCICheck("CI proves it", {
     conclusion: "success",
-    output: { summary: "41 passed", title: "ci-ok passed" },
+    output: { summary: "41 passed", title: "go-checks passed" },
   });
 
   const alice = await asUser(browser, "alice");
@@ -753,6 +753,105 @@ End.
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }
     await expect(rows.filter({ hasText: "refused check c-fresh" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
+// request and an open pull request in the fake GitHub, and two recorded results whose record routes
+// read through to that fake, before one load of the Verification tab.
+test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
+  browser,
+}) => {
+  await createProject({ key: "VER", name: "Verification" });
+  await putProjectDefaultRepository("VER", repository);
+  const issue = await createIssue({ project: "VER", spec, title: "Merged pull request head" });
+  await putIssueRoleHolders(issue.key, [{ role: "tester", session: tester.actor.id }]);
+  await seedFakeGithub({
+    [repository]: {
+      commit_pulls: { [firstHead]: [7], [secondHead]: [8] },
+      contents: "read",
+      installation_id: 256,
+      pull_requests: "read",
+      pulls: {
+        "7": {
+          head_sha: firstHead,
+          merge_commit_sha: "3".repeat(40),
+          merged: true,
+          merged_at: "2026-11-20T12:00:00Z",
+          state: "closed",
+          title: `${issue.key} merged head`,
+        },
+        "8": {
+          head_sha: secondHead,
+          state: "open",
+          title: `${issue.key} open head`,
+        },
+      },
+    },
+  });
+  await createIssueArtifact(issue.key, {
+    content: `How ${issue.key} is proved.
+
+:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the tab calls it a plain head."}
+The tab names a merged pull request's head as its final head.
+:::
+`,
+    name: "verification.md",
+  });
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: firstHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on merged PR #7 final head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+  await recordCheckResult(
+    issue.key,
+    {
+      check: "c-merged",
+      commit: secondHead,
+      negative_control: "Dropped basis.merged and it read as an open head.",
+      observed: "Recorded on open PR #8 head.",
+      role: "tester",
+      run: "bun run e2e -- e2e/verification.e2e.ts",
+      surface: "browser",
+      verdict: "pass",
+    },
+    tester
+  );
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/verification`);
+    const check = page.getByTestId("verification-check");
+    await expect(check).toHaveCount(1);
+
+    const comparedWith = check.getByTestId("verification-check-compared-with");
+    await expect(comparedWith).toContainText(
+      `the final head of merged pull request 7 ${firstHead}`
+    );
+    await expect(comparedWith).toContainText(`the head of pull request 8 ${secondHead}`);
+
+    const results = check.getByTestId("verification-result");
+    await expect(results).toHaveCount(2);
+    const atMerged = results.filter({ hasText: "Recorded on merged PR #7 final head." });
+    await expect(atMerged.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the final head of merged pull request 7 ${firstHead}`
+    );
+    const atOpen = results.filter({ hasText: "Recorded on open PR #8 head." });
+    await expect(atOpen.getByTestId("verification-result-commit-stands")).toContainText(
+      `At the head of pull request 8 ${secondHead}`
+    );
   } finally {
     await alice.close();
   }

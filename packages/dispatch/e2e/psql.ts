@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
 /** The name every psql of the harness gives PostgreSQL (`application_name`, through libpq's
  *  `PGAPPNAME`), so a backend a harness psql opened is known on the server by it. The reset ends
  *  every other backend of its database under this name before it locks a table; the comment above
- *  `resetDatabaseOnce` (e2e/seed.ts) says why. */
+ *  `resetDatabaseOnce` (e2e/reset.ts) says why. */
 export const harnessApplicationName = "dispatch-e2e-harness";
 
 /** The arguments and environment of a psql against `url`: the URL without its password first,
@@ -146,7 +146,7 @@ function markedStream(stream: Readable): MarkedStream {
 /** A line psql prints for a message the server sent while a statement ran rather than for its
  *  result: a warning or a notice. The reset raises the lines a reader of a row that hangs in it
  *  needs at WARNING, and its per-phase lines at LOG, which the server keeps in its own log and does
- *  not send at the default `client_min_messages` (e2e/seed.ts). With `VERBOSITY=verbose` it reads
+ *  not send at the default `client_min_messages` (e2e/reset.ts). With `VERBOSITY=verbose` it reads
  *  `WARNING:  01000: …` or `NOTICE:  00000: …`; the `CONTEXT:` and `LOCATION:` lines psql prints
  *  under it are not copied. Neither is a failure: `send` judges a statement by psql's own `:ERROR`,
  *  which neither sets. */
@@ -156,7 +156,7 @@ const messageLine = /^(?:WARNING|NOTICE): /;
  *  is whole, beside `markedStream`'s own reading of the same stream, which still hands the line to
  *  the statement's caller, unless `muted` answers true when the line is whole. psql prints a
  *  message as it arrives, so a statement that never ends - a reset its row gave up on (the comment
- *  above `resetDatabaseOnce`, e2e/seed.ts) - has said all it said by then, and a Playwright
+ *  above `resetDatabaseOnce`, e2e/reset.ts) - has said all it said by then, and a Playwright
  *  worker's stderr is the failed row's own output. */
 function forwardMessages(stream: Readable, muted: () => boolean): void {
   let partial = "";

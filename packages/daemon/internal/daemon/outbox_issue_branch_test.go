@@ -14,18 +14,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The commits of a next change's branch: the head of the merge the change starts from, the base's
-// head after the squash of that merge, a commit pushed on the branch after the merge, and a commit
-// that holds the base's head.
+// head after the squash of that merge, a commit pushed on the branch after the merge, a commit
+// that holds the base's head, and the merge commit GitHub made of that merge.
 var (
 	nextMergedHead = strings.Repeat("1", 40)
 	nextBaseHead   = strings.Repeat("2", 40)
 	nextLater      = strings.Repeat("3", 40)
 	nextHolding    = strings.Repeat("4", 40)
+	nextMergeSHA   = strings.Repeat("5", 40)
 )
+
+// nextStartMerge is the merge LEGION-208's next change starts from: its pull request #41 of
+// acme/widgets, merged at nextMergedHead into main.
+var nextStartMerge = record.Merge{Number: 41, Head: nextMergedHead, SHA: nextMergeSHA, Base: "main", Repo: "acme/widgets",
+	MergedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 
 // nextBranch is the branch of the next change of LEGION-208.
 const nextBranch = "legion/LEGION-208"
@@ -157,15 +164,51 @@ type nextBranchRig struct {
 	github *nextBranchGitHub
 }
 
-func newNextBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
+// newBranchRig is a nextBranchRig whose record holds issue and, where issue.Merge names one, its
+// merge snapshot (record.Issue.Merge), which PutStanding does not write.
+func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	github := newNextBranchGitHub(t, refs, compared)
-	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U"})
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil || !issue.Merge.Merged() {
+			return err
+		}
+		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge)
+		return err
+	}); err != nil {
+		t.Fatalf("record %s: %v", issue.Key, err)
+	}
 	return &nextBranchRig{t: t, pool: pool, github: github, runner: &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION",
-		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now}}
+		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
+}
+
+// branchRigIssue is LEGION-208 at generation 2, a root on acme/widgets whose recorded default
+// branch is main, in a generation that is no next change.
+func branchRigIssue() record.Issue {
+	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U"}
+}
+
+// newNextBranchRig is a branch rig whose record holds LEGION-208 as the start of its next change,
+// generation 2, leaves it (workflow's StartNextChange): the merge its branch starts from
+// (record.Issue.NextChangeStart) and the merge snapshot (record.Issue.Merge) are nextStartMerge,
+// the change follows that merge, and no pull request row stands, since the start's clear deleted
+// the one that merged.
+func newNextBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
+	t.Helper()
+	issue := branchRigIssue()
+	issue.NextChange, issue.NextChangeStart, issue.Merge = 2, nextStartMerge, nextStartMerge
+	issue.NextChangeFollows, issue.NextChangeFollowsRepo = nextStartMerge.Number, nextStartMerge.Repo
+	return newBranchRig(t, issue, refs, compared)
+}
+
+// newRunBranchRig is a branch rig whose record holds LEGION-208 at generation 2, a generation that
+// is no next change, with no merge and no pull request.
+func newRunBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
+	t.Helper()
+	return newBranchRig(t, branchRigIssue(), refs, compared)
 }
 
 // run executes one branch row of generation 2.
@@ -194,6 +237,23 @@ func (r *nextBranchRig) told() [][2]string {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// noticeSentences splits a notice or task-note reason into its sentences, each the text between the
+// ". " boundaries, with the trailing "." removed.
+func noticeSentences(reason string) []string {
+	return strings.Split(strings.TrimSuffix(strings.TrimSpace(reason), "."), ". ")
+}
+
+// sentencesNaming counts the sentences of reason that name both a and b.
+func sentencesNaming(reason, a, b string) int {
+	n := 0
+	for _, s := range noticeSentences(reason) {
+		if strings.Contains(s, a) && strings.Contains(s, b) {
+			n++
+		}
+	}
+	return n
 }
 
 // mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
@@ -231,13 +291,14 @@ func TestAMissingBranchIsMadeAtTheBase(t *testing.T) {
 	}
 }
 
-// A branch that holds commits after the merge is someone's work: the row leaves it where it
-// stands, writes nothing, and tells the owning architect, naming the branch's tip, that the next
-// change's task that starts the working copy at the branch is told to merge the base forward.
+// A branch that holds commits after the merge, which the merged head does not hold, is someone's
+// work: the row leaves it where it stands, writes nothing, and tells the owning architect, naming
+// the branch's tip, that the next change's task that starts the working copy at the branch is told
+// to merge the base forward.
 func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	t.Parallel()
 	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
-		map[string]string{nextBaseHead + "..." + nextLater: "diverged"})
+		map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"})
 	r.run(mergedFrom("main"))
 	creates, moves, tip := r.github.writes()
 	if len(creates) != 0 || len(moves) != 0 || tip != nextLater {
@@ -246,6 +307,35 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	told := r.told()
 	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) || !strings.Contains(told[0][1], nextBranch) {
 		t.Fatalf("told %v, want one next-change-workspace notice naming %s at %s", told, nextBranch, nextLater)
+	}
+	sentences := noticeSentences(told[0][1])
+	last := sentences[len(sentences)-1]
+	if !strings.Contains(last, "main") || !strings.Contains(last, nextBranch) {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", last, nextBranch)
+	}
+}
+
+// The issue's own branch goes to the first task to start, which need not be the task that merges:
+// after the merge of a plan of several tasks it stands at that task's head, which the task that
+// merges joined, so the merged head holds it. It holds nothing the merge left out, so the row moves
+// it to the base's head, only while it still points at that head, and nobody is told.
+//
+// The fault it catches is that branch left at its old head and the owning architect told after
+// every such merge (its control: TestABranchWithCommitsAfterTheMergeIsLeftAndTold, a tip the merged
+// head does not hold).
+func TestABranchAtAHeadTheMergeJoinedMovesToTheBase(t *testing.T) {
+	t.Parallel()
+	joined := strings.Repeat("5", 40)
+	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: joined},
+		map[string]string{nextBaseHead + "..." + joined: "diverged", joined + "..." + nextMergedHead: "ahead"})
+	r.run(mergedFrom("main"))
+	creates, moves, tip := r.github.writes()
+	if len(creates) != 0 || len(moves) != 1 || moves[0]["sha"] != nextBaseHead || moves[0]["before"] != joined ||
+		moves[0]["force"] != true || tip != nextBaseHead {
+		t.Fatalf("creates %v and moves %v, the branch at %s; want one forced move from %s to %s", creates, moves, tip, joined, nextBaseHead)
+	}
+	if told := r.told(); len(told) != 0 {
+		t.Fatalf("told %v, want nobody", told)
 	}
 }
 
@@ -266,7 +356,7 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 		clears bool
 	}{
 		{name: "left as someone's work", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater},
-			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged"}},
+			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"}},
 		{name: "already at the base", refs: map[string]string{"main": nextBaseHead, nextBranch: nextBaseHead}},
 		{name: "a create of a branch GitHub has", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater}, create: true, clears: true},
 		{name: "control: moved", refs: map[string]string{"main": nextBaseHead, nextBranch: nextMergedHead}, clears: true},
@@ -275,7 +365,11 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newNextBranchRig(t, tc.refs, tc.compared)
+			newRig := newNextBranchRig
+			if tc.create {
+				newRig = newRunBranchRig
+			}
+			r := newRig(t, tc.refs, tc.compared)
 			refusal := record.BranchRefusal{Issue: "LEGION-208", Generation: 2, Row: 9, Write: record.BranchWriteMove,
 				Kind: "graphql-forbidden", Reason: "the App cannot use GitHub's GraphQL API", RefusedAt: time.Now().UTC()}
 			from := mergedFrom("main")
@@ -335,7 +429,7 @@ func TestAGoneBaseFallsBackToTheDefaultBranch(t *testing.T) {
 // default branch, as every branch row did before, or leaves the one GitHub has.
 func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 	t.Parallel()
-	r := newNextBranchRig(t, map[string]string{"main": nextBaseHead}, nil)
+	r := newRunBranchRig(t, map[string]string{"main": nextBaseHead}, nil)
 	r.run(nil)
 	creates, moves, _ := r.github.writes()
 	if len(creates) != 1 || creates[0]["sha"] != nextBaseHead || len(moves) != 0 {
@@ -347,8 +441,81 @@ func TestARowWithNoFromCreatesAsToday(t *testing.T) {
 	}
 }
 
+// A branch row of a generation that is no next change, run while the record holds the issue's own
+// merge (record.IssueMerged), calls GitHub for nothing and makes no branch: the merged pull
+// request's branch is no branch any role pushes to. A pull request merged into another issue's
+// branch is no merge of the issue, an open one is work still on its way, a next change is new work
+// on the branch after the merge, and a pull request merged on another repository than the issue's,
+// as a correction of the issue's repository leaves one, is no merge on the repository the row
+// writes the branch in, so each of their rows creates the branch at the default branch as before.
+func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+	pullRequest := func(state record.PullRequestState, base string) record.PullRequest {
+		pr := record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: nextBranch, Base: base, HeadSHA: nextLater,
+			HeadUpdatedAt: at, State: state, Failing: []string{}}
+		if state == record.PullRequestMerged {
+			pr.MergeSHA, pr.MergedAt = strings.Repeat("6", 40), at
+		}
+		return pr
+	}
+	intoIssueBranch := pullRequest(record.PullRequestMerged, "legion/LEGION-300")
+	intoIssueBranch.MergedIntoIssueBase = true
+	inAnotherRepository := pullRequest(record.PullRequestMerged, "main")
+	inAnotherRepository.Repo = "acme/gadgets"
+	for _, tc := range []struct {
+		name string
+		// nextChange is a row of the next change of newNextBranchRig, else of a generation that
+		// is no next change (newRunBranchRig).
+		nextChange bool
+		pr         record.PullRequest
+		creates    bool
+	}{
+		{name: "own merge recorded", pr: pullRequest(record.PullRequestMerged, "main")},
+		{name: "control: merged into another issue's branch", pr: intoIssueBranch, creates: true},
+		{name: "control: open", pr: pullRequest(record.PullRequestOpen, "main"), creates: true},
+		{name: "control: a next change", nextChange: true, pr: pullRequest(record.PullRequestMerged, "main"), creates: true},
+		{name: "control: merged on another repository than the issue's", pr: inAnotherRepository, creates: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			newRig := newRunBranchRig
+			if tc.nextChange {
+				newRig = newNextBranchRig
+			}
+			r := newRig(t, map[string]string{"main": nextBaseHead}, nil)
+			if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return r.runner.records.PutPullRequest(ctx, tx, tc.pr)
+			}); err != nil {
+				t.Fatalf("record pull request #%d of LEGION-208: %v", tc.pr.Number, err)
+			}
+			requests := 0
+			r.github.answer = func(*http.Request) (int, string, bool) {
+				requests++
+				return 0, "", false
+			}
+			r.run(nil)
+			creates, moves, tip := r.github.writes()
+			r.github.mu.Lock()
+			asked := requests
+			r.github.mu.Unlock()
+			if !tc.creates {
+				if asked != 0 || len(creates) != 0 || len(moves) != 0 || tip != "" {
+					t.Fatalf("%d requests to GitHub, creates %v and moves %v, the branch at %q; want no request and no branch", asked, creates, moves, tip)
+				}
+				return
+			}
+			if len(creates) != 1 || creates[0]["ref"] != "refs/heads/"+nextBranch || creates[0]["sha"] != nextBaseHead || len(moves) != 0 || tip != nextBaseHead {
+				t.Fatalf("creates %v and moves %v, the branch at %s; want one create at the default branch's head %s", creates, moves, tip, nextBaseHead)
+			}
+		})
+	}
+}
+
 // A second branch row of the same next change finds the branch already at the base's head, or at
-// a commit that holds it, and leaves it as it stands: nothing is written and nobody is told.
+// a commit that holds it, and leaves it as it stands: nothing is written and nobody is told. A
+// second row after the first left the branch as someone's work writes nothing either, and the
+// owning architect, whom the first row told, is not told again.
 func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -382,6 +549,20 @@ func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 		}
 		if told := r.told(); len(told) != 0 {
 			t.Fatalf("told %v, want nobody", told)
+		}
+	})
+
+	t.Run("a row after the first left it", func(t *testing.T) {
+		t.Parallel()
+		r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
+			map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"})
+		r.run(mergedFrom("main"))
+		r.run(mergedFrom("main"))
+		if creates, moves, tip := r.github.writes(); len(creates) != 0 || len(moves) != 0 || tip != nextLater {
+			t.Fatalf("creates %v and moves %v, the branch at %s; want it left at %s", creates, moves, tip, nextLater)
+		}
+		if told := r.told(); len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) {
+			t.Fatalf("told %v, want the first row's one next-change-workspace notice naming %s", told, nextLater)
 		}
 	})
 }

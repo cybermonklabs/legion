@@ -1,0 +1,158 @@
+# default-image: ghcr.io/cybermonklabs/legion-worker@sha256:b1db184f54768d5d1839ba2789978312ef6fd7c0530c62038eef655fa6948d45
+# Worker image release: 30.18.0
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: daemon-go-
+  namespace: ${NAMESPACE}
+  labels:
+    owner: ${OWNER}
+    project: ${PROJECT}
+    ${LABEL_DOMAIN}/omp-session: ${SESSION}
+    ${LABEL_DOMAIN}/run: ${RUN_LABEL}
+  annotations:
+    ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+spec:
+  backoffLimit: 3
+  podReplacementPolicy: Failed
+  ttlSecondsAfterFinished: 86400
+  activeDeadlineSeconds: ${DEADLINE}
+  podFailurePolicy:
+    rules:
+      - action: Count
+        onPodConditions:
+          - type: DisruptionTarget
+      - action: FailJob
+        onExitCodes:
+          containerName: test
+          operator: NotIn
+          values: [0]
+  template:
+    metadata:
+      labels:
+        owner: ${OWNER}
+        project: ${PROJECT}
+        ${LABEL_DOMAIN}/kind: legion-daemon-go
+        ${LABEL_DOMAIN}/omp-session: ${SESSION}
+        ${LABEL_DOMAIN}/cpu-qos: guaranteed
+      annotations:
+        ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      activeDeadlineSeconds: ${DEADLINE}
+      terminationGracePeriodSeconds: 30
+      nodeSelector: ${NODE_SELECTOR}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: ${SCRATCH}
+        # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
+        # issue pod binds each role's own private directory over (packages/daemon/docker's
+        # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
+        # its copy of the check there whenever the directory is there, and refuses where it cannot
+        # (internal/leakguard's copyBase), so the Job mounts a directory of its own there as a pod
+        # does, which this container's user can write (fsGroup).
+        - name: role-private
+          emptyDir: {sizeLimit: 1Gi}
+      containers:
+        - name: test
+          image: ${IMAGE}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - {name: HOME, value: /scratch/home}
+            - {name: TMPDIR, value: /scratch/tmp}
+            - {name: GOCACHE, value: /scratch/gocache}
+            - {name: GOMODCACHE, value: /scratch/gomod}
+            - name: INPUT
+              value: ${INPUT}
+            - name: OUTPUT
+              value: ${OUTPUT}
+            - name: REF
+              value: ${REF}
+            - name: MAIN
+              value: ${MAIN}
+            - name: SOURCE_GENERATION
+              value: ${SOURCE_GENERATION}
+            - name: SOURCE_SHA256
+              value: ${SOURCE_SHA256}
+            - name: SNAPSHOT
+              value: ${SNAPSHOT}
+            - name: SNAPSHOT_GENERATION
+              value: ${SNAPSHOT_GENERATION}
+            - name: SNAPSHOT_SHA256
+              value: ${SNAPSHOT_SHA256}
+            - name: MODULES
+              value: ${MODULES}
+            - name: MODULES_GENERATION
+              value: ${MODULES_GENERATION}
+            - name: MODULES_SHA256
+              value: ${MODULES_SHA256}
+            - name: PATCH_GENERATION
+              value: ${PATCH_GENERATION}
+            - name: PATCH_SHA256
+              value: ${PATCH_SHA256}
+            - name: TOOLS_GENERATION
+              value: ${TOOLS_GENERATION}
+            - name: TOOLS_SHA256
+              value: ${TOOLS_SHA256}
+            - name: CONFIG_GENERATION
+              value: ${CONFIG_GENERATION}
+            - name: CONFIG_SHA256
+              value: ${CONFIG_SHA256}
+            # Caller-provided environment
+            - name: JOB_NAME
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['job-name']"}}
+          volumeMounts:
+            - {name: scratch, mountPath: /scratch}
+            - {name: role-private, mountPath: /var/run/legion/private}
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              exec 3>&1
+              exec > >(tee /scratch/out/bootstrap.log) 2>&1
+              log_pid=$!
+              trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
+              echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
+              tar -xf /scratch/tools.tar -C /scratch/tools
+              bash /scratch/tools/daemon-go-job-shared.sh "$SNAPSHOT" "$SNAPSHOT_GENERATION" "$SNAPSHOT_SHA256" /scratch/snapshot.pack
+              gcloud storage cp "$INPUT/legion.pack#$SOURCE_GENERATION" /scratch/legion.pack
+              echo "$SOURCE_SHA256  /scratch/legion.pack" | sha256sum --check
+              bash /scratch/tools/daemon-go-job-checkout.sh /scratch/src "$REF" "$MAIN" /scratch/snapshot.pack /scratch/legion.pack
+              rm -f /scratch/snapshot.pack /scratch/legion.pack
+              bash /scratch/tools/daemon-go-job-shared.sh "$MODULES" "$MODULES_GENERATION" "$MODULES_SHA256" /scratch/gomodcache.tar
+              mkdir -p "$GOMODCACHE/cache"
+              tar --no-same-owner -xf /scratch/gomodcache.tar -C "$GOMODCACHE/cache"
+              rm -f /scratch/gomodcache.tar
+              cd /scratch/src
+              if [ "$PATCH_GENERATION" != none ]; then
+                gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
+                echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
+                git apply /scratch/change.patch
+              fi
+              gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
+              echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
+              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+          resources:
+            requests:
+              cpu: ${CPU}
+              memory: ${MEMORY}
+              ephemeral-storage: ${DISK}
+            limits:
+              cpu: ${CPU}
+              memory: ${MEMORY}
+              ephemeral-storage: ${DISK}

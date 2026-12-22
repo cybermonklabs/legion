@@ -16,7 +16,9 @@
 # source's, or whose modified flag disagrees with the tree now, was not built from this source, and
 # the helper fails naming both. The stamp does not hash a changed tree, so an edit between the build
 # and this call to a tree that was already changed stays unseen: callers call it right after the
-# build.
+# build. Under git both reads are `git status --porcelain`, so an untracked file that another
+# process has in the checkout when go reads the status, and has removed before this call, fails it:
+# such a file belongs outside the checkout (scripts/e2e/docs/lib/built-from.md).
 set -euo pipefail
 
 root=${1:?usage: built-from.sh <root> [<binary>...]}

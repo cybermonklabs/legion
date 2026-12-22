@@ -93,9 +93,9 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	if err != nil {
 		t.Fatalf("wrap the bucket the late write goes through: %v", err)
 	}
-	reg.watcher = kvwatch.New("interest registry", handle, interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(late, handle), interestCache{reg})
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if late.writes == 0 {
 		t.Fatal("the planned write never reached the bucket, so nothing overtook it")
 	}
@@ -114,7 +114,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	if replan.Revision == 0 {
 		t.Fatalf("the plan made again over the delete read revision 0; its write would be refused over the delete marker for good")
 	}
-	if _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan); err != nil {
+	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan, nil); err != nil {
 		t.Fatalf("the write planned over the delete at revision %d: %v", replan.Revision, err)
 	}
 	if _, err := kv.Get(sessionID); err != nil {
@@ -143,7 +143,7 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
 		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
 	}}
-	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(late, reg.roleKV)
 
 	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant,
@@ -217,7 +217,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
 		abandon()
 	}}, returned: make(chan struct{})}
-	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(late, reg.roleKV)
 
 	_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
 		SessionID: claimant,
@@ -258,7 +258,7 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
 		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
 	}}
-	reg.roleKV = bus.NewKeyValue(late, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+	reg.roleKV = withTwin(late, reg.roleKV)
 
 	none := uint64(0)
 	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{

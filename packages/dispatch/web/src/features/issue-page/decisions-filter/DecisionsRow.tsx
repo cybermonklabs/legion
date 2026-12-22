@@ -160,7 +160,7 @@ export function DecisionsRow({
   const node = entry.node;
   // Each person the row names, by the page's one rule for naming one (`AgentText.author`): a
   // name and a shape, never an id, and whether they are the reader (R9, R22, R34).
-  const agentText = useAgentText();
+  const agentText = useAgentText(entry);
   const person = (actor: Actor | undefined): RowPerson => ({
     kind: authorKind(actor),
     name: agentText.author(actor),
@@ -263,7 +263,12 @@ export function DecisionsRow({
             <NodeOptions body={body} node={node} writer={writer} />
           )}
           {node.answer === undefined ? null : (
-            <AskAnswer answerer={agentText.author(node.answer.by)} node={node} own={ownAnswer} />
+            <AskAnswer
+              answerer={agentText.author(node.answer.by)}
+              focused={focused}
+              node={node}
+              own={ownAnswer}
+            />
           )}
           {entry.kind !== "ask" || entry.declined === undefined ? null : (
             <Declined by={person(entry.declined.by)} declined={entry.declined} focused={focused} />

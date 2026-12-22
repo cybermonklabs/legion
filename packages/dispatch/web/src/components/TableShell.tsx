@@ -4,8 +4,10 @@ import {
   type ReactNode,
   type TdHTMLAttributes,
   type ThHTMLAttributes,
+  useCallback,
   useContext,
   useMemo,
+  useRef,
 } from "react";
 
 import { successText, textPrimaryOnSurface } from "../theme/classes";
@@ -19,6 +21,7 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { CONTROL } from "./control-names";
+import { useNamedScrollers } from "./scroll-box-names";
 import { useScrollEnds } from "./useScrollEnds";
 
 /** Everything one density of the shell draws, so the densities sit side by side in one place. */
@@ -158,8 +161,8 @@ const TableStyleContext = createContext<TableStyle>({ size: "comfortable", stick
 export interface TableShellProps {
   /** The head and the body, in that order. */
   readonly children: ReactNode;
-  /** The caller's outer placement alone - a maximum width, a maximum height, a margin. The look
-   *  of the table inside it is the shell's. */
+  /** The caller's outer placement alone - a maximum height, a margin. The look of the table
+   *  inside it is the shell's. */
   readonly className?: string;
   /** The table's accessible name. */
   readonly label: string;
@@ -209,11 +212,22 @@ export function TableShell({
   const recipe = RECIPE[size];
   const style = useMemo(() => ({ size, stickyHead }), [size, stickyHead]);
   const ends = useScrollEnds();
+  const box = useRef<HTMLDivElement | null>(null);
+  const attach = useCallback(
+    (node: HTMLDivElement | null) => {
+      box.current = node;
+      if (fadeTrailing) ends.ref(node);
+    },
+    [ends.ref, fadeTrailing]
+  );
+  // When the table holds no controls, the box keeps the browser's default Tab stop; name it while
+  // it overflows by the same shared scroller rule (`SCROLLER_LABELS.table` + `role="region"`).
+  useNamedScrollers(box, { enabled: !holdsControls, selfOnly: true });
   return (
     <div
       className={joined(recipe.wrapper, className ?? "", fadeTrailing ? ends.fade : "")}
       data-control={CONTROL.tableShell}
-      ref={fadeTrailing ? ends.ref : undefined}
+      ref={attach}
       tabIndex={holdsControls ? -1 : undefined}
     >
       <table aria-label={label} className={recipe.table}>

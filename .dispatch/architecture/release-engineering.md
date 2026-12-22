@@ -1,5 +1,6 @@
 ---
 title: Release engineering
 parent: legion
-paths: [.github/workflows, .github/scripts, .github/ci-images.yaml, .github/actions/install-crane, bazel/ci_tools.bzl]
+depends_on: [envoy]
+paths: [.github, bazel, bazel/ci_tools.bzl, BUILD.bazel, MODULE.bazel, MODULE.bazel.lock, .bazelrc, .bazelversion, tools/bazelci, tools/quality, packages/dispatch/BUILD.bazel, packages/envoy/internal/tests3/BUILD.bazel, tools/testservices]
 ---

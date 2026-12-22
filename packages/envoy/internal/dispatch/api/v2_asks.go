@@ -20,12 +20,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // The authorities of the ask rows (authorities_v2.go): a value that reads or
@@ -285,6 +287,12 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
+	return scanAskV2Rows(rows, read.markOf != "")
+}
+
+// scanAskV2Rows reads the rows of a statement of askV2Rows' columns, which askV2ByID's named
+// statements select too; marked is whether it selects the caller's snooze.
+func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 	defer rows.Close()
 	listed := []askV2{}
 	for rows.Next() {
@@ -303,7 +311,7 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 		if documentProject != nil {
 			row.Document = &inboxDocument{Project: *documentProject, Slug: *documentSlug, Name: *documentName}
 		}
-		if read.markOf != "" {
+		if marked {
 			row.Mark = &askMarkV2{Kind: "ask", ID: ask.ID}
 			if snoozedUntil != nil {
 				stamp := timestampValue(*snoozedUntil)
@@ -326,29 +334,51 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // caller's credential as a read of the graph takes it (actingReader, requestReader), which its
 // caller resolves rather than this.
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
+	q := s.deps.Store.Pool
+	if err := loadAskReadDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
 		return err
+	}
+	if single {
+		if err := s.anchorAsksV2(ctx, rows); err != nil {
+			return err
+		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	if thread {
-		ids := make([]string, len(rows))
-		for index := range rows {
-			ids[index] = rows[index].ID
-		}
-		threads, err := s.loadAskThreads(ctx, who, ids, reader)
-		if err != nil {
+		if err := s.readAsksV2Threads(ctx, q, who, rows, reader); err != nil {
 			return err
 		}
-		// loadAskThreads reads no answers (an Inbox row is an open ask), so they are merged here,
-		// as an issue's ask list merges them (attachIssueAskThreads).
-		answers, err := s.loadAskAnswersByAsk(ctx, s.deps.Store.Pool, ids)
-		if err != nil {
-			return err
-		}
-		for index := range rows {
-			read := threads[rows[index].ID]
-			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-			rows[index].Thread = &read
+	}
+	return s.finishAsksV2Read(ctx, rows, reader)
+}
+
+func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
+	ids := make([]string, len(rows))
+	for index := range rows {
+		ids[index] = rows[index].ID
+	}
+	threads, err := s.readAskThreads(ctx, q, who, ids, reader)
+	if err != nil {
+		return err
+	}
+	// An Inbox ask is open, but this route can list answered asks as well.
+	answers, err := s.loadAskAnswersByAsk(ctx, q, ids)
+	if err != nil {
+		return err
+	}
+	for index := range rows {
+		read := threads[rows[index].ID]
+		read.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		rows[index].Thread = &read
+	}
+	return nil
+}
+
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	resolveRoute := s.askRouteReachReader(ctx)
+	for index := range rows {
+		if thread := rows[index].Thread; thread != nil {
+			resolveRoute(&thread.askReach)
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
@@ -363,7 +393,7 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 // identity event's id, its address and its trees - never its thread, whose read ends with a
 // listener call that may store the routes it read (loadAskReaches), so a write's read-back reaches
 // no write of its own outside the transactions that marked the write's key
-// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks). A write runs it once its
+// (the code-rule analyzer keyedwrite, internal/lint/keyedwrite). A write runs it once its
 // transaction has committed: the position is the document service's to read and the trees are
 // read off any transaction of the caller's, and neither fails the answer - an anchor read fails
 // only with the request's context (anchorBlock), and a row with no ask.opened event, which the
@@ -378,19 +408,6 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	}
 	reader.resolve()
 	return rows[0].askWriteV2, nil
-}
-
-// prepareAsksV2 fills in the identity event, the inbound backlink count, the part ids and the
-// rewrite a list of asks batches (loadAskReadDetails), and the anchor's block position on the read
-// of one ask (single).
-func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
-	if err := loadAskReadDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
-		return err
-	}
-	if single {
-		return s.anchorAsksV2(ctx, rows)
-	}
-	return nil
 }
 
 // askV2Pointers addresses each row's ask in place, which loadAskDetails or loadAskReadDetails
@@ -446,12 +463,35 @@ func askV2Ref(row askV2) string {
 	return refs.AskRef(ref)
 }
 
+// askV2ByIDRead and askV2MarkedByIDRead are the statement askV2Rows builds for the one ask $1
+// names, in id order: with no mark, and with the snooze of the login $2 (include=mark). Each is
+// named so the static guards read its text where askV2ByID sends it.
+var (
+	askV2ByIDRead = `select ` + askReadColumns + askV2Columns + `, null::timestamptz
+		` + askReadFrom + askScopeJoin + `
+		where a.id = $1
+		order by a.id`
+	askV2MarkedByIDRead = `select ` + askReadColumns + askV2Columns + `, sn.snoozed_until
+		` + askReadFrom + askScopeJoin + `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $2
+		where a.id = $1
+		order by a.id`
+)
+
 // askV2ByID is the ask id names as askV2Rows reads it on q, with the mark of markOf where it names
 // one, or 404 ASK_NOT_FOUND.
 func (s *server) askV2ByID(ctx context.Context, q queryer, id, markOf string) ([]askV2, error) {
-	read := askV2Read{order: "a.id", markOf: markOf}
-	read.where("a.id = " + read.argument(id))
-	rows, err := s.askV2Rows(ctx, q, read, nil)
+	var held pgx.Rows
+	var err error
+	if markOf == "" {
+		held, err = q.Query(ctx, askV2ByIDRead, id)
+	} else {
+		held, err = q.Query(ctx, askV2MarkedByIDRead, id, markOf)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the asks: %w", err)
+	}
+	rows, err := scanAskV2Rows(held, markOf != "")
 	if err != nil {
 		return nil, err
 	}
@@ -558,12 +598,15 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 }
 
 // requireIssueV2 answers whether the issue key names exists, and where it does not writes 404
-// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
+// ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7). An issue the request's caller does not read
+// (hidesIssue) does not exist here, read or not.
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-		return false
+	if !hidesIssue(r.Context(), key) {
+		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
+			return false
+		}
 	}
 	if !held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
@@ -613,12 +656,12 @@ func askStateCondition(state string, acrossProjects bool) string {
 
 // askSource reads source=<kind>:<id> into the kind and id of a reference source, the kinds
 // refs.ScopeOf reads (questionSourceKinds), the id a whole uuid or an id written short
-// (text.IsIDPrefix): any other value names no source, and is refused as a malformed query.
+// (mentions.IsIDPrefix): any other value names no source, and is refused as a malformed query.
 func askSource(source string) (kind, id string, err error) {
 	kind, id, found := strings.Cut(source, ":")
 	id = strings.TrimSpace(id)
 	_, notUUID := uuid.Parse(id)
-	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !text.IsIDPrefix(id)) {
+	if !found || !slices.Contains(questionSourceKinds, kind) || (notUUID != nil && !mentions.IsIDPrefix(id)) {
 		return "", "", errorf(apicode.InvalidQuery,
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
@@ -650,7 +693,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, actor, kind, id, human)
 		if !ok {
 			return
 		}
@@ -668,7 +711,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(askOwnerProject + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
@@ -704,33 +747,46 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
+	ctx := r.Context()
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		if questions != nil {
-			var err error
-			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
+		viewer, err := access.Resolve(r.Context(), tx, actor)
+		if err != nil {
 			return err
 		}
-		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
-		// rows of a question map count it below.
-		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
-			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
-			return fmt.Errorf("count the asks: %w", err)
+		read.where(askProjectVisible(read.argument(access.VisibilityArgument(viewer))))
+		var page *pageQuery
+		if questions == nil {
+			// Count the state shown by each row, as the question map does below.
+			if err := tx.QueryRow(ctx, `select count(*),
+					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
+				`+askReadFrom+`
+				where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+				return fmt.Errorf("count the asks: %w", err)
+			}
+			page = &query.pageQuery
 		}
-		var err error
-		rows, err = s.askV2Rows(r.Context(), tx, read, &query.pageQuery)
-		return err
+		rows, err = s.askV2Rows(ctx, tx, read, page)
+		if err != nil {
+			return err
+		}
+		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
+			return err
+		}
+		if include.thread {
+			return s.readAsksV2Threads(ctx, tx, who, rows, reader)
+		}
+		return nil
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -855,11 +911,17 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ask.State == "answered" && ask.Answer != nil {
+			warnLoneCRActSession(r, actor, body.Actor)
 			// Before the compare, as recordAnswer holds every answer to it: an answer actor may not
 			// make is refused, never answered as it stands by a no-op, and an approve-only token's
 			// answer of an ask that is no approval request is 403 APPROVE_ONLY_TOKEN. A request that
 			// carries an Idempotency-Key was refused before this, ahead of its key
 			// (gateApproveOnlyAskAnswer); this is the same rule for the request that carries none.
+			// A person's pod's token is refused its person's answer here too, so its repeat of the
+			// person's own answer is no 200 (refusePersonPodDecision).
+			if refusePersonPodDecision(w, r, "an answer") {
+				return
+			}
 			if err := approveOnlyAnswerRefusal(approveOnlyRequest(r), ask.Kind); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -888,8 +950,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
+			// The reasons compared with line feeds alone: the sent one as recordResolution stores
+			// it, trimmed, and the stored one as every reader of it reads it, so a reason an
+			// earlier write stored with its carriage returns is still the reason sent again.
 			sent, current := body, body
-			sent.Reason, current.Reason = strings.TrimSpace(sent.Reason), resolution.Reason
+			sent.Reason, current.Reason = strings.TrimSpace(pmdoc.LineFeeds(sent.Reason)), pmdoc.LineFeeds(resolution.Reason)
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -904,12 +969,22 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == model.AskResolutionDeclined {
+			warnLoneCRActSession(r, actor, body.Actor)
+			// A person's pod's token is refused its person's decline before the compare, so its
+			// repeat of the person's own decline is no 200 (refusePersonPodDecision).
+			if refusePersonPodDecision(w, r, "a decline") {
+				return
+			}
+			// The notes compared with line feeds alone: the sent one as recordDecline stores it,
+			// trimmed, and the stored one as every reader of it reads it, so a note an earlier
+			// write stored with its carriage returns is still the note sent again.
 			note := ""
 			if body.Reason != nil {
-				note = strings.TrimSpace(*body.Reason)
+				note = strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))
 			}
+			stored := pmdoc.LineFeeds(resolution.Reason)
 			sent, current := body, body
-			sent.Reason, current.Reason = &note, &resolution.Reason
+			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
@@ -936,9 +1011,10 @@ func actorIdentity(actor model.Actor) string {
 
 // changeAskFollowerV2 is the follower write the /api/v2 follower routes make, as /api/v1's
 // (changeAskFollower) make it, once the path's ask is held to exist: the session named in the path
-// put on or taken off the ask's followers, recorded as who the credential acts for, with readBack,
-// where it is given, reading what the route answers of the ask and the session on the write's own
-// transaction before it commits (writeAskFollower). It writes a refusal itself and answers false.
+// (followerPathSession) put on or taken off the ask's followers, recorded as who the credential
+// acts for, with readBack, where it is given, reading what the route answers of the ask and the
+// session on the write's own transaction before it commits (writeAskFollower). It writes a refusal
+// itself and answers false.
 func (s *server) changeAskFollowerV2(
 	w http.ResponseWriter, r *http.Request, follow bool, readBack func(ctx context.Context, q queryer, askID, sessionID string) error,
 ) bool {
@@ -951,16 +1027,14 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return false
 	}
 	// A person at a browser writes as themselves (followerActor); every other credential acts
 	// as the addressed session, or as a person on another, as its body and scopes say.
 	actor = actor.Recorded()
 	if !human {
-		var ok bool
 		if actor, ok = s.askFollowerActor(w, r, actor, s.callerHoldsScope(r, model.ScopePerson), sessionID, v2Body[actorInput](r).Actor); !ok {
 			return false
 		}
@@ -989,7 +1063,7 @@ func (s *server) followAskV2(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 		}
-		return fmt.Errorf("session %s follows ask %s, and its read of the followers finds no such row", sessionID, askID)
+		return fmt.Errorf("a session follows ask %s, and its read of the followers finds no such row", askID)
 	}) {
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -45,15 +46,33 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 	return err
 }
 
+// holdRepoint leaves observation, a stale address whose process still works with what it holds
+// (runtime.Observation.AfterTurn: the role profile it was started on alone), waiting for the
+// agent's turn to end, which judge reads it in: the end runs repoint over it (afterTurn), so the
+// relaunch never cuts the turn off, and a profile switch reaches the controller between its
+// turns. Every other stale address is repointed at once, mid-turn, since its process may not
+// reach the daemon or a service again, and the stale-plugin lane's relaunch of the controller
+// is immediate too (refreshPlugin). The runtime reports the same process stale at each of its
+// observations while the turn runs, so only the first of them logs; the rest replace the held
+// observation and say nothing.
+func (m *Machine) holdRepoint(observation runtime.Observation) {
+	if m.turnRepoint == nil {
+		m.log.Info("supervise: the process runs a role profile a process launched now is not handed; its relaunch waits for the agent's turn to end",
+			"incarnation", observation.Locator.Incarnation, "detail", observation.Detail)
+	}
+	m.turnRepoint = &observation
+}
+
 // displaced is the claim's process found gone, or found to be some other process, through no
 // fault of its own: the daemon itself replaced its pod while it ran, to launch another role there
 // (runtime.Observation.Displaced), or it was another runtime's process — a Sandbox role process a
 // daemon running the project under kubernetes recorded — that this daemon takes over
 // (`runtime.tmux.take_over`) and cannot see. The observation's detail names which. An end that
 // something outside the pod made (runtime.PodEndNotOurs) is no fault of the process either:
-// endedFromOutside recovers it through this one's two steps (recordDisplaced, replaceProcess),
-// with the take-back and its decision between them. The process did nothing wrong, so it is
-// recovered as repoint recovers a stale one: nothing is charged, neither a launch failure nor a
+// endedFromOutside also records the end, takes the task back, persists its judgement and replaces
+// the process. This recovery marks the displacement before the take-back; endedFromOutside marks
+// its decision after it. The process is recovered as repoint recovers a stale one: nothing is
+// charged, neither a launch failure nor a
 // death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
 // turn the process was in is lost, and its task goes back to waiting, sent again once the session
 // resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
@@ -96,19 +115,24 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
+	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	// The uncharged judgement must survive a restart even when the launch queues no task or its
+	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
+	// replacement; a failed write follows the existing owed/refused rule.
+	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
-	return err
+	return errors.Join(written, err)
 }
 
-// recordDisplaced is displaced's first step: the line that says the process was displaced, and
-// the record of what that ended (recordGoneEnd), made before the replacement's take-back changes
-// the task the record reads. Its second step is the replacement (replaceProcess).
-// endedFromOutside takes the task back and writes its decision after this step and before that
-// one, so the claim it writes carries the record. cause is who ended the process, in the
-// daemon's words, and fromOutside whether that was something outside the pod, which the record
-// carries from its making (EndedWork.FromOutside), and otherwise that displaced judged it
-// (EndedWork.Displaced): endDisplaced and false for displaced, endFromOutside and true for
-// endedFromOutside.
+// recordDisplaced records the line and what the end cut off (recordGoneEnd), before either
+// displaced or endedFromOutside takes the task back and persists its judgement. Each then
+// replaces the process (replaceProcess), with the stored claim carrying this record.
+// cause is who ended the process, in the daemon's words, and fromOutside whether that was
+// something outside the pod, which the record carries from its making (EndedWork.FromOutside),
+// and otherwise that displaced judged it (EndedWork.Displaced): endDisplaced and false for
+// displaced, endFromOutside and true for endedFromOutside.
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
 	// Guarded as repoint's own read is, and for the reason its comment gives
 	// (backstopStalledTurn, noProcessRecorded).
@@ -125,6 +149,84 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 // displacedMidTurn is the sentence the replacement of a displaced process logs the take-back of
 // the task whose turn the displacement cut off under (replaceProcess, interrupted).
 const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
+
+// ErrPodReplacementStale is HoldForPodReplacement finding that the claim no longer records the
+// process, or the round's opening, that the replacement's last word read: the claim moved on, and
+// that read is no word of it now.
+var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
+
+type PodReplacementHold struct {
+	Operation   string
+	Incarnation string
+	PodUID      string
+}
+
+func (h PodReplacementHold) Matches(loc *runtime.Locator) bool {
+	return h.Operation != "" && h.Incarnation != "" && h.PodUID != "" && loc != nil &&
+		loc.Incarnation == h.Incarnation && loc.Sandbox != nil && loc.Sandbox.PodUID == h.PodUID
+}
+
+// HoldForPodReplacement holds incarnation, the claim's process in round's pod, for the update
+// round's replacement whose record is operation. Until the replacement's end lets that process go
+// (letGo, which the displacement reaches) or the daemon releases the hold (RoundHoldReleased), a
+// confirmed task outlives the end of its turn (settle) and nothing is sent (sendPending). The
+// suspension ends the process with a signal, and the dying agent reports the end of the turn it was
+// in before the runtime reports the process gone: retired at that end, the task would be lost,
+// where held it is the displacement's to take back for the relaunch (displaced, interrupted). The
+// hold takes nothing back itself, so a replacement that takes nothing leaves the task exactly as
+// its turn left it.
+//
+// The runtime holds the pod's launch turn, so waiting on a machine's launch would deadlock.
+// A missing write acknowledgement refuses suspension but retains a conservative memory hold.
+func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opened time.Time, incarnation, operation string) error {
+	if !m.mu.TryLock() {
+		return ErrMachineBusy
+	}
+	defer m.mu.Unlock()
+	loc := m.claim.Locator
+	if loc == nil || loc.Incarnation != incarnation || loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) != round || operation == "" {
+		return ErrPodReplacementStale
+	}
+	if !opened.IsZero() && (m.claim.UpdateRound != round || m.claim.UpdateOpenedAt == nil || !m.claim.UpdateOpenedAt.Equal(opened)) {
+		return ErrPodReplacementStale
+	}
+	hold := PodReplacementHold{Operation: operation, Incarnation: incarnation, PodUID: loc.Sandbox.PodUID}
+	if m.claim.PodReplacement != (PodReplacementHold{}) && m.claim.PodReplacement != hold {
+		return ErrPodReplacementStale
+	}
+	m.claim.PodReplacement = hold
+	m.publish()
+	held, err := m.deps.Store.HoldPodReplacement(ctx, m.claim.Token, round, opened, hold)
+	if err != nil {
+		return err
+	}
+	if !held {
+		return ErrPodReplacementStale
+	}
+	return nil
+}
+
+// podReplacementHolds is whether an update round's replacement holds the process the claim records
+// (HoldForPodReplacement).
+func (m *Machine) podReplacementHolds() bool {
+	return m.claim.PodReplacement.Matches(m.claim.Locator)
+}
+
+// roundHoldReleased is the daemon's word that the replacement which held the claim's process took
+// nothing (RoundHoldReleased). The hold goes, and what it kept waits no more: a task whose turn
+// ended under it is retired as that end would have retired it (settle), and a task still owed is
+// sent (sendPending). A release of another replacement, or of another process, decides nothing.
+func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
+	released := ev.(RoundHoldReleased)
+	if m.claim.PodReplacement != released.Hold {
+		return nil
+	}
+	m.claim.PodReplacement = PodReplacementHold{}
+	if err := m.settle(ctx); err != nil {
+		return err
+	}
+	return m.sendPending(ctx)
+}
 
 // endedFromOutside is the claim's process gone with a pod the runtime read as ended by something
 // outside it (runtime.PodEndNotOurs): an eviction the cluster marked a disruption target, a
@@ -229,7 +331,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	if !decided {
 		m.claim.DeathCharged = true
 		if m.turnOpen() {
-			m.claim.LastTurnEnd = m.deps.Clock.Now()
+			m.closeEndedTurn()
 		}
 		m.markFromOutside()
 		written = m.persist(ctx)
@@ -517,10 +619,9 @@ const (
 
 // ProcessEnds is every value of ProcessEnd, in the order they are declared. A value added to the
 // type is added here: TestProcessEndsListsEveryEndDeclared reads this package's own source and
-// fails until it is, and the walks that keep the owner's notice total over the type read this
-// list (TestEveryProcessEndTellsItsOwnerExactlyOnce, the daemon's
-// TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned so that no
-// caller can edit the one the next reads.
+// fails until it is, and the walk that keeps the owner's notice total over the type reads this
+// list (the daemon's TestTheNoticeHasWordsForEveryEndThatTellsItsOwner). A fresh slice is returned
+// so that no caller can edit the one the next reads.
 func ProcessEnds() []ProcessEnd {
 	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndSuspended, EndFailed}
 }
@@ -554,8 +655,9 @@ func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 // recovery is logged with, and outOfMemory says whether the end that cut that turn off was the
 // pod running out of memory: only an end of a pod can carry one, since the other callers replace
 // a process that is still running. ending is why the process is let go, in the daemon's words,
-// which the launch records with what that process ended (launch, letGo); a held suspension's
-// stop records its own (endHeld).
+// which the launch records with what that process ended (launch, letGo), and by which it decides
+// whether it stops that process before its start (stopsFirst); a held suspension's stop records
+// its own (endHeld).
 //
 // It answers the end it reached beside its error, for the caller that has somebody to tell
 // (ProcessEnd): every one of these recoveries can end the process and still fail — the launch's

@@ -4,9 +4,10 @@ import { jsonEscape } from "../runner-log";
 import type { CommandContext, DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
 
-/** A field the record holds empty or null prints `-`, so every line keeps its columns. */
-function orDash(value: string | null): string {
-  return value === null || value === "" ? "-" : value;
+/** A field the record holds empty or null, or does not hold at all, prints `-`, so every line
+ *  keeps its columns. */
+export function orDash(value: string | null | undefined): string {
+  return value === null || value === undefined || value === "" ? "-" : value;
 }
 
 /** The characters that show nothing: each combining mark (`\p{Mn}`, such as the variation selector
@@ -51,11 +52,34 @@ function commitsAndFix(record: StepRecord): string[] {
   return words;
 }
 
+/** What a run's line says of the role profile the launch of its agent ran, after the models that
+ *  answered it: `profile <profile>` where the record names one (Legion's `legacy` or `rebuilt`),
+ *  and nothing where it names none, as a record of a Legion daemon before the profile, a run that
+ *  has not ended and a record an older Dispatch answers do: such a run names no profile, and the
+ *  line guesses none. Dispatch holds the profile to the form of an agent's text, so it is one word
+ *  and keeps the line's columns. */
+function profileWords(record: StepRecord): string[] {
+  const profile = record.profile ?? "";
+  return profile === "" ? [] : ["profile", profile];
+}
+
+/** What a run's line says of the pull request the run worked on, after its profile:
+ *  `pr <owner/name>#<number>` where the record names one, and nothing where it names none, as a
+ *  record of a Legion daemon before the field and a record an older Dispatch answers do. Dispatch
+ *  holds the repository to the owner/name form GitHub allows, which holds no space, so it keeps the
+ *  line's columns. */
+function pullRequestWords(record: StepRecord): string[] {
+  const repo = record.repo ?? "";
+  const number = record.pull_request ?? null;
+  return repo === "" || number === null ? [] : ["pr", `${repo}#${number}`];
+}
+
 /** One run of a step: where it stands in its task, who ran it on which model, and how it ended.
  *  A run that has not ended holds no end and no result, and prints `running` for both. The model
  *  is the one that answered last. Then `set` names the model the run's role was set to, and
- *  `answered` the models that answered its agent (`setModelText`, `answeredText`); last come its
- *  commits and the check a fix fixes (`commitsAndFix`). */
+ *  `answered` the models that answered its agent (`setModelText`, `answeredText`); then the role
+ *  profile its agent's launch ran (`profileWords`), the pull request it worked on
+ *  (`pullRequestWords`), and last its commits and the check a fix fixes (`commitsAndFix`). */
 function stepLine(record: StepRecord): string {
   return [
     orDash(record.task),
@@ -75,6 +99,8 @@ function stepLine(record: StepRecord): string {
     orDash(setModelText(record)),
     "answered",
     answeredText(record),
+    ...profileWords(record),
+    ...pullRequestWords(record),
     ...commitsAndFix(record),
   ].join(" ");
 }

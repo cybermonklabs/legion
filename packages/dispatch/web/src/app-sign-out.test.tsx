@@ -378,7 +378,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(await screen.findByPlaceholderText(/delivered as/));
+    await user.click(within(await screen.findByTestId("agent-composer")).getByRole("textbox"));
     await user.paste(ALICE_LIVE_DRAFT);
     expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
       login: "alice",
@@ -392,7 +392,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
     signedIn = true;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
     await screen.findByText(wholeText("Signed in as alice"));
-    const field = await screen.findByPlaceholderText(/delivered as/);
+    const field = within(await screen.findByTestId("agent-composer")).getByRole("textbox");
     const live = liveViewsOf(app.queryClient);
     expect(field).toHaveValue("");
     expectNoLiveDraft(live);

@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -609,10 +610,10 @@ func (r *droppedEditRoom) sendAndRelay(t *testing.T) *keptEdit {
 // statusPeer is a browser's editor of a document that reads the room's answers to its edits. It
 // dials the document's socket as openEditorAs does, speaks the Hocuspocus framing docstest.Peer
 // speaks, keeps one crdt.Doc across its sockets as the editor keeps its document across reconnects,
-// sends its SyncStep1 as each socket opens, applies every sync frame the room sends, answers the
-// room's SyncStep1 with a SyncStep2, and reads each socket until it ends. It keeps each socket's
-// frames, sent and read, in order, and pairs the room's SyncStatus frames with the frames they
-// answer through pairStatuses, first in, first out, as the editor pairs them (frameReceived,
+// sends its token and its SyncStep1 as each socket opens, applies every sync frame the room sends,
+// answers the room's SyncStep1 with a SyncStep2, and reads each socket until it ends. It keeps each
+// socket's frames, sent and read, in order, and pairs the room's SyncStatus frames with the frames
+// they answer through pairStatuses, first in, first out, as the editor pairs them (frameReceived,
 // packages/dispatch/web/src/features/doc/pending-sync.ts). It keeps every edit it sent, with the
 // update the edit's transaction made, so it can send those very bytes again.
 type statusPeer struct {
@@ -671,7 +672,8 @@ type statusSocket struct {
 }
 
 // openStatusPeer connects login's editor to the document on process with a document of its own, and
-// returns once the room has sent it the document and answered its handshake's SyncStep2 with a 1.
+// returns once the room has granted its token read-write, sent it the document and answered its
+// handshake's SyncStep2 with a 1.
 func openStatusPeer(t *testing.T, process *dispatchProcess, login, artifactID string) *statusPeer {
 	t.Helper()
 	peer := &statusPeer{login: login, artifactID: artifactID, doc: crdt.New()}
@@ -690,10 +692,14 @@ type dialAttempt struct {
 
 func (a dialAttempt) String() string { return a.refusal }
 
-// connect dials the document on process with the peer's document, starts the socket's reader,
-// sends its SyncStep1, and returns once the room has sent the document in answer, its SyncStep2
-// read. It dials again after a refusal, as the editor's provider does: a process refuses a dial
-// between a closing room's hang-up and its removal.
+// connect dials the document on process with the peer's document, sends the page's token, starts
+// the socket's reader, sends its SyncStep1, and returns once the room has granted the token
+// read-write and sent the document in answer, its SyncStep2 read. The token goes first, as the
+// editor's provider sends it as each socket opens (packages/proof-editor/src/transport.ts), before
+// it answers anything the room sends: a socket joins its room read-only, and the answer to its
+// token is what makes it writable (docs' Service.authorizeSchemaVersion), as openEditorAs
+// authenticates its editor. It dials again after a refusal, as the editor's provider does: a
+// process refuses a dial between a closing room's hang-up and its removal.
 func (p *statusPeer) connect(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	url := process.documentURL(p.artifactID)
@@ -718,21 +724,36 @@ func (p *statusPeer) connect(t *testing.T, process *dispatchProcess) {
 		_ = conn.Close()
 		<-socket.stopped
 	})
+	token := p.frame(roomMessageAuth, encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(roomAuthToken)
+		encoder.WriteVarString(strconv.Itoa(pmdoc.SchemaVersion()))
+	}))
+	if _, err := p.write(socket, token, nil); err != nil {
+		t.Fatalf("send the token of %s's socket: %v", p.login, err)
+	}
 	go p.read(socket)
 	if _, err := p.write(socket, p.frame(roomMessageSync, ygsync.EncodeSyncStep1(p.doc)), nil); err != nil {
 		t.Fatalf("send the SyncStep1 of %s's socket: %v", p.login, err)
 	}
-	synced := false
-	p.awaitSocket(t, socket, fmt.Sprintf("the room to send %s's socket the document", p.login), func() (string, bool) {
+	synced, answered, scope := false, false, ""
+	p.awaitSocket(t, socket, fmt.Sprintf("the room to answer %s's token and send its socket the document", p.login), func() (string, bool) {
 		for _, message := range socket.trace {
-			if !message.sent && message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep2 {
+			switch {
+			case message.sent:
+			case message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep2:
 				synced = true
+			case message.frame.kind == roomMessageAuth && !answered:
+				answered, scope = true, message.frame.scope
 			}
 		}
-		return fmt.Sprintf("%d frames sent and read", len(socket.trace)), synced || socket.ended
+		return fmt.Sprintf("%d frames sent and read", len(socket.trace)), (synced && answered) || socket.ended
 	})
-	if !synced {
-		t.Fatalf("%s's socket ended before the room sent the document: %v\n%s", p.login, p.ending(socket), process.Output.String())
+	if !synced || !answered {
+		t.Fatalf("%s's socket ended before the room answered its token and sent the document (answered %t, synced %t): %v\n%s",
+			p.login, answered, synced, p.ending(socket), process.Output.String())
+	}
+	if scope != "read-write" {
+		t.Fatalf("the room answered the token of %s's socket with the scope %q, want read-write:\n%s", p.login, scope, process.Output.String())
 	}
 }
 

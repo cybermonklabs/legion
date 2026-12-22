@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A --database-url whose password leaves part of itself past its user part (an "@" in it) is
@@ -100,5 +103,95 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())
 			}
 		})
+	}
+}
+
+// TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
+// below minScale with status 2, on a refusal that names the range it takes, before it writes a
+// row: a scale at which the default profile would seed a single issue, and one just below the
+// floor, each run on a migrated database of its own, which refuseFilledDatabase must still find
+// empty afterwards.
+//
+// Negative control: with run's check refusing only a --scale of 0 or below,
+// `!(*scale > 0) || *scale > 1000`, the run at 0.00003 panics in writeIssueLinks on `index out of
+// range [1] with length 1`, which ends the test binary, after it has committed 10 projects rows and
+// 1 issues row; run alone, the subtest at 0.00009999 fails on `run at --scale 0.00009999 = 0, want
+// 2; stderr ""` and on the database holding 10 projects and 2 issues rows.
+func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	for _, scale := range []string{"0.00003", "0.00009999"} {
+		t.Run(scale, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", scale, "--no-migrate"}, &stdout, &stderr); code != 2 {
+				t.Errorf("run at --scale %s = %d, want 2; stderr %q", scale, code, stderr.String())
+			}
+			if want := "dispatch-seed: --scale must be at least 0.0001 and at most 1000"; !strings.HasPrefix(stderr.String(), want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if err := refuseFilledDatabase(t.Context(), database); err != nil {
+				t.Errorf("after the run at --scale %s: %v", scale, err)
+			}
+		})
+	}
+}
+
+func TestRunPlanRefusesADatabaseURL(t *testing.T) {
+	at := "@"
+	dsn := "postgres://seed:zqsecret0123" + at + "db.invalid/dispatch"
+	for _, value := range []string{dsn, ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--plan", "--database-url=" + value}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --database-url cannot be used with --plan\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestRunPlanRefusesNoMigrate(t *testing.T) {
+	for _, arg := range []string{"--no-migrate", "--no-migrate=false"} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{arg, "--plan"}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --no-migrate cannot be used with --plan\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
+	t.Setenv("DATABASE_URL", "not a Postgres DSN")
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"--plan", "--scale", "0.01"}, &stdout, &stderr)
+	if code != 0 || stderr.Len() != 0 {
+		t.Fatalf("run = %d, stderr %q; want exit 0 with no stderr", code, stderr.String())
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &fields); err != nil || len(fields) != 3 {
+		t.Fatalf("stdout = %q; want exactly one JSON object with three fields: %v", stdout.String(), err)
+	}
+	var got searchPlan
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("decode the plan: %v", err)
+	}
+	if got.Scale != 0.01 {
+		t.Errorf("scale = %v, want 0.01", got.Scale)
+	}
+	kinds := []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
+	if len(got.Kinds) != len(kinds) {
+		t.Errorf("kinds = %v, want exactly %v", got.Kinds, kinds)
+	}
+	sum := 0
+	for _, kind := range kinds {
+		n := got.Kinds[kind]
+		if n <= 0 {
+			t.Errorf("%s = %d, want a positive count", kind, n)
+		}
+		sum += n
+	}
+	if got.Total != sum {
+		t.Errorf("total = %d, want the sum %d", got.Total, sum)
 	}
 }

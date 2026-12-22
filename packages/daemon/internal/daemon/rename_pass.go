@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -72,7 +74,7 @@ type renamePass struct {
 	// the case it is handed).
 	keep renameKeep
 	// written is the hook each write that wrote or deleted a row registers on its commit
-	// (store.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
+	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
 	written func()
@@ -291,7 +293,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 // candidates is each issue of the project, or of keys, whose rows name from
 // (record.RenameCandidates), read in a read-only transaction of its own bounded by bootTimeout.
 func (p renamePass) candidates(ctx context.Context, from string, keys []string) ([]record.RenameCandidate, error) {
-	read, cancel := context.WithTimeout(ctx, bootTimeout)
+	read, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var candidates []record.RenameCandidate
 	err := store.TransactWith(read, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -306,7 +308,7 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 // under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
 // pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
-	attempt, cancel := context.WithTimeout(ctx, bootTimeout)
+	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var written record.RenameWrite
 	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
@@ -322,7 +324,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 			return nil
 		}
 		deleted := written.Deleted
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)

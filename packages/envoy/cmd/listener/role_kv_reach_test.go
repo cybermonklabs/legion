@@ -28,9 +28,11 @@ func registryRoleKV(t *testing.T, registry *store.Registry) natsgo.KeyValue {
 
 func setRegistryRoleKV(t *testing.T, registry *store.Registry, kv natsgo.KeyValue) {
 	t.Helper()
-	// The replacement keeps the bucket's jetstream handle, which every scan of it goes through.
+	// The replacement keeps the bucket's jetstream handle, which every scan of it goes through, and
+	// wraps it in kv's jetstream twin when kv has one (watchHandleFor), since a write the registry
+	// sends under its caller's context goes through it.
 	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(kv, base.WatchHandle(), base.Streams())
+		return bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams())
 	})
 }
 

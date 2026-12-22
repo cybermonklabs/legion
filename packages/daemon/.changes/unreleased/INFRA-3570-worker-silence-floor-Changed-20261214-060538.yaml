@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  The daemon no longer passes `LEGION_STALL_WAITING_MS` to a session: no plugin reads a WAITING line,
+  so nothing buys the wait it set. `worker_silence_minutes` may now be as low as 6 minutes, down from
+  16: a healthy phase worker that has not completed its phase is quiet only for the 5 minutes its
+  phase reminder waits, and a worker that waits longer declares the wait.
+time: 2026-12-14T06:05:38Z
+custom:
+    Issue: INFRA-3570

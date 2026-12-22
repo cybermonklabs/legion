@@ -303,6 +303,9 @@ type VersionBlocks struct {
 	Origins    text.Origins
 	Typed      TypedFacts
 	Beside     graphstore.Uncaused
+	// PublicationSeq is set only by a late index: its own publication event, rather than the
+	// indexed version's cause, supplies the position of a previously unlisted mention.
+	PublicationSeq *int64
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -312,12 +315,13 @@ type VersionBlocks struct {
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID    string
-	refKey        string
-	version       int
-	versionAt     time.Time
-	firstIndexing bool
-	won           bool
+	artifactID     string
+	refKey         string
+	version        int
+	versionAt      time.Time
+	firstIndexing  bool
+	publicationSeq *int64
+	won            bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -360,6 +364,12 @@ type BlockIndexing struct {
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.
 	rehomed []indexedLink
+	// copied is each surviving null-stamped link that took its newest tuple's positive
+	// publication position, which queueCopied writes into its row.
+	copied []indexedLink
+	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
+	// created_at and source_seq queueBlockRefs writes for each row it inserts.
+	planned []indexedLink
 	held    BlockIndex
 	// stated is what the pass states in the node and tuple store, held for the event that causes
 	// the write (graphstore.Uncaused).
@@ -373,8 +383,9 @@ type BlockIndexing struct {
 // It does the indexing's whole work - each block's text sum, its excerpt, the links its mentions
 // and its pointers write, and what the node and tuple store is told of them - and reads, through
 // q, only what the store itself holds of the document where the plan compares the render against
-// it: each block's parent, the document's own references on its first indexing, the store's
-// statement of the document where that is stale, and the pointer tuples at each block it states
+// it: each block's parent, the document's own references on a first or late indexing, a late
+// pass's found named rows' tuple publications, the store's statement where that is stale,
+// and the pointer tuples at each block it states
 // gone (retractGonePointers). A version writer plans the indexing in its read phase and queues it
 // in its write phase (docs.indexDocument). now is the transaction's now(), which a row the
 // indexing inserts takes from its column's default.
@@ -502,7 +513,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index, publicationSeq: version.PublicationSeq}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -871,9 +882,11 @@ func (b BlockIndexing) Held() BlockIndex {
 // writes otherwise and no statement of it assumes the mark gone.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and versionAt, and the source event QueueStamp gives it. On the
-// document's first indexing (no block rows yet), a new pair dates instead from the document's own
-// refs row for that target, when one exists.
+// pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
+// and the source event QueueStamp gives it, except where the document's own refs row for that
+// target exists and, on a late pass, no block of the document held that target before it. Then the
+// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
+// row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
@@ -1109,6 +1122,17 @@ const DocumentWindowKind = "document_block"
 // partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
+// blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
+// QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
+// window covers, and whether every window covering it holds a vector of its current text.
+const blockEmbeddingStatesStatement = `
+		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
+		from embeddings e cross join unnest(e.covers) as covered(block_id)
+		where e.kind = $1 and e.kind in ` + WindowKinds + `
+		  and split_part(e.id, '#', 1) = $2
+		group by covered.block_id
+	`
+
 // BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
 // are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
 // a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
@@ -1122,16 +1146,29 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, `
-		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
-		from embeddings e cross join unnest(e.covers) as covered(block_id)
-		where e.kind = $1 and e.kind in `+WindowKinds+`
-		  and split_part(e.id, '#', 1) = $2
-		group by covered.block_id
-	`, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
+	return scanBlockEmbeddingStates(rows, kind, ownerKey)
+}
+
+// QueueBlockEmbeddingStates queues in b the read BlockEmbeddingStates makes of the blocks of the
+// owner whose windows are kind kind under ownerKey, for a caller that reads several owners' at
+// once (api's describedTexts). Once b's results close with no error, *states holds what
+// BlockEmbeddingStates answers; a failure of the read is the error the close answers, worded as
+// BlockEmbeddingStates words it.
+func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string) {
+	b.Queue(blockEmbeddingStatesStatement, kind, ownerKey).Query(func(rows pgx.Rows) error {
+		read, err := scanBlockEmbeddingStates(rows, kind, ownerKey)
+		*states = read
+		return err
+	})
+}
+
+// scanBlockEmbeddingStates reads rows, the answer of blockEmbeddingStatesStatement for the windows
+// of kind kind under ownerKey, into the states BlockEmbeddingStates answers.
+func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]string, error) {
 	defer rows.Close()
 	states := map[string]string{}
 	for rows.Next() {
@@ -1181,12 +1218,11 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
-	nodes, _, _ := uniqueBlocks(blocks)
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
 	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes)), blockState{
+		DocumentWindows(title, markdown, blocks), blockState{
 			query: `update document_block_versions v set windows_owed_at = null
 			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
 			args: []any{artifactID},
@@ -1225,6 +1261,13 @@ const settleUnindexedDocumentWindowsStatement = `
 		where v.artifact_id = u.artifact_id and u.windows_owed_at is not null
 	)
 	select exists (select 1 from unindexed)`
+
+// DocumentWindows builds the windows for a document in the same order as its block index.
+// Blocks with ids the index does not use are omitted.
+func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
+	nodes, _, _ := uniqueBlocks(blocks)
+	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
+}
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed: the one reader of it is the window arm's write above, whose document is stored.

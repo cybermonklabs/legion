@@ -6,9 +6,9 @@ import {
   staleAskLedgerOf,
   staleAskThresholdSeconds,
 } from "@legion/envoy-client/stale-asks";
+import { customEntries } from "@legion/pi-shared/custom-entry";
 import type { PiApi, SessionContext, SessionStopEventResult } from "@legion/pi-shared/pi-types";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
-import { customEntries } from "./custom-entries";
 
 /**
  * The turn-end stale-ask check of an Oh My Pi session: when a main agent's turn settles normally

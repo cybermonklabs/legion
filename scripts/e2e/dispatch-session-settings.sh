@@ -36,11 +36,12 @@
 #     SESSION_SETTINGS_MODELS="anthropic/<id> anthropic/<id>" bash scripts/e2e/dispatch-session-settings.sh
 #
 # Inputs, each refused when missing, naming it:
-#   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector, as child-adoption.sh takes it;
-#                               the run creates a database of its own in it and drops it on any exit
-#   LEGION_E2E_NATS_BIN         a nats-server; default the pinned v2.15.1, installed once with
-#                               `go install` into /legion/scratch/bin on an issue pod's volume, else
-#                               into the run's own directory
+#   LEGION_TEST_PG_DSN          a loopback PostgreSQL with pgvector and pg_textsearch preloaded, as
+#                               Dispatch's migrations need; the run creates a database of its own in
+#                               it and drops it on any exit
+#   LEGION_E2E_NATS_BIN         a nats-server; default v2.15.4, the version packages/envoy pins,
+#                               built once into /legion/scratch/bin on an issue pod's volume,
+#                               else into the run's own directory
 #   LEGION_TEST_OMP             the Oh My Pi binary; default the `omp` on PATH, else the worker
 #                               image's /opt/omp/bin/omp
 #   SESSION_SETTINGS_MODELS     two `provider/id` values the caller's keys serve (default
@@ -91,10 +92,10 @@ anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
-# The nats-server the run installs when the caller names none: v2.15.1, the version
-# packages/envoy/go.mod pins and the VM hub runs, as child-adoption.sh installs it. The Envoy
+# The nats-server the run builds when the caller names none: v2.15.4, the version
+# packages/envoy/go.mod pins and the clustered hub runs, as child-adoption.sh builds it. The Envoy
 # listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
-nats_version=v2.15.1
+nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 started=$SECONDS
@@ -136,6 +137,8 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
 . "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 # stop_omp PID ends one Oh My Pi the driver started, and only while it still carries the run's mark
 # (names_dir and run_marks, lib/process-tree.sh), so a pid the kernel gave to another process since
@@ -227,18 +230,13 @@ chromium=${SESSION_SETTINGS_CHROMIUM:-/usr/bin/chromium}
 [ -x "$chromium" ] || fail "SESSION_SETTINGS_CHROMIUM names $chromium, which is not an executable file; name the Chromium Playwright launches"
 nats_bin=${LEGION_E2E_NATS_BIN:-}
 if [ -z "$nats_bin" ]; then
-  nats_gobin=$work/bin
-  if [ -d /legion/scratch ]; then nats_gobin=/legion/scratch/bin; fi
-  nats_bin=$nats_gobin/nats-server
+  nats_dir=$work/bin
+  if [ -d /legion/scratch ]; then nats_dir=/legion/scratch/bin; fi
+  nats_bin=$nats_dir/nats-server
   if ! { [ -x "$nats_bin" ] && "$nats_bin" --version | grep -qF "$nats_version"; }; then
-    note "LEGION_E2E_NATS_BIN names none; installing nats-server $nats_version into $nats_gobin"
-    # The toolchain's own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when
-    # go.set_gobin is true, and, on mise before 2026.9.0, in any shell `mise activate` set up.
-    # Separately, an activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's
-    # go refuses.
-    nats_goroot=$(go env GOROOT) &&
-      GOBIN=$nats_gobin GOROOT=$nats_goroot "$nats_goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version" ||
-      fail "could not install nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
+    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $nats_dir"
+    build_nats_server "$root/packages/envoy" "$nats_version" "$nats_bin" ||
+      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
   fi
 fi
 [ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN names $nats_bin, which is not an executable file"
@@ -253,8 +251,9 @@ note "base URLs: SESSION_SETTINGS_ANTHROPIC_BASE_URL $anthropic_url_note, SESSIO
 # ---- builds ------------------------------------------------------------------------------------------
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts >"$evidence/logs/bun-install.log" 2>&1) || fail "bun install failed; see $evidence/logs/bun-install.log"
 (cd "$root/packages/contracts" && bun run build >"$evidence/logs/build-contracts.log" 2>&1) || fail "@legion/contracts did not build; see $evidence/logs/build-contracts.log"
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -o "$work/dispatch" ./cmd/dispatch) >"$evidence/logs/build-go.log" 2>&1 ||
-  fail "the listener or Dispatch did not build; see $evidence/logs/build-go.log"
+(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch &&
+  go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >"$evidence/logs/build-go.log" 2>&1 ||
+  fail "the listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build-go.log"
 (cd "$root/packages/dispatch" && bun run build:web >"$evidence/logs/build-web.log" 2>&1) || fail "the SPA did not build; see $evidence/logs/build-web.log"
 # This checkout's pi-envoy, packed as the release packs it (lib/pack-plugin.sh builds its dist) and
 # unpacked as the worker image unpacks it, so `--extension` loads what a Legion pane loads.
@@ -273,6 +272,9 @@ claim_nats_host "$work/bin" || fail "no loopback address could be claimed for NA
 start_process nats "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
 until_true 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://$nats_host:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null || fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1

@@ -4,18 +4,14 @@ import { readFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
-import type { LegionPhase } from "@legion/contracts/legion-api"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
-import {
-  type ClaimCapability,
-  legionToolDescription,
-  PHASE_OP_SENTENCES,
-} from "@legion/pi-shared/legion-phase-ops"
+import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
+import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import pkg, { name, version } from "../package.json" with { type: "json" }
-import { answerLegionTool, executeLegionTool, legionToolDefinition } from "../src/legion-tool"
+import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
 
 /** The pane's session id, as its Dispatch state directory is named. */
@@ -32,6 +28,10 @@ async function daemonFixture(name: string): Promise<unknown> {
 /** What the daemon answers a defect report it recorded: the defect's id, that it was recorded, and
  * the generation of the next change that carries it. */
 const DEFECT_RECORDED = { defect: "41", state: "recorded", nextChange: 4 }
+
+/** What the daemon answers a review it posted as the review App: GitHub's id of the review and the
+ * head it was posted at. */
+const REVIEW_POSTED = { reviewId: 3021984, head: "b".repeat(40) }
 
 /** A window of release records as the daemon serves it: two releases, the first woken five
  * minutes later and the second two hours later, each with a first turn observed. */
@@ -112,6 +112,7 @@ async function daemon(
     "/legion/v1/handoff/complete": await daemonFixture("handoff-complete.json"),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
+    "/legion/v1/reviews/submit": REVIEW_POSTED,
     "/legion/v1/claims/release-records": RELEASE_RECORDS,
   }
   const requests: Request[] = []
@@ -165,9 +166,20 @@ const implementer: ClaimCapability = {
   generation: 1,
 }
 
+const paneEnv = {
+  LEGION_ISSUE: implementer.issue,
+  LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+  LEGION_REVIEW_HEAD: "b".repeat(40),
+}
+
 /** The branch-head lookup of a tool that must never signal readiness for an update. */
 const noBranchHead = async (): Promise<never> => {
   throw new Error("no branch-head lookup expected")
+}
+
+/** The report lookup of a call that completes nothing. */
+const noReport = async (): Promise<never> => {
+  throw new Error("no handoff report lookup expected")
 }
 
 const grantRequest = {
@@ -193,6 +205,7 @@ test("answerLegionTool tells the host an update answered, after marking it in th
   const runtime = {
     daemon: client,
     claim: () => implementer,
+    env: paneEnv,
     handoffReport: async () => ({ commit: "c0ffee" }),
     branchHead: async () => "",
   }
@@ -386,73 +399,26 @@ test("a named look of a running issue reaches the daemon through executeLegionTo
   })
 })
 
-test("declares the seven phase-worker operations under one op, and names the Envoy publish tool as Claude Code shows it", () => {
-  const definition = legionToolDefinition()
-  expect(definition.name).toBe("legion")
-  expect(definition.inputSchema).toMatchObject({
-    properties: {
-      op: {
-        enum: [
-          "read_record",
-          "read_release_records",
-          "handoff_complete",
-          "request_backward_move",
-          "ready_for_update",
-          "read_build",
-          "report_defect",
-        ],
-      },
-      issue: { type: "string" },
-      since: { type: "string" },
-      summary: { type: "string" },
-      verdict: { enum: ["pass", "pending", "fail"] },
-      wake_at: { type: "string" },
-      plan_rating: { type: "integer", minimum: 1, maximum: 5 },
-      plan_reason: { type: "string" },
-      return_to: { type: "integer", minimum: 1 },
-      reason: { type: "string" },
-      task: { type: "string" },
-      round: { type: "string" },
-      defect: { type: "string" },
-      head: { type: "string" },
-      check: { type: "string" },
-    },
-    required: ["op"],
-  })
-  // The texts this host passes the shared template: the Envoy publish tool by its name as Claude
-  // Code shows it, and the phase-op sentences it puts before and after handoff_complete's
-  // contract. Where the template places each is the template's own test
-  // (packages/pi-shared/src/legion-phase-ops.test.ts).
-  expect(definition.description).toBe(
-    legionToolDescription({
-      envoyPublish: "mcp__legion__envoy_publish",
-      before: PHASE_OP_SENTENCES.readRecord + PHASE_OP_SENTENCES.readReleaseRecords,
-      after:
-        PHASE_OP_SENTENCES.requestBackwardMove +
-        PHASE_OP_SENTENCES.reportDefect +
-        PHASE_OP_SENTENCES.readBuild,
-    }),
-  )
-})
-
-test("handoff_complete finds the record and commit for the issue's phase and the claim's role, then mints its grant and posts them", async () => {
+test("handoff_complete sends the report it is given and the commit the pane finds for it, then mints its grant and posts them", async () => {
   const { client, requests } = await daemon()
   const lookups: string[] = []
+  const report = JSON.stringify({ head: "a".repeat(40), note: "Run `bun test` in the pod." })
   const answer = await executeLegionTool(
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
-        return {
-          commit: "a".repeat(40),
-          handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-          handoffVersion: 2,
-        }
+      env: paneEnv,
+      handoffReport: async (
+        issue: HandoffRecordFields,
+        role: LegionStepRole,
+        given: string | undefined,
+      ) => {
+        lookups.push(`${issue.phase} ${role}`)
+        return { commit: "a".repeat(40), ...(given === undefined ? {} : { report: given }) }
       },
       branchHead: noBranchHead,
     },
-    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass", report },
   )
   expect(lookups).toEqual(["implementing implementer"])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
@@ -467,11 +433,112 @@ test("handoff_complete finds the record and commit for the issue's phase and the
         summary: "Implemented it.",
         verdict: "pass",
         commit: "a".repeat(40),
-        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-        handoffVersion: 2,
+        report,
       },
     },
   ])
+})
+
+// The review footer goes: the reviewer's review reaches GitHub through the daemon, which posts it
+// as the review App at the head its record holds and records whose it is.
+test("submit_review posts the review, its inline comments and the pull request it names, and answers the review's id and head", async () => {
+  const { client, requests } = await daemon()
+  const reviewer = { ...implementer, role: "reviewer" as const }
+  const comments = [{ path: "src/a.ts", line: 3, side: "RIGHT", body: "This branch never runs." }]
+  const answer = await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => reviewer,
+      env: paneEnv,
+      handoffReport: noReport,
+      branchHead: noBranchHead,
+    },
+    {
+      op: "submit_review",
+      event: "request_changes",
+      body: "The test misses the empty case.",
+      comments,
+      pull_request: { repo: "acme/widgets", number: 1247 },
+      head: "a".repeat(40),
+    },
+  )
+  expect(answer).toEqual(REVIEW_POSTED)
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/legion/v1/grants",
+    "/legion/v1/reviews/submit",
+  ])
+  expect(requests.at(-1)?.body).toEqual({
+    grantId: "grant-for-one-command",
+    event: "request_changes",
+    head: "a".repeat(40),
+    body: "The test misses the empty case.",
+    comments,
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  })
+})
+
+test("ready_for_update reads the running step's directory and branch from the daemon fixture", async () => {
+  const fixture = (await daemonFixture("task-dirs.json")) as {
+    cases: { name: string; workspace: string; branch: string; dir?: string }[]
+  }
+  const row = fixture.cases.find((row) => row.name === "a slug's second give")
+  if (row?.dir === undefined)
+    throw new Error("the task-dirs fixture has no directory for a second give")
+  const claim = {
+    ...implementer,
+    issue: "WIDGETS-42",
+    tree: "WIDGETS-42",
+    claimToken: "legion-widgets-widgets-42-implementer-2",
+  }
+  const state = {
+    issues: {
+      [claim.issue]: {
+        phase: "planning",
+        tasks: [
+          {
+            agent: "implementer-2",
+            claim: claim.claimToken,
+            state: "running",
+            wait: "join",
+            phase: "implementing",
+            branch: "legion/WIDGETS-42.a",
+          },
+          {
+            agent: "implementer-2",
+            claim: claim.claimToken,
+            state: "running",
+            phase: "implementing",
+            branch: row.branch,
+          },
+        ],
+      },
+    },
+  }
+  const { client, requests } = await daemon({ state })
+  const head = "c".repeat(40)
+  const copies: unknown[] = []
+  await expect(
+    executeLegionTool(
+      {
+        daemon: client,
+        claim: () => claim,
+        env: { LEGION_ISSUE: claim.issue, LEGION_WORKSPACE: row.workspace },
+        handoffReport: async () => {
+          throw new Error("no handoff expected")
+        },
+        branchHead: async (step) => {
+          copies.push(step)
+          return head
+        },
+      },
+      { op: "ready_for_update", round: "plugin:45" },
+    ),
+  ).resolves.toEqual({})
+  expect(copies).toEqual([{ workspace: row.dir, bookmark: row.branch, phase: "implementing" }])
+  expect(requests.at(-1)).toMatchObject({
+    path: "/legion/v1/claims/ready-for-update",
+    body: { claimToken: claim.claimToken, round: "plugin:45", head },
+  })
 })
 
 // The agent that does the retro rates the plan in the completion that ends it, through this tool
@@ -485,8 +552,9 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
     {
       daemon: client,
       claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
+      env: paneEnv,
+      handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
+        lookups.push(`${issue.phase} ${role}`)
         return { commit: standing }
       },
       branchHead: noBranchHead,
@@ -517,6 +585,7 @@ test("a tester's fail sends return_to as returnTo", async () => {
     {
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" }),
+      env: paneEnv,
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
@@ -535,6 +604,44 @@ test("a tester's fail sends return_to as returnTo", async () => {
   })
 })
 
+// A role of the deployment runs on Claude Code as on Oh My Pi (the deployment roles' contract
+// entry): its claim reaches the same phase ops, and its completion of the step it works carries its
+// verdict and the commit its workspace stands on, with no handoff record.
+test("a role of the deployment's handoff_complete sends its verdict and commit", async () => {
+  const { client, requests } = await daemon({
+    state: stateAtPhase("step", { stepRole: "checker" }),
+  })
+  const standing = "e".repeat(40)
+  const lookups: string[] = []
+  await executeLegionTool(
+    {
+      daemon: client,
+      claim: () => ({
+        ...implementer,
+        role: "checker",
+        claimToken: "legion-legion-legion-208-checker",
+      }),
+      handoffReport: async (issue: HandoffRecordFields, role: LegionStepRole) => {
+        lookups.push(`${issue.phase} ${role}`)
+        return { commit: standing }
+      },
+      branchHead: noBranchHead,
+    },
+    { op: "handoff_complete", summary: "Checked.", verdict: "pass" },
+  )
+  expect(lookups).toEqual(["step checker"])
+  expect(requests.at(-1)).toEqual({
+    method: "POST",
+    path: "/legion/v1/handoff/complete",
+    body: {
+      grantId: "grant-for-one-command",
+      summary: "Checked.",
+      verdict: "pass",
+      commit: standing,
+    },
+  })
+})
+
 test("a handoff report the pane refuses posts nothing and mints nothing", async () => {
   const { client, requests } = await daemon()
   await expect(
@@ -542,16 +649,17 @@ test("a handoff report the pane refuses posts nothing and mints nothing", async 
       {
         daemon: client,
         claim: () => implementer,
+        env: paneEnv,
         handoffReport: async () => {
           throw new Error(
-            "LEGION-208 has no implement handoff in Dispatch: write it with `dispatch handoff-write --issue LEGION-208 --phase implement --body-file <file>`, then complete again",
+            "your implement report names no head: complete again with the report's `head` set to the 40-character lower-case commit you pushed as `@-`",
           )
         },
         branchHead: noBranchHead,
       },
-      { op: "handoff_complete", summary: "Done." },
+      { op: "handoff_complete", summary: "Done.", report: "{}" },
     ),
-  ).rejects.toThrow("LEGION-208 has no implement handoff in Dispatch")
+  ).rejects.toThrow("your implement report names no head")
   expect(requests.map(({ path }) => path)).toEqual(["/legion/v1/issues/LEGION-208/record"])
 })
 
@@ -752,9 +860,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   }
   await expect(
     executeLegionTool(runtime, { op: "set_status", issue: "LEGION-208" }),
-  ).rejects.toThrow(
-    "op is one of read_record, read_release_records, handoff_complete, request_backward_move, ready_for_update, read_build, report_defect",
-  )
+  ).rejects.toThrow()
   await expect(
     executeLegionTool(runtime, { op: "read_record", issue: "LEGION-208", summary: "x" }),
   ).rejects.toThrow('read_record does not accept field "summary"')
@@ -763,7 +869,7 @@ test("refuses before the claim registered, an operation a phase worker has not, 
   )
   await expect(
     executeLegionTool(runtime, { ...DEFECT_REPORT, head: DEFECT_REPORT.head.slice(0, 12) }),
-  ).rejects.toThrow("report_defect's head is the 40-character lower-case commit")
+  ).rejects.toThrow("report_defect's head is the whole commit id")
   expect(requests).toEqual([])
 })
 

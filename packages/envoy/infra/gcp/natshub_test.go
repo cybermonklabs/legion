@@ -89,6 +89,8 @@ func newMocks() *pulumitest.Mocks {
 				out["connectionName"] = resource.NewProperty("example-project:us-central1:example-dispatch")
 			case "random:index/randomPassword:RandomPassword":
 				out["result"] = resource.NewProperty(args.Name + "-result")
+			case dispatchVAPIDKeyType:
+				out["base64"] = resource.MakeSecret(resource.NewProperty(dispatchVAPIDFixtureBase64))
 			case "kubernetes:core/v1:Secret":
 				// The API server sets a Secret's resourceVersion on every write; the state keeps the
 				// metadata the program registered, with it added.

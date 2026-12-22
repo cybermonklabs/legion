@@ -4,6 +4,29 @@ import { sha256Hex } from "./sha256";
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
 
+/** Literal namespaces that may omit `notifications.` in a subscription or unsubscription. */
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+/** Use the listener's spelling before local follow filtering and warning matching. */
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
 /**
  * The project token of a message name that belongs to no project: an agent message or a role
  * lane outside every project, such as a lead role's. A project key matches `PROJECT_KEY_PATTERN`
@@ -35,9 +58,11 @@ export type LegionWakeSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
 
 /** The wake lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller lane: the role and agent messages the listener
- * reports for a released issue pod of that deployment. Until the listener moves its wakes here,
- * every wake goes to the one `notifications.legion.wake` (`bus.LegionWakeTopic`). */
+ * (`legionProjectToken`), beside its controller lane: the role, agent and followed-topic wakes the
+ * listener reports for a released issue pod of that deployment. The listener stores each wake of a
+ * known project here and on the shared `notifications.legion.wake` (`bus.LegionWakeTopic`), one
+ * envelope but for its topic, which names the subject that stores it; a wake of no known project,
+ * and `listener_ready`, go on the shared subject alone. */
 export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
 }
@@ -159,6 +184,42 @@ export type GithubSubject<
   Kind extends string = string,
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
 
+/** What every GitHub subject begins with: the topic tree Envoy's GitHub webhook publishes under. */
+export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
+/**
+ * The kind token, the fifth, under which every CI subject of GitHub's lane sits:
+ * `notifications.github.<owner>.<repo>.ci.>`. A CI delivery's copy is one of them. The Go twin is
+ * `contracts.GithubCIKind`.
+ */
+export const GITHUB_CI_KIND = "ci" as const;
+
+/** The place of a GitHub subject's kind token, counting from zero. */
+const GITHUB_KIND_INDEX = 4;
+
+/**
+ * Whether `subject` is under the CI kind on GitHub's lane, a copy or any other CI subject. The Go
+ * twin is `contracts.IsGithubCIKindSubject`.
+ */
+export function isGithubCIKindSubject(subject: string): boolean {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return false;
+  const tokens = subject.split(".");
+  return tokens.length > GITHUB_KIND_INDEX + 1 && tokens[GITHUB_KIND_INDEX] === GITHUB_CI_KIND;
+}
+
+/**
+ * Whether `topic`, a followed topic, is a topic of GitHub's lane that holds the CI kind itself in
+ * the kind's place: the only topics that reach a subject under the CI kind. A `*` there or before
+ * the owner's place, or a `>` at or before the kind's place, does not. The Go twin is
+ * `contracts.NamesGithubCI`; the listener's subject index holds sessions to the same rule, and
+ * `fixtures/github-ci-follow.json` is one table both run.
+ */
+export function topicNamesGithubCIKind(topic: string): boolean {
+  return (
+    topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === GITHUB_CI_KIND
+  );
+}
+
 /**
  * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
  * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
@@ -166,7 +227,7 @@ export type GithubSubject<
  * name; a subscriber matching the subject only is matching a dot and an underscore alike.
  */
 function githubRepositoryPrefix(owner: string, repo: string): string {
-  return `notifications.github.${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
+  return `${GITHUB_TOPIC_PREFIX}${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
 }
 
 export function githubSubject<Owner extends string, Repo extends string, Kind extends string>(

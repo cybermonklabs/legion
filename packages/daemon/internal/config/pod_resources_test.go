@@ -21,11 +21,17 @@ func TestAWorkflowRoleReservationKeyIsRefusedNamingTheIssuePodsKey(t *testing.T)
 	}
 }
 
-// A key that is neither the issue pod's nor the controller's is refused, naming the two.
-func TestAnUnknownReservationKeyIsRefused(t *testing.T) {
-	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {probe: {cpu: 1}}\n"), noEnv)
-	if want := `runtime.kubernetes.resources key "probe" must be issue or controller`; err == nil || err.Error() != want {
-		t.Fatalf("LoadForValidation = %v, want %q", err, want)
+// A claim can be on a role a deployment defines, but such a role never had a reservation of its
+// own: a key named for one is a key that is neither the issue pod's nor the controller's, refused
+// as any other, while a key of one of Legion's six is still refused naming the key that replaced it.
+func TestAReservationKeyNamedForADeploymentRoleIsNotGone(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {checker: {cpu: 1}}\n"), noEnv)
+	if want := `runtime.kubernetes.resources key "checker" must be issue or controller`; err == nil || err.Error() != want {
+		t.Errorf("LoadForValidation = %v, want %q", err, want)
+	}
+	_, err = LoadForValidation(writeConfigFile(t, kubernetesFile+"    resources: {tester: {cpu: 1}}\n"), noEnv)
+	if want := "runtime.kubernetes.resources.tester is gone: an issue pod has one reservation, runtime.kubernetes.resources.issue"; err == nil || err.Error() != want {
+		t.Errorf("LoadForValidation = %v, want %q", err, want)
 	}
 }
 

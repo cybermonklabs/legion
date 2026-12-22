@@ -84,7 +84,9 @@ test("Documents requests unlinked project artifacts and links a document to its 
       "href",
       "/projects/CORE/documents/design-notes"
     );
-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", true);
+    // The client takes the list's query as one object since `include_deleted` joined `unlinked`
+    // (`api.listProjectArtifacts`), so the unlinked read names `unlinked` in it.
+    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
   } finally {
     view.unmount();
     listProjectArtifacts.mockRestore();
@@ -149,7 +151,7 @@ test("New document answered KEY_COMMITTED closes the form, says it was made, and
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { listProjectArtifacts, view } = renderList([]);
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
+  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
   // unit test") says.
   const lostUpload = Promise.withResolvers<never>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(lostUpload.promise);
@@ -322,7 +324,7 @@ test("Create pressed again with the title a stopped create carried goes under a 
     const stoppedKey = uploadArtifact.mock.calls[0]?.[2]?.key;
     const stopped = uploadArtifact.mock.calls.length;
 
-    // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a
+    // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a
     // Dispatch unit test") says.
     const made = Promise.withResolvers<ArtifactUploadResponse>();
     uploadArtifact.mockReturnValue(made.promise);

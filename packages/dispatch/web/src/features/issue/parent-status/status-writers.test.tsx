@@ -51,6 +51,7 @@ import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-
 
 const openChild: IssueChild = {
   active_at: "2026-09-09T00:00:00Z",
+  blockers: [],
   external_links: [],
   key: "CORE-2",
   status: "todo",
@@ -84,6 +85,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: { done: 0, total: 1 } },
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },

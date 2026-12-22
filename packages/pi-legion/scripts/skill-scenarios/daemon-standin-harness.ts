@@ -1,6 +1,6 @@
-// What daemon-standin.test.ts and daemon-standin-plan.test.ts share: starting daemon-standin.ts as
-// the rig runs it, on a port of its own, and reading what it answered and logged; its claim and
-// grant; and a planted label checkout. It holds no state: each test file keeps its own directories.
+// What the tests of daemon-standin.ts share: starting it as the rig runs it, on a port of its
+// own, and reading what it answered and logged; its claim and grant; and a planted label checkout.
+// It holds no state: each test file keeps its own directories.
 import { expect } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -26,8 +26,8 @@ export const OWN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export const PROJECT = "skillsstandin";
 /** The repository and default branch the stand-in's state puts every issue on: its seventh and
  *  eighth words, the rig's world (rig-world.json), which the pane's addressing reads too. */
-export const REPOSITORY = RIG_WORLD.repository;
-export const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
+const REPOSITORY = RIG_WORLD.repository;
+const DEFAULT_BRANCH = RIG_WORLD.defaultBranch;
 export const REPO = [REPOSITORY, DEFAULT_BRANCH] as const;
 
 export interface Standin {
@@ -84,10 +84,15 @@ export async function withStandin(
   }
 }
 
-/** The stand-in's exit and stderr for a command line it must refuse before it listens. */
-export function refused(dir: string, args: readonly string[]): { code: number; stderr: string } {
-  const bootFile = path.join(dir, "boot");
-  writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
+/** The stand-in's exit and stderr for a command line it must refuse before it listens, with `boot`
+ *  as its boot token file, else a fresh one that holds a token. */
+export function refused(
+  dir: string,
+  args: readonly string[],
+  boot?: string
+): { code: number; stderr: string } {
+  const bootFile = boot ?? path.join(dir, "boot");
+  if (boot === undefined) writeFileSync(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
   const result = Bun.spawnSync(
     [process.execPath, STANDIN, "0", path.join(dir, "daemon.log"), bootFile, ...args],
     { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 50_000 }
@@ -159,12 +164,15 @@ export async function grant(
 /** A label checkout with the parts the stand-in reads: its plugin's `package.json`, which states
  *  its contract as a number, or, given `released` and `entries`, states none and leaves it to the
  *  checkout's frozen list and its count of entry fixtures (one file beside them is no entry); and a
- *  stub of the entry at the path the rig calls it by. The stub takes exactly
- *  the entry's interface for `plan-check` (exit 2 for a usage error), keeps the request it was
- *  given as `request-seen.json` beside itself, then: with `planted-no-answer` beside it, prints
- *  its PASS line and exits 0 with no answer file; with `planted-answer.json`, answers that; and
- *  otherwise fails as a run whose test did not pass: lines on stderr, the last of them
- *  `planted-failure.txt`'s, and exit 1. */
+ *  stub of the entry at the path the rig calls it by. With `planted-feature-answers.json` beside it,
+ *  the stub logs each request to `feature-requests.jsonl` and answers the feature reader
+ *  (label-features.test.ts): a `plan-check` with the planted answer of the identical request, and
+ *  a `launch` with the planted prompt, refusing a request field `roles` as an unknown field unless
+ *  the file's `roles` is true; a `launch` of a sub-owner's claim it refuses as an unknown field
+ *  `task` unless the file's `subOwners` maps roles to prompts, and then answers the prompt of the
+ *  role its task's block names as its owner, the agent `sub-owner-<task>`, and the start text
+ *  `Write the parts of task <task>.`, and fails naming the role where the map holds no prompt of
+ *  it. */
 export function plantLabel(
   dir: string,
   contract: number | { readonly released: readonly number[]; readonly entries: number }
@@ -202,25 +210,33 @@ export function plantLabel(
     [
       "#!/usr/bin/env bash",
       "set -euo pipefail",
-      'if [ "$#" -ne 3 ] || [ "$1" != plan-check ]; then',
-      '  echo "usage: label-texts.sh plan-check <request> <answer>" >&2',
-      "  exit 2",
-      "fi",
       'here=$(cd "$(dirname "$0")" && pwd)',
-      'cp "$2" "$here/request-seen.json"',
-      'if [ -f "$here/planted-no-answer" ]; then',
-      '  echo "--- PASS: TestRigPlanCheck"',
+      'features="$here/planted-feature-answers.json"',
+      'if [ "$#" -eq 3 ] && [ -f "$features" ]; then',
+      '  jq -c . "$2" >>"$here/feature-requests.jsonl"',
+      '  if [ "$1" = plan-check ]; then',
+      '    jq -e --slurpfile request "$2" \'first(.plans[] | select(.request == $request[0])).answer\' "$features" >"$3"',
+      '  elif [ "$1" = launch ]; then',
+      '    if jq -e \'.claim.role == "sub-owner"\' "$2" >/dev/null; then',
+      '      if ! jq -e .subOwners "$features" >/dev/null; then',
+      "        echo 'rig_launch_test.go:56: the launch request: json: unknown field \"task\"' >&2",
+      "        exit 1",
+      "      fi",
+      '      jq -r --slurpfile request "$2" \'($request[0] | .claim.task as $task | .plan.blocks[] | select(.id == $task) | .attributes.owner) as $role | .subOwners[$role] // error("rig_launch_test.go:90: no sub-owner prompt of \\($role)")\' "$features" >"$here/prompt.txt"',
+      '      jq -n --arg prompt "$here/prompt.txt" --slurpfile request "$2" \'{systemPromptFile: $prompt, env: {}, published: [], agent: "sub-owner-\\($request[0].claim.task)", task: "Write the parts of task \\($request[0].claim.task)."}\' >"$3"',
+      "      exit 0",
+      "    fi",
+      '    if jq -e \'has("roles")\' "$2" >/dev/null && ! jq -e .roles "$features" >/dev/null; then',
+      "      echo 'rig_launch_test.go:58: json: unknown field \"roles\"' >&2",
+      "      exit 1",
+      "    fi",
+      '    jq -r .prompt "$features" >"$here/prompt.txt"',
+      '    jq -n --arg prompt "$here/prompt.txt" \'{systemPromptFile: $prompt, env: {}, published: []}\' >"$3"',
+      "  else exit 2; fi",
       "  exit 0",
       "fi",
-      'if [ -f "$here/planted-answer.json" ]; then',
-      '  cp "$here/planted-answer.json" "$3"',
-      '  echo "--- PASS: TestRigPlanCheck"',
-      "  exit 0",
-      "fi",
-      'echo "=== RUN   TestRigPlanCheck" >&2',
-      'echo "--- FAIL: TestRigPlanCheck" >&2',
-      'cat "$here/planted-failure.txt" >&2',
-      "exit 1",
+      'echo "label-texts.sh stub: answers only with planted-feature-answers.json beside it" >&2',
+      "exit 2",
       "",
     ].join("\n"),
     { mode: 0o755 }

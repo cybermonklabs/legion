@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +60,7 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	t.Setenv("LEGION_WORKSPACE", "")
 
 	marker := filepath.Join(dir, "spawned")
-	omp := []string{"--", "sh", "-c", "touch " + marker}
+	omp := []string{"--", "sh", "-c", "touch " + shellprefix.Literal(marker)}
 	for _, tc := range []struct {
 		name string
 		args []string
@@ -136,23 +137,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	seen := filepath.Join(dir, "seen")
 
 	daemon := make(chan error, 1)
-	go func() {
-		daemon <- func() error {
-			conn, err := ln.Accept()
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			line, err := shimwire.NewReader(conn).ReadLine()
-			if err != nil {
-				return err
-			}
-			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token", ModelTotals: true}) {
-				return errors.New("the first frame was " + string(line))
-			}
-			return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
-		}()
-	}()
+	go func() { daemon <- acceptShimHello(ln, "boot-token") }()
 
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "worker-shim",
@@ -161,7 +146,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit %d, want the child's 7; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
 	}
-	// The daemon side's report is waited for with no span of its own (testwait.Receive).
+	// The daemon side's report is waited for with testwait.Receive.
 	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
 		t.Fatalf("the daemon side: %v", err)
 	}
@@ -171,6 +156,97 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	if _, ok := os.LookupEnv("LEGION_SHIM_TEST_PROVIDED"); ok {
 		t.Fatal("the providers key leaked into the shim's own environment")
 	}
+}
+
+// A tmux pane's shim is started with --path and --dir, and sets both before anything else it
+// does: the agent it spawns runs in that directory under that PATH, and so does every child of
+// the agent. The pane's command exports the same PATH for the pane's shell, and the flag sets it
+// again inside the shim because a switch to the pane's own Unix user replaces it (sudo's
+// secure_path); --dir stands where the pane's command used to `cd`. Each is refused before
+// anything is dialled or spawned when it names what the shim cannot use.
+func TestWorkerShimSetsPathAndDirectoryBeforeTheAgent(t *testing.T) {
+	// Not parallel: it sets this process's PATH and working directory, which the shim changes; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The shim changes this process's PATH and directory, so both are restored when the test
+	// ends: t.Setenv and t.Chdir undo their own, whatever the shim set afterwards.
+	t.Setenv("PATH", os.Getenv("PATH"))
+	t.Chdir(dir)
+	socket := testtmp.Socket(t, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	token := filepath.Join(dir, "token")
+	if err := os.WriteFile(token, []byte("boot-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	daemon := make(chan error, 1)
+	go func() { daemon <- acceptShimHello(ln, "boot-token") }()
+
+	path := filepath.Join(dir, "bin") + string(filepath.ListSeparator) + "/usr/bin" + string(filepath.ListSeparator) + "/bin"
+	seen := filepath.Join(dir, "seen")
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"legion", "worker-shim",
+		"--connect", "unix://" + socket, "--boot-token-file", token, "--path", path, "--dir", workspace,
+		"--", "/bin/sh", "-c", `printf '%s\n%s\n' "$PATH" "$(pwd -P)" > "$0"`, seen}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stderr: %s; stdout: %s", code, stderr.String(), stdout.String())
+	}
+	if err := testwait.Receive(t, "the daemon side of the shim's handshake", daemon); err != nil {
+		t.Fatalf("the daemon side: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(seen); err != nil || string(got) != path+"\n"+resolved+"\n" {
+		t.Fatalf("the agent ran under %q (%v), want PATH %s in %s", got, err, path, resolved)
+	}
+	if got := os.Getenv("PATH"); got != path {
+		t.Errorf("the shim's own PATH = %q, want %q: it sets it for itself and for every child", got, path)
+	}
+
+	// Neither flag reaches a dial or a spawn when the shim cannot use it.
+	for _, tc := range []struct {
+		name, flag, value, says string
+	}{
+		{"an empty --path", "--path", "", "--path is empty"},
+		{"a relative --dir", "--dir", "workspace", `--dir "workspace" is not an absolute path`},
+		{"a --dir that is not there", "--dir", filepath.Join(dir, "absent"), "--dir could not be entered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			code := run(context.Background(), []string{"legion", "worker-shim",
+				"--connect", "unix://" + socket, "--boot-token-file", token, tc.flag, tc.value,
+				"--", "/bin/sh", "-c", "exit 0"}, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), tc.says) {
+				t.Fatalf("exit %d, stderr %q; want 1 and a refusal naming %q", code, errb.String(), tc.says)
+			}
+		})
+	}
+}
+
+// acceptShimHello answers one shim's handshake on ln: it reads the hello, holds it to token and
+// acknowledges it, as the daemon's worker stream does.
+func acceptShimHello(ln net.Listener, token string) error {
+	conn, err := ln.Accept()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	line, err := shimwire.NewReader(conn).ReadLine()
+	if err != nil {
+		return err
+	}
+	if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: token, ModelTotals: true}) {
+		return errors.New("the first frame was " + string(line))
+	}
+	return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
 }
 
 // With --warm-codegraph (the Sandbox runtime passes it for a role in an issue pod; a pane never
@@ -274,9 +350,9 @@ esac
 
 	var stdout, stderr bytes.Buffer
 	started := time.Now()
-	// The shim's return is waited for with no span of its own: the wait for the warm-up must be
+	// The shim's return is waited for with testwait.Receive: the wait for the warm-up must be
 	// bounded, so a shim that waited on it for ever fails here by name before the test binary's
-	// deadline (testwait.Receive), and a shim a loaded machine makes slow passes.
+	// deadline, and a shim a loaded machine makes slow passes.
 	returned := make(chan int, 1)
 	go func() {
 		returned <- run(context.Background(), []string{"legion", "worker-shim",
@@ -328,10 +404,10 @@ func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
 	}
 	codegraphLog, building := filepath.Join(dir, "codegraph.log"), filepath.Join(dir, "building")
 	standIn := `#!/bin/sh
-printf '%s\n' "$1" >> '` + codegraphLog + `'
+printf '%s\n' "$1" >> ` + shellprefix.Literal(codegraphLog) + `
 case "$1" in
 status) if [ -e .codegraph/begun ]; then echo '{"initialized":true,"index":{"state":"indexing"}}'; else echo '{"initialized":false}'; fi ;;
-init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > '` + building + `'; exec sleep 60 ;;
+init) mkdir -p .codegraph; : > .codegraph/begun; echo $$ > ` + shellprefix.Literal(building) + `; exec sleep 60 ;;
 index) exit 0 ;;
 esac
 `
@@ -351,7 +427,7 @@ esac
 	first.Env = append(os.Environ(), testMainEnv+"=1")
 	var printed bytes.Buffer
 	first.Stdout, first.Stderr = &printed, &printed
-	first.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+	first.WaitDelay = testwait.Remaining(t)
 	if err := first.Start(); err != nil {
 		t.Fatalf("start the first shim: %v", err)
 	}
@@ -622,12 +698,11 @@ exit 9
 			command.Env = append(os.Environ(), testMainEnv+"=1")
 			var printed bytes.Buffer
 			command.Stdout, command.Stderr = &printed, &printed
-			// A shim that ran no stop leaves the agent holding these pipes until it gives up on
-			// its own, a minute on, and Wait reads them to their end. The delay that cuts that
-			// read short has no span of its own, only what is left of the test binary's deadline
-			// less 30 s (testwait.Bounded): a span would cut short a read of the shim's last lines
-			// that a loaded machine made slow, and fail the row where the stop ran.
-			command.WaitDelay = testwait.Bounded(t, 1<<60, 30*time.Second)
+			// A shim that ran no stop leaves the agent holding these pipes until it gives up on its
+			// own, a minute on, and Wait reads them to their end. The delay that cuts that read
+			// short is testwait.Remaining's: a short one would cut short a read of the shim's last
+			// lines that a loaded machine made slow, and fail the row where the stop ran.
+			command.WaitDelay = testwait.Remaining(t)
 			if err := command.Start(); err != nil {
 				t.Fatalf("start the shim: %v", err)
 			}

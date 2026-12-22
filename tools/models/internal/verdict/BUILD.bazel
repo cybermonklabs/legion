@@ -24,6 +24,7 @@ go_test(
         "search_test.go",
         "verdict_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":verdict"],
     deps = [
         "//tools/models/internal/checker",

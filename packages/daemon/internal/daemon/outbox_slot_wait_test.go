@@ -82,7 +82,7 @@ func TestAStartOfAnAgentWhosePodLacksItsSlotWaits(t *testing.T) {
 // A supervise row that names a claim of the row's own issue but of another project than the
 // daemon's is refused by the executor before it looks up a machine or admits a claim: the record's
 // decode cannot know the daemon's project, so it passes such a claim, and supervise's one read of
-// the claim (record.SuperviseRequest.ClaimOf) checks it against the daemon's own and refuses it
+// the claim (claim.ResolveSlot) checks it against the daemon's own and refuses it
 // before any path acts. The fault is one per case: a start would make a claim under the daemon's
 // project with the foreign token; a left-tree suspend would read a machine in stopInLeftTree; and a
 // tree_close of the issue's own lingering tree would let reservedTreeClose reserve the tree's

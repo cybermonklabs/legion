@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // The hold a daemon takes on its project in its store: a PostgreSQL session advisory lock on the
@@ -89,17 +90,13 @@ type ProjectLockOptions struct {
 // (dial), and keeps until a read of pg_stat_activity shows that session ended (own). A check whose
 // take is refused by a holder whose pid and backend_start the hold recorded waits for the server to
 // end that session; any other holder is another daemon's (Check). A pid alone does not tell them
-// apart: the server gives a pid again to a later session, and a take whose answer is lost leaves a
-// session whose pid the hold never read.
+// apart: the server gives a pid again to a later session.
 type ProjectLock struct {
 	project       string
 	pid           int
 	host          string
 	idleBound     time.Duration
 	serverVersion func(*pgx.Conn) string
-	pool          *Pool
-	observer      LockObserver
-	acquired      time.Time
 
 	mu sync.Mutex
 	// config is the configuration every dial of the hold copies: the pool's. A test points it at
@@ -144,7 +141,6 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		idleBound:     options.IdleBound,
 		serverVersion: options.serverVersion,
 		config:        s.Pool().Config().ConnConfig.Copy(),
-		pool:          s.Pool(),
 	}
 	if hold.host == "" {
 		host, err := os.Hostname()
@@ -247,8 +243,7 @@ type ProjectCheckOutcome struct {
 // the hold recorded and another backend_start included, is answered as a *ProjectLostError
 // (ErrProjectLost) naming that session, with an outcome whose State is zero and whose Loss says why
 // the check read its session as lost. A pid alone does not tell the two apart: the server gives a
-// pid again to a later session, and a take whose answer is lost leaves a session whose pid the hold
-// never read. A check after Release answers an error and does nothing.
+// pid again to a later session. A check after Release answers an error and does nothing.
 func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -267,7 +262,6 @@ func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 			loss = fmt.Errorf("project %s's hold session, server session %d, no longer holds the project's key", h.project, h.serverPID)
 		}
 		_ = h.conn.Close(ctx)
-		h.endHold()
 		h.conn = nil
 	}
 	taken, err := h.take(ctx)
@@ -315,15 +309,14 @@ func (h *ProjectLock) Release(ctx context.Context) error {
 		return nil
 	}
 	h.released = true
-	defer h.endHold()
 	conn := h.conn
 	h.conn = nil
 	if conn == nil || conn.IsClosed() {
 		return nil
 	}
 	unlocked, err := ReadOnly(ctx, conn, "release project "+h.project+"'s hold", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var unlocked bool
-		if err := tx.QueryRow(ctx, `select pg_advisory_unlock($1::bigint)`, h.key).Scan(&unlocked); err != nil {
+		unlocked, err := pg.Unlock(ctx, tx, pg.KeyDaemon, h.project)
+		if err != nil {
 			return false, fmt.Errorf("unlock project %s's key: %w", h.project, err)
 		}
 		return unlocked, nil
@@ -396,7 +389,6 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 		switch {
 		case err != nil:
 			_ = conn.Close(ctx)
-			h.endHold()
 			return heldSession{}, err
 		case took.took:
 			taken.key, taken.serverPID = took.key, took.serverPID
@@ -481,22 +473,11 @@ type takeRead struct {
 // idle_session_timeout for the rest of the session, where idle is not empty; one that does not
 // reads the key's holder.
 func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (takeRead, error) {
-	var read takeRead
-	var observer LockObserver
-	if h.pool != nil {
-		observer = h.pool.lockObserver()
-	}
-	if err := tx.QueryRow(ctx, `select key, pg_try_advisory_lock(key), pg_backend_pid()
-		from hashtextextended('legion.daemon:' || $1::text, 0) as key`, h.project).Scan(&read.key, &read.took, &read.serverPID); err != nil {
+	key, took, serverPID, err := pg.TryLockDaemon(ctx, tx, h.project)
+	if err != nil {
 		return takeRead{}, fmt.Errorf("take project %s's key: %w", h.project, err)
 	}
-	if observer != nil {
-		acquired := time.Now()
-		observer.LockWaited("project", read.key, false, 0, read.took)
-		if read.took {
-			h.observer, h.acquired = observer, acquired
-		}
-	}
+	read := takeRead{key: key, took: took, serverPID: serverPID}
 	if read.took {
 		if idle != "" {
 			if _, err := tx.Exec(ctx, `select set_config('idle_session_timeout', $1, false)`, idle); err != nil {
@@ -511,13 +492,6 @@ func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (take
 	}
 	read.holder = holder
 	return read, nil
-}
-
-func (h *ProjectLock) endHold() {
-	if h.observer != nil {
-		h.observer.LockHeld("project", time.Since(h.acquired))
-		h.observer = nil
-	}
 }
 
 // readHolder reads the session that holds key on this database from pg_locks and

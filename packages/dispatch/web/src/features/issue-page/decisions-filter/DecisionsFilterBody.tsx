@@ -15,6 +15,7 @@ import { useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
+import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -22,7 +23,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { useAgentText } from "../../refs/AgentName";
+import { useCachedAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
   type PublishedReferences,
@@ -209,7 +210,7 @@ export function DecisionsFilterBody({
   );
   // The page's one rule for naming a person (`AgentText.author`), which the panel's facts of the
   // focused row name its keeper by: a name, never an id (R9, R22).
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   // Where each thread of the issue is marked read in the reader's Inbox: its newest write's row.
   const threads = useMemo(() => threadMarks(root), [root]);
   // The name each statement takes on a decision's "informs" line, as every chip of the page
@@ -537,9 +538,9 @@ export function DecisionsFilterBody({
   // taken here, before they read it: the key table passes over a press already taken
   // (`keymap.ts`). It is taken on three of the keys' terms: with no modifier, not already taken,
   // and not on a block that scrolls its own content, which the browser scrolls by the key
-  // (`useTreeKeymap.ts`); such a block carries `data-kept-scroller`, the mark `RowText.tsx`'s
-  // `KEPT_SCROLLER` owns. The key table's other two terms, no composition and no editable
-  // target, do not apply: a foot row holds no field and no composition (R4).
+  // (`useTreeKeymap.ts`); such a block carries `KEPT_SCROLLER`, the mark
+  // `components/scroll-box-names.ts` owns. The key table's other two terms, no composition and
+  // no editable target, do not apply: a foot row holds no field and no composition (R4).
   const footRowLeft = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (
       event.key !== "ArrowLeft" ||
@@ -548,7 +549,7 @@ export function DecisionsFilterBody({
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey ||
-      (event.target instanceof Element && event.target.closest("[data-kept-scroller]") !== null)
+      (event.target instanceof Element && event.target.closest(`[${KEPT_SCROLLER}]`) !== null)
     )
       return;
     event.preventDefault();

@@ -214,8 +214,8 @@ func TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue(t *testing.T) {
 // A text stored before this release is in the bootstrap queue alone, or in the live queue as well
 // where a settle of the release before was relayed while the seed ran. One pass of the bootstrap
 // queue re-indexes it as a comment and as a document, writes the issue's edges, deletes the
-// retired document's, and leaves nothing owed in any of the four queues: the index clears the
-// rows the settle relayed, into the live queue and the store forms queue, beside its own.
+// retired document's, and leaves nothing owed in any of the five queues: the index clears the
+// rows the settle relayed, into the live decisions, store and result forms queues, beside its own.
 func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -261,6 +261,7 @@ func TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowT
 	for queue, owed := range map[string]map[string]time.Time{
 		"refs_forms_owed":                formsOwedRows(t, database),
 		"refs_store_forms_owed":          storeFormsOwedRows(t, database),
+		"refs_result_forms_owed":         resultFormsOwedRows(t, database),
 		"refs_decisions_forms_owed":      decisionsFormsOwedRows(t, database),
 		"refs_decisions_forms_seed_owed": decisionsFormsSeedOwedRows(t, database),
 	} {

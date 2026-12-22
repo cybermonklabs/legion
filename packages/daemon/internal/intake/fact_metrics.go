@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/metrics"
@@ -25,12 +26,12 @@ func deliveredAt(ctx context.Context) (time.Time, bool) {
 }
 
 func metricConsumer(name, project string) metrics.Consumer {
-	switch name {
+	switch consumernames.LogicalOf(name) {
 	case dispatchConsumerName(project):
 		return metrics.ConsumerDispatch
 	case githubConsumerName(project):
 		return metrics.ConsumerGitHub
-	case wakeConsumerName(project):
+	case WakeConsumerName(project):
 		return metrics.ConsumerWake
 	default:
 		return ""
@@ -47,7 +48,7 @@ func metricScope(subject, project string, fact Fact) metrics.IntakeScope {
 		}
 		return metrics.ScopeOther
 	}
-	if subject == legionWakeSubject || strings.HasPrefix(subject, "notifications.github.") || subject == projectUpdatedSubject(project) {
+	if subject == legionWakeSubject || strings.HasPrefix(subject, githubSubjectPrefix) || subject == projectUpdatedSubject(project) {
 		return metrics.ScopeOwn
 	}
 	return metrics.ScopeOther
@@ -61,6 +62,13 @@ func metricScopeOfFailure(failure record.IntakeFailure, project string) metrics.
 		}
 	}
 	return scope
+}
+
+// countGivenUp counts a give-up from its persisted message when no delivery is in hand.
+func countGivenUp(ctx context.Context, failure record.IntakeFailure) {
+	if consumer := metricConsumer(failure.Consumer, failure.Project); consumer != "" {
+		metrics.From(ctx).IntakeMessage(consumer, metrics.IntakeGaveUp, metricScopeOfFailure(failure, failure.Project))
+	}
 }
 
 type lagSampleError struct {

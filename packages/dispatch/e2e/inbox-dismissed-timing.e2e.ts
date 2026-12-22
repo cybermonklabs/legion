@@ -19,16 +19,38 @@ import {
   row,
   WIDE,
 } from "./dismissed-view";
-import { chooseShow } from "./filters";
+import { pressDone } from "./inbox-filter";
 import { inboxList } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
+import { sql } from "./psql";
 import { median } from "./shard-split";
 import { type BrowserContext, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /** Run on one worker in `chromium-alone` so the two medians measure the page, not other tests. */
-const READINGS = 11;
 const SLOWER_AT_MOST = 1.25;
+/** Pairs loaded before the counted ones and left out of both medians: on CI's runners the first
+ *  loads of each list run slower than the loads after them. */
+const WARMUP_PAIRS = 6;
+/** Pairs whose loads the two medians are taken over. Both counts are even, so each list goes first
+ *  in as many pairs as it goes second. */
+const COUNTED_PAIRS = 32;
+
+/** Start and end, in ms from navigation, of each read the first row waits on, from the page's own
+ *  resource timings, so a reading that grew shows which read grew with it; null for a read with no
+ *  finished resource timing when the load is read. */
+type ReadTimes = Readonly<
+  Record<"whoami" | "inbox" | "dismissed", readonly [number, number] | null>
+>;
+
+/** One timed load of one list. */
+interface Reading {
+  readonly list: "5,000" | "250";
+  readonly opening: Opening;
+  readonly pair: number;
+  readonly reads: ReadTimes;
+  readonly second: boolean;
+}
 
 /** Record the time from navigation until the first row is in the DOM. */
 async function noteFirstRow(page: Page): Promise<void> {
@@ -46,9 +68,56 @@ async function timedPage(context: BrowserContext): Promise<Page> {
   const page = await context.newPage();
   await page.setViewportSize(WIDE);
   await noteFirstRow(page);
-  // Fill the browser cache before the first timing.
-  await openDismissed(page);
   return page;
+}
+
+function readTimes(page: Page): Promise<ReadTimes> {
+  return page.evaluate(() => {
+    const entries = performance
+      .getEntriesByType("resource")
+      .filter((entry) => entry instanceof PerformanceResourceTiming);
+    const ran = (matches: (url: URL) => boolean): [number, number] | null => {
+      const entry = entries.find((each) => matches(new URL(each.name)));
+      return entry === undefined ? null : [entry.startTime, entry.responseEnd];
+    };
+    return {
+      dismissed: ran(
+        (url) =>
+          url.pathname === "/api/v1/me/replies" &&
+          url.searchParams.get("state") === "dismissed" &&
+          !url.searchParams.has("cursor")
+      ),
+      inbox: ran((url) => url.pathname === "/api/v1/inbox"),
+      whoami: ran((url) => url.pathname === "/auth/whoami"),
+    };
+  });
+}
+
+function countedOf(readings: readonly Reading[], list: Reading["list"]): Reading[] {
+  return readings.filter((reading) => reading.list === list && reading.pair >= WARMUP_PAIRS);
+}
+
+/** One list's line of the report: its counted loads, their first responses, then its warm-ups. */
+function listLine(readings: readonly Reading[], list: Reading["list"]): string {
+  const counted = countedOf(readings, list);
+  const warmups = readings.filter(
+    (reading) => reading.list === list && reading.pair < WARMUP_PAIRS
+  );
+  const times = (of: readonly Reading[]) =>
+    of.map(({ opening }) => opening.ms.toFixed(1)).join(", ");
+  const middle = median(counted.map(({ opening }) => opening.ms));
+  // A reading is a whole number of tenths of a millisecond, Chromium's clock step for a page that is
+  // not cross-origin isolated, so the median of an even count is exact at two places and a reader
+  // can recompute it from the readings listed.
+  return `${list} dismissed: median ${middle.toFixed(2)} ms to the first row over ${times(counted)}; first response ${counted
+    .map(({ opening }) => opening.bytes)
+    .join(", ")} bytes; warm-up ${times(warmups)}`;
+}
+
+function readingLine({ list, opening, pair, reads, second }: Reading): string {
+  const span = (times: readonly [number, number] | null) =>
+    times === null ? "none" : `${times[0].toFixed(1)}-${times[1].toFixed(1)}`;
+  return `pair ${pair + 1}${pair < WARMUP_PAIRS ? " (warm-up)" : ""}, ${second ? "second" : "first"}: ${list} dismissed ${opening.ms.toFixed(1)} ms to the first row; whoami ${span(reads.whoami)}, Inbox asks ${span(reads.inbox)}, Dismissed page ${span(reads.dismissed)} ms`;
 }
 
 async function expectEmptyInbox(login: string): Promise<void> {
@@ -61,7 +130,7 @@ async function expectEmptyInbox(login: string): Promise<void> {
 }
 
 // The two readers' Inboxes are empty, so the loads differ only in the size of their Dismissed lists.
-// SLOW(>=2s): 5,250 threads seeded and dismissed, 22 timed loads, three more pages and 30 selection steps.
+// SLOW(>=2s): 5,250 threads seeded and dismissed, 76 timed loads, three more pages and 30 selection steps.
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
 }, testInfo) => {
@@ -77,30 +146,40 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   expect.soft(await countDismissedThreads("bob"), "bob's dismissed threads").toBe(250);
   await expectEmptyInbox("alice");
   await expectEmptyInbox("bob");
+  // Vacuumed and analyzed before the first load, so the planner reads both lists with statistics
+  // that hold the seeded rows, and the seed's writes count toward no automatic vacuum or analyze.
+  await sql("vacuum (analyze) comments, user_threads");
 
   const alice = await asUser(browser, "alice");
   const bob = await asUser(browser, "bob");
   try {
     const page = await timedPage(alice);
     const bobPage = await timedPage(bob);
-    // After both warmups, alternate 5,000 then 250, one load at a time.
-    const many: Opening[] = [];
-    const few: Opening[] = [];
-    for (let reading = 0; reading < READINGS; reading += 1) {
-      many.push(await openDismissed(page));
-      few.push(await openDismissed(bobPage));
+    // Each pair loads both lists, one load at a time, and the pairs alternate which list goes first,
+    // so drift over the run and a load's place in its pair fall on both lists alike.
+    const readings: Reading[] = [];
+    const lists: readonly (readonly [Reading["list"], Page])[] = [
+      ["5,000", page],
+      ["250", bobPage],
+    ];
+    const swapped = [...lists].reverse();
+    for (let pair = 0; pair < WARMUP_PAIRS + COUNTED_PAIRS; pair += 1) {
+      for (const [place, [list, target]] of (pair % 2 === 0 ? lists : swapped).entries()) {
+        const opening = await openDismissed(target);
+        readings.push({ list, opening, pair, reads: await readTimes(target), second: place === 1 });
+        // Off the view at once, so its socket, timers and reading pane run through no other load.
+        await target.goto("about:blank");
+      }
     }
     await bobPage.close();
 
-    const manyMedian = median(many.map(({ ms }) => ms));
-    const fewMedian = median(few.map(({ ms }) => ms));
+    const manyMedian = median(countedOf(readings, "5,000").map(({ opening }) => opening.ms));
+    const fewMedian = median(countedOf(readings, "250").map(({ opening }) => opening.ms));
     const report = [
-      `5,000 dismissed: median ${manyMedian.toFixed(1)} ms to the first row over ${many
-        .map(({ ms }) => ms.toFixed(1))
-        .join(", ")}; first response ${many.map(({ bytes }) => bytes).join(", ")} bytes`,
-      `250 dismissed: median ${fewMedian.toFixed(1)} ms to the first row over ${few
-        .map(({ ms }) => ms.toFixed(1))
-        .join(", ")}; first response ${few.map(({ bytes }) => bytes).join(", ")} bytes`,
+      listLine(readings, "5,000"),
+      listLine(readings, "250"),
+      `ratio of the medians ${manyMedian / fewMedian}, at most ${SLOWER_AT_MOST}`,
+      ...readings.map(readingLine),
     ].join("\n");
     console.log(report);
     await testInfo.attach("dismissed-window-timings", { body: report, contentType: "text/plain" });
@@ -134,14 +213,14 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
 
     // Focusing Show more brings the end of the list into view, loading another page. Enter on
     // that same button then reads from the cursor the last page answered.
-    const more = box.locator('[data-inbox-show-more="dismissed"]');
+    const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
       isDismissedPage(response, secondAnswer.next_cursor ?? undefined)
     );
     await more.focus();
     const thirdAnswer = (await (await third).json()) as MyRepliesResponse;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
-    await expect(more).toHaveText("Show 200 more");
+    await expect(more).toHaveText("Show more");
     const fourth = page.waitForResponse((response) =>
       isDismissedPage(response, thirdAnswer.next_cursor ?? undefined)
     );
@@ -181,7 +260,7 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await row(page, back).locator(`[data-inbox-dismiss="${back}"]`).click();
     await page.mouse.move(0, 0);
     await expect(row(page, back)).toHaveCount(0);
-    await chooseShow(page, "Inbox");
+    await pressDone(page, "inbox");
     await expect(row(page, back)).toBeVisible();
   } finally {
     await bob.close();

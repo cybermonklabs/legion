@@ -34,7 +34,8 @@ legion_admission_waiting event
 legion_boot_stage_seconds eager
 legion_build_info eager
 legion_claims_retired_total eager
-legion_db_pool_acquire_seconds eager
+legion_db_connection_wait_seconds eager
+legion_db_connections_in_use eager
 legion_db_pool_connections eager
 legion_db_statement_seconds_total eager
 legion_effect_goroutines eager
@@ -69,6 +70,7 @@ legion_merge_forwards_total eager
 legion_outbox_effects_total eager
 legion_outbox_oldest_eligible_seconds event
 legion_outbox_rows event
+legion_outbox_unreadable_rows eager
 legion_phase_changes_total eager
 legion_pod_first_registration_seconds eager
 legion_pod_start_stage_seconds eager

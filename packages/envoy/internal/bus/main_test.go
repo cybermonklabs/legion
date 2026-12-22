@@ -1,7 +1,10 @@
 package bus
 
 import (
+	"context"
+	"errors"
 	"flag"
+	"net"
 	"os"
 	"strconv"
 	"testing"
@@ -16,7 +19,7 @@ import (
 // core, so go test's default of GOMAXPROCS (4 on CI's arm runner) left them waiting four at a time.
 // Every test calls t.Parallel as its first statement, or says on its first line, in a
 // `// Not parallel:` comment, why it cannot, and TestEveryTestCallsParallelOrSaysWhyNot holds the
-// package to that (docs/testing.md, "A test in a package whose tests run beside each other"). The
+// package to that (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md, "A test in a package whose tests run beside each other"). The
 // tests that change or read back something the whole process shares (t.Setenv, connectionBuild,
 // the default logger, the sever hook, the process's goroutines or its allocations), or that hold
 // a wall-clock bound close to what they wait for, run alone, before the rest, and they are what
@@ -25,20 +28,37 @@ import (
 // 51.4 s of them alone), where the other 457 take 43 s between them.
 // A test that reads log lines gives the clients it reads them from
 // a logger of its own (WithLogger), never the default one. A test that needs a server has a
-// JetStream account of its own on the shared one (testnats.URL) or a server of its own. The shared
-// server starts with testnats' own number of accounts (firstAccounts), since a server's start time
-// grows faster than its account count, and declares more by a reload when a test asks past them;
-// that reload holds every client while parallel tests run beside it (0.5-0.9 s, measured at
-// -count=4).
+// JetStream account of its own on the shared one (testnats.URL) or a server of its own.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const busTestParallelism = 8
 
-// TestMain sets the package's default -parallel and removes the NATS server the package's tests
-// share (testnats.Main).
+// keepMachineResolver keeps the machine's resolver for the whole test binary. Only the natslive
+// build sets it (natslive_resolver_test.go), because its containers' URLs name the host that
+// DOCKER_HOST names.
+var keepMachineResolver bool
+
+// TestMain sets the package's default -parallel, gives the binary a resolver of its own unless
+// keepMachineResolver is set, and removes the NATS server the package's tests share
+// (testnats.Main).
+//
+// CI runs this package in a sandbox whose network is loopback alone, where no name resolves; on a
+// machine with DNS, the names a test hands the bus (a proxy's host name, the metadata server's
+// own) would be asked of the network. The binary's resolver answers what /etc/hosts answers,
+// localhost among them, and fails every other name at once without sending a packet, as the
+// sandbox does. Every lookup of the binary meets it: the bus's proxy dialer and googleidentity's
+// dialer set no Resolver of their own, so they use net.DefaultResolver.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(busTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
+	}
+	if !keepMachineResolver {
+		net.DefaultResolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(context.Context, string, string) (net.Conn, error) {
+				return nil, errors.New("the bus tests' resolver asks no server: CI's sandbox resolves no name, so a name these tests hand the bus must not need one")
+			},
+		}
 	}
 	os.Exit(testnats.Main(m))
 }

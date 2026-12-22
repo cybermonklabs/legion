@@ -7,7 +7,7 @@ import type {
   BlockSchemaElement,
   BlockTypeSchema,
 } from "@legion/contracts";
-import { PARENT_ATTRIBUTE } from "@legion/contracts";
+import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
 import {
   type DOMOutputSpec,
   DOMParser,
@@ -18,17 +18,17 @@ import {
 import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/kit/transformer";
 import { $nodeSchema } from "@milkdown/kit/utils";
 
-import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { lineFeedText, lineNumber } from "./line-feeds.js";
 import {
-  minutesAttributeText,
+  minutesText,
+  minutesValue,
   parseMinutesAttribute,
-  validateMinutesAttribute,
+  parseWrittenMinutesAttribute,
 } from "./minutes-attribute.js";
-import { paragraphLineReader } from "./paragraph-lines.js";
+import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
 // The shape the server declares (packages/contracts/schemas/block-schema.schema.json) is the one
@@ -138,8 +138,6 @@ type MarkdownNode = {
   name?: string;
   attributes?: Record<string, string>;
   children?: MarkdownNode[];
-  /** A list item's task state: a boolean where it holds a checkbox. */
-  checked?: boolean | null;
   position?: {
     start?: { line?: number; offset?: number };
     end?: { offset?: number };
@@ -189,7 +187,7 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
       }
       if (attribute.kind === "minutes" && attribute.default !== undefined) {
-        validateMinutesAttribute(type.name, name, attribute.default);
+        minutesValue(type.name, name, attribute.default);
       }
       if (attribute.targets !== undefined && attribute.kind !== "block[]") {
         throw new Error(
@@ -244,21 +242,18 @@ function parseAttribute(
   typeName: string,
   name: string,
   attribute: BlockAttributeSchema,
-  value: string
+  value: string,
+  written = false
 ): string | boolean | number | string[] {
   switch (attribute.kind) {
     case "string":
     case "actor":
     case "timestamp":
       return value;
-    case "ask": {
-      const problem = askReferenceProblem(value);
-      if (problem !== undefined)
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-        );
+    case "ask":
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return value;
-    }
     case "bool":
       if (value !== "true" && value !== "false")
         throw new Error(
@@ -266,7 +261,9 @@ function parseAttribute(
         );
       return value === "true";
     case "minutes":
-      return parseMinutesAttribute(typeName, name, value);
+      return written
+        ? parseWrittenMinutesAttribute(typeName, name, value)
+        : parseMinutesAttribute(typeName, name, value);
     case "enum":
       if (!attribute.choices?.includes(value)) {
         throw new Error(
@@ -298,6 +295,15 @@ function parseAttribute(
 type TypedAttributeValue = string | boolean | number | readonly string[] | null | undefined;
 
 /**
+ * An attribute with no default introduced below this manifest version keeps its
+ * unset key (`writtenDefault`). One introduced at this version or later holds null
+ * when absent. y-prosemirror omits null attributes from new Yjs elements, so older
+ * readers receive no unknown keys. An older reader rejects an unknown attribute
+ * even when its key has no value.
+ */
+const absentAsNullSince = 6;
+
+/**
  * The value a block that names none holds for `attribute`, in an editor of schema version
  * `version`, as the document service's writtenDefault reads it: the attribute's default, with
  * exceptions that hold none. A server attribute: the server writes it into a block or nobody does,
@@ -306,15 +312,16 @@ type TypedAttributeValue = string | boolean | number | readonly string[] | null 
  * live document (y-prosemirror writes every attribute the editor's node holds into the shared one;
  * a node the editor creates, as a paste does, carries it as undefined, which y-prosemirror writes
  * as a key with no value and the server reads as null, so as absent: pmdoc's nullReadsAbsent).
- * And an attribute this editor may not create yet, and a staged one (its `creatable_since` above
- * its `since`) with no default once the editor may create it, which hold null: y-prosemirror omits
- * null attributes from new Yjs elements, but writes undefined ones, and an older reader that does
- * not know the attribute rejects even an unset key.
+ * And an attribute this editor may not create yet, and one with no default that manifest version
+ * `absentAsNullSince` or a later one added, once the editor may create it, which hold null:
+ * y-prosemirror omits null attributes from new Yjs elements, but writes undefined ones, and an
+ * older reader that does not know the attribute rejects even an unset key. Each staged attribute
+ * (its `creatable_since` above its `since`) is such an attribute, and so is one that its version
+ * both reads and creates.
  */
 function writtenDefault(attribute: BlockAttributeSchema, version: number): TypedAttributeValue {
   if (!creatable(version, attribute)) return null;
-  if (attribute.default === undefined && (attribute.creatable_since ?? 1) > (attribute.since ?? 1))
-    return null;
+  if (attribute.default === undefined && (attribute.since ?? 1) >= absentAsNullSince) return null;
   return attribute.server ? undefined : attribute.default;
 }
 
@@ -333,10 +340,13 @@ function schemaAttrs(
 
 // An attribute whose `markdown` field is false (pmdoc `InMarkdown`) is never written into markdown,
 // and markdown that names it is read as if it did not, since its value lives on the block's node.
+// A write's parse (`written`) reads a value of an attribute the editor creates as a write sets it,
+// as pmdoc's typedDirectiveRefusal does.
 function directiveAttrs(
   type: BlockTypeSchema,
   attrs: Record<string, string> | undefined,
-  version: number
+  version: number,
+  written = false
 ): Record<string, TypedAttributeValue> {
   const parsed: Record<string, TypedAttributeValue> = {};
   for (const [name, attribute] of Object.entries(type.attributes)) {
@@ -344,7 +354,13 @@ function directiveAttrs(
     parsed[name] =
       value === undefined
         ? writtenDefault(attribute, version)
-        : parseAttribute(type.name, name, attribute, value);
+        : parseAttribute(
+            type.name,
+            name,
+            attribute,
+            value,
+            written && creatable(version, attribute)
+          );
   }
   for (const name of Object.keys(attrs ?? {})) {
     if (name !== "id" && name !== "className" && !(name in type.attributes)) {
@@ -368,7 +384,7 @@ function attributeText(
   attribute: BlockAttributeSchema,
   value: unknown
 ): string {
-  if (attribute.kind === "minutes") return minutesAttributeText(typeName, name, value);
+  if (attribute.kind === "minutes") return minutesText(typeName, name, value);
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);
@@ -420,7 +436,8 @@ function domAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, 
  * issue than the document's, `documentRef` (`otherIssueRefusal`), which the document service
  * refuses on every write that takes markdown and records no tie of on a browser's write: a paste -
  * HTML, or plain text, which the editor reads through this rule too - builds no block a write of
- * the document would be refused for.
+ * the document would be refused for. A section is read only from a paste or a drop, so each value
+ * is read as a write sets it (`parseAttribute`'s `written`).
  */
 function parsedDomAttrs(
   type: BlockTypeSchema,
@@ -434,7 +451,7 @@ function parsedDomAttrs(
     const value = dom.getAttribute(domAttributeName(name));
     if (value === null) continue;
     try {
-      attributes[name] = parseAttribute(type.name, name, definition, value);
+      attributes[name] = parseAttribute(type.name, name, definition, value, true);
     } catch {
       return false;
     }
@@ -533,17 +550,21 @@ export function blockSchemaPlugins(
   );
 }
 
-/** Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it is accepted. */
+/**
+ * Why the schema refuses the container directive `node`, as `visit` throws it, or undefined when it
+ * is accepted. `written` marks a write's parse (`directiveAttrs`).
+ */
 export function typedBlockRefusal(
   schema: BlockSchema,
-  node: { name?: string; attributes?: Record<string, string> }
+  node: { name?: string; attributes?: Record<string, string> },
+  written = false
 ): string | undefined {
   const name = node.name ?? "";
   const type = schema.types.find((candidate) => candidate.name === name);
   if (!type)
     return `unknown typed block ${JSON.stringify(name)} (known types: ${knownNames(schema)})`;
   try {
-    directiveAttrs(type, node.attributes, schema.version);
+    directiveAttrs(type, node.attributes, schema.version, written);
   } catch (error) {
     return (error as Error).message;
   }
@@ -580,36 +601,8 @@ export function unsupportedDirectiveReason(line: string, directives: number): st
 }
 
 export function rejectUnsupportedDirectiveSyntax(tree: MarkdownNode, markdown: string): void {
-  const ancestors: MarkdownNode[] = [];
-  const source = lineFeedText(markdown);
-  const paragraphLineRefusal = paragraphLineReader(source, unsupportedDirectiveReason);
-  const { text } = source;
-  const reject = (node: MarkdownNode, directives: number, opensWithCheckbox = false): void => {
-    if (node.type === "paragraph") {
-      const start = node.position?.start;
-      const end = node.position?.end;
-      if (start?.offset !== undefined && end?.offset !== undefined) {
-        const refusal = paragraphLineRefusal({
-          start: start.offset,
-          end: end.offset,
-          ancestors,
-          opensWithCheckbox,
-          directives,
-        });
-        if (refusal) throw new Error(`line ${lineNumber(text, refusal.offset)}: ${refusal.reason}`);
-      }
-    }
-    const inner = node.type === "containerDirective" ? directives + 1 : directives;
-    // A task item's first paragraph holds its checkbox (mdast-util-gfm-task-list-item).
-    const checkboxParagraph =
-      typeof node.checked === "boolean"
-        ? node.children?.find((child) => child.type === "paragraph")
-        : undefined;
-    ancestors.push(node);
-    for (const child of node.children ?? []) reject(child, inner, child === checkboxParagraph);
-    ancestors.pop();
-  };
-  reject(tree, 0);
+  const refusal = firstRefusedParagraphLine(tree, markdown, unsupportedDirectiveReason);
+  if (refusal !== undefined) throw new Error(refusal);
 }
 
 export function remarkTypedBlocks(schema: BlockSchema) {

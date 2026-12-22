@@ -7,6 +7,7 @@ import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
@@ -70,8 +71,8 @@ export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent
 // burst - later events join the pending batch but do not extend the window.
 export const BATCH_WINDOW_MS = 100;
 
-// Only an incomplete replay refreshes the whole cache, including backlink reads but not GitHub's
-// own answers (`query-refresh.ts`). Repeated gaps share one leading/trailing throttle so a rolling
+// Only an incomplete replay refreshes the whole cache. It also withdraws snippet authority.
+// Repeated gaps share one leading/trailing throttle so a rolling
 // restart cannot refetch everything at each reconnect. Unknown event types use the scope ids in
 // their JSON instead.
 // Exported for the one test that deliberately runs at the production window rather than an
@@ -224,6 +225,7 @@ export function useEventFeed({
         if (cursor === null) {
           cursor = eventPosition(since);
         }
+        if (!replayComplete) invalidateGitHubSnippets();
         if (!afterGap) {
           return;
         }
@@ -265,6 +267,11 @@ export function useEventFeed({
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
+        if (event.type === "github_repository.invalidated") {
+          invalidateGitHubSnippets(
+            event.payload.every_repository ? undefined : event.payload.repository_ids
+          );
+        }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];
         try {
@@ -284,8 +291,9 @@ export function useEventFeed({
           // for, and every read after it, is asked past the hold (`hearLiveEvent`).
           hearLiveEvent(queryClient, event, viewer);
           // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
-          // read of the post whose refetch fails keeps the answer this marks.
-          markCorrectedPost(queryClient, event);
+          // read of the post whose refetch fails keeps the answer this marks. The viewer tells
+          // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
+          markCorrectedPost(queryClient, event, viewer);
           markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
         } catch (error) {
           // A fault of this page's own cache writes, not of the event, which it read: the

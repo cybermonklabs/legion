@@ -23,23 +23,24 @@ import (
 // the boot listing make (the engine's ApplyRepositoryChange). dispatch://INFRA-2865 measured what
 // its absence costs: a new generation opened on the repository the issue had left.
 
-// fencedRoot is the done root lingering after its sign-off, and fencedChild the member it
-// hands to Legion as a root of its own.
+// fencedRoot is the done root whose linger after its sign-off has ended, and fencedChild the member
+// that linger's end hands to Legion as a root of its own.
 const fencedRoot, fencedChild = "LEGION-208", "LEGION-209"
 
 // seedHandOverFence records that root and that child, both on repo at branch, the child in a run
 // of its own, with the durable fence the linger's hand-over wrote for it.
 func seedHandOverFence(t *testing.T, pool *pgxpool.Pool, repo, branch string) {
 	t.Helper()
-	until := fixedNow.Add(time.Hour)
+	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+	until := fixedNow.Add(-time.Hour)
 	parent := fencedRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		for _, put := range []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedRoot, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedRoot, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A",
 				HandedOver: handed, LingerUntil: &until, LastDispatchSeq: 3}),
-			records.PutIssue(ctx, tx, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
+			seedPut(ctx, tx, records, record.Issue{Key: fencedChild, Repo: repo, DefaultBranch: branch, GitHubRepo: repo, Tree: fencedRoot,
 				Project: testProject, Title: fencedChild, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
 				DispatchStatus: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 4}),
 			records.PutHandover(ctx, tx, record.Handover{Issue: fencedChild, Tree: fencedRoot, Generation: 1}),

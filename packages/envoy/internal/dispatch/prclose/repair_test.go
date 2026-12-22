@@ -100,7 +100,9 @@ func TestCloseRepair(t *testing.T) {
 		r.assertGitHubState(grantless+1, "closed")
 		var reads []string
 		for _, req := range r.github.requests() {
-			if req.method == http.MethodGet && strings.Contains(req.path, "/pulls/") {
+			// The close step's fresh read of a pull request whose title alone names its issue is
+			// followed by a read of its commit list, and the read bound counts the pull request reads alone.
+			if _, rest, ok := strings.Cut(req.path, "/pulls/"); req.method == http.MethodGet && ok && !strings.Contains(rest, "/") {
 				reads = append(reads, req.path)
 			}
 		}

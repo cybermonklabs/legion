@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // settleStep is what a settlement's stage leaves for the stage after it (settleRoomWithin).
@@ -180,14 +181,19 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // nothing of it, fails no room and counts no failure, and the room's close and the resumption
 // after it settle the document from the store (endOnRefusedUpdate).
 //
-// A removed document owes no settlement: its removal (api.removeArtifact) deletes its versions,
+// A removed document owes no settlement: the removal (api's removeArtifact) deletes its versions,
 // its stored updates and its pending-settlement row with its artifacts row, and closes its room on
 // every process once it has committed. A settlement already past its generation check when that
 // commit lands - one that queued behind the removal for the document's owner lock, or that started
 // before this process's eviction or another process's announcement reached its room - stops short
 // on the row that has gone: the latest version, the owner row, or the room's load reads nothing.
 // It ends there, saying nothing and retrying nothing, so no retry warms a room over the row
-// (documentRemoved).
+// (documentRemoved). An earlier build's delete removed no row: it kept the document's versions,
+// its stored updates and its pending-settlement row, and marked the artifacts row; no route of
+// this build writes that mark. A settlement of a marked document ends the same way, saying
+// nothing, and keeps that row: one that has to load the room stops short on the load, and one that
+// holds the room reads the mark once it holds the owner's lock, which that delete took too, and
+// ends before it reads or writes the document.
 //
 // The settlement runs in stages, each of which answers settleOn where the settlement goes on and
 // the step and outcome it ends on otherwise: it takes the room's live instance (take), reads the
@@ -210,10 +216,11 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// nothing into the room: a retry, unless parent has ended, the document has been removed or
 	// Shutdown refused the write. The generation it counts that retry's failure against is the one
 	// the settlement stands at now, which its take reads again once the room is warm. An err that
-	// is the append gate's refusal of an update the room took after its issue closed is no fault
-	// to retry: it ends the settlement (endOnRefusedUpdate).
+	// is the append gate's refusal of an update the room took after its issue closed, or the
+	// refusal of a flush of a room that holds an update the store never will, is no fault to
+	// retry: it ends the settlement (endsOnRefusal, endOnRefusedUpdate).
 	settle.stoppedShort = func(err error) settleOutcome {
-		if errors.Is(err, ErrIssueClosed) {
+		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
 		}
 		next := settleRetry
@@ -259,15 +266,10 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	settle.cursor = s.cursorOf(settle.doc)
-	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return settle.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
-	}
-	// Registered ahead of the rollback, so it runs once the transaction has ended: committed below
-	// or rolled back by the deferred call that follows.
-	if s.afterSettleTransaction != nil {
-		defer s.afterSettleTransaction(room)
 	}
 	defer tx.Rollback(ctx)
 	// Where the test hooks are on, the transaction names itself in pg_stat_activity for as long as
@@ -295,6 +297,12 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	// too, so a close this process has not heard of yet is read here, and no close commits until
 	// this settlement's transaction ends.
 	settle.owner, settle.issueClosed = owner, !open
+	// A delete that committed while this waited for the owner's lock leaves nothing for it to
+	// settle, and its pending row to the restore: the mark is read in the statement after the lock
+	// (lockArtifactOwner's Removed), as documentRemoved reads it for a settlement that stopped short.
+	if owner.Removed {
+		return settleOutcome{}
+	}
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return settle.stoppedShort(err)
 	}
@@ -432,9 +440,12 @@ func (st *settlement) finishSlots() {
 //
 // A store write the append gate refused because the document's issue closed (ErrIssueClosed) is
 // the first order of a refused update, and fails no room whether or not the settlement wrote
-// into it: the room closes for its issue instead (endOnRefusedUpdate).
+// into it: the room closes for its issue instead (endOnRefusedUpdate). So is a flush refused
+// because the room's instance holds an update the store never will (errRoomDroppedRefusal): the
+// refusal that dropped it closes the room, and the room's failure closes it for a commit ygo
+// logged unobserved (classifyDrained).
 func (st *settlement) abandon(err error) settleOutcome {
-	if errors.Is(err, ErrIssueClosed) {
+	if endsOnRefusal(err) {
 		return st.endOnRefusedUpdate()
 	}
 	if len(st.slots) > 0 {
@@ -443,6 +454,14 @@ func (st *settlement) abandon(err error) settleOutcome {
 		return settleOutcome{next: settleRoomFailed, err: err}
 	}
 	return st.stoppedShort(err)
+}
+
+// endsOnRefusal is whether err, a settlement's failed store write, ends the settlement on an update
+// of its room the store never takes (endOnRefusedUpdate) rather than as a fault: the closed
+// issue's refusal of its own flush (ErrIssueClosed), or the refusal of a flush of an instance
+// that holds an update the store never will (errRoomDroppedRefusal).
+func endsOnRefusal(err error) bool {
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
 }
 
 // endOnRefusedUpdate ends a settlement whose room took an update the append gate refused because
@@ -468,19 +487,39 @@ func (st *settlement) abandon(err error) settleOutcome {
 // refusal can come at any time after the close, and they are in no tree. The settlement ends here
 // on that mark too (roomRefusedUpdate): the room closes for its issue all the same, and the
 // document settles from the store as above.
+//
+// It ends as well on a room whose instance holds an update the store never will
+// (roomCursor.refusalDropped), which the second read finds too: the gate refused it, for the
+// closed issue or for the document's delete, or ygo logged it unobserved (classifyDrained). That
+// update is in the tree and the store never takes it, after a reopen or a restore as before. The
+// call that dropped a refused update starts the room's close when it returns (StoreUpdateStored),
+// and the mark is taken before that, under the document's lock; the drain that met an unobserved
+// commit fails the room as it marks it (failRoom). A settlement that finds the mark with no close
+// for an issue started starts none here, because the mark is for the delete, whose close is its
+// own, for the closed issue, whose close that call is about to start, or for an unobserved
+// commit, whose room's failure closes it.
 func (st *settlement) endOnRefusedUpdate() settleOutcome {
 	s := st.service
 	s.discardSuppressedPersistence(st.room, st.slots...)
-	s.refuseClosedIssueAppend(st.room, s.instanceOf(st.doc))
+	instance := s.instanceOf(st.doc)
+	if instance != nil && instance.cursor.droppedRefusal() && !instance.issueCloseStarted.Load() {
+		s.log().Info("dispatch: document settlement ended on a room update the store will never hold: its document's delete or its issue's close refused it, or ygo logged it unobserved; the room closes and the document settles from the store",
+			"room", st.room)
+		return settleOutcome{}
+	}
+	s.refuseClosedIssueAppend(st.room, instance)
 	s.log().Info("dispatch: document settlement ended on a room update its closed issue refused; the room closes and the document settles from the store",
 		"room", st.room)
 	return settleOutcome{}
 }
 
 // roomRefusedUpdate is whether the room instance this settlement holds took a refusal of the
-// append gate because the document's issue closed (roomInstance.issueCloseStarted): the second
-// order of a refused update (endOnRefusedUpdate), in which the room's persistence worker met the
-// refusal first, or a refusal of the room's parked bytes (storeParked).
+// append gate because the document's issue closed (roomInstance.issueCloseStarted), or holds an
+// update the store never will (roomCursor.refusalDropped): one the gate refused, for that or for
+// the document's delete, or one ygo logged unobserved (classifyDrained). It reads the second order
+// of a refused update (endOnRefusedUpdate), in which the room's persistence worker met the refusal
+// first, a refusal of the room's parked bytes (storeParked), and an unobserved commit the room's
+// drain met.
 //
 // The settlement reads it twice: once it holds the document's advisory lock (readLocked, after
 // lockSettlementCursor), and after its last store write, before its commit (commitVersion,
@@ -493,10 +532,16 @@ func (st *settlement) endOnRefusedUpdate() settleOutcome {
 // gate refuses the settlement's own write (the first order), or it has gone, and its mark was
 // taken before, which the second read finds. A refusal of the room's parked bytes can take the
 // mark at any time; those bytes are in no tree, so a version the settlement commits holds none of
-// them, whether or not it found the mark.
+// them, whether or not it found the mark. The drop's mark is taken under that lock itself, by the
+// append that refused the update (appendRoomTx): the first read finds it whenever that append ran
+// before the settlement took the lock, and no such append can run, or mark, while the settlement
+// holds it. The room's drain marks an instance for an unobserved commit under the room's deliver
+// and without that lock (classifyDrained): that commit is never queued, and the drain marks the
+// instance before it queues any later class of it, so no writer finds a later class of the
+// instance without the mark.
 func (st *settlement) roomRefusedUpdate() bool {
 	instance := st.service.instanceOf(st.doc)
-	return instance != nil && instance.issueCloseStarted.Load()
+	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
 }
 
 // commitFailed ends a settlement whose commit returned an error. Its outcome is unknown, and the
@@ -630,7 +675,7 @@ func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcom
 	// against the document as settlement read it, before any other repair is planned on it.
 	// kept for one release: roll-window-attributes
 	reconciliation.withholdAnswersWithoutRoom(s.logger, st.room, st.reconciled, st.markdown)
-	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
+	if err := reconciliation.reconcileCICheckBlocks(ctx, st.tx, s.log(), st.room, st.owner, st.reconciled, st.credit.actor); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	if err := reconciliation.reconcileDecisionBlocks(ctx, st.tx, st.room, st.reconciled); err != nil {

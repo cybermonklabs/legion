@@ -16,7 +16,7 @@ function json(relative: string): unknown {
 // number.
 test("package.json names no daemon API contract, and the plugin speaks this tree's", () => {
   const manifest = json("../package.json") as PluginManifest;
-  expect(manifest.legion).toBeUndefined();
+  expect(manifest.legion?.daemonApiVersion).toBeUndefined();
   const fixtures = path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api");
   const released = json(path.join(fixtures, "released-contracts.json")) as readonly number[];
   const contracts = path.join(fixtures, "contracts");

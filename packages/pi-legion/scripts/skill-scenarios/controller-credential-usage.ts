@@ -2,8 +2,9 @@ import path from "node:path";
 import { DISPATCH_API_METHODS } from "@legion/contracts/dispatch-tools";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
+  type CommandAt,
+  commandAt,
   commandFlagTable,
-  toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import {
   activeShellExpansions,
@@ -383,14 +384,15 @@ const WRITE_TEXT: Readonly<Partial<Record<string, readonly string[]>>> = {
 };
 
 function dispatchWrite(words: readonly ShellWord[], start: number) {
-  const verb = literalWord(words[start]) ?? "";
-  const tool = toolForCommand(verb);
+  const named = commandAt(words.slice(start).map(literalWord));
+  if (named === undefined) return undefined;
+  const { command: verb, tool } = named;
   const fields = Object.hasOwn(WRITE_TEXT, verb) ? WRITE_TEXT[verb] : undefined;
-  if (tool === undefined || fields === undefined) return undefined;
+  if (fields === undefined) return undefined;
   const options = dispatchOptions(tool);
   let stdin: "text" | "other" | undefined;
   let apiWrite = false;
-  for (let i = start + 1; i < words.length; i++) {
+  for (let i = start + named.words; i < words.length; i++) {
     const argument = literalWord(words[i]);
     if (argument === undefined) continue;
     const equals = argument.indexOf("=");
@@ -445,14 +447,17 @@ function safeArguments(
 function dispatchDescription(
   argv: readonly string[],
   start: number,
-  tool: string | undefined
+  named: CommandAt | undefined
 ): string {
-  const first = argv[start] ?? "";
-  const args = start + 1;
+  const first = named?.command ?? argv[start] ?? "";
+  const args = start + (named?.words ?? 1);
   const rootHelp = first === "--help";
   const known =
-    tool !== undefined || rootHelp || COMMANDS_OUTSIDE_THE_SPECS.some(({ name }) => name === first);
-  const options = tool === undefined || args >= argv.length ? NO_OPTIONS : dispatchOptions(tool);
+    named !== undefined ||
+    rootHelp ||
+    COMMANDS_OUTSIDE_THE_SPECS.some(({ name }) => name === first);
+  const options =
+    named === undefined || args >= argv.length ? NO_OPTIONS : dispatchOptions(named.tool);
   const verb = start === argv.length ? "" : ` ${known ? first : REDACTED}`;
   return `dispatch${verb}${safeArguments(argv, args, options)}`;
 }
@@ -683,10 +688,10 @@ function* commandVerdicts(
         if (brokerProxy !== undefined) yield brokerProxy;
         return;
       }
-      const tool = verb === undefined ? undefined : toolForCommand(verb);
+      const named = commandAt(words.slice(start).map(literalWord));
       yield {
         own: !forbiddenPrefix,
-        description: `${chain}${dispatchDescription(argv, start, tool)} (broker mode)`,
+        description: `${chain}${dispatchDescription(argv, start, named)} (broker mode)`,
       };
       return;
     }

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { loginLockHeldBy } from "@legion/cipher-client/device-login-file"
 import type { SessionAnswer } from "@legion/contracts"
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text"
 import {
@@ -13,10 +14,16 @@ import {
   type SessionAnswersCache,
   sessionAnswersFailureLine,
 } from "@legion/envoy-client/session-answers"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { until } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { buildBundles } from "../scripts/build"
-import { bunModuleDirectory, shellQuote } from "./channel-session-harness"
+import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
+import { userTurnStateFile } from "../src/user-turn-state"
+import { shellQuote } from "./channel-session-harness"
+import { KEPT_ON_SECOND_SEND, keptLogin, loginRefreshedOnSecondSend } from "./device-login-hooks"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // The answers hook as Claude Code runs it: the bundle `hooks.json` names
@@ -32,7 +39,7 @@ let bundleDirectory = ""
 let timingDirectory = ""
 
 beforeAll(async () => {
-  bundleDirectory = await bunModuleDirectory("claude-envoy-answers-bundle-")
+  bundleDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-bundle-"))
   timingDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-answers-timing-"))
   await buildBundles(bundleDirectory)
   bundle = join(bundleDirectory, "session-hook.js")
@@ -50,19 +57,12 @@ const COMMAND_TOKEN = fixtureSecret("dsp")
 /** The Dispatch token the command envoy.json names first prints, before it names another. */
 const BEFORE_TOKEN = fixtureSecret("dsp")
 
-// Each row's `60_000` is its hang guard, and the afterEach's own `60_000` is the afterEach's: Bun
-// times an afterEach by the `--timeout` the run names, 5 s when it names none, and not by its
-// row's. It is 60 s, the guard these rows were sized to (the package's `"//"` note names them),
-// given here so a run of this file alone has it too. It is a number at each row,
-// not a named constant, because Biome formats a `test(…)` call whose last argument is a number as
-// a test call and any other as a plain call. Each row waits for the event it needs (a
-// refresher's outcome written and its lock gone, a process ended, a file another process writes)
-// and decides on what that event shows. A row's body waits for at most one refresher's start-up,
-// and its afterEach for at most one more (the refreshers its last hooks started, which run side
-// by side), so the guard decides a row only when one refresher's start-up alone takes most of
-// that minute: with the start of each refresher held 30 s, every row passes. Fixed bounds of 15 s
-// and 20 s decided rows before: on a box at a load of 766, one row's first refresher wrote no
-// outcome within the 15 s that row waited for it.
+// A row's guard is the `60_000` it passes, or the command's `--timeout` where it passes none. The
+// guard a row passes is a number, not a named constant, because Biome formats a `test(…)` call
+// whose last argument is a number as a test call and any other as a plain call. The afterEach
+// passes its own `60_000` because Bun times an afterEach by the command's `--timeout` (5 s where
+// the command names none), not by its row's guard. Each row waits for an observable refresher
+// outcome, process exit or file write, and its cleanup waits for the refreshers that row started.
 
 /** One row: whether it ended (its afterEach began), the end of its body, each hook it started
  *  with the end of its run, each hook's timing file, and its cleanup steps. Each belongs to its
@@ -95,8 +95,9 @@ const cleanup = {
 /** Each row of this file: `bun:test`'s `test`, keeping the row's body for its afterEach. A body
  *  whose row timed out goes on until what it awaits settles, and then stops at its next hook or
  *  wait (`rowGoesOn`); its failure there is no verdict, Bun having given the row's, and the
- *  afterEach waits for it before the cleanup, so no body runs or fails beside the rows after it. */
-function test(name: string, body: () => Promise<void>, timeout: number): void {
+ *  afterEach waits for it before the cleanup, so no body runs or fails beside the rows after it.
+ *  An omitted timeout inherits the command's guard, as it does for `bun:test`'s test. */
+function test(name: string, body: () => Promise<void>, timeout?: number): void {
   bunTest(
     name,
     () => {
@@ -170,9 +171,12 @@ function standinDispatch(): {
     requests: [] as string[],
     route: { kind: "list", items: [] } as Route,
   }
+  // An address of its own, out of reach on Linux of a client of another test that still dials its
+  // port at 127.0.0.1 (`loopbackHost`), so `requests` holds only what this case's hooks sent. It
+  // reads no body, so no body can fail it.
   const server = Bun.serve({
     port: 0,
-    hostname: "127.0.0.1",
+    hostname: loopbackHost(),
     fetch: (request) => {
       const url = new URL(request.url)
       state.requests.push(`${request.headers.get("authorization")} ${url.pathname}`)
@@ -210,7 +214,7 @@ function standinDispatch(): {
   cleanup.push(async () => {
     await server.stop(true)
   })
-  state.base = `http://127.0.0.1:${server.port}`
+  state.base = server.url.origin
   return state
 }
 
@@ -309,7 +313,7 @@ const PROC = existsSync("/proc/self/stat")
 /** Process `pid`'s state and when it started, the 3rd and 22nd fields of `/proc/<pid>/stat`
  *  (each counted after the command in parentheses, which may itself hold spaces), as
  *  `procStarted` reads the start; undefined once no process has that pid. One process's file,
- *  never a scan (docs/testing.md, "A test that looks for a process it started"). */
+ *  never a scan (docs/testing/a-test-that-looks-for-a-process-it-started.md, "A test that looks for a process it started"). */
 function procState(pid: number): { state: string; started: string } | undefined {
   let stat: string
   try {
@@ -438,12 +442,12 @@ async function leftBehindStarted(file: string): Promise<StartedProcess> {
  *  gone), with no bound of its own: when the case times out, bun ends the hook. The hook then
  *  finds that outcome at its first look, and starts a refresher of its own, so where a
  *  refresher's race with the hook's deadline would decide the case, this decides it. Bun loads it
- *  as a module, so it is written where Bun can load one from (`bunModuleDirectory`). */
+ *  as a module, so it is written where Bun can load one from (`bunModuleRoot`). */
 async function preloadAfterRefresher(state: string, signal: string): Promise<string> {
   const directory = join(state, "sessions", SESSION)
   const outcome = JSON.stringify(join(directory, "answers-refresh.json"))
   const lock = JSON.stringify(join(directory, "answers-refresh.lock"))
-  const preloadDirectory = await bunModuleDirectory("claude-envoy-answers-preload-")
+  const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-preload-"))
   cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
   const preload = join(preloadDirectory, "after-refresher.ts")
   await writeFile(
@@ -504,7 +508,7 @@ const COMMAND_BOUND_MS = 60_000
 function runHook(
   env: Record<string, string>,
   input: Record<string, unknown>,
-  options: { readonly preload?: string } = {},
+  options: { readonly preload?: string; readonly host?: "claude" | "codex" } = {},
 ): Promise<HookRun> {
   rowGoesOn()
   const owner = currentRow()
@@ -512,19 +516,22 @@ function runHook(
   const timingFile = join(timingDirectory, `hook-${hookCount}.json`)
   owner.timings.push(timingFile)
   const preload = options.preload === undefined ? [] : ["--preload", options.preload]
-  const run = Bun.spawn(["bun", ...preload, bundle, "answers"], {
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      ...NO_TRANSPILER_CACHE,
-      CLAUDE_PLUGIN_ROOT: packageRoot,
-      ENVOY_ANSWERS_TIMING_FILE: timingFile,
-      ENVOY_COMMAND_TIMEOUT_MS: String(COMMAND_BOUND_MS),
-      ...env,
+  const run = Bun.spawn(
+    [process.execPath, ...preload, bundle, "answers", "--host", options.host ?? "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        CLAUDE_PLUGIN_ROOT: packageRoot,
+        ENVOY_ANSWERS_TIMING_FILE: timingFile,
+        ENVOY_COMMAND_TIMEOUT_MS: String(COMMAND_BOUND_MS),
+        ...env,
+      },
+      stdin: new TextEncoder().encode(JSON.stringify(input)),
+      stdout: "pipe",
+      stderr: "pipe",
     },
-    stdin: new TextEncoder().encode(JSON.stringify(input)),
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  )
   const finished = (async (): Promise<HookRun> => {
     const [exitCode, stdout, stderr] = await Promise.all([
       run.exited,
@@ -646,20 +653,21 @@ function contextOf(run: HookRun, event: string): string {
   return context
 }
 
-/** Writes `answers.json` as a read of `dispatchUrl` that answered `items` leaves it, in the read's
- *  own type (`SessionAnswersCache`), for a case about what a hook does with a list read before: a
- *  hook's own read writes it only when it lands within the wait the hook gives it, which a loaded
- *  host does not always allow. */
+/** Writes `answers.json` as a read of `dispatchUrl` that answered `items` at `readAt`, else now,
+ *  leaves it, in the read's own type (`SessionAnswersCache`), for a case about what a hook does
+ *  with a list read before: a hook's own read writes it only when it lands within the wait the
+ *  hook gives it, which a loaded host does not always allow. */
 async function answersRead(
   state: string,
   dispatchUrl: string,
   items: readonly SessionAnswer[],
+  readAt?: string,
 ): Promise<void> {
   const directory = join(state, "sessions", SESSION)
   await mkdir(directory, { recursive: true })
   const cache: SessionAnswersCache = {
     dispatch_url: dispatchUrl,
-    read_at: new Date().toISOString(),
+    read_at: readAt ?? new Date().toISOString(),
     total: items.length,
     items,
   }
@@ -1061,6 +1069,112 @@ test("a token command slower than the hook's deadline finishes and cleans up aft
   expectWithinDeadline(second)
 }, 60_000)
 
+/** The reason the hook's line names when the refresher it left a read with the device login to had
+ *  not answered by its deadline. */
+function deviceLoginNotFinished(run: HookRun): string {
+  return `the read with this machine's device login, which a process of its own makes, had not finished ${Math.round(printDeadline(run))} ms after the hook started`
+}
+
+// A read whose credential is a trade of this machine's device login may refresh the login, which
+// spends its refresh token and holds its lock until the refresh's answer is kept, for longer than
+// the 5 s the hosts give this hook before they kill it. The hook leaves that read to its refresher,
+// a process of its own that no host waits on or kills, and exits by its deadline; the refresher,
+// whose own read may give up first, exits only once the lock is let go. Here the first refresh's
+// answer never reaches the refresher. Its read gives up on the credential within the 9 s the read's
+// 10 s leaves it (`credentialDeadline`), and only a refresher still running when the refresh's own
+// bound sends it again, at half the trade attempt named here (12 s), keeps the login.
+test("a read with the device login is left to the refresher: the hook exits by its deadline while the refresher's trade holds the login's lock, and the refresher exits only after it kept the refreshed login", async () => {
+  const dispatch = standinDispatch()
+  dispatch.route = { kind: "list", items: [answer("ask-d", "Never read: the trade is held.", 1)] }
+  const { home, state, config, tmp } = await scratch()
+  const login = join(home, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  cleanup.push(async () => broker.stop())
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
+  )
+
+  const since = Date.now()
+  const run = await runHook(
+    { HOME: home, DISPATCH_STATE_DIR: state, CLAUDE_CONFIG_DIR: config, TMPDIR: tmp, ...env },
+    sessionStart("startup", home),
+  )
+  expect(contextOf(run, "SessionStart")).toBe(
+    sessionAnswersFailureLine(deviceLoginNotFinished(run)),
+  )
+  expectWithinDeadline(run)
+  const [refresher] = await namedRefreshers()
+  if (refresher === undefined) throw new Error("the hook started no refresher")
+
+  // The refresher, not the hook, refreshes the login, holding the login's lock.
+  await until("the refresher's refresh of the login", () => {
+    rowGoesOn()
+    return broker.refreshes.length > 0
+  })
+  expect(loginLockHeldBy(login, refresher.pid)).toBe(true)
+  // Its read gives up on the credential and it writes what it read, a failure line; then it goes on
+  // to the refresh's second send and keeps its answer before it exits.
+  await refresherFinished(state, since)
+  const outcome = JSON.parse(
+    await readFile(join(state, "sessions", SESSION, "answers-refresh.json"), "utf8"),
+  ) as { readonly text: string }
+  expect(outcome.text).toStartWith(sessionAnswersFailureLine("\u0000").split("\u0000")[0] as string)
+  await processEnded(refresher)
+  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+  expect(dispatch.requests).toEqual([])
+}, 60_000)
+
+// The reader's outcome cannot be written here: a directory stands at its path, so the rename that
+// writes it whole fails. Its read gives up on the credential first (9 s), while its trade still
+// holds the device-login lock, waiting on the refresh's second send (12 s, half the trade attempt
+// named here). The reader must still reach `endOnceWritten`, keep the refreshed login and let go of
+// the lock before it exits, saying what failed on its stderr.
+test("a reader whose outcome cannot be written still keeps the refreshed login and lets go of the lock before it exits", async () => {
+  const dispatch = standinDispatch()
+  const { home, state, config, tmp } = await scratch()
+  const login = join(home, "legion", "device-login.json")
+  const { broker, refreshToken, env } = await loginRefreshedOnSecondSend(login, 24_000)
+  cleanup.push(async () => broker.stop())
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({ dispatch: { serverUrl: dispatch.base } }),
+  )
+  await mkdir(join(state, "sessions", SESSION, "answers-refresh.json", "in-the-way"), {
+    recursive: true,
+  })
+  rowGoesOn()
+  const reader = Bun.spawn(
+    [process.execPath, bundle, "answers-refresh", SESSION, home, "--host", "claude"],
+    {
+      env: {
+        PATH: process.env["PATH"] ?? "",
+        ...NO_TRANSPILER_CACHE,
+        HOME: home,
+        DISPATCH_STATE_DIR: state,
+        CLAUDE_CONFIG_DIR: config,
+        TMPDIR: tmp,
+        ...env,
+      },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
+  const ran = Promise.all([
+    reader.exited,
+    new Response(reader.stdout).text(),
+    new Response(reader.stderr).text(),
+  ])
+  currentRow().hooks.push({ process: reader, settled: ran.then(() => {}) })
+  const [exitCode, , stderr] = await ran
+  expect({ exitCode, failed: stderr.startsWith("envoy: answers-refresh: ") }).toEqual({
+    exitCode: 0,
+    failed: true,
+  })
+  expect(await keptLogin(login, broker, refreshToken)).toEqual(KEPT_ON_SECOND_SEND)
+}, 60_000)
+
 test("with a slow token command, a list read from another Dispatch than envoy.json names now never stands in", async () => {
   const before = standinDispatch()
   const beforeItems = [answer("ask-a", "Read from the Dispatch before.", 1)]
@@ -1293,7 +1407,28 @@ async function refresherOutcome(state: string, dispatchUrl: string | null, text:
   await mkdir(directory, { recursive: true })
   await writeFile(
     join(directory, "answers-refresh.json"),
-    JSON.stringify({ finished_at: Date.now() + 60_000, dispatch_url: dispatchUrl, text }),
+    JSON.stringify({
+      finished_at: Date.now() + 60_000,
+      dispatch_url: dispatchUrl,
+      text,
+      snapshot: null,
+      reason: null,
+    }),
+  )
+}
+
+/** Writes into the session's `directory`, which the caller made, what an earlier release's
+ *  refresher wrote for `dispatchUrl`: the list's words with no `snapshot` and no `reason`,
+ *  finished a minute from now so a hook started now takes it as its own refresher's. */
+async function legacyRefresherOutcome(directory: string, dispatchUrl: string, text: string) {
+  await writeFile(
+    join(directory, "answers-refresh.json"),
+    JSON.stringify({
+      finished_at: Date.now() + 60_000,
+      dispatch_url: dispatchUrl,
+      text,
+      notice: null,
+    }),
   )
 }
 
@@ -1450,7 +1585,7 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   const items = [answer("ask-slow", "SLOW-START-ANSWER: written before this resume.", 1)]
   dispatch.route = { kind: "list", items }
   const { home, state } = await scratch()
-  const preloadDirectory = await bunModuleDirectory("claude-envoy-answers-slow-start-")
+  const preloadDirectory = await mkdtemp(join(bunModuleRoot(), "claude-envoy-answers-slow-start-"))
   cleanup.push(() => rm(preloadDirectory, { recursive: true, force: true }))
   const preload = join(preloadDirectory, "slow-start.ts")
   await writeFile(preload, "while (performance.now() < 820) {}\n")
@@ -1473,3 +1608,342 @@ test("a hook whose start-up took past 800 ms still gives Dispatch its least wait
   if (outcome === "fresh") expect(dispatch.requests).toEqual([read])
   else expect(dispatch.requests.filter((request) => request !== read)).toEqual([])
 }, 60_000)
+
+function targetedMessage(
+  id: string,
+  extra: Partial<SessionAnswer> = {},
+  includeTarget = true,
+): SessionAnswer {
+  return {
+    kind: "message",
+    relation: "sent_you_a_message",
+    id,
+    at: new Date().toISOString(),
+    text: id,
+    author: { kind: "user", id: "person@example.com" },
+    owner: null,
+    ref: null,
+    href: `/agents/${SESSION}/live`,
+    ...(includeTarget ? { targeted: true } : {}),
+    ...extra,
+  }
+}
+
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers admit durable takes and legacy rows, never handled attempts or command notices`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      // A Codex hook's PLUGIN_DATA must win over the Claude fallback.
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const items = [
+      targetedMessage("waiting"),
+      targetedMessage("legacy"),
+      targetedMessage("marker"),
+      targetedMessage("notice", { command_outcome: "not_known" }),
+      ...(["ran", "refused", "not_sent"] as const).map((command_outcome) =>
+        targetedMessage(`final-${command_outcome}`, { command_outcome }),
+      ),
+      targetedMessage("ended", { command_outcome: "not_known" }),
+      targetedMessage("untargeted", { targeted: false }),
+      targetedMessage("old-server", {}, false),
+      targetedMessage("same-words", { targeted: false, text: "waiting" }),
+      answer("answer-unchanged", "waiting", 1),
+    ]
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+    await mkdir(join(pluginData, "turns"), { recursive: true })
+    await writeFile(
+      userTurnStateFile(pluginData, SESSION),
+      JSON.stringify({
+        handled: ["waiting#1", "notice#1"],
+        commands: [["notice#1", "answered"]],
+        rows: [{ row: "row-old-release", message_id: "legacy" }],
+      }),
+    )
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "marker" })
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "ended" })
+    const allowed = items.filter((item) => item.id !== "waiting" && item.id !== "notice")
+    const before = await runHook(env, sessionStart("resume", home), { host })
+    expect(allowedOutcome(contextOf(before, "SessionStart"), allowed, READ_MISSED)).not.toBe(
+      "failure",
+    )
+    expectWithinDeadline(before)
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "waiting" })
+    const after = await runHook(
+      env,
+      {
+        ...sessionStart("resume", home),
+        hook_event_name: host === "claude" ? "SubagentStart" : "SessionStart",
+      },
+      { host },
+    )
+    expect(
+      allowedOutcome(
+        contextOf(after, host === "claude" ? "SubagentStart" : "SessionStart"),
+        items.filter((item) => item.id !== "notice"),
+        READ_MISSED,
+      ),
+    ).not.toBe("failure")
+    expectWithinDeadline(after)
+  })
+}
+
+test("unreadable or unset take state excludes only targeted items, and old servers keep their entire list", async () => {
+  const dispatch = standinDispatch()
+  const { home, state } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const unrelated = targetedMessage("unrelated", { targeted: false })
+  const items = [targetedMessage("targeted"), unrelated]
+  dispatch.route = { kind: "list", items }
+  await answersRead(state, dispatch.base, items)
+  const env = { HOME: home, DISPATCH_STATE_DIR: state, DISPATCH_URL: dispatch.base, DISPATCH_TOKEN }
+  const unset = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(unset, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(unset.stderr).toContain("could not read message takes")
+  await mkdir(join(pluginData, "turns"), { recursive: true })
+  await writeFile(userTurnStateFile(pluginData, SESSION), "not JSON")
+  const malformed = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: pluginData },
+    sessionStart("resume", home),
+  )
+  expect(allowedOutcome(contextOf(malformed, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(malformed.stderr).toContain("could not read message takes")
+  await writeFile(userTurnStateFile(pluginData, SESSION), JSON.stringify({ rows: [] }))
+  const markers = takenMessagesDirectory(pluginData, SESSION)
+  await mkdir(markers)
+  // An unrelated historical marker is not read; the listed candidate's own malformed marker is.
+  await writeFile(join(markers, "unrelated-history.taken"), "never read")
+  await writeFile(join(markers, "targeted.taken"), "malformed")
+  const brokenMarker = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: pluginData },
+    sessionStart("resume", home),
+  )
+  expect(
+    allowedOutcome(contextOf(brokenMarker, "SessionStart"), [unrelated], READ_MISSED),
+  ).not.toBe("failure")
+  expect(brokenMarker.stderr).toContain("could not read message takes")
+  const notDirectory = join(home, "not-a-directory")
+  await writeFile(notDirectory, "")
+  const unreadable = await runHook(
+    { ...env, CLAUDE_PLUGIN_DATA: notDirectory },
+    sessionStart("resume", home),
+  )
+  expect(allowedOutcome(contextOf(unreadable, "SessionStart"), [unrelated], READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(unreadable.stderr).toContain("could not read message takes")
+  const oldItems = items.map(({ targeted: _targeted, ...item }) => item)
+  dispatch.route = { kind: "list", items: oldItems }
+  await answersRead(state, dispatch.base, oldItems)
+  const oldServer = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(oldServer, "SessionStart"), oldItems, READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expect(oldServer.stderr).not.toContain("could not read message takes")
+})
+
+for (const host of ["claude", "codex"] as const) {
+  test(`${host} answers read only the markers of targeted messages the list prints: a corrupt marker of a capped or expired one hides nothing`, async () => {
+    const dispatch = standinDispatch()
+    const { home, state } = await scratch()
+    const pluginData = join(home, "plugin-data")
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      DISPATCH_URL: dispatch.base,
+      DISPATCH_TOKEN,
+      CLAUDE_PLUGIN_DATA: host === "claude" ? pluginData : join(home, "wrong-plugin-data"),
+      ...(host === "codex" ? { PLUGIN_DATA: pluginData } : {}),
+    }
+    const printed = targetedMessage("printed-taken", { text: "PRINTED-TAKEN-WORDS" })
+    const unrelated = targetedMessage("unrelated", { targeted: false, text: "UNRELATED-WORDS" })
+    const fillers = Array.from({ length: 4 }, (_, index) =>
+      answer(`ask-filler-${index}`, `FILLER-${index}: ${"word ".repeat(380)}`, index + 1),
+    )
+    const capped = targetedMessage("capped-untaken", { text: "CAPPED-TARGET-WORDS" })
+    const expired = targetedMessage("expired-untaken", {
+      text: "EXPIRED-TARGET-WORDS",
+      at: new Date(Date.now() - 73 * 3_600_000).toISOString(),
+    })
+    const items = [printed, unrelated, ...fillers, capped, expired]
+    const main = renderSessionAnswers(items, { now: Date.now(), total: items.length })
+    // The case's precondition: main prints the taken target and the unrelated message, and the
+    // cap leaves out the capped target and the window the expired one.
+    const shown = main.shown.map(({ id }) => id)
+    expect(shown).toContain(printed.id)
+    expect(shown).toContain(unrelated.id)
+    expect(shown).not.toContain(capped.id)
+    expect(shown).not.toContain(expired.id)
+    expect(main.text).toContain("older item")
+    dispatch.route = { kind: "list", items }
+    await answersRead(state, dispatch.base, items)
+    await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: printed.id })
+    const markers = takenMessagesDirectory(pluginData, SESSION)
+    await writeFile(join(markers, takenMarkerName(capped.id)), "corrupt")
+    await writeFile(join(markers, takenMarkerName(expired.id)), "corrupt")
+    const run = await runHook(env, sessionStart("resume", home), { host })
+    // Nothing is left out: the printed target is taken, and the two corrupt markers belong to
+    // targets the list does not print, so they are never read. The list is main's, word for
+    // word, with the same cut and the same left-out line, and no capped item takes a place.
+    expect(allowedOutcome(contextOf(run, "SessionStart"), items, READ_MISSED)).not.toBe("failure")
+    expect(run.stderr).not.toContain("could not read message takes")
+    expectWithinDeadline(run)
+  })
+}
+
+test("the detached answers refresher retains the snapshot and the receiving hook gates it by current takes", async () => {
+  const dispatch = standinDispatch()
+  const items = [
+    targetedMessage("waiting-for-frame"),
+    targetedMessage("taken-card"),
+    answer("ask-kept", "untouched answer", 1),
+  ]
+  dispatch.route = { kind: "list", items }
+  const { home, state, config, tmp } = await scratch()
+  const pluginData = join(home, "plugin-data")
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    CLAUDE_CONFIG_DIR: config,
+    TMPDIR: tmp,
+    CLAUDE_PLUGIN_DATA: pluginData,
+  }
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: { serverUrl: dispatch.base, token: `!printf ${COMMAND_TOKEN}` },
+    }),
+  )
+  const since = Date.now()
+  await runHook(env, sessionStart("resume", home))
+  await refresherFinished(state, since)
+  const outcomeFile = join(state, "sessions", SESSION, "answers-refresh.json")
+  const outcome = JSON.parse(await readFile(outcomeFile, "utf8"))
+  expect(outcome.snapshot.items).toEqual(items)
+  // Keep this real refresh outcome current for the receiving hook; the original cache stays raw.
+  await writeFile(outcomeFile, JSON.stringify({ ...outcome, finished_at: Date.now() + 60_000 }))
+  await recordTakenMessage(pluginData, { sessionId: SESSION, messageId: "taken-card" })
+  // The receiving hook's own refresher waits on a gate, so it cannot replace this outcome first.
+  const gate = join(home, "gate")
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: {
+        serverUrl: dispatch.base,
+        token: `!while [ ! -e ${shellQuote(gate)} ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+      },
+    }),
+  )
+  cleanup.push(() => writeFile(gate, ""))
+  const run = await runHook(env, sessionStart("resume", home))
+  expect(allowedOutcome(contextOf(run, "SessionStart"), items.slice(1), READ_MISSED)).not.toBe(
+    "failure",
+  )
+  expectWithinDeadline(run)
+})
+
+for (const cache of ["matching", "absent"] as const) {
+  test(`an earlier release's refresher list is carried only through a verified snapshot (${cache} cache)`, async () => {
+    const dispatch = standinDispatch()
+    const kept = answer("ask-legacy", "LEGACY-KEPT-ANSWER", 1)
+    const items = [targetedMessage("legacy-untaken", { text: "LEGACY-UNTAKEN-WORDS" }), kept]
+    dispatch.route = { kind: "list", items }
+    const { home, state, config, tmp } = await scratch()
+    const env = {
+      HOME: home,
+      DISPATCH_STATE_DIR: state,
+      CLAUDE_CONFIG_DIR: config,
+      TMPDIR: tmp,
+      CLAUDE_PLUGIN_DATA: join(home, "plugin-data"),
+    }
+    // The hook's own refresher waits on a gate, so only the legacy outcome below can answer it.
+    const gate = join(home, "gate")
+    await writeFile(
+      join(config, "envoy.json"),
+      JSON.stringify({
+        dispatch: {
+          serverUrl: dispatch.base,
+          token: `!while [ ! -e ${shellQuote(gate)} ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+        },
+      }),
+    )
+    cleanup.push(() => writeFile(gate, ""))
+    const text = renderSessionAnswers(items, { now: Date.now(), total: items.length }).text
+    if (text === undefined) throw new Error("the fixture must render a list")
+    if (cache === "matching") await answersRead(state, dispatch.base, items)
+    const directory = join(state, "sessions", SESSION)
+    await mkdir(directory, { recursive: true })
+    await legacyRefresherOutcome(directory, dispatch.base, text)
+    const run = await runHook(env, sessionStart("resume", home))
+    const context = contextOf(run, "SessionStart")
+    expect(context).not.toContain("LEGACY-UNTAKEN-WORDS")
+    if (cache === "matching") {
+      expect(allowedOutcome(context, [kept], READ_MISSED)).toBe("fresh")
+    } else {
+      expect(context).toBe(
+        sessionAnswersFailureLine(
+          "the refresher's list came from an earlier release and could not be checked against this session's takes",
+        ),
+      )
+    }
+    expectWithinDeadline(run)
+  })
+}
+
+// A refresher that kept the list's words alone wrote neither `snapshot` nor `reason`, and the list
+// it printed is the cached one, whose read line names the failure of the read it stands in for.
+// The hook recovers the structured source from this session's whole cache with that failure, as
+// the read line says it, so the takes gate the list and its read line is carried as it was.
+test("an earlier release's cached refresher list is recovered with the failure its read line names", async () => {
+  const dispatch = standinDispatch()
+  const kept = answer("ask-legacy-cached", "LEGACY-CACHED-KEPT-ANSWER", 1)
+  const items = [targetedMessage("legacy-cached-untaken", { text: "LEGACY-CACHED-UNTAKEN" }), kept]
+  dispatch.route = { kind: "list", items }
+  const { home, state, config, tmp } = await scratch()
+  const env = {
+    HOME: home,
+    DISPATCH_STATE_DIR: state,
+    CLAUDE_CONFIG_DIR: config,
+    TMPDIR: tmp,
+    CLAUDE_PLUGIN_DATA: join(home, "plugin-data"),
+  }
+  // The hook's own refresher waits on a gate, so only the earlier outcome below can answer it.
+  const gate = join(home, "gate")
+  await writeFile(
+    join(config, "envoy.json"),
+    JSON.stringify({
+      dispatch: {
+        serverUrl: dispatch.base,
+        token: `!while [ ! -e ${shellQuote(gate)} ]; do sleep 0.02; done; printf ${COMMAND_TOKEN}`,
+      },
+    }),
+  )
+  cleanup.push(() => writeFile(gate, ""))
+  const readAt = new Date(Date.now() - 60_000).toISOString()
+  const reason = "Dispatch did not answer within 800 ms"
+  const cached = { readAt, reason }
+  const text = renderSessionAnswers(items, { now: Date.now(), total: items.length, cached }).text
+  if (text === undefined) throw new Error("the fixture must render a list")
+  expect(text).toContain(`As read at ${readAt}; this read failed: ${reason}.`)
+  await answersRead(state, dispatch.base, items, readAt)
+  await legacyRefresherOutcome(join(state, "sessions", SESSION), dispatch.base, text)
+  const run = await runHook(env, sessionStart("resume", home))
+  const context = contextOf(run, "SessionStart")
+  expect(context).not.toContain("LEGACY-CACHED-UNTAKEN")
+  expect(context).toBe(
+    renderSessionAnswers([kept], { now: Date.now(), total: 1, cached }).text as string,
+  )
+  expectWithinDeadline(run)
+})

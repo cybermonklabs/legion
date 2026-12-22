@@ -3,13 +3,16 @@ package workflowstore
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,28 +20,82 @@ import (
 // the runs happened: by generation, then by start, a run whose start never arrived first, then by
 // id. The attempt is the place of a run among the issue's runs of the same task, step and kind in
 // that order, from 1, so the retro and the merge, both at step 0, each count from 1. An issue
-// Legion never ran answers none. It reads the issue's runs as IssuesSteps reads them, and counts
-// none of their tuples, which its readers do not read.
+// Legion never ran answers none. It reads as IssuesStepReads reads.
 func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead, error) {
-	runs, err := readSteps(ctx, q, []string{issue}, false)
+	reads, err := IssuesStepReads(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	steps := make([]StepRead, 0, len(runs[issue].Steps))
-	for _, step := range runs[issue].Steps {
-		steps = append(steps, StepRead{Step: step})
+	return reads[issue], nil
+}
+
+// IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
+// never ran with an empty list. It reads every issue's runs in one statement, as IssuesSteps reads
+// them, and counts none of their tuples, which its readers do not read.
+func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
+	runs, err := readSteps(ctx, q, keys, false)
+	if err != nil {
+		return nil, err
 	}
 	type place struct {
 		task, kind string
 		step       int
 	}
-	attempts := map[place]int{}
-	for index := range steps {
-		key := place{steps[index].Task, steps[index].Kind, steps[index].Place}
-		attempts[key]++
-		steps[index].Attempt = attempts[key]
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		steps := make([]StepRead, 0, len(runs[issue].Steps))
+		attempts := map[place]int{}
+		for _, step := range runs[issue].Steps {
+			key := place{step.Task, step.Kind, step.Place}
+			attempts[key]++
+			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
+		}
+		reads[issue] = steps
 	}
-	return steps, nil
+	return reads, nil
+}
+
+// Record is the run as every reader outside Dispatch is given it, by the step routes and by
+// `envoy-dispatch issue-records`: an absent ReturnedTo, an empty report, commit or fix_check, a nil
+// Rating, a nil Experiment and a nil PullRequest are a run that has none, which the record carries
+// as null, the rating and its reason both, the experiment and the variant both, and the repo and
+// the pull_request both; a return to place 0 carries 0. Answers the node does not hold are null,
+// and an empty list of them is [].
+func (step StepRead) Record() model.StepRecord {
+	record := model.StepRecord{
+		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
+		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
+		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
+		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
+		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
+		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
+	}
+	if step.Answers != nil {
+		record.Answers = make([]model.StepAnswer, len(*step.Answers))
+		for index, answer := range *step.Answers {
+			record.Answers[index] = model.StepAnswer(answer)
+		}
+	}
+	if step.Rating != nil {
+		rating := *step.Rating
+		record.Rating, record.RatingReason = &rating.Rating, &rating.Reason
+	}
+	if step.Experiment != nil {
+		drawn := *step.Experiment
+		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
+	}
+	if step.PullRequest != nil {
+		pulled := *step.PullRequest
+		record.Repo, record.PullRequest = &pulled.Repo, &pulled.Number
+	}
+	return record
+}
+
+func textOrNull(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // IssueRuns is what IssuesSteps answers of one issue: every run of every step of it, in the order
@@ -60,6 +117,21 @@ func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[strin
 	return readSteps(ctx, q, keys, true)
 }
 
+// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
+// issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
+// run appends its facts as `value` tuples of the run's node stamped with the write's moment
+// (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
+// written, whatever time it states. It reads the `part_of` tuples into the issue as IssuesSteps
+// does. A run's write appends no event, so it moves no issues.updated_at, and a read of the issues
+// changed since a time asks this beside that column.
+func StepWrittenSince(issueKey, since string) string {
+	return `exists (select 1 from workflow_tuples t
+			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
+				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
+			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
+				and t.from_kind = '` + KindStep + `' and t.asserted)`
+}
+
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
 // the count of the tuples of each run in the same statement, so the count sees the snapshot the
 // runs are read in: a run write that commits while the statement runs is in both or in neither.
@@ -72,7 +144,7 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, `+count+`
+		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -85,12 +157,12 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	runs := map[string]IssueRuns{}
 	for rows.Next() {
 		var issue, id string
-		var attributes []byte
+		var attributes, madeBy []byte
 		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &tuples); err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &tuples); err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
-		step, err := stepFrom(id, attributes)
+		step, err := stepFrom(id, attributes, madeBy)
 		if err != nil {
 			return nil, err
 		}
@@ -270,7 +342,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			limit $5::int
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_at
+			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
 			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
@@ -296,8 +368,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	for rows.Next() {
 		var key, title, kind, id *string
 		var closed, made *time.Time
-		var attributes []byte
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &made); err != nil {
+		var attributes, madeBy []byte
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
@@ -310,7 +382,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		switch {
 		case kind == nil:
 		case *kind == KindStep:
-			step, err := stepFrom(*id, attributes)
+			step, err := stepFrom(*id, attributes, madeBy)
 			if err != nil {
 				return PlansRead{}, err
 			}
@@ -413,54 +485,158 @@ type IssuePlans struct {
 // tasks appends a value tuple of them, stamped with the write's moment (putNode). So each version
 // is read from its tuple, with its document version from the tuple the same write appended, and
 // the metrics' fallback timeline reads each mark by the version in force at that mark, not the
-// whole run by the newest. An issue Legion never ran answers none. It reads the `part_of` tuples
-// into those issues (workflow_tuples_inbound, whose predicate the literal to_kind implies), joins
-// each to its node row and the node's own tasks tuples, so it costs their plans alone. The count
-// is a term of the same statement, so it sees the snapshot the versions are read in: a plan write
-// that commits while the statement runs is in both or in neither.
+// whole run by the newest. An issue Legion never ran answers none.
+//
+// It is one statement of two arms, so the count sees the snapshot the versions are read in: a
+// plan write that commits while the statement runs is in both or in neither. The first answers
+// each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound, whose
+// predicate the literal to_kind implies) with its node's row and each of the node's `tasks` and
+// `version` value tuples (workflow_tuples_values, keyed by the node and the two literal kinds), or
+// one row with no tuple for a node that holds neither, each tuple's value cast to what it holds;
+// the second answers PlanTuplesOf of each key once. Go pairs a `tasks` tuple with the `version`
+// tuples of its moment (pairedVersions): a join of the two in the statement read a node's
+// `version` tuples once for each of its `tasks` tuples, and a join of them through common table
+// expressions made the planner scan an expression again for each row.
+//
+// Its bound, in rows read: of workflow_tuples, the `part_of` tuples of the issues' plan nodes
+// (one for each node answered), each answered node's `tasks` and `version` tuples once, and for
+// each key one probe of workflow_tuples_inbound with that issue's `part_of` tuples and every tuple
+// of its plan nodes once; of workflow_nodes, one row for each node answered, by its key.
 func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id,
-			n.attributes || coalesce(jsonb_build_object('`+AttributeTasks+`', v.to_id::jsonb), '{}'::jsonb)
-				|| coalesce(jsonb_build_object('`+AttributeVersion+`', w.to_id::bigint), '{}'::jsonb),
-			coalesce(v.at, n.made_at), `+PlanTuplesOf("t.to_id")+`
+		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
+			case when v.kind = '`+AttributeTasks+`' then v.to_id::jsonb end,
+			case when v.kind = '`+AttributeVersion+`' then v.to_id::bigint end,
+			v.at, null::bigint
 		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id and v.kind = '`+AttributeTasks+`'
-			and v.to_kind = '`+KindValue+`' and v.asserted
-		left join workflow_tuples w on w.from_kind = n.kind and w.from_id = n.id and w.kind = '`+AttributeVersion+`'
-			and w.to_kind = '`+KindValue+`' and w.asserted and w.at = v.at
+		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+			and v.kind in ('`+AttributeTasks+`', '`+AttributeVersion+`') and v.to_kind = '`+KindValue+`' and v.asserted
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
+		union all
+		select null, k.key, null, null, null, null, null, null, `+PlanTuplesOf("k.key")+`
+		from unnest($1::text[]) k (key)
 	`, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 	}
 	defer rows.Close()
-	plans := map[string]IssuePlans{}
+	nodes := map[int64]*planNode{}
+	counts := map[string]int64{}
 	for rows.Next() {
-		var issue, id string
-		var attributes []byte
-		var made time.Time
-		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &made, &tuples); err != nil {
+		var part, version, tuples pgtype.Int8
+		var issue string
+		var id pgtype.Text
+		var attributes, tasks []byte
+		var made, at pgtype.Timestamptz
+		if err := rows.Scan(&part, &issue, &id, &attributes, &made, &tasks, &version, &at, &tuples); err != nil {
 			return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 		}
-		plan, err := planFrom(id, attributes)
-		if err != nil {
-			return nil, err
+		if !part.Valid {
+			counts[issue] = tuples.Int64
+			continue
 		}
-		held := plans[issue]
-		held.Versions = append(held.Versions, MadePlan{Plan: plan, Made: made.UTC()})
-		held.Tuples = tuples
-		plans[issue] = held
+		node := nodes[part.Int64]
+		if node == nil {
+			plan, err := planFrom(id.String, attributes)
+			if err != nil {
+				return nil, err
+			}
+			// The row's own tasks and document version are its newest write's; a version takes
+			// them from its tuples alone (pairedVersions).
+			plan.Tasks = nil
+			if plan.Document != nil {
+				plan.Document.Version = 0
+			}
+			node = &planNode{issue: issue, plan: plan, made: made.Time}
+			nodes[part.Int64] = node
+		}
+		switch {
+		case tasks != nil:
+			var steps []PlanTask
+			if err := json.Unmarshal(tasks, &steps); err != nil {
+				return nil, fmt.Errorf("decode the tasks of plan %s: %w", id.String, err)
+			}
+			node.tasks = append(node.tasks, tasksTuple{tasks: steps, at: at.Time})
+		case version.Valid:
+			node.versions = append(node.versions, versionTuple{version: int(version.Int64), at: at.Time})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
 	}
-	for _, held := range plans {
+	plans := map[string]IssuePlans{}
+	for _, node := range nodes {
+		held := plans[node.issue]
+		held.Versions = node.pairedVersions(held.Versions)
+		plans[node.issue] = held
+	}
+	for issue, held := range plans {
+		held.Tuples = counts[issue]
 		slices.SortFunc(held.Versions, MadePlan.compare)
+		plans[issue] = held
 	}
 	return plans, nil
+}
+
+// planNode is one plan node of an issue as IssuesPlans' rows build it, under one `part_of` tuple
+// into the issue: its plan as its row holds it, less its tasks and its document version, the
+// moment its row was made, and its asserted `tasks` and `version` tuples.
+type planNode struct {
+	issue    string
+	plan     Plan
+	made     time.Time
+	tasks    []tasksTuple
+	versions []versionTuple
+}
+
+// tasksTuple is one `tasks` value tuple of a plan node: the tasks one write gave it, and the
+// moment of that write.
+type tasksTuple struct {
+	tasks []PlanTask
+	at    time.Time
+}
+
+// versionTuple is one `version` value tuple of a plan node: the document version one write gave
+// it, and the moment of that write.
+type versionTuple struct {
+	version int
+	at      time.Time
+}
+
+// pairedVersions appends to versions each version of node's plan: one for each `tasks` tuple and
+// `version` tuple of one moment, one for a `tasks` tuple with no `version` tuple at its moment,
+// none for a `version` tuple with no `tasks` tuple at its moment, and, for a node with no `tasks`
+// tuple, one from the node's row at its made_at. A version holds the node's row with the tasks of
+// its `tasks` tuple and the document version of its `version` tuple, and none of either where it
+// has no such tuple: the row's own are its newest write's, and would give an older version the
+// newest's. A plan with no document holds no document version (planFrom).
+func (node *planNode) pairedVersions(versions []MadePlan) []MadePlan {
+	if len(node.tasks) == 0 {
+		return append(versions, MadePlan{Plan: node.plan, Made: node.made.UTC()})
+	}
+	byMoment := func(tuple versionTuple, at time.Time) int { return tuple.at.Compare(at) }
+	slices.SortFunc(node.versions, func(left, right versionTuple) int { return left.at.Compare(right.at) })
+	for _, tasks := range node.tasks {
+		plan := node.plan
+		plan.Tasks = tasks.tasks
+		first, paired := slices.BinarySearchFunc(node.versions, tasks.at, byMoment)
+		if !paired {
+			versions = append(versions, MadePlan{Plan: plan, Made: tasks.at.UTC()})
+			continue
+		}
+		for _, tuple := range node.versions[first:] {
+			if !tuple.at.Equal(tasks.at) {
+				break
+			}
+			versioned := plan
+			if plan.Document != nil {
+				versioned.Document = &PlanDocument{ArtifactID: plan.Document.ArtifactID, Version: tuple.version}
+			}
+			versions = append(versions, MadePlan{Plan: versioned, Made: tasks.at.UTC()})
+		}
+	}
+	return versions
 }
 
 // PlanTuplesOf is the SQL term that counts the tuples of the plan nodes of one issue, the issue

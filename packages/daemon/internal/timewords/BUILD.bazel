@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "timewords_test",
     srcs = ["timewords_test.go"],
+    deadline = 900,  # keep
     embed = [":timewords"],
+    tags = ["x86_64"],
 )

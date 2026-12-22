@@ -9,19 +9,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// listenerTaskBucketReads are the reads of the Legion daemons' task bucket that Listener and
-// ListenerHost list after the session consumers' calls, written out literally: the bucket's stream
-// info, its direct and stored-message gets, its watch's consumer create and delete, and their
-// flow-control replies. No create, update or write of the bucket.
-var listenerTaskBucketReads = []string{
-	"$JS.API.STREAM.INFO.KV_legion_tasks",
-	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
-	"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
-	"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
-	"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
-	"$JS.FC.KV_legion_tasks.>",
-}
-
 // taskBucketCalls are the subjects of every call a client makes on the task bucket, written out
 // literally and as wide as a grant names them: its stream's info, create, update and purge, its
 // direct and stored-message gets, the writes to its keys, its watch's consumer create and delete,
@@ -37,6 +24,32 @@ var taskBucketCalls = []string{
 	"$JS.API.CONSUMER.CREATE.KV_legion_tasks.>",
 	"$JS.API.CONSUMER.DELETE.KV_legion_tasks.>",
 	"$JS.FC.KV_legion_tasks.>",
+}
+
+// Topology keeps its declared store's provisioning calls and is not a serving grant.
+func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
+	const id = "example-host-a"
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	for name, grant := range map[string]natsgrant.Permissions{
+		"Listener":            natsgrant.Listener(id),
+		"ListenerHost":        natsgrant.ListenerHost(id),
+		"WebhookListener":     natsgrant.WebhookListener(id),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+		"Host":                natsgrant.Host(id),
+		"Dispatch":            natsgrant.Dispatch(id),
+		"SessionPattern":      natsgrant.SessionPattern(),
+		"Session":             session,
+		"Edge":                edge(t, id, "OTHER", "PRIV"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, entry := range slices.Concat(grant.Publish, grant.Subscribe, grant.PublishDeny, grant.SubscribeDeny) {
+				require.NotContains(t, entry, "legion_tasks", "the grant names the task bucket in %q", entry)
+			}
+			require.Empty(t, collisions(grant, taskBucketCalls), "the grant publishes a subject of the task bucket")
+		})
+	}
+	requireTheWholeJetStreamAPICollides(t, taskBucketCalls)
 }
 
 // The daemon's grant holds no subject of the task bucket: no entry of Daemon names the bucket or

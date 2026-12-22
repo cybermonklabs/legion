@@ -96,9 +96,9 @@ func TestAnInterestWriteIsRefusedByARowStoredUnderTheRevisionItRead(t *testing.T
 	if err != nil {
 		t.Fatalf("wrap the bucket the race goes through: %v", err)
 	}
-	reg.watcher = kvwatch.New("interest registry", handle, interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(racing, handle), interestCache{reg})
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if racing.writes == 0 {
 		t.Fatal("the planned write never reached the bucket, so it never raced")
 	}
@@ -152,9 +152,9 @@ func TestAMergingInterestWriteIsBuiltAgainOverARowStoredUnderTheRevisionItRead(t
 	if err != nil {
 		t.Fatalf("wrap the bucket the race goes through: %v", err)
 	}
-	reg.watcher = kvwatch.New("interest registry", handle, interestCache{reg})
+	reg.watcher = kvwatch.New("interest registry", withTwin(racing, handle), interestCache{reg})
 
-	row, err := reg.UpsertWithin(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, []string{merging})
+	row, err := reg.UpsertWithin(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, []string{merging}, nil)
 	if racing.writes == 0 {
 		t.Fatal("the merging write never reached the bucket, so it never raced")
 	}

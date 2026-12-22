@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "ompdirs_test",
     srcs = ["ompdirs_test.go"],
+    deadline = 900,  # keep
     embed = [":ompdirs"],
+    tags = ["x86_64"],
 )

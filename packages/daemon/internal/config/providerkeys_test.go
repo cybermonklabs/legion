@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -91,7 +91,7 @@ func TestMaterializeProviderKeysWritesEachValueAsADaemonHeldFile(t *testing.T) {
 	dir, err := MaterializeProviderKeys([]ProviderKey{
 		{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 		{Env: "HUMAN_ENV", Secret: "HUMAN_KEY"},
-	}, stateDir, environ, log)
+	}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -154,11 +154,11 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
 
 	agent := ProviderKey{Env: "AGENT_ENV", Secret: "AGENT_KEY"}
-	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{agent, {Env: "HUMAN_ENV", Secret: "HUMAN_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, log); err != nil {
+	if _, err := MaterializeProviderKeys([]ProviderKey{agent}, stateDir, environ, paneuser.Modes{}, log); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "HUMAN_ENV")); !os.IsNotExist(err) {
@@ -168,7 +168,7 @@ func TestMaterializeProviderKeysKeepsExactlyTheConfiguredKeys(t *testing.T) {
 		t.Errorf("a configured key is gone: %v", err)
 	}
 
-	none, err := MaterializeProviderKeys(nil, stateDir, environ, log)
+	none, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil || none != "" {
 		t.Fatalf("no provider keys = (%q, %v), want no directory", none, err)
 	}
@@ -216,7 +216,7 @@ func TestMaterializeProviderKeysRefuses(t *testing.T) {
 			_, err := MaterializeProviderKeys([]ProviderKey{
 				{Env: "AGENT_ENV", Secret: "AGENT_KEY"},
 				{Env: tc.env, Secret: tc.key},
-			}, stateDir, environ, log)
+			}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -256,16 +256,6 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 			}
 		})
 	}
-	t.Run("session REST budget under either runtime", func(t *testing.T) {
-		for _, body := range []string{minimalFile, kubernetesFile} {
-			name := ghconfig.SessionRESTBudgetVariable
-			_, err := LoadForValidation(writeConfigFile(t, body+"provider_keys:\n  "+name+": BUDGET_TESTS\n"), noEnv)
-			want := "provider_keys names " + name + ", which the daemon sets on every pane and pod from github_session_rest_budget, so a provider key may not use that name"
-			if err == nil || err.Error() != want {
-				t.Fatalf("LoadForValidation = %v, want %q", err, want)
-			}
-		}
-	})
 	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+"provider_keys:\n  GEMINI_API_KEY: GEMINI_API_KEY_TESTS\n"), noEnv)
 	if err != nil {
 		t.Fatalf("LoadForValidation with a provider key of another name: %v", err)
@@ -276,14 +266,17 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 }
 
 // A provider key under tmux named for a variable that runtime.PaneVariableRefusal refuses with no
-// value, which the tmux runtime also refuses at boot (tmux's readProviderKeyNames), as
-// LEGION_ROLE_IDENTITIES, a variable a resumed Oh My Pi pane is told after the operator's, and a
-// launch secret's pointer, is refused by the loader with that function's reason, a secretsd key
-// and a file alike, so `legion config check` refuses the file rather than the daemon at boot.
+// value, which the daemon's boot also refuses (tmux's CheckOperatorNames), as
+// LEGION_ROLE_IDENTITIES, LEGION_ROLE_PROFILE, a variable a resumed Oh My Pi pane is told after
+// the operator's, and a launch secret's pointer, is refused by the loader with that function's
+// reason, a secretsd key and a file alike, so `legion config check` refuses the file rather than
+// the daemon at boot.
 func TestATmuxProviderKeyIsRefusedForAVariablePaneEnvMayNotSet(t *testing.T) {
 	for _, tc := range []struct{ name, how, value string }{
 		{runtime.RoleIdentitiesVariable, "a secretsd key", runtime.RoleIdentitiesVariable + "_TESTS"},
 		{runtime.RoleIdentitiesVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleIdentitiesVariable},
+		{runtime.RoleProfileVariable, "a secretsd key", runtime.RoleProfileVariable + "_TESTS"},
+		{runtime.RoleProfileVariable, "a file", "file:/etc/legion/providers/" + runtime.RoleProfileVariable},
 		{runtime.SessionExclusiveVariable, "a secretsd key", runtime.SessionExclusiveVariable + "_TESTS"},
 		{"ENVOY_TOKEN_FILE", "a secretsd key", "ENVOY_TOKEN_FILE_TESTS"},
 	} {
@@ -329,7 +322,7 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	stateDir := filepath.Join(t.TempDir(), "state")
 	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, log)
+	dir, err := MaterializeProviderKeys([]ProviderKey{{Env: "ANTHROPIC_API_KEY", File: keyFile}, {Env: "AGENT_ENV", Secret: "AGENT_KEY"}}, stateDir, environ, paneuser.Modes{}, log)
 	if err != nil {
 		t.Fatalf("MaterializeProviderKeys: %v", err)
 	}
@@ -349,6 +342,63 @@ func TestMaterializeProviderKeysReadsAFileKey(t *testing.T) {
 	}
 	if calls := readStub(t, stubDir, "calls"); calls != "get AGENT_KEY --no-request\nget AGENT_KEY --value" {
 		t.Errorf("secrets was run as:\n%s\nwant only the secretsd key's two reads", calls)
+	}
+}
+
+// The secrets broker's airlock proxy reaches a pane's agent as a file, as a provider key does, and
+// never as a value on tmux's command line: a daemon started inside `agent-secrets NAME -- legion
+// start` holds the airlock's URL, the grant's password in it, in its proxy variables, and boot
+// writes each one that names the airlock (runtime.AirlockProxy) to the provider-env directory,
+// whose files every pane's shim exports into its agent's environment alone. It does so with no
+// provider key configured, and writes neither a proxy that names no airlock nor the airlock's URL
+// under a name that is no proxy variable. A provider key of a name the airlock proxy takes is
+// refused, naming the variable and never the value, and a boot whose environment holds no airlock
+// proxy and that configures no key removes the directory.
+func TestMaterializeProviderKeysHandsThePaneTheAirlockProxyAsAFile(t *testing.T) {
+	const grant = "airlock-grant-7d1e"
+	airlock := "http://agent-secrets:" + grant + "@127.0.0.1:47123"
+	environ := []string{"HTTPS_PROXY=" + airlock, "https_proxy=" + airlock, "HTTP_PROXY=http://someone:other@proxy.example:3128",
+		"ALL_PROXY=" + airlock, "PATH=/usr/bin"}
+	stateDir := filepath.Join(t.TempDir(), "state")
+	log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
+	dir, err := MaterializeProviderKeys(nil, stateDir, environ, paneuser.Modes{}, log)
+	if err != nil || dir != ProviderEnvDir(stateDir) {
+		t.Fatalf("MaterializeProviderKeys with the airlock proxy and no key = %q, %v; want %s", dir, err, ProviderEnvDir(stateDir))
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+		path := filepath.Join(dir, entry.Name())
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v, want a 0600 file", path, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != airlock {
+			t.Errorf("%s does not hold the airlock proxy's URL", path)
+		}
+	}
+	if want := []string{"HTTPS_PROXY", "https_proxy"}; !reflect.DeepEqual(names, want) {
+		t.Fatalf("the provider-env directory holds %q, want %q", names, want)
+	}
+
+	keyFile := filepath.Join(t.TempDir(), "proxy")
+	if err := os.WriteFile(keyFile, []byte("http://proxy.example:3128\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = MaterializeProviderKeys([]ProviderKey{{Env: "HTTPS_PROXY", File: keyFile}}, stateDir, environ, paneuser.Modes{}, log)
+	if err == nil || !strings.Contains(err.Error(), "provider_keys.HTTPS_PROXY") || strings.Contains(err.Error(), grant) {
+		t.Fatalf("MaterializeProviderKeys with a provider key HTTPS_PROXY beside the airlock proxy = %v, want it refused naming the entry and not the grant", err)
+	}
+
+	none, err := MaterializeProviderKeys(nil, stateDir, []string{"PATH=/usr/bin"}, paneuser.Modes{}, log)
+	if err != nil || none != "" {
+		t.Fatalf("MaterializeProviderKeys with neither = %q, %v; want none", none, err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the provider-env directory is still there (stat: %v)", err)
 	}
 }
 
@@ -380,7 +430,7 @@ func TestMaterializeProviderKeysRefusesAFileKeyItCannotUse(t *testing.T) {
 			environ, _ := secretsStub(t)
 			stateDir := filepath.Join(t.TempDir(), "state")
 			log := slog.New(slog.NewTextHandler(&strings.Builder{}, nil))
-			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, log)
+			_, err := MaterializeProviderKeys([]ProviderKey{{Env: "AGENT_ENV", Secret: "AGENT_KEY"}, {Env: "ANTHROPIC_API_KEY", File: tc.file}}, stateDir, environ, paneuser.Modes{}, log)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -476,7 +526,7 @@ func TestMaterializeProviderKeysNamesATokenShapedVariableByItsEntry(t *testing.T
 				providerDir := ProviderEnvDir(stateDir)
 				second := tc.entry(t, run.env, environ, providerDir)
 				var logged testlog.Buffer
-				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, slog.New(slog.NewTextHandler(&logged, nil)))
+				_, err := MaterializeProviderKeys([]ProviderKey{{Env: "FILE_ENV", File: keyFile}, second}, stateDir, environ, paneuser.Modes{}, slog.New(slog.NewTextHandler(&logged, nil)))
 
 				shown := strings.NewReplacer("{entry}", run.entry, "{name}", run.name)
 				want, holds := shown.Replace(tc.want), shown.Replace(tc.holds)

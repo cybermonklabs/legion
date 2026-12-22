@@ -14,6 +14,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 
@@ -40,6 +41,7 @@ go_test(
         "settlement_reset_property_test.go",
         "settlement_test.go",
         "skipped_decides_test.go",
+        "skipped_says_nothing_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
     ],
@@ -47,7 +49,10 @@ go_test(
         "//packages/contracts:files_fixtures_classification_all",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":classify"],
+    env_inherit = ["LEGION_RUN_FUZZ_ITERS"],  # keep
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/intake",

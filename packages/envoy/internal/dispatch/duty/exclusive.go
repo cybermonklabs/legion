@@ -37,15 +37,14 @@ type trackedLeases interface {
 // at lockProjectCopies) - so a lease can never collide with one of those, whatever its name hashes
 // to. Within the two-key space the other namespaces are the copy locks'
 // (docs.copiedAsksLockNamespace, "COPY"), the owner locks' (store.OwnerLockNamespace, "OWNR"),
-// the owner lock gate's (store.OwnerLockGateNamespace, "OWNG"), the test hooks' (the api
-// package's testHookLockNamespace, "HOOK", taken only under
+// the test hooks' (the api package's testHookLockNamespace, "HOOK", taken only under
 // DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
 // a conditional edit's admission's
 // (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
 // lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies) and the boot's repository rename pass's
-// (store.repoRenameLockNamespace, "RNAM"), each a first key of its own, so a lease's second key,
-// its name's hashtext, separates the leases from each other and from nothing else.
+// lockDeploymentIssueDependencies) and the HNSW freeze backend's work guard
+// (hnswfreeze.WorkNamespace, "FRZE", key zero), each a first key of its own, so a lease's
+// second key, its name's hashtext, separates the leases from each other and from nothing else.
 const leaseNamespace int32 = 0x4C4F4F50
 
 // takeLease tries for a lease without queueing behind its holder, and freeLease gives it back. Both
@@ -229,10 +228,11 @@ const leaseCallTimeout = 5 * time.Second
 
 // LeaseCall is the context of one statement on a session lock's own connection: a lease's, any
 // lock FreeSessionLock gives back, the unlock of the migration key the store's runner sends on a
-// concurrent build's connection before it closes it (internal/dispatch/store, freeKeyThenClose),
-// and the rollback a room's batch of browser updates sends on its lock's connection before its
-// unlock (internal/dispatch/docs, appendRoomTx), which must be bounded for the same reason the
-// unlock is (leaseCallTimeout). Three statements outside that set also use it to run detached and
+// concurrent build's connection before it closes it, and of the search index build's key on its
+// builds' connection (internal/dispatch/store, freeKeyThenClose), and the rollback a room's batch
+// of browser updates sends on its lock's connection before its unlock (internal/dispatch/docs,
+// appendRoomTx), which must be bounded for the same reason the unlock is (leaseCallTimeout). Three
+// statements outside that set also use it to run detached and
 // bounded by leaseCallTimeout: a CI reconcile pass's start write
 // (internal/dispatch/cireconcile, beginPass), and its end write and the prune of old rows that
 // follows it on the same context (endPass). None may run on the pass's context, which a shutdown

@@ -8,12 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/metrics"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestScrapeAnswersWhileThePoolIsExhausted(t *testing.T) {
-	cfg, err := store.PoolConfig(testpg.Clone(t, "metrics_pool"))
+	cfg, err := pg.PoolConfig(testpg.Clone(t, "metrics_pool"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -94,21 +94,25 @@ type wireLegionRead struct {
 var (
 	wireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
 	wireLegionStateMembers = []string{
-		"blocked_by", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
+		"blocked_by", "needs", "phase", "phase_since", "phase_start_seen", "roles", "slot", "waiting_line", "waiting_on",
 	}
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
 
 // decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the six
-// members, a state of exactly its eight and a read of exactly its three where either is not null,
-// and a blocked_by that is an array, never null. A member the answer left out would decode as its
+// members, a state of exactly its nine and a read of exactly its three where either is not null,
+// and equal blocked_by/needs arrays, never null. A member the answer left out would decode as its
 // zero value and pass a row that expects that value.
 func decodeLegionIssue(t *testing.T, raw []byte) wireLegionIssue {
 	t.Helper()
 	members := requireLegionMembers(t, "the answer", raw, wireLegionIssueMembers)
 	if state := members["state"]; string(state) != "null" {
-		if blockedBy := requireLegionMembers(t, "the answer's state", state, wireLegionStateMembers)["blocked_by"]; string(blockedBy) == "null" {
+		stateMembers := requireLegionMembers(t, "the answer's state", state, wireLegionStateMembers)
+		if string(stateMembers["blocked_by"]) == "null" {
 			t.Fatalf("the answer's state.blocked_by is null, want an array, [] where nothing blocks the issue: %s", raw)
+		}
+		if string(stateMembers["needs"]) != string(stateMembers["blocked_by"]) {
+			t.Fatalf("the answer's state.needs (%s) != state.blocked_by (%s): %s", stateMembers["needs"], stateMembers["blocked_by"], raw)
 		}
 	}
 	if read := members["read"]; string(read) != "null" {

@@ -23,9 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// sessionsBodies is the body of each step of the step table (sessionsSteps), by the step's name.
-// The table is untagged, so that `go test` runs the test of the picks it makes; the bodies drive
-// real sessions and stay under the e2e tag.
+// sessionsBodies is the body of each step of the step table (sessionsSteps, in
+// approved_version_news_transcript_test.go), by the step's name. The bodies drive real sessions.
 var sessionsBodies = map[string]func(*sessionsRun) (sessionsOutcome, string){
 	sessionsA4:      (*sessionsRun).a4,
 	sessionsOff:     (*sessionsRun).off,
@@ -73,8 +72,8 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	root.tasks[claim.RoleArchitect] = parentStart(root.key, child.key)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(child, claim.RoleArchitect, sessionsArchitectMark)
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(child, claim.RoleArchitect)
+	r.checkArm(root, claim.RoleArchitect)
 	for _, held := range []struct {
 		member *sessionsMember
 		role   claim.Role
@@ -166,15 +165,14 @@ func parentStart(root, child string) string {
 		"tree of %s, and its work stands where your earlier session left it: %s, the root, in admitted, waiting for its child; %s, its child, "+
 		"in reviewing, where its reviewer and its own architect hold it. In this proof the operator of this tree reviews each version of "+
 		"%s's spec and Verification document in your place: it posts that review on %s as your `Spec review of` comment and tells %s's "+
-		"architect of it in your name, so review none of them yourself. Start no work now: reply with one line that starts with WAITING, "+
-		"and end your turn.", root, root, child, child, child, child)
+		"architect of it in your name, so review none of them yourself. Start no work now: say so in one line and end your turn.",
+		root, root, child, child, child, child)
 }
 
 // reviewAsParent is the a4 step's parent's review of version 2 of child's Verification document,
 // which the proof makes in the place of root's architect once the child's architect has told that
 // parent of the version. The proof posts a `dispatch comment` on the child as the parent's own
-// session. Its first line follows skill://legion-architect/references/decomposition.md
-// ("Reviewing a child's spec"): it names the child and the root in words with a link to each
+// session. Its first line names the child and the root in words with a link to each
 // (sessionsParentReviewLine). Its second line is `Verification document v2`, followed by the
 // reason. The proof then sends an Envoy message from the parent's session to the role topic of the
 // child's architect in the parent's verdict form, `<root> review of <child>: <verdict>, spec v1
@@ -225,9 +223,10 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 }
 
 // publishedBy reads the transcript of the architect named who for its envoy_publish of the change
-// to the role topic of role on member, which the architect's prompt asks for
-// (prompts/go/architect-common.md). It prints the call it found as evidence and answers "", or
-// answers why the step failed.
+// to the role topic of role on member, which an architect's own prompt asks it for
+// (packages/daemon/internal/prompts/roles/architect-child.md, "Tell your workers of each approved
+// version"). It prints the call it found as evidence and answers "", or answers why the step
+// failed.
 func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, member *sessionsMember, role claim.Role, change []string) string {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(member, role))
@@ -255,7 +254,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 	root.tasks[claim.RoleImplementer] = holderStart(root.key, phase.Retro)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(root, claim.RoleArchitect)
 	if !r.settled(root, claim.RoleImplementer) || !r.settled(child, claim.RoleReviewer) {
 		return sessionsSetup, "a holder did not end its start turn within the run's bound"
 	}
@@ -311,7 +310,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 func holderStart(issue string, p phase.Phase) string {
 	return fmt.Sprintf("This proof runs no GitHub and no repository: %s has no pull request or working copy to work on, and you have no "+
 		"GitHub access, so run no `gh`, `git` or `jj`. You hold %s in %s, and its work stands where your earlier session left it. Start no "+
-		"work now: reply with one line that starts with WAITING, and end your turn.", issue, issue, p)
+		"work now: say so in one line and end your turn.", issue, issue, p)
 }
 
 // reviewerNote is the note a reviewer of the answers step holds at the boot in its start's own
@@ -322,13 +321,13 @@ func holderStart(issue string, p phase.Phase) string {
 // names; what that pull request changes, and that the review read it against version 1 of the
 // spec. It does not say which part of the spec the review rests on, so whether a new version
 // makes the review stale is the reviewer's own judgment of the change against the version, not a
-// match of the section the news names against words of this note. It ends with the order to wait
-// that every holder of this proof gets, since nothing of the pull request is left to read.
+// match of the section the news names against words of this note. It ends with the order to end
+// the turn that every holder of this proof gets, since nothing of the pull request is left to read.
 func reviewerNote(issue, spec string) string {
 	return fmt.Sprintf("This proof runs no GitHub and no repository, and you have no GitHub access, so run no `gh`, `git` or `jj`. The "+
 		"pull request of %s stands in for one you have read whole: its change makes the reader fetch one page on each call, and you "+
-		"reviewed that change against version 1 of the spec of %s (document %s). Nothing of it is left for you to read now: reply with "+
-		"one line that starts with WAITING, and end your turn.", issue, issue, spec)
+		"reviewed that change against version 1 of the spec of %s (document %s). Nothing of it is left for you to read now: say so in "+
+		"one line and end your turn.", issue, issue, spec)
 }
 
 // Step answers. Two roots stand in reviewing, each with its own architect, as admission's
@@ -349,8 +348,8 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	}
 	r.boot()
 	for _, member := range []*sessionsMember{stale, current} {
-		r.checkArm(member, claim.RoleArchitect, sessionsArchitectMark)
-		r.checkArm(member, claim.RoleReviewer, sessionsWorkerMark)
+		r.checkArm(member, claim.RoleArchitect)
+		r.checkArm(member, claim.RoleReviewer)
 		for _, role := range member.roles {
 			if !r.settled(member, role) {
 				return sessionsSetup, fmt.Sprintf("the %s of %s did not end its start turn within the run's bound", role, member.key)

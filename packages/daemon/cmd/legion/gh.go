@@ -32,8 +32,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // and their owners, as gh resolves them (ghroute.TargetOf) and execs the real gh (LEGION_GH_PATH)
 // as gh with its arguments untouched and the token of one routed directory under
 // LEGION_GH_OWNERS_DIR: the one directory that answers for every repository the command names
-// (ghroute.DirFor), which is the owner's own — the one directory the bundle holds for that
-// account, whose token reaches every repository its installation holds — except for a
+// (ghroute.DirFor), which is the owner's own installation-wide token except for a
 // repository a configured rename moved to another owner, which is answered from the directory
 // of the owner holding it now. Every repository the command names is routed so, each on its own,
 // and every owner a selector names alone is routed to that owner's own directory, and they must
@@ -48,7 +47,7 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // naming an owner the bundle holds no directory for — an owner the role's App is not installed
 // on — and one naming a repository a pair moved to an owner the bundle holds no directory for are
 // refused, exit 2, naming why, and the real gh never runs: no token is ever sent for a repository
-// it cannot reach, but by one exception, R4 of dispatch://INFRA-3399 (ghroute.TargetOf): a call
+// it cannot reach, with one exception (ghroute.TargetOf): a call
 // that writes nothing, names only owners the bundle holds no directory for and names no
 // repository a configured rename moves, in a working directory whose remotes name no github.com
 // repository for it, keeps GH_CONFIG_DIR, as a command naming no owner does. Under a GH_TOKEN or
@@ -59,7 +58,9 @@ const ghUsage = "usage: legion gh [gh args…]  (the gh first on a Legion pane's
 // and `gh auth git-credential`.
 //
 // The one call whose arguments gh gets otherwise is a `run watch` that would poll more often than
-// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs).
+// once a minute: runGh adds `--interval 60` to it (ghRunWatchArgs). A help call of `run watch`, by
+// `--help` or by `-h`, is not one: gh only prints for it, so it gets its arguments as given and no
+// notice (ghroute.Target.PrintsOnly).
 //
 // ghroute.TargetOf reads each command from gh's own help, which gh prints the same way until its
 // binary, its configuration, its extensions or the variables it prints under change: runGh keeps
@@ -173,12 +174,8 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return strings.HasPrefix(pair, ghStepFileVar+"=")
 	})
 	steps.write(ghStepConfig)
-	call, err := newGhCall(env, stderr)
+	call := newGhCall(env, stderr)
 	defer func() { call.end(status) }()
-	if err != nil {
-		ghroute.PrintRefusal(stderr, err)
-		return 2
-	}
 	if env["LEGION_GH_PATH"] == "" && len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, ghUsage)
 		return 0
@@ -372,16 +369,15 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		if guardEnv == nil {
 			guardEnv = environ
 		}
-		guard := leakguard.New(leakguard.Options{
+		guard := leakguard.New(leakguardOptions(leakguard.Options{
 			OnVisibility: call.guardAnswered,
-			BeforeCurl:   call.curlRead(ghKindGuardRead),
+			OnCurl:       call.curlRead(ghKindGuardRead),
 			OnStep:       steps.write,
 			OnTLSTimeout: guardTLS.told,
-			Curl:         leakguardCurl,
 			RoleState:    ghRoleStateBase,
 			GhRead:       ghGuardRead(env, relays, nil),
 			Env:          guardEnv,
-		})
+		}))
 		// The guard bounds its wait for a near rate-limit reset by its context's deadline
 		// (leakguard's Guard.waitFits), and beforeGh has none: a caller's own bound ends this
 		// process from outside. A caller that names its deadline (ghDeadlineVar) gives the guard
@@ -475,8 +471,9 @@ func runGh(ctx context.Context, args []string, stdout, stderr io.Writer) (status
 		return status
 	}
 	// The guard read the caller's own argv; gh gets it with at most an interval added, which sends
-	// GitHub nothing (ghRunWatchArgs).
-	if call.command == "run watch" {
+	// GitHub nothing (ghRunWatchArgs). A help call of `run watch` gets none, since gh only prints
+	// for it, and its Command names the leaf as a call of it does (ghroute.Target.PrintsOnly).
+	if call.command == "run watch" && !target.PrintsOnly {
 		var raised bool
 		if args, raised = ghRunWatchArgs(args); raised {
 			fmt.Fprintln(stderr, ghRunWatchNotice)
@@ -508,8 +505,8 @@ const (
 	// ghVisibilityCall is one of the guard's own visibility reads, REST or GraphQL
 	// (ghVisibilityRead), made by a guard that runs `gh` from PATH, such as one a `legion` of
 	// another build runs, which runs no guard, writes no line of the call log and takes the token
-	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set
-	// (ghVisibilityReadChild).
+	// of the repository it reads, or the caller's GH_TOKEN or GITHUB_TOKEN where one is set unless
+	// leakguard.VisibilityTokenOf answers DirectoryToken (ghVisibilityReadChild).
 	ghVisibilityCall
 )
 
@@ -549,12 +546,15 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 //
 // runGh reads no gh help for these reads: their argv is exact, and their directory is the one the
 // repository the variable names routes to (ghroute.DirFor), or GH_CONFIG_DIR under a caller's
-// token, as ghVisibilityReadChild routes them, for runGh and for ghGuardRead alike.
+// token unless leakguard.VisibilityTokenOf answers DirectoryToken, as ghVisibilityReadChild routes
+// them, for runGh and for ghGuardRead alike.
 //
 // A caller's GH_TOKEN or GITHUB_TOKEN, which refuses every other call that reads the command
 // (ghroute.TargetOf), does not refuse these reads. runGh runs them with that token, which gh
-// sends in place of any directory's token. That token, and not the bundle's directory for the
-// repository or its owner, is the credential of these reads on purpose:
+// sends in place of any directory's token, unless leakguard.VisibilityTokenOf answers
+// DirectoryToken: the reads then drop both variables and run with the directory's token
+// (ghGuardReadEnviron). Where they keep it, the caller's token, and not the bundle's directory for
+// the repository or its owner, is the credential of these reads on purpose:
 //
 //   - The guard reads a visibility under a caller's token for a write made with that token, such
 //     as a git push whose credential helper answers with GH_TOKEN. That token writes the
@@ -563,8 +563,13 @@ func ghCallModeOf(rateLimitRead, visibilityRead, writesNothing bool) ghCallMode 
 //     directory would then be refused, and the guard could read the visibility only with no
 //     credential, which answers for a public repository alone (leakguard.OwnerNotServedError):
 //     a push to a private repository the token writes would be refused.
-//   - gh sends the caller's token first, so a read with the bundle's directory would also have to
-//     remove that token from gh's environment.
+//
+// Where leakguard.VisibilityTokenOf answers DirectoryToken, the caller's token is the secrets
+// broker's airlock placeholder under the airlock, which only the airlock swaps for the real token,
+// and a read through the airlock fails wherever the machine's trust store lacks the airlock's
+// roots. The reads take the pod's own credential and path instead, as the decision on that defect
+// asks, and accept the second reason's refusal: a push to a repository that only the caller's
+// token can read is refused.
 //
 // The visibility is the repository's own, so the answer is the same whichever token reads it. A
 // token that cannot read the repository makes the read fail, and the guard refuses the call.

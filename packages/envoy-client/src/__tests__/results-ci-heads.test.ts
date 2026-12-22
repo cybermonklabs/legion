@@ -7,7 +7,7 @@ import { formatCheckResults } from "../dispatch-commands/check-results";
 // printed lines to the head each outcome is at: the derived result printed with the check is the
 // one its own `ci` read derived, never another head's result beside that read's case, and each
 // head a pass must stand at has a line of its own with its pull request, its commit and its state,
-// then the pull-request body line Dispatch wrote for that head, which names its run's case. Each
+// then the pull request line Dispatch wrote for that head, which names its run's case. Each
 // fixture is in the shape the server answers: a head's `line` names its case, and a pass and a
 // fail at one head name both results.
 
@@ -138,6 +138,27 @@ test("each head with no pass is named with its own commit, pull request and case
     `    Pull request line: ${line}`,
     `  - #7 at ${older} ${learned}: no, as it holds no result.`,
     `    Pull request line: ${notCompleted.line}`,
+  ]);
+});
+
+test("a head with no pass whose pull request merged is named as merged", () => {
+  const mergedNewer: CheckBasis = { ...newerHead, merged: true };
+  expect(
+    block(
+      render({
+        compared_with: [mergedNewer],
+        pass_stands: {
+          answer: "no",
+          subjects: [{ basis: mergedNewer, answer: "no", reason: "no_result", ci: absentAtNewer }],
+        },
+        results: [],
+      })
+    )
+  ).toEqual([
+    `- gone (before_merge): no result: No CI run named ${run} is on ${newer}, the head of ${repo}#8. The unit tests pass.`,
+    "  A pass stands: no, as 0 of 1 heads read yes.",
+    `  - #8 (merged) at ${newer} ${learned}: no, as it holds no result.`,
+    `    Pull request line: ${line}`,
   ]);
 });
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // operatorServedUnder names, for each claim field the operator route serves under a key that is
@@ -95,8 +96,15 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 	current := supervise.Claim{
 		Token: token, Project: "OTHER", Tree: "LEGION-500", Issue: "LEGION-500", Role: claim.RoleImplementer,
 		Generation: 3, TreeEpoch: 2,
-		Session: "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		WakePlace: &wakepace.SavedPlace{Boot: 4, Sequence: 9, Queue: wakepace.Second, JoinedAt: queuedAt, Joined: 1},
+		Session:   "ses_implementer_500", SessionFile: "/var/lib/legion/sessions/ses_implementer_500.jsonl",
+		AnsweredModel:     "anthropic/claude-sonnet-4-5",
 		ServingGeneration: 2, GivenEntry: 7, ServedEntry: 6,
+		RoleEntries:    supervise.RoleEntries{claim.RoleTester: {Given: 2, Served: 1}},
+		CompletedPhase: supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6},
+		WorkRevision:   9, WorkRevisionOp: "operation",
+		WorkAdvance:      supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},
+		CompletionWrite:  supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6, Revision: 9},
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		ServingRetroRun:  3,
@@ -109,13 +117,14 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 				Container: runtime.IssuePodContainer, Generation: 5,
 			},
 		},
-		WorkingRepository:  &working,
-		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
-		State:              supervise.StateFailed,
-		Budgets:            supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
-		LaunchFailureTimes: []time.Time{at.Add(-40 * time.Minute), at.Add(-20 * time.Minute)},
-		Readmissions:       supervise.Readmissions{"LEGION-208": 7},
-		Failure:            "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
+		WorkingRepository:    &working,
+		Enrollment:           &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
+		PodSessionRegistered: podUID + "/5",
+		State:                supervise.StateFailed,
+		Budgets:              supervise.Budgets{LaunchFailures: 4, Deaths: 1, PromptFailures: 2, PromptRetires: 3},
+		LaunchFailureTimes:   []time.Time{at.Add(-40 * time.Minute), at.Add(-20 * time.Minute)},
+		Readmissions:         supervise.Readmissions{"LEGION-208": 7},
+		Failure:              "launch failures ran out", FailureCause: supervise.CauseDied, FailedAt: failedAt,
 		PodEnd:         "Evicted: The node was low on resource: ephemeral-storage.",
 		PendingCause:   supervise.CauseDied,
 		LeakCheckCause: "the shared public leak check could not be installed: the tarball of example-org/deployment at leak-check-v3 holds no leak-check directory",
@@ -129,7 +138,11 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		UncertainStreak: 1,
 		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, SuspensionHeldStep: true, Compacting: true, ProcessGone: true, DeathCharged: true,
-		MessageMarkAt: at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
+		ProcessEnded: supervise.EndedProcess{At: at.Add(-6 * time.Minute), Generation: 5, TurnStart: at.Add(-2 * time.Minute),
+			TurnClosedAt: at.Add(-6 * time.Minute), TurnEndBefore: at.Add(-3 * time.Minute)},
+		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5,
+		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: runtime.SandboxIncarnation(podUID, 5), PodUID: podUID},
+		MessageMarkAt:  at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
 		AwaitsPod: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 6),
 			Sandbox: &runtime.SandboxLocator{
@@ -140,7 +153,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		AwaitsPodSince: at.Add(-3 * time.Minute),
 		RegisteredPods: supervise.RegisteredPods{Pods: []string{podUID}, Unknown: true},
 		PluginContract: DaemonAPIVersion(), PluginRelaunchFor: DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a", StepSuspended: true,
-		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3,
+		ReviewLaunchHead: "7d3f9a1c2b4e6d8f0a1b3c5d7e9f1a2b4c6d8e0f", ReviewLaunchGeneration: 3, LaunchProfile: "rebuilt",
 		UpdateRound: "pod:" + podUID, UpdateReasons: "the pod template changed: the image moved",
 		UpdateRepository: ghrepo.MustParse("acme/widgets"),
 		UpdateOpenedAt:   &openedAt, UpdateTaskedAt: &openedAt, UpdateSignalledAt: &answeredAt,
@@ -160,7 +173,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		}},
 		Abandoned: supervise.AbandonedSession{Session: "ses_implementer_499", Why: "the provider refused every turn of it", At: at.Add(-time.Hour)},
 		SessionRun: supervise.SessionRun{Ends: 1, Endings: []string{"its process died after the controller was ready: gone: OOMKilled"},
-			TurnFinished: true},
+			Profile: "rebuilt", TurnFinished: true},
 		EndedWork: supervise.EndedWork{At: at.Add(-40 * time.Minute), Cause: "the process died: gone: OOMKilled",
 			Generation: 2, Turn: true, TaskTurn: true, Background: true, Kinds: []string{"subagent"}, Reported: true},
 		SessionLost: supervise.SessionLossGone,
@@ -169,7 +182,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 			Tool: "bash", CallID: "toolu_impl_11", ArgsBytes: 128, ArgsHash: "9b2e45c0d1f8a673",
 			StartedAt: at.Add(-time.Minute), EndedAt: at.Add(-30 * time.Second),
 		},
-		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true,
+		ActivityAt: at.Add(-3 * time.Minute), ActivityBackground: true, ActivityBackgroundSince: at.Add(-3 * time.Hour),
 		ActivityKinds: []string{"async-job"}, ActivityNextReminderAt: at.Add(10 * time.Minute),
 	}
 	fields := reflect.ValueOf(current)

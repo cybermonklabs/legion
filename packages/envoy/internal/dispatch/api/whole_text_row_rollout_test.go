@@ -57,8 +57,8 @@ func reconcileBlockIndexPass(t *testing.T, deps Deps) docs.BlockIndexTick {
 // build's reader depends on stays, alive and current, while the window is not current, and goes
 // once it is. An item therefore leaves the older build's meaning search only once the newer
 // build can find it. The item is a message, whose windows the present's meaning search reads; it
-// reads no comment window (searchMeaningUnindexedKinds), and the retirement arm treats every item
-// kind alike (docs' wholeTextOwners).
+// finds no comment by meaning alone (searchMeaningUnindexedKinds), and the retirement arm treats
+// every item kind alike (docs' wholeTextOwners).
 //
 // This is the row "a windowed item keeps the whole-text row the older build's meaning search
 // reads until its window is current", which drove no browser at

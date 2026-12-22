@@ -23,6 +23,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -394,7 +395,7 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 			const sessionID = "ses_edge_gap_unanswered"
 			requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
 			// The clear reads the bucket only for an entry this listener's copy holds marked.
-			if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, "an-earlier-mark"); err != nil {
+			if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, "an-earlier-mark", nil); err != nil {
 				t.Fatalf("mark %s's entry: %v", sessionID, err)
 			}
 			readStarted := stall.apply(t, rig, sessionID)
@@ -439,7 +440,7 @@ func TestARelaysGapMarkWritesEndWhileTheSessionBucketDoesNotAnswer(t *testing.T)
 		const sessionID, earlierMark = "ses_edge_gap_frozen_leader", "an-earlier-mark"
 		requireStatus(t, rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID), http.StatusOK, "the registration")
 		// The clear reads the bucket only for an entry this listener's copy holds marked.
-		if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, earlierMark); err != nil {
+		if err := rig.deps.sessions.SetRepositoryGap(t.Context(), sessionID, earlierMark, nil); err != nil {
 			t.Fatalf("mark %s's entry: %v", sessionID, err)
 		}
 
@@ -584,7 +585,7 @@ func TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear(t *testing.T) {
 		t.Fatalf("open the other listener's session registry: %v", err)
 	}
 	t.Cleanup(other.StopWatch)
-	if err := other.SetRepositoryGap(t.Context(), sessionID, mark); err != nil {
+	if err := other.SetRepositoryGap(t.Context(), sessionID, mark, nil); err != nil {
 		t.Fatalf("the other listener's mark: %v", err)
 	}
 	testwait.Eventually(t, "this listener's copy of the entry to show the other listener's mark", func() bool {
@@ -592,7 +593,7 @@ func TestARelayRunCarriesAMarkOnceWhileItsCopyTrailsTheClear(t *testing.T) {
 		return entry.RepositoryGap == mark
 	})
 	rig.deps.sessions.StopWatch()
-	if err := other.ClearRepositoryGap(t.Context(), sessionID, mark); err != nil {
+	if err := other.ClearRepositoryGap(t.Context(), sessionID, mark, nil); err != nil {
 		t.Fatalf("the other listener's clear: %v", err)
 	}
 	if stored := storedEdgeSessionEntry(t, rig, sessionID).RepositoryGap; stored != "" {
@@ -640,7 +641,7 @@ func TestARegistrationKeepsAGapMarkAnotherListenerSetSinceItsRead(t *testing.T) 
 		t.Fatalf("open the other listener's session registry: %v", err)
 	}
 	t.Cleanup(other.StopWatch)
-	if err := other.SetRepositoryGap(t.Context(), sessionID, "the-other-listeners-mark"); err != nil {
+	if err := other.SetRepositoryGap(t.Context(), sessionID, "the-other-listeners-mark", nil); err != nil {
 		t.Fatalf("mark %s's entry from the other listener: %v", sessionID, err)
 	}
 	marked, markedRevision := storedEdgeSessionRecord(t, rig, sessionID)
@@ -1638,7 +1639,7 @@ func TestAnEdgePruneLogsTheEndOfARunWhenTheSessionsRecordIsGone(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_edge_prune_gone"
 	rig := startFailedRemovalRun(t, sessionID)
-	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := rig.deps.registry.Remove(t.Context(), sessionID, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("deregister %s: %v", sessionID, err)
 	}
 	testwait.Eventually(t, "the listener's copy of the interests to lose the session", func() bool {
@@ -1662,6 +1663,9 @@ func TestAnEdgePruneLogsARunOfFailedListsOnceAndItsEnd(t *testing.T) {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The test's own server: its store creates the copied buckets it finds missing, as a
+	// fixture's does, since no listener creates one.
+	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)

@@ -21,6 +21,11 @@
 //     Canonical Markdown carries a typed block's id and its Markdown attributes, and no other
 //     block's id; the exchange carries every block's, and a paragraph's or a heading's text as
 //     the canonical inline projection that Markdown writes.
+//   - SearchSnippet returns SearchCut: unchanged marked Markdown plus transient byte provenance
+//     into the normalized SQL window. DisplaySearchSnippetJSON uses the statement's original
+//     source and independent authored fields to return the same snippet tree and eligible
+//     task-form-comment ordinals. PostgreSQL supplies the window's character start; the reader
+//     aligns normalization's inserted spaces without reimplementing SQL casing or its regex.
 //
 // Core node and mark attributes have typed fields. Each field distinguishes a
 // missing value from an explicit null so a document can be sent back as read.
@@ -39,6 +44,22 @@
 // its server.
 //
 // The Dispatch server uses pmdoc.
+//
+// # Line endings in Markdown
+//
+// Stored-text readers treat a lone carriage return as a line feed before tokenization or
+// decoding. Each takes one byte, so source starts and outlines still index the original bytes.
+// A CR LF is left unchanged by these readers. If the line-feed reading refuses stored text,
+// they retry its original reading on the unspent budget, so previously accepted text stays
+// readable. FindDecisionCard refuses nothing and always uses the line-feed reading. The
+// display, VersionSource and write parses keep their LineFeeds normalization, including CR LF.
+//
+// Render writes a lone CR in ordinary text, a link or image title, or image alt text as &#13;.
+// Readers decode that reference back to CR; they do not normalize decoded characters. In
+// literals that do not decode references — code spans, code blocks and their fence info,
+// front matter and raw HTML — Render writes LF instead. It prepares those literal values in
+// its shared-input tree walk before computing code fences, container prefixes and offsets.
+// Trees without a value to rewrite remain shared, and the caller's tree is never changed.
 //
 // # Equivalence with the browser
 //
@@ -64,7 +85,7 @@
 // the browser row of each markdown parity family whose shapes the corpus holds
 // (seven of the eight) read the same file through
 // packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts, and none of the three
-// keeps a copy of a shape but for three, each of which the table cannot hold:
+// keeps a copy of a shape but for four, each of which the table cannot hold:
 //
 //   - writer_spelling_test.go spells its rows itself - corpus blocks among
 //     them, and the bodies two deleted browser rows wrote - because what
@@ -86,6 +107,13 @@
 //     TestRenderParseRoundTrip hold every corpus file to the engine's parse. A
 //     priority's description, which the editor loads with setMarkdown, holds
 //     them as written.
+//   - testdata/task-form-near/ keeps near misses outside the corpus: a near miss
+//     that Go refuses cannot be a corpus document, and inline-escaped-box and
+//     inline-two-spaces wait for a later fix of the live writer.
+//     task-form-typed-plan_role holds a plan_role block in a task, a type the
+//     live editor of gen/task-form-live.ts's MAIN refused and this one creates;
+//     plan-role-outside-task holds the same block outside a task, the control
+//     that MAIN's refusal was the type's and not the task form's.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in
@@ -107,14 +135,36 @@
 // compare Splice with those replaceRange results; Update output is decoded
 // by the browser's y-prosemirror.
 //
+// For each fixture of the task form - each corpus file whose name opens with
+// task- and each file of testdata/task-form-near/ - gen.ts also records
+// testdata/task-form-live.json beside pm_json.
+// The header of gen/task-form-live.ts states the live policies and raw-capture tie.
+//
+// testdata/task-form-live-main.json keeps the raw pinned-main captures
+// unchanged, each beside the SHA-256 of the text it read. gen.ts refuses a
+// capture once its text no longer matches. After adding or changing a task
+// fixture, read it from a checkout of that commit with its own dependencies
+// installed, then regenerate:
+//
+//	bun run gen/capture-main-live.ts --main <checkout>   # from pmdoc
+//
+// testdata/task-form-paste.json records what each step of the live editor's
+// plain-text paste - withHardBreaks, the DOM round trip, then Slice.maxOpen
+// and replaceSelection - changes in each live tree, written with
+// packages/proof-editor/tests/live-paste.ts. A block id the paste's parse does
+// not carry is the editor's own once the paste is placed, so the record leaves
+// its arrival out. packages/proof-editor/tests/task-form-paste.test.ts holds
+// the live editor to both files.
+//
 // No Go test runs the engine. testdata/engine-answers.json holds the engine's
-// answer to each question the tests ask it (a markdown's reading, an Update
-// result's y-prosemirror decoding, the browser edit of one document, the
-// entity names the engine decodes, the markdown the live Proof editor writes
-// for a document's JSON (serialize) and the markdown its headless engine
-// writes for one (serialize-headless)), each beside its input, and gen.ts
-// writes and checks it with the other fixtures. A test whose question the file
-// does not answer fails; record and answer the questions again with
+// answer to each question the tests ask it (a markdown's reading, the reading of
+// a markdown a test names (named-markdown), which a test of packages/proof-editor
+// finds by that name, an Update result's y-prosemirror decoding, the browser edit
+// of one document, the entity names the engine decodes, the markdown the live
+// Proof editor writes for a document's JSON (serialize) and the markdown its
+// headless engine writes for one (serialize-headless)), each beside its input,
+// and gen.ts writes and checks it with the other fixtures. A test whose question
+// the file does not answer fails; record and answer the questions again with
 //
 //	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc

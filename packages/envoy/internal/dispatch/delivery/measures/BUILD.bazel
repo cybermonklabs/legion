@@ -11,8 +11,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery/measures",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
-        "//packages/envoy/internal/dispatch/githubapp",
     ],
 )
 
@@ -25,8 +25,11 @@ go_test(
         "samples_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 1800,  # keep
     embed = [":measures"],
+    race = "on",  # keep
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/ordertest",
     ],

@@ -1,6 +1,13 @@
-import type { Agent, CredentialSession } from "../../../api/types";
+import type { AgentStateRow, CredentialSession } from "../../../api/types";
+import { sessionMachineAndHost } from "../../refs/session-machine";
 
-/** Where a running session runs, as the live agents list lists it. */
+/** A row of either registry read, by the fields a line reads. */
+export type CredentialSessionRow = Pick<
+  AgentStateRow,
+  "dir" | "host" | "machine_label" | "session_id"
+>;
+
+/** Where a running session runs, as the registry lists it. */
 export interface CredentialSessionPlace {
   dir: string;
   machineId: string;
@@ -35,7 +42,7 @@ export interface CredentialSessionLine {
 function resolveLine(
   id: string,
   source: CredentialSessionSource | null,
-  agents: readonly Agent[],
+  agents: readonly CredentialSessionRow[],
   unresolved: boolean
 ): CredentialSessionLine {
   if (unresolved) {
@@ -48,15 +55,8 @@ function resolveLine(
     status:
       agent === undefined
         ? { kind: "not-running" }
-        : { kind: "running", place: { dir: agent.dir, machineId: agent.host } },
+        : { kind: "running", place: { dir: agent.dir, machineId: sessionMachineAndHost(agent) } },
   };
-}
-
-/** Whether `session` names any id at all. An older broker's response, with no `session` field,
- *  and a machine login's, with both null, both answer false - the caller can then skip asking the
- *  agents list at all. */
-export function credentialSessionNamesAnyone(session: CredentialSession | undefined): boolean {
-  return (session?.enrollment ?? null) !== null || (session?.request ?? null) !== null;
 }
 
 /** Resolves a credential request's `session` field into the lines to render: empty when neither
@@ -70,7 +70,7 @@ export function credentialSessionNamesAnyone(session: CredentialSession | undefi
  *  list itself never loaded. */
 export function credentialSessionLines(
   session: CredentialSession | undefined,
-  agents: readonly Agent[],
+  agents: readonly CredentialSessionRow[],
   unresolved: boolean
 ): readonly CredentialSessionLine[] {
   const enrollment = session?.enrollment ?? null;

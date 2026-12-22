@@ -39,3 +39,23 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
 }
+
+type streamReadStep uint8
+
+const (
+	beforeStreamJS streamReadStep = iota
+	beforeStreamAnswerWait
+	beforeStreamAnswerSent
+	streamAnswered
+	afterStreamReport
+	beforeConnectionChanged
+	beforeConnected
+)
+
+// streamReadStepHook runs at the steps of the stream read and the connection wait (streamReadStep):
+// before the stream read and the connection wait take a lock, so a test can end a live context at
+// that step while holding the lock itself; and at the stream read's wait (streamReadWatch), before
+// it reads its request's answer and its listener's report, before and once its request puts its
+// answer where that wait reads it, and once the wait has taken a report, so a test can choose
+// which of the two the wait takes first. Only tests set it.
+var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]

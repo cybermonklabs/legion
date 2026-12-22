@@ -1,7 +1,9 @@
-// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, and holds
-// the schema numbers of the earlier releases that they register. It is an ordinary package rather
-// than a _test.go file because api and docs cannot import one another's test helpers, and keeping
-// it out of pmdoc keeps package testing out of the server binary.
+// Package pmdoctest swaps the block schema for Dispatch tests in more than one package, holds the
+// schema numbers of the earlier releases that they register, and checks that a stored text holds
+// no raw lone carriage return and reads as the text it stands for (RequireStoredWithoutLoneCR). It
+// is an ordinary package rather than a _test.go file because api and docs cannot import one
+// another's test helpers, and keeping it out of pmdoc keeps package testing out of the server
+// binary.
 package pmdoctest
 
 import (
@@ -63,5 +65,23 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 	schema.Types = append(schema.Types,
 		pmdoc.BlockTypeSchema{Name: "claim", Content: pmdoc.BlockContentParagraphs, Render: "host", Attributes: claimAttributes},
 	)
+	return schema
+}
+
+// WaitingCopySchema is pmdoc.WaitingCopySchemaForTest(name), panicking on its error.
+func WaitingCopySchema(name string) pmdoc.BlockSchema {
+	schema, err := pmdoc.WaitingCopySchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
+	}
+	return schema
+}
+
+// BothWaitingSchema is pmdoc.BothWaitingSchemaForTest(name), panicking on its error.
+func BothWaitingSchema(name string) pmdoc.BlockSchema {
+	schema, err := pmdoc.BothWaitingSchemaForTest(name)
+	if err != nil {
+		panic("pmdoctest: " + err.Error())
+	}
 	return schema
 }

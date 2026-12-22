@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -107,15 +108,34 @@ func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) 
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
-// createRequestBody is POST /v1/requests's exact shape: a signed request object plus one optional,
-// unsigned field, session_id (wake-only). The v8 "secrets"/"reason"/"issue" top-level fields are
-// gone — they now live inside the signed request object itself.
+// policyStale is the one sentence a caller reads for a 503 POLICY_STALE: the broker process it
+// reached could not use the committed policy revision, after the one catch-up load it may take,
+// so it decided, released and reread nothing. The error itself, which names revisions and digests,
+// goes to the broker's log alone (writePolicyStale). Another try reaches the same or another
+// process, which has the revision or loads it.
+const policyStale = "the broker's policy is behind the committed policy revision, so nothing was decided, released or reread; send it again shortly"
+
+// writePolicyStale answers err, a policy.ErrPolicyStale, 503 POLICY_STALE with policyStale, and
+// logs it at WARN under op, and reports whether it did: any other error is the caller's.
+func writePolicyStale(w http.ResponseWriter, op string, err error) bool {
+	if !errors.Is(err, policy.ErrPolicyStale) {
+		return false
+	}
+	slog.Warn("broker: "+op+": the policy is behind the committed revision", "error", err)
+	writeError(w, http.StatusServiceUnavailable, "POLICY_STALE", policyStale)
+	return true
+}
+
+// createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
+// unsigned fields: session_id, github_app and replaces. The v8 "secrets"/"reason"/"issue"
+// top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
 	// reason.
 	Request string `json:"request"`
-	// Optional: the Envoy session the broker notifies if this request expires undecided.
+	// Optional: the agent session to notify if the request expires. The broker uses it to
+	// identify the requester if the enrollment does not record a session id.
 	SessionID *string `json:"session_id"`
 	// Optional: the narrowing of a stored github-app secret an agent-secrets of a release before
 	// --target sends. The request is served as a profile of that secret the profiles file grants
@@ -123,6 +143,79 @@ type createRequestBody struct {
 	// With BROKER_GITHUB_APP_FIELD=off, and where the broker cannot serve it, it is refused 400
 	// GITHUB_APP_FIELD_REMOVED, and nothing is requested.
 	GitHubApp json.RawMessage `json:"github_app"`
+	// Optional: the id of a live grant of the session's own that this request replaces before it
+	// ends: a successor request, which asks for that grant's names, target and lifetime and is
+	// decided under the policy in force now, as a new request of them is, but is handed back no
+	// grant that does not end later than this one (requests.Machine.CreateReplacing).
+	// A different lifetime is refused 400 REQUEST_INVALID before a judge-bound or max-grant
+	// lifetime refusal is returned. An id that is no UUID is refused 400 GRANT_ID_INPUT,
+	// and one that is no live grant of the session's own
+	// (an id no grant has, another session's grant, a revoked or an expired one) 404 NOT_FOUND,
+	// each alike. One of the session's own that lasts until its session ends is refused
+	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A successor whose end would
+	// not be later is refused 409 SUCCESSOR_NOT_LATER, naming the replaced grant's end in
+	// replaced_expires_at, with no request, grant or audit row written.
+	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
+	Replaces *string `json:"replaces"`
+}
+
+// lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
+// and error every refusal carries.
+type lifetimeRefusal struct {
+	// The refusal's code, GRANT_REQUIRES_LIFETIME.
+	Code string `json:"code"`
+	// The secret and the bound that refused the request, and the --ttl that would do, as before
+	// max_lifetime_seconds was answered.
+	Error string `json:"error"`
+	// The longest lifetime, in whole seconds, the request may sign: the bound that refused it, a
+	// secret's max-grant tag or the judge seconds of a key the model judge decides, or the
+	// smallest such bound where it names several bounded secrets. A client that asks again within
+	// it reads its grant's end from the expires_at its release answers, which can come sooner. A
+	// broker from before this field leaves it out.
+	MaxLifetimeSeconds int `json:"max_lifetime_seconds"`
+}
+
+// writeLifetimeRefusal is writeError for a refusal of a create that names maxSeconds, the longest
+// lifetime the request may sign, which its body carries as max_lifetime_seconds (lifetimeRefusal).
+func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) {
+	writeJSON(w, status, lifetimeRefusal{Code: code, Error: msg, MaxLifetimeSeconds: maxSeconds})
+}
+
+type successorRefusal struct {
+	// The refusal's code, SUCCESSOR_NOT_LATER.
+	Code string `json:"code"`
+	// Why no successor was written, including the replaced grant's end.
+	Error string `json:"error"`
+	// The replaced grant remains usable until this end. Retry before it.
+	ReplacedExpiresAt time.Time `json:"replaced_expires_at"`
+}
+
+func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end time.Time) {
+	writeJSON(w, status, successorRefusal{Code: code, Error: msg, ReplacedExpiresAt: end})
+}
+
+// sessionRefusal adds pending request details to the usual 409 REQUEST_PENDING response.
+type sessionRefusal struct {
+	// The refusal's code, REQUEST_PENDING.
+	Code string `json:"code"`
+	// The refusal's sentence names the pending request, its session id and reason.
+	Error string `json:"error"`
+	// RequestID is the pending request's id.
+	RequestID string `json:"request_id"`
+	// SessionID names the enrollment's session or, if unset, the session the request body named.
+	SessionID *string `json:"session_id"`
+	// The reason the request's signed request object gave.
+	Reason string `json:"reason"`
+	// Whether the broker knows the session ids match; false also covers an unknown id.
+	ThisSession bool `json:"this_session"`
+}
+
+// writeSessionRefusal includes the pending request's diagnostics in a refusal.
+func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal) {
+	writeJSON(w, status, sessionRefusal{
+		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(refusal.SessionID),
+		Reason: refusal.Reason, ThisSession: refusal.ThisSession,
+	})
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -155,7 +248,8 @@ type createRequestResponse struct {
 	// its own, which equals the one asked for. A client that asked for a lifetime and reads null,
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
-	// True when the request joined an identical one this session already had pending.
+	// True when the request joined an identical pending request of the same enrollment, which
+	// may have been made by another session of the same sign-in.
 	Coalesced bool `json:"coalesced,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
@@ -183,31 +277,67 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	var req requests.Request
 	var err error
-	if body.GitHubApp != nil {
+	replaces := derefOr(body.Replaces, "")
+	if body.Replaces != nil {
+		if _, err := uuid.Parse(replaces); err != nil {
+			writeError(w, http.StatusBadRequest, "GRANT_ID_INPUT", "grant ids are UUIDs")
+			return
+		}
+	}
+	switch {
+	case body.GitHubApp != nil:
 		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
-	} else {
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+	case body.Replaces != nil:
+		req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), replaces)
+	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
 	}
+	var bounded *requests.LifetimeBoundError
+	var noProgress *requests.SuccessorNotLaterError
+	var pending *requests.SessionRefusal
 	switch {
+	case rosterUnavailable(w, "create request", err):
+		return
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
 		return
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
+	case errors.As(err, &bounded):
+		// A secret's max-grant tag, or a judge key's judge seconds, bounds the lifetime its
+		// request may sign; the answer names that bound for a client to ask within.
+		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
+		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// A secret's max-grant tag bounds the lifetime its request may sign.
+		// The same refusal where no bound was carried with it.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
 		return
-	case errors.Is(err, requests.ErrRequestPending):
-		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())
+	case errors.Is(err, requests.ErrReplacedGrantUnknown):
+		// The answer for an id no grant has, given alike for another session's grant and a
+		// revoked or expired one, so the session learns nothing of a grant not its own.
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
+		return
+	case errors.Is(err, requests.ErrReplacedGrantNeverEnds):
+		// The session's own grant lasts until its session ends, so it needs no successor and no
+		// grant can end later; nothing was reused or written.
+		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
+		return
+	case errors.As(err, &noProgress):
+		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
+		return
+	case errors.As(err, &pending):
+		// The one-pending-request rule: the enrollment's pending request for one of the names,
+		// which every session signing with the enrollment's key shares. The answer names it, the
+		// session id, its reason, and whether it is the asking session's own.
+		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
 		return
 	case errors.Is(err, requests.ErrSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
@@ -279,8 +409,10 @@ type requestDecision struct {
 }
 
 // requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
-// lifetime_seconds, decided_at, decision, detail and, while it is pending, approve_url — nothing
-// else.
+// lifetime_seconds, decided_at, decision, detail, while it is pending approve_url, and who made the
+// request, for what and when: session_id, reason, secrets and created_at — nothing else. The read
+// answers only a caller of the request's own owner that the request's private project does not
+// hide it from (readRequest), so who made it goes to nobody else.
 type requestStatusResponse struct {
 	// "pending", "granted", "denied", "expired" or "cancelled".
 	State string `json:"state"`
@@ -315,6 +447,15 @@ type requestStatusResponse struct {
 	// True while the model judge holds the request, as POST /v1/requests answers it; absent for
 	// every other request.
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
+	// The enrollment's session id, or the request body's id if the enrollment names none.
+	SessionID *string `json:"session_id"`
+	// The reason the request's signed request object gave.
+	Reason string `json:"reason"`
+	// Each name the request asked for, with how the policy decided it ("automatic", "approval"
+	// or "deny"), as POST /v1/requests answers them.
+	Secrets []requests.SecretDecision `json:"secrets"`
+	// When the broker wrote the request.
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // grantValuesBody is POST /v1/grants/{id}/values's optional body: no body at all releases every
@@ -424,6 +565,8 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	deadline := recorder.Arrived(s.clock).Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
+	case rosterUnavailable(w, "read request", err):
+		return
 	case errors.Is(err, pgx.ErrNoRows):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such request")
 		return
@@ -444,6 +587,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
+		SessionID: req.SessionID, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
@@ -512,11 +656,8 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 	}
 }
 
-// cancelRequest ends a pending request for any enrollment of the principal that made it, by the
-// read route's rule (requests.Machine.Cancel): 403 NOT_YOURS for every other enrollment, but before
-// that owner check a session other than the one that holds the request is answered 404 exactly as
-// for an id no request has when the request touches a private project the session cannot see, and
-// 503 PROJECT_ACCESS_UNAVAILABLE, cancelling nothing, when Dispatch could not say.
+// cancelRequest ends a pending request for an enrollment of the same owner
+// (requests.Machine.Cancel), subject to the same private-project and roster checks as a read.
 func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "REQUEST_ID_INPUT", "request")
 	if !ok {
@@ -524,6 +665,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	err := s.deps.Machine.Cancel(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "cancel request", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -577,10 +720,12 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 	} else {
 		release, err = s.deps.Machine.Values(r.Context(), id, enrollmentID, call)
 	}
-	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
+	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "read grant values", err) {
 		return
 	}
 	switch {
+	case rosterUnavailable(w, "read grant values", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
@@ -656,6 +801,8 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	}
 	err := s.deps.Machine.RevokeGrant(r.Context(), id, enrollmentID)
 	switch {
+	case rosterUnavailable(w, "revoke grant", err):
+		return
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return

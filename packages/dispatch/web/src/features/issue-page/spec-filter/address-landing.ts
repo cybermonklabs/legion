@@ -1,7 +1,7 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 
 import { landOnRow } from "../IssueTree";
-import { useFollowing } from "../slots/following";
+import { actsFollowing, useFollowing } from "../slots/following";
 
 /**
  * Puts the focus on the item of `tree` that draws node `id`, the node the address names, once
@@ -76,21 +76,19 @@ export function useAddressLanding({
  * `FollowingReaderActsProvider` owns above the issue read and the stage passes as `acts`.
  *
  * A navigation's render can still see the preceding following's controller until the provider's
- * keyed watcher lays out, before the page and views. This hook notes its committed following
- * in its own layout effect, so until that commit it reports `acted: false` rather than treating
- * the preceding controller as current. It does not reset the original following's controller.
+ * keyed watcher lays out, before the page and views. The provider records which following each
+ * controller is for (`FollowingReaderActsWatch`), so a controller started for another following
+ * reads `acted: false`, and an act made before a delayed mount reads `acted: true`.
+ * This hook does not reset the original following's controller.
  */
 export function useAddressActed(acts: RefObject<AbortController | undefined> | undefined): {
   readonly acted: boolean;
   readonly following: string;
 } {
   const following = useFollowing();
-  const committed = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    committed.current = following;
-  }, [following]);
+  const watched = acts?.current;
   return {
-    acted: committed.current === following && acts?.current?.signal.aborted === true,
+    acted: actsFollowing(watched) === following && watched?.signal.aborted === true,
     following,
   };
 }

@@ -53,6 +53,26 @@ const SearchSnippetWords = 24
 // snippet widened past every such link leaves the balancer no link of that shape to mend.
 var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen + `*\)`)
 
+// SearchCut is a search snippet and the byte provenance of its unchanged marked Markdown.
+// Pieces are transient: they map back to the SQL window, never to a display-tree cache.
+// A headline read alone has no source provenance.
+type SearchCut struct {
+	Markdown string
+	pieces   []sourcePiece
+	// Whole/token-widened returns retain the placement without allocating a piece ledger
+	// unless an origin-aware reader needs it.
+	placement headlineSetBack
+	from, to  int
+	placed    bool
+}
+
+func (cut SearchCut) sourcePieces() []sourcePiece {
+	if cut.pieces != nil || !cut.placed {
+		return cut.pieces
+	}
+	return cut.placement.pieces(nil, 0, cut.from, cut.to)
+}
+
 // SearchSnippet is the Markdown to read for a search hit: headline, the text ts_headline answered
 // with the start and stop sentinels around what the query matched, set back into source, the
 // text ts_headline read, and widened to the constructs of source it cut into. start and stop are
@@ -107,6 +127,18 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // [docs](a.md#zqai", searched for zqai, comes back with zqai marked at its end, and the mend of
 // that cut link to its words would drop the destination, and the match with it
 // (TestASearchSnippetKeepsAMatchACutLinksDestinationHolds). The sentinels are counted, not read.
+//
+// An answer whose first byte is a byte of the source past its first, as a cut from a later
+// paragraph, a code block's lines or a run of blocks (below) can be, is a piece of the source, and
+// is spelled as one before it is read (PieceMarkdown): where it starts with U+FEFF, with one line
+// feed in front of it, after the balancer. A reader of a whole text, the display read among them,
+// drops a U+FEFF at the text's first byte as a byte order mark, so a later paragraph that opens
+// with the character and then `# words`, answered as it stands, would lose that character and read
+// as a heading, where the source reads a paragraph whose text starts with it. The line feed is no
+// byte of the source and maps to none. Neither an answer that starts at the source's first byte,
+// as the whole source does, nor a headline found nowhere in its source is spelled so: a U+FEFF at
+// the source's first byte is its own byte order mark, and the headline's place in its text is
+// unknown.
 //
 // An answer draws code only where its source draws code, byte for byte. The answer is read as a
 // reader is shown it, its sentinels in, by the display read's own driver in mode, the mode the
@@ -185,14 +217,14 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode) SearchCut {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 
 // searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
+func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) SearchCut {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -226,23 +258,23 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		// fewer matches, or draws code where the headline, its own source here, draws none, or its
 		// tree marks fewer matches than the headline's.
 		if countWords(headline) < SearchSnippetWords {
-			return headline
+			return SearchCut{Markdown: headline}
 		}
 		balanced, kept := balanceCutMarkdown(headline)
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
-			return headline
+			return SearchCut{Markdown: headline}
 		}
 		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
 			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
-				return headline
+				return SearchCut{Markdown: headline}
 			}
 		}
-		return balanced
-	}
-	if countWords(source) <= SearchSnippetWords {
-		return source[:at] + headline + source[end:]
+		return SearchCut{Markdown: balanced}
 	}
 	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
+	if countWords(source) <= SearchSnippetWords {
+		return SearchCut{Markdown: source[:at] + headline + source[end:], placement: setBack, to: len(source), placed: true}
+	}
 	code := text.CodeRanges(source)
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source, and how many matches its tree marks. readWhole reads them
@@ -287,7 +319,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		from, to = widenSnippet(source, at, end, code, tags)
 		snippet := source[from:at] + headline + source[end:to]
 		if from == 0 && to == len(source) {
-			return snippet
+			return SearchCut{Markdown: snippet, placement: setBack, to: len(source), placed: true}
 		}
 		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
 		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
@@ -295,25 +327,28 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
+	// An answer cut from past the source's first byte is a piece of the source, read and answered
+	// as one (pieceSpelled), after the balancer, which reads the cut as it stands.
+	answer, pieces = pieceSpelled(answer, pieces)
 	// The three reads: the source, before the answer where the code-block branch reads it and
 	// else where the answer draws some code or marks fewer matches than the headline; the answer;
 	// and the run, where the answer draws code where the source draws none or marks fewer matches
 	// than the source.
 	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.marks >= marks {
-		return answer
+		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	readWhole()
 	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
-		return answer
+		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
-		run := source[from:at] + headline + source[end:to]
-		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
-			return run
+		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
+		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, runPieces, nil) {
+			return SearchCut{Markdown: run, pieces: runPieces}
 		}
 	}
-	return whole
+	return SearchCut{Markdown: whole, placement: setBack, to: len(source), placed: true}
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline
@@ -1079,4 +1114,60 @@ func classifyFragmentCharacter(char rune) fragmentGroup {
 	default:
 		return fragmentWord
 	}
+}
+
+// CodeSpans is the code spans of text as CommonMark pairs backtick runs into them: a run opens a
+// span that the next run of the same length closes, and a run that no such run follows is text.
+// Each span is the offset of its opening run and the offset past its closing run, in text order.
+// A backtick a backslash escapes (escapedByBackslashes) opens no span, and the rest of its run is
+// a run of its own; inside a span a backslash escapes nothing, so a closing run is never escaped.
+func CodeSpans(text string) [][2]int {
+	var spans [][2]int
+	for index := 0; index < len(text); {
+		if text[index] != '`' || escapedByBackslashes(text, index) {
+			index++
+			continue
+		}
+		runEnd := index
+		for runEnd < len(text) && text[runEnd] == '`' {
+			runEnd++
+		}
+		fence := text[index:runEnd]
+		closer := indexFrom(text, fence, runEnd)
+		for closer >= 0 && closer+len(fence) < len(text) && text[closer+len(fence)] == '`' {
+			// A longer run is not this span's closer; skip past it.
+			past := closer
+			for past < len(text) && text[past] == '`' {
+				past++
+			}
+			closer = indexFrom(text, fence, past)
+		}
+		if closer < 0 {
+			index = runEnd
+			continue
+		}
+		spans = append(spans, [2]int{index, closer + len(fence)})
+		index = closer + len(fence)
+	}
+	return spans
+}
+
+// WithoutBacktickEscapes is text that lies outside every code span of a line (CodeSpans), with
+// the backslash that escapes a backtick (escapedByBackslashes) taken off: it says that backtick is
+// text and opens no span, and is no text itself. Every other backslash is text. text starts at its
+// line's start or just past a span's closing backtick, so the backslashes before each of its
+// backticks are all in it.
+func WithoutBacktickEscapes(text string) string {
+	if !strings.Contains(text, "\\`") {
+		return text
+	}
+	var unescaped strings.Builder
+	unescaped.Grow(len(text))
+	for index := range len(text) {
+		if text[index] == '\\' && index+1 < len(text) && text[index+1] == '`' && escapedByBackslashes(text, index+1) {
+			continue
+		}
+		unescaped.WriteByte(text[index])
+	}
+	return unescaped.String()
 }

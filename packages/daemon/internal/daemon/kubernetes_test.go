@@ -23,7 +23,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -81,6 +83,24 @@ func defaultRepositoryCache(t *testing.T) sandbox.RepositoryCache {
 		t.Fatal(err)
 	}
 	return cache
+}
+
+// The runtime's Dispatch project is the configuration's project, the project its issues rows are
+// recorded under, which the gateway-class mapping's read of the shown claims names; never the
+// claim project token the runtime labels its Sandboxes with.
+func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions: %v", err)
+	}
+	if cfg.Project == "" || cfg.Project == "test" {
+		t.Fatalf("the test configuration's project is %q; the check needs one apart from the claim project token", cfg.Project)
+	}
+	if opts.DispatchProject != cfg.Project {
+		t.Errorf("sandboxOptions gives the Dispatch project %q, want the configuration's project %q", opts.DispatchProject, cfg.Project)
+	}
 }
 
 // noRepositories is a cache set that names none, for a test whose runtime makes no cache.
@@ -370,7 +390,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, logger, o) }()
+	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -520,7 +540,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, quietLogger(), o) }()
+	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -648,6 +668,53 @@ func TestEveryReservationReachesTheSandboxRuntimeAsRequestAndLimit(t *testing.T)
 	}
 	if reflect.DeepEqual(probe.Resources, opts.Resources.Controller) {
 		t.Errorf("the image probe carries the controller's reservation %+v; it must carry its own", opts.Resources.Controller)
+	}
+}
+
+// Every Oh My Pi resume in a pod carries --resume-in-cwd, so the image probe requires the image's
+// Oh My Pi to take it wherever a role runs on Oh My Pi: under the default backends, and where
+// every phase worker runs on Claude Code, since the architect runs on Oh My Pi alone. A regression
+// that required it for the reviewer alone would let a deployment boot on an image whose resumed
+// architect or worker stops at the flag, and would leave the pods' maker record no evidence that
+// their Oh My Pi takes it.
+func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T) {
+	t.Parallel()
+	claudeWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		claudeWorkers[role] = runtime.BackendClaude
+	}
+	for name, backends := range map[string]map[claim.Role]runtime.Backend{
+		"the default backends":              nil,
+		"every phase worker on Claude Code": claudeWorkers,
+		"the reviewer alone on Claude Code": {claim.RoleReviewer: runtime.BackendClaude},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+			cfg.WorkerBackends = backends
+			probe, err := imageProbe(cfg, promptrefs.New())
+			if err != nil {
+				t.Fatalf("imageProbe: %v", err)
+			}
+			if !probe.RequireResumeInCWD {
+				t.Errorf("imageProbe under %v requires no --resume-in-cwd, want it required: the architect resumes on Oh My Pi", backends)
+			}
+		})
+	}
+}
+
+// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// The resume threshold must not move to this release's entry, nor to the floor, and discard those
+// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
+// until the update round its floor drift opens replaces it.
+func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
+	t.Parallel()
+	contracts := sandboxContracts()
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
+		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	}
+	if contracts.ResumeInCWD >= contracts.Floor {
+		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
 	}
 }
 
@@ -1119,10 +1186,9 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 }
 
 // awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
-// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
-// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
-// fails naming the last error its poll read.
+// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
+// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
+// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
@@ -1160,7 +1226,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger())
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration
@@ -1226,36 +1292,6 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	cfg.Projects[cfg.Project] = project
 	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
 		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
-	}
-}
-
-// The controller's runtime is handed the project's watched workflows, entries and events as the
-// file names them, which it records with the controller's addresses (sandbox's address record),
-// so a daemon restarted with another list relaunches the controller; no entry is no list.
-func TestSandboxOptionsCarryTheProjectsWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.WatchedWorkflows = []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []sandbox.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
-	}
-	if !reflect.DeepEqual(opts.ControllerWatchedWorkflows, want) {
-		t.Fatalf("ControllerWatchedWorkflows = %v, want %v", opts.ControllerWatchedWorkflows, want)
-	}
-	project.WatchedWorkflows = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerWatchedWorkflows) != 0 {
-		t.Fatalf("ControllerWatchedWorkflows = %v with no entry, want none", opts.ControllerWatchedWorkflows)
 	}
 }
 

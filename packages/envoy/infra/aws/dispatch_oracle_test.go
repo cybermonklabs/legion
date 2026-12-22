@@ -220,6 +220,9 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 	deletionProtection := true
 	args := &envoyaws.DispatchArgs{
 		Image:                   image,
+		EcsExec:                 true,
+		DatabaseTls:             "require",
+		DatabaseClientImage:     "postgres:16.11-alpine",
 		WebDist:                 v.str(t, "config.dispatchWebDist"),
 		NatsUrl:                 pulumi.String(v.str(t, "refs.get.envoy_nats_internal_url")),
 		EnvoyUrl:                pulumi.String(v.str(t, "refs.get.envoy_listener_internal_url")),
@@ -294,7 +297,6 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 			EksClusterCaData:   pulumi.String(v.str(t, "refs.get.platform_eks_cluster_ca_data")),
 		},
 		AlarmTopicArn:                     pulumi.String(v.str(t, "refs.get_stack_output.eng_alerts_topic_arn")),
-		CensusReportOnly:                  v.str(t, "config.censusReportOnly") == "true",
 		BackupScheduleBoundaryDescription: v.str(t, "literals.dispatch.backupScheduleBoundaryDescription"),
 		TaskSecurityGroupDescription:      v.str(t, "literals.dispatch.taskSecurityGroupDescription"),
 	}
@@ -353,7 +355,7 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 			case "aws:index/getRegion:getRegion":
 				return resource.PropertyMap{"region": resource.NewProperty(oracleRegion), "name": resource.NewProperty(oracleRegion)}, nil
 			case "aws:index/getCallerIdentity:getCallerIdentity":
-				return resource.PropertyMap{"accountId": resource.NewProperty(account)}, nil
+				return resource.PropertyMap{"accountId": resource.NewProperty(account), "arn": resource.NewProperty("arn:aws:iam::" + account + ":user/example-deployer")}, nil
 			}
 			return args.Args, nil
 		},
@@ -580,12 +582,33 @@ func derefAll(m map[string]*string) map[string]string {
 	return out
 }
 
+// censusChildren are the deployment's pre-deploy census, which the oracle records and the component
+// does not register: a move's preview deletes them (README, "Moving an existing deployment onto it").
+var censusChildren = []string{"dispatch-census", "dispatch-census-log-group", "dispatch-census-task"}
+
+// componentOracle is the oracle without the deployment's census: its three children, and the
+// census in each child's dependsOn.
+func componentOracle(t *testing.T) map[string]oracleRegistration {
+	t.Helper()
+	want := readOracle(t, "oracle/dispatch.registrations.json")
+	for _, name := range censusChildren {
+		require.Contains(t, want, name, "the oracle records the deployment's %s", name)
+		delete(want, name)
+	}
+	for name, r := range want {
+		r.DependsOn = slices.DeleteFunc(r.DependsOn, func(d string) bool { return slices.Contains(censusChildren, d) })
+		want[name] = r
+	}
+	return want
+}
+
 // The component given the inputs the deployment's Dispatch stack sets registers what that stack
 // registers today, every child with its inputs and its options, apart from what the component
 // changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
-// task's command, the bootstrap's triggers, and <name>-roll-on-new-login.
+// task's command, the bootstrap's triggers, <name>-roll-on-new-login, and the census the component
+// deletes (censusChildren).
 func TestDispatchReproducesTheOracle(t *testing.T) {
-	want := readOracle(t, "oracle/dispatch.registrations.json")
+	want := componentOracle(t)
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
 	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
 	c.args.Adopt = true
@@ -606,7 +629,7 @@ func TestDispatchReproducesTheOracle(t *testing.T) {
 // Through the plugin's Construct, as a consumer's program sends it, with every Input field from
 // another resource and, under preview, unknown, the component registers the oracle's children.
 func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
-	want := readOracle(t, "oracle/dispatch.registrations.json")
+	want := componentOracle(t)
 	for _, row := range []struct {
 		name   string
 		dryRun bool

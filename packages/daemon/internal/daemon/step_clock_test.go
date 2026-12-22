@@ -42,7 +42,7 @@ func TestStepClockMeasuresNextStartAndFirstTurn(t *testing.T) {
 	at := time.Unix(1000, 0)
 	r.SetStepClock(c)
 	ctx := metrics.With(context.Background(), r)
-	sup := newSupervisor(ctx, nil, "test", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "test", "TEST", t.TempDir(), quietLogger())
 	if sup.stepClock != c {
 		t.Fatal("workflow and supervisor use different step clocks")
 	}

@@ -107,6 +107,27 @@ test("the outbox's topic copy and session copy of one event are one delivery, in
   }
 });
 
+test("a host following both issue subjects delivers the Dispatch event once, in either order", () => {
+  const legacy = {
+    event_id: "dispatch-42",
+    source: "dispatch",
+    source_event_id: "42",
+    topic: "notifications.dispatch.issue.T-1.issue.updated",
+    dedupe_key: "dispatch-42",
+  };
+  const projectKeyed = { ...legacy, topic: "notifications.dispatch.issue.TT.T-1.issue.updated" };
+  for (const [first, second] of [
+    [legacy, projectKeyed],
+    [projectKeyed, legacy],
+  ]) {
+    const dedupe = createDeliveryDedupe();
+    const accepted = dedupe.claim(first);
+    expect(accepted).toBeDefined();
+    accepted?.settle();
+    expect(dedupe.claim(second)).toBeUndefined();
+  }
+});
+
 test("a key that names its event is remembered for the duplicate window and not a moment longer", () => {
   let now = 0;
   const dedupe = createDeliveryDedupe(() => now);

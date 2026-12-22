@@ -4,13 +4,14 @@
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
  * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads build and
- * access log markers, live socket settings, timing routes and `DISPATCH_ASKS_HEADER` here. Most
- * other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no
- * schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * access log markers, live socket settings, timing routes, `DOCUMENT_DELETED_CLOSE_CODE`,
+ * `DISPATCH_ASKS_HEADER`, `DISPATCH_AGENT_HISTORY_PROBE_HEADER` and the GitHub snippet headers with
+ * their reader, `readGitHubSnippetMetadata`, here. Most other constants the dashboard reads are in
+ * `dispatch-api-constants.ts`. This module builds no schema either: it imports only types, the
+ * ones it derives from that module's constants. The dashboard takes a value of this module through
+ * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
+ * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
+ * schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -19,6 +20,53 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds the numeric GitHub repository id as a decimal string. */
+export const GITHUB_SNIPPET_REPOSITORY_ID_HEADER = "X-Dispatch-Snippet-Repository-ID";
+
+/** Response header on both GitHub snippet API versions when the answer contains lines.
+ * It holds remaining authority in whole milliseconds, rounded down, not a fresh lifetime.
+ * The browser measures this interval from request start. Cache hits do not restart it.
+ * Both versions send Cache-Control: private, no-store and keep the existing snippet JSON. */
+export const GITHUB_SNIPPET_VALIDITY_MS_HEADER = "X-Dispatch-Snippet-Validity-Ms";
+
+/** Authority received with a snippet. The deadline is request start plus the remaining interval,
+ * not response arrival plus that interval. It never changes on a browser cache hit. */
+export interface GitHubSnippetMetadata {
+  readonly repositoryId: string;
+  readonly deadline: number;
+}
+
+/** Read both headers after the body arrives. Missing, malformed, unsafe or spent values grant
+ * no reusable authority. `startedAt` and `now` use the same millisecond clock. */
+export function readGitHubSnippetMetadata(
+  headers: Pick<Headers, "get">,
+  startedAt: number,
+  now: number = Date.now()
+): GitHubSnippetMetadata | null {
+  const repositoryId = headers.get(GITHUB_SNIPPET_REPOSITORY_ID_HEADER);
+  const validity = headers.get(GITHUB_SNIPPET_VALIDITY_MS_HEADER);
+  if (
+    repositoryId === null ||
+    !/^[1-9][0-9]*$/.test(repositoryId) ||
+    validity === null ||
+    !/^[0-9]+$/.test(validity)
+  )
+    return null;
+  const milliseconds = Number(validity);
+  const deadline = startedAt + milliseconds;
+  if (
+    !Number.isSafeInteger(milliseconds) ||
+    milliseconds <= 0 ||
+    !Number.isSafeInteger(startedAt) ||
+    !Number.isSafeInteger(deadline) ||
+    !Number.isFinite(now) ||
+    now >= deadline
+  )
+    return null;
+  return { repositoryId, deadline };
+}
 
 /** Request header a dashboard press sends with value `1` to ask for a timing ID. */
 export const DISPATCH_TIMING_HEADER = "Dispatch-Timing";
@@ -31,6 +79,7 @@ export const DISPATCH_TIMING_ID_HEADER = "Dispatch-Timing-Id";
 /** GET route patterns the dashboard can time when an Inbox press starts a read. */
 export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
+  comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
   issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
@@ -51,15 +100,37 @@ export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 export type MessageDeliveryMode = DeliveryCapability;
 
 /**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
+
+/**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
  * The route adds each entry's size as it is sent to a count: its body as a JSON string, each `<`,
  * `>` and `&` written as six bytes by Dispatch's encoder, and its `field_trees` where it carries
  * them. It answers no entry that would take the count past this, and names that id and every id
- * after it in `left`, for a later request. The first id asked is always answered, so a body made
- * mostly of escaped characters is the one answer that can pass it. Generated into Go as
+ * after it in `left`, for a later request. The first id asked is always answered whole, its body
+ * and its `field_trees` alike, so a body made mostly of escaped characters, and a first entry
+ * whose trees pass the limit, are the answers that can pass it. Generated into Go as
  * `contracts.HandoffBodiesMaxBytes`, which the route enforces.
  */
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
+
+/**
+ * The most minutes a write may set a typed block's `minutes` attribute to, a plan task's `size`
+ * among them, and it sets at least one. The plan document writes the value as a base-10 integer
+ * (`size="90"`), and the document holds the number. A write that sets or changes the value is held
+ * to 1..this, and refuses a unit, a fraction and a sign; a read takes any whole count a stored
+ * document holds, zero and counts above this among them. Generated into Go as
+ * `contracts.MinutesAttributeMax`, which pmdoc enforces; the document editor
+ * (`packages/proof-editor/src/minutes-attribute.ts`) refuses past the same number.
+ */
+export const MINUTES_ATTRIBUTE_MAX = 10_000;
 
 /** The longest `IDEMPOTENCY_KEY_HEADER` value, in characters. */
 export const IDEMPOTENCY_KEY_MAX = 128;
@@ -317,19 +388,58 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
  *  `contracts.DocumentSchemaCloseReason`. */
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
+/** The reason the document websocket closes with `DOCUMENT_SCHEMA_CLOSE_CODE` when a page sends
+ *  history a rebuild of its document replaced. Generated into Go as
+ *  `contracts.DocumentRebuiltCloseReason`. */
+export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
+
 /**
- * The close code the document websocket (`/ws/doc/{room}`) is to refuse one browser's update with
- * when applying it would take the document past a bound of its own: the size bound every server
- * write obeys (`pmdoc.MaxDocumentBytes`, with a small allowance past it for the editor's own
- * derived writes and for typing, and nothing at all once the document has crept past that
- * allowance), or the values one apply may decode. No server sends this code yet. The server must
- * neither store nor relay such an update, and must close that one browser with this code and
- * `DOCUMENT_TOO_LARGE_CLOSE_REASON`. It is in the 4400-4499 band collaborative servers publish as
- * permanent, and the pinned `@hocuspocus/provider` reconnects on it
- * (`DOCUMENT_NEWER_CONTENT_CLOSE_CODE` names the codes it stops on), so the dashboard must act on
- * the close itself — drop the refused edit and re-read the document — instead of reconnecting
- * into the same refusal. The two bounds only a rebuild clears are to close with
- * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code. Generated into Go as
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
+ * connection is not of the document its page read: the count of deletes it carries is lower than
+ * the document's own (`artifact_deletions.delete_count`), so the document was deleted after the page read
+ * it, or the room it joined holds another document than the one that read answered, because the
+ * room was loaded before a delete the document has had since or has dropped an update. What the
+ * page holds of the document, and what it typed since, is not the document's to store. The page
+ * reads the count from the answer to its read of the document's text
+ * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
+ * carries none is admitted as before. The server closes with this code in place of any sync when
+ * a socket's admission finds the count lower, and, once the socket has joined a room, when the
+ * socket authenticates and the room is not the room the page's count names. The dashboard reads it
+ * as "this document was deleted since you opened it": it stops the provider, drops its copy of the
+ * document, and reads the document again, so the connection that follows carries the count of
+ * that read and sweeps the edits its browser kept at a lower count. The pinned
+ * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
+ * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
+ * stale count; the page stops it. It is in the private 4000-4999 range beside
+ * `DOCUMENT_SCHEMA_CLOSE_CODE`, and 410 is HTTP's "Gone", which a read of a deleted document
+ * answers (`410 ARTIFACT_DELETED`). Generated into Go as `contracts.DocumentDeletedCloseCode`.
+ */
+export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
+
+/** The reason the document websocket closes with `DOCUMENT_DELETED_CLOSE_CODE`. Generated into Go
+ *  as `contracts.DocumentDeletedCloseReason`. */
+export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
+
+/**
+ * The close code the document websocket (`/ws/doc/{room}`) uses to refuse one page's update.
+ * The server sends it with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON` when the update's own apply
+ * inserts a node, mark or attribute the Proof schema never admits at its place, including the
+ * node-depth and decoded attribute-value nesting bounds. It does not send that refusal for a
+ * deletion, a child count or order rule, an update that only waits for a predecessor, or a value
+ * the decoder could not decode. A later refusal of a parked part closes no page.
+ *
+ * No server sends the other reasons for this code yet. Those reasons are reserved for bounds of
+ * the document: the size bound every server write obeys (`pmdoc.MaxDocumentBytes`, with a small
+ * allowance past it for the editor's own derived writes and for typing, and nothing at all once
+ * the document has crept past that allowance), or the values one apply may decode. The server is
+ * to neither store nor relay such an update, and is to close that one page with this code and
+ * `DOCUMENT_TOO_LARGE_CLOSE_REASON`. The two bounds only a rebuild clears are to close with
+ * `DOCUMENT_NEEDS_REBUILD_CLOSE_REASON` under this same code.
+ *
+ * It is in the 4400-4499 band collaborative servers publish as permanent, and the pinned
+ * `@hocuspocus/provider` reconnects on it (`DOCUMENT_NEWER_CONTENT_CLOSE_CODE` names the codes it
+ * stops on), so the dashboard must act on the close itself — drop the refused edit and re-read
+ * the document — instead of reconnecting into the same refusal. Generated into Go as
  * `contracts.DocumentTooLargeCloseCode`.
  */
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
@@ -359,16 +469,15 @@ export const DOCUMENT_TOO_TANGLED_CLOSE_REASON = "DOC_TOO_TANGLED";
  *  and offer the rebuild. Generated into Go as `contracts.DocumentNeedsRebuildCloseReason`. */
 export const DOCUMENT_NEEDS_REBUILD_CLOSE_REASON = "DOC_NEEDS_REBUILD";
 
-/** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
- *  update holds content the document does not take: bytes the server's decoder refuses, or content
- *  the Proof editor never sends (a subdocument, a root the schema has no place for, an entry of the
- *  list a rebuild writes), or when it would leave a document this build cannot render where the
- *  document rendered before. The server must store and relay nothing of it. A browser whose parked
- *  edit lands in a drain of the pending queue that would leave such a document is to be closed
- *  with it too, and the drain discarded. Permanent like the size refusal, and for the same reason:
- *  the one browser that sent it would send it again on every reconnect, so the dashboard must drop
- *  the refused edit and re-read the document. Generated into Go as
- *  `contracts.DocumentUpdateRefusedCloseReason`. */
+/** The reason the document websocket closes with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when a page
+ *  update's own apply inserts a node, mark or attribute the Proof schema never admits at its
+ *  place. This includes the node-depth and decoded attribute-value nesting bounds. The server
+ *  stores and relays nothing of the refused update. It does not send this refusal for a deletion,
+ *  a child count or order rule, an update that only waits for a predecessor, or a value the
+ *  decoder could not decode. A later refusal of a parked part closes no page.
+ *  Permanent like the size refusal, and for the same reason: the page that sent it would send it
+ *  again on every reconnect, so the dashboard must drop the refused edit and re-read the
+ *  document. Generated into Go as `contracts.DocumentUpdateRefusedCloseReason`. */
 export const DOCUMENT_UPDATE_REFUSED_CLOSE_REASON = "DOC_UPDATE_REFUSED";
 
 /** The reason the document websocket is to close with `DOCUMENT_TOO_LARGE_CLOSE_CODE` when the
@@ -414,6 +523,13 @@ export const DOCUMENT_CLIENT_ID_PARAMETER = "client_id";
  *  must write and announce its presence under no other id. Generated into Go as
  *  `contracts.DocumentClientIdMessagePrefix`. */
 export const DOCUMENT_CLIENT_ID_MESSAGE_PREFIX = "dispatch.client_id:";
+
+/** The start of the Hocuspocus stateless message the server sends after earlier answers and before
+ *  `SyncStatus(0)` and the close with `DOCUMENT_UPDATE_REFUSED_CLOSE_REASON`. The payload after
+ *  this prefix is a JSON array of numeric `[client, clock]` pairs. Each Yjs client with a refused
+ *  item appears once, at its smallest refused clock. Pages from older builds ignore the message.
+ *  Generated into Go as `contracts.DocumentUpdateRefusedMessagePrefix`. */
+export const DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX = "dispatch.update_refused:";
 
 /**
  * The close code the document websocket (`/ws/doc/{room}`) is to refuse with when the memory
@@ -482,6 +598,16 @@ export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
 
 /** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
 export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
+
+/** The request header an agent history support probe (`before` `AGENT_STREAM_HISTORY_PROBE`)
+ *  sends as `X-Dispatch-Agent-History-Probe: true`: Dispatch then answers a probe whose session
+ *  gives a missing, timed-out or invalid reply 200 with an empty page and `supported: false`,
+ *  rather than `409 AGENT_HISTORY_NO_ANSWER`. Any other value, and the header on a read of any
+ *  other cursor, changes nothing. A Dispatch older than it ignores it and answers that probe 409,
+ *  so a client reads both answers as no history support. It is a header rather than a query key
+ *  because such a Dispatch refuses a query key it does not declare. Generated into Go as
+ *  `contracts.DispatchAgentHistoryProbeHeader`. */
+export const DISPATCH_AGENT_HISTORY_PROBE_HEADER = "X-Dispatch-Agent-History-Probe";
 
 /**
  * The subject Dispatch announces its server fleet's build on, directly on the bus rather than

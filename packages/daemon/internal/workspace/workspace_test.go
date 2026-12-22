@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 const testTimeout = 30 * time.Second
@@ -59,6 +60,45 @@ func TestMain(m *testing.M) {
 func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	testparallel.Require(t, ".")
+}
+
+func TestRunnerBoundsPrivateStdout(t *testing.T) {
+	t.Parallel()
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := NewRunnerIn(procgroup.NoReaper, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"sh": shell})
+	command := func(script string, limit int64) (Result, error) {
+		return run.Run(t.Context(), Command{
+			Argv:        []string{"sh", "-c", script},
+			Dir:         t.TempDir(),
+			Timeout:     10 * time.Second,
+			stdoutLimit: limit,
+		})
+	}
+	t.Run("at its limit", func(t *testing.T) {
+		result, err := command("printf read", int64(len("read")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(result.stdoutBytes); got != "read" {
+			t.Fatalf("bounded stdout = %q, want the command's output", got)
+		}
+	})
+	t.Run("past its limit", func(t *testing.T) {
+		started := time.Now()
+		result, err := command("printf read; sleep 4", int64(len("read")-1))
+		if !errors.Is(err, errCommandStdoutTooLarge) {
+			t.Fatalf("overflow = %v, want the stdout limit refusal", err)
+		}
+		if result.Stdout != "" || result.stdoutBytes != nil {
+			t.Fatal("overflow retained partial stdout")
+		}
+		if time.Since(started) >= 2*time.Second {
+			t.Fatal("stdout limit did not cancel the command")
+		}
+	})
 }
 
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
@@ -110,9 +150,9 @@ type recordingRunner struct {
 	tools map[string]string
 	// othersBound, when set, is the bound every command but the checkout (isCheckout) runs under
 	// in place of the one provisioning gave it, which Calls still records: a case about the
-	// checkout's bound gives the rest what remains of the test binary's deadline, so a loaded
-	// machine slowing one of them past timeout fails nothing, while Timeout still reports timeout
-	// as the budget provisioning hands out.
+	// checkout's bound gives the rest testwait.Remaining, so a loaded machine slowing one of them
+	// past timeout fails nothing, while Timeout still reports timeout as the budget provisioning
+	// hands out.
 	othersBound time.Duration
 
 	mu           sync.Mutex
@@ -213,7 +253,7 @@ func testTools(t *testing.T) map[string]string {
 func fileTransportWrapper(t *testing.T, dir, name, path string) string {
 	t.Helper()
 	wrapper := filepath.Join(dir, name)
-	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec '" + path + "' \"$@\"\n"
+	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
 	if err := execfile.Write(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -351,8 +391,8 @@ func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent, head := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "release/v7.1@origin"); parent != head {
 		t.Errorf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-		t.Errorf("the issue's bookmark is on %s, want the fresh working copy %s", bookmark, at)
+	if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the issue's bookmark is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 	for _, call := range run.Calls() {
 		for _, arg := range call.Argv {
@@ -398,7 +438,6 @@ func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 			}
 
 			first := provision("first provisioning")
-			runSetup(t, first.Clone, "jj", "bookmark", "delete", "exact:"+jjString(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 			runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "--ignore-working-copy", "-R", first.Clone)
 			if err := os.RemoveAll(first.Dir); err != nil {
 				t.Fatal(err)
@@ -618,12 +657,23 @@ type tokenProbe struct {
 }
 
 func (p *tokenProbe) Run(ctx context.Context, command Command) (Result, error) {
-	tokens, err := filepath.Glob(filepath.Join(p.dir, "provisioning-credential-*", "token"))
-	if err != nil {
+	entries, err := os.ReadDir(p.dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	tokenPresent := false
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("provisioning-credential-*", entry.Name()); !matched {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p.dir, entry.Name(), "token")); err == nil {
+			tokenPresent = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return Result{}, err
+		}
+	}
 	p.mu.Lock()
-	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), len(tokens) > 0))
+	p.ran = append(p.ran, fmt.Sprintf("%s token=%t", strings.Join(command.Argv, " "), tokenPresent))
 	p.mu.Unlock()
 	return p.Runner.Run(ctx, command)
 }
@@ -705,8 +755,8 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 			t.Errorf("provisioning token file remains after clone: %v", err)
 		}
 	}
-	if resolved := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id")); resolved == "" {
-		t.Error("missing bookmark was not created on the fresh workspace")
+	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
 	}
 }
 
@@ -776,6 +826,7 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 		t.Fatalf("write worker change: %v", err)
 	}
 	runSetup(t, workspace.Dir, "jj", "status")
+	runSetup(t, workspace.Dir, "jj", "bookmark", "create", workspace.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id"))
 	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", workspace.Bookmark, "--allow-empty-description")
 	runSetup(t, req.StateDir, "git", "--git-dir="+run.remote, "branch", "-D", workspace.Bookmark)
@@ -1565,7 +1616,7 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 		t.Errorf("Fetch with the zero Repository = %v, want it refused", err)
 	}
 	if calls := run.Calls(); len(calls) != 0 {
-		t.Errorf("the refusals ran %q", calls)
+		t.Errorf("the refusals ran %+v", calls)
 	}
 	entries, err := os.ReadDir(state)
 	if err != nil {

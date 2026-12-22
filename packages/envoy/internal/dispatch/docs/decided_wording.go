@@ -15,21 +15,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // decidedWordingEdits finds the wording a decided ask's decision was given on, where a task of an
 // earlier release wrote a document's rewording into the row (LEGION-651): an answered or resolved
-// ask with an ask.edited after its latest ask.answered or ask.resolved, and no ask.opened between,
-// gets that edit's previous wording - the first such edit's - wherever its row asks something else
-// (decidedWordingDiffers). An answer changed after the edit is a decision on the edited wording, so
-// its ask is left as it is, as is a field an older event did not record. $1 names the asks it may
-// restore, through their primary key; null, it reads every decided ask, at boot. Either way it
-// reads events through events_ask_payload_id (migration 0030).
+// ask with an ask.edited after its latest ask.answered or ask.resolved not marked quiet, and no
+// ask.opened between, gets that edit's previous wording - the first such edit's - wherever its row
+// asks something else (decidedWordingDiffers). An answer changed after the edit is a decision on
+// the edited wording, so its ask is left as it is, as is a field an older event did not record. An
+// ask.resolved marked quiet (model.AskEventPayload.Quiet) decides nothing: on a closed issue it is
+// an earlier build's rewrite, at the delete or the restore of a document, of the resolution of an
+// ask the close withdrew; no route of this build writes one. Taken for the latest decision, it
+// would leave an edit written between the withdrawal and it before the decision, and the row would
+// keep that edit's wording. Of the ask.answered and ask.resolved events, only such a rewrite
+// carries the key, which is omitted when false, so every other one is distinct from 'true'. $1
+// names the asks it may restore, through their primary key; null, it reads every decided ask, at
+// boot. Either way it reads events through events_ask_payload_id (migration 0030); the condition
+// on quiet filters the rows that index returns.
 const decidedWordingEdits = `
 	with decided as (
 		select a.id,
 			(select max(d.id) from events d
-			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text) as decision
+			 where d.type in ('ask.answered', 'ask.resolved') and d.payload->>'id' = a.id::text
+				and (d.payload->>'quiet') is distinct from 'true') as decision
 		from asks a
 		where a.state in ('answered', 'resolved') and ($1::uuid[] is null or a.id = any($1::uuid[]))
 	),
@@ -103,27 +112,26 @@ type restoredWording struct {
 // which runs on a context of its own: the boot's may have run out.
 const decidedWordingRollbackTimeout = 5 * time.Second
 
-// RestoreDecidedWordings gives every decided ask a task of an earlier release reworded its
-// decided wording back (decidedWordingRestore) and marks owed, in the same transaction, the
-// settlement of each restored block ask's own document and of every document showing a copy of
-// one of them (owedSettlementsOfRestored), which it arms once that commits. The own document's
-// block still asks the rewording beside the decision, and its settlement writes the decided
-// wording back into it (reconcileAskBlocks); a copy settled while its source's row held the
-// rewording matched that wording and shows the decision on it, and its next settlement opens the
-// block's own ask, as an answer or a resolution of a copy's source settles it. It logs each ask it
-// restored once the transaction commits and returns how many asks it restored and how many copies
-// it marked owed. cmd/dispatch runs it once at boot; a task of the earlier release still running
-// during a rolling deploy can reword one again, which the next settlement of its document on this
-// release restores (restoreDocumentDecidedWordings), writing the decided wording back in that same
-// settlement. It reads what it restores, plans the questions' references and the asks' parts,
-// takes the copy locks and reads the owed documents before it writes anything, holding no ask's
-// row; then it restores them, writes their references and their parts and marks the documents
-// owed back to back, and commits. Its update restores exactly the asks it read or the restoration
-// is refused (errDecidedWordingsMoved). A settlement takes its own document's owner lock before
+// RestoreDecidedWordings returns a reworded ask to the wording on which its decision was given:
+// the previous wording of the first ask.edited after its latest ask.answered or ask.resolved,
+// without an intervening ask.opened (decidedWordingEdits).
+// It plans from events using events_ask_payload_id rather than running in a migration. It then
+// updates only the rows whose wording differs and refreshes their references and indexed parts.
+//
+// In the same transaction one upsert marks the restored block asks' documents and their
+// copies owed a settlement (owedSettlementsOfRestored). A copy is a block in another latest
+// document version of the same owner without its own ask at that block ID (lockedCopiesOf).
+// After commit it logs "dispatch: restored a decided ask's wording" with the ask, artifact
+// and restored question and schedules the marked documents. Settlement repairs a rewording
+// written after boot too (restoreDocumentDecidedWordings).
+//
+// The restore plans its writes and acquires copy locks before updating ask rows. Its update
+// restores exactly the planned asks or rolls back (errDecidedWordingsMoved).
+// A settlement takes its own document's owner lock before
 // its copy lock and an answer or a resolution its ask's owner lock before SettleCopiesOf, so none
 // of them waits on a lock this holds once it holds the copy lock.
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("begin restoring decided asks' wordings: %w", err)
@@ -174,7 +182,7 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 		}
 		documents[at].asks = append(documents[at].asks, model.Ask{ID: wording.ask, BlockID: wording.block, BlockArtifactID: wording.document})
 	}
-	copies, err := lockedCopiesOf(ctx, tx, documents...)
+	copies, err := lockedCopiesOf(ctx, tx, nil, documents...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -193,12 +201,12 @@ func owedSettlementsOfRestored(ctx context.Context, tx pgx.Tx, restored []restor
 	return owed, len(copies), nil
 }
 
-// restoreDocumentDecidedWordings is RestoreDecidedWordings for the decided asks of rows, the asks
-// of the document artifactID that settlement loaded and locked (loadAskBlocks), writing each
-// restored wording into rows, so the rest of the settlement weighs the block against the wording
-// the ask was decided on and writes that wording back into it. It returns the asks it restored, as
-// rows now holds them, whose copies the settlement marks owed with the copies of the asks it
-// retracts (reconcileAskBlocks).
+// restoreDocumentDecidedWordings runs the same restore for the decided asks loaded and locked
+// for one document, before reconcileAskBlocks compares them with their blocks. It repairs
+// changes by older processes during a roll. When a block still asks the reworded question,
+// reconcileAskBlocks copies the decided wording back and logs
+// "dispatch: wrote a decided ask's wording back into its block". It marks the restored asks'
+// copies owed in the same way as copies of asks it retracts.
 func (s *Service) restoreDocumentDecidedWordings(ctx context.Context, tx pgx.Tx, rows map[string]model.Ask) ([]model.Ask, error) {
 	var decided []string
 	blocks := map[string]string{}

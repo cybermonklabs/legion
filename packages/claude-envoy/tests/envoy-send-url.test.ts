@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from
 import { randomBytes } from "node:crypto"
 import { writeFileSync } from "node:fs"
 import * as path from "node:path"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { collected, exitBeforeTheGuard, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -22,6 +24,7 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true)
 })
 const tempDir = temporaryDirectories("envoy-send-url")
+const preloadDir = temporaryDirectories("envoy-send-url-preload", { root: bunModuleRoot() })
 const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
 
 // Each row waits for the send to end, and for nothing else; a send that never ends fails the row
@@ -42,7 +45,7 @@ async function send(
     JSON.stringify({ envoy: { enabled: true, url }, dispatch: { enabled: false } }),
   )
   const preloading = preload === undefined ? [] : ["--preload", preload]
-  const child = Bun.spawn(["bun", ...preloading, command, "ses_target", "hello"], {
+  const child = Bun.spawn([process.execPath, ...preloading, command, "ses_target", "hello"], {
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: home,
@@ -70,8 +73,10 @@ describe("envoy-send's failure line names no part of the listener URL's user inf
     const user = `u${randomBytes(6).toString("hex")}`
     const password = `p${randomBytes(8).toString("hex")}`
     const seen: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): `seen` must hold this case's send alone.
     const server = Bun.serve({
-      hostname: "127.0.0.1",
+      hostname: loopbackHost(),
       port: 0,
       fetch: (request) => {
         seen.push(request.headers.get("authorization") ?? "")
@@ -79,9 +84,7 @@ describe("envoy-send's failure line names no part of the listener URL's user inf
       },
     })
     servers.push(server)
-    const { ended, exitCode, stderr } = await send(
-      `http://${user}:${password}@127.0.0.1:${server.port}`,
-    )
+    const { ended, exitCode, stderr } = await send(`http://${user}:${password}@${server.url.host}`)
     // The row can fail for the leak: the send reached the listener and failed.
     expect(
       seen.length,
@@ -98,7 +101,7 @@ describe("envoy-send's failure line names no part of the listener URL's user inf
   // asks no DNS server and does not wait on its answer.
   test("a password with an `@` in it", async () => {
     const secret = `s${randomBytes(8).toString("hex")}`
-    const names = await unresolvedNames(tempDir())
+    const names = await unresolvedNames(preloadDir())
     const { exitCode, stderr } = await send(`http://user:p@ss${secret}.invalid`, names.preload)
     // The send's error named the secret, so the checks below can fail. The send tries a request
     // that reached nothing again, so the stand-in may be asked more than once, and only this host.

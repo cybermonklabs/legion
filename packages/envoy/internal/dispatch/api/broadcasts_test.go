@@ -183,7 +183,7 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	for _, item := range created.Excluded {
 		excluded[item.SessionID] = item.Reason
 	}
-	if excluded["reviewer"] != "does not advertise steer" || excluded["ghost"] != "no live session" {
+	if excluded["reviewer"] != "does not advertise steer" || excluded["ghost"] != contracts.NoLiveSession {
 		t.Fatalf("excluded = %#v", created.Excluded)
 	}
 	if len(excluded) != 2 {
@@ -414,7 +414,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := response.Body.String(); !strings.Contains(body, "Reviewer does not advertise steer") ||
-		!strings.Contains(body, "ghost no live session") {
+		!strings.Contains(body, "ghost "+contracts.NoLiveSession) {
 		t.Fatalf("the refusal must name each reason: %s", body)
 	}
 	if got := sends.targets(); len(got) != 0 {
@@ -686,6 +686,46 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 	malformed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts/not-a-uuid", nil, "alice")
 	if malformed.Code != http.StatusNotFound || !strings.Contains(malformed.Body.String(), `"code":"BROADCAST_NOT_FOUND"`) {
 		t.Fatalf("malformed id: status=%d body=%s", malformed.Code, malformed.Body.String())
+	}
+}
+
+// A broadcast that selects a session id outside a session route's grammar (model.ParseRoute:
+// letters, digits, '-' and '_') is refused 400 BROADCAST_INPUT naming the id, before anything is
+// written or sent: the listener registers a session under ids such as priv=held, but a message's
+// target `session:priv=held` is no route Dispatch takes, and the write failed on it 500 after
+// reading the selection. The control, sent first: the same selection without that id is sent.
+func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	t.Parallel()
+	listener, sends := newBroadcastListener(t, `[
+		{"session_id":"planner","title":"Planner","capabilities":["btw","steer"],"last_seen":300},
+		{"session_id":"priv=held","title":"Held","capabilities":["btw","steer"],"last_seen":200}
+	]`)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	broadcasts := func() int {
+		t.Helper()
+		var count int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from broadcasts`).Scan(&count); err != nil {
+			t.Fatalf("count broadcasts: %v", err)
+		}
+		return count
+	}
+	sent := postBroadcast(t, handler, map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{"planner"}}, "alice")
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("the control's broadcast to planner: status=%d body=%s, want 201", sent.Code, sent.Body.String())
+	}
+	awaitBroadcastDeliveries(t, handler, decodeBody[broadcastResponse](t, sent).ID)
+	before, sendsBefore := broadcasts(), len(sends.targets())
+
+	refused := postBroadcast(t, handler, map[string]any{"body": "hi", "delivery": "btw", "session_ids": []string{"planner", "priv=held"}}, "alice")
+	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"BROADCAST_INPUT"`) ||
+		!strings.Contains(refused.Body.String(), "priv=held") {
+		t.Errorf("a broadcast selecting priv=held: status=%d body=%s, want 400 BROADCAST_INPUT naming priv=held", refused.Code, refused.Body.String())
+	}
+	if after := broadcasts(); after != before {
+		t.Errorf("the refused broadcast left %d broadcasts, want %d", after, before)
+	}
+	if after := len(sends.targets()); after != sendsBefore {
+		t.Errorf("the listener took %d sends after the refused broadcast, want %d", after, sendsBefore)
 	}
 }
 

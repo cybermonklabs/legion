@@ -22,9 +22,8 @@ function dispatchField(error: Error, field: "code" | "hint"): string | undefined
 /**
  * Coerce an unknown thrown value into a human-readable message.
  *
- * A refusal Dispatch decided reads `<CODE>: <message>`, because `skill://dispatch` has every agent
- * branch on an error's code rather than on its words, and the code was in no line the command
- * printed: a reader had to run the same call through curl to see it (reported by the tree of
+ * A refusal Dispatch decided reads `<CODE>: <message>`; the code was in no line the command
+ * printed, so a reader had to run the same call through curl to see it (reported by the tree of
  * dispatch://INFRA-1523). A message that already opens with its own code is left as it is, and
  * every other thrown value prints as it always did. Where Dispatch gave a hint beside its refusal,
  * it follows the message after "; ", since the hint says where to look next. Every text it
@@ -48,11 +47,38 @@ export function hasErrnoCode(error: unknown, code: string): boolean {
   return error instanceof Error && "code" in error && error.code === code;
 }
 
-/** The codes a fetch fails with when nothing took its connection: Bun 1.4 answers a refused
+/** The codes a fetch fails with when nothing took its connection. Bun 1.4 answers a refused
  *  connection `ECONNREFUSED`, and a name that does not resolve `ENOTFOUND` or `EAI_AGAIN` with the
- *  syscall `getaddrinfo` (measured on Bun 1.4.4). A reset after the request was written
- *  (`ECONNRESET`) or a timeout is none of these. */
-const NOT_CONNECTED = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
+ *  syscall `getaddrinfo` (measured on Bun 1.4.4). Bun 1.3 answers a refused connection
+ *  `ConnectionRefused`, and a name that does not resolve `ConnectionRefused` on a process's first
+ *  lookup and `FailedToOpenSocket` on the next, alternating (measured on Bun 1.3.14); a session runs
+ *  under whatever Bun its machine has. A reset after the request was written (`ECONNRESET` under
+ *  either) or a timeout is none of these. */
+const NOT_CONNECTED = new Set([
+  "ECONNREFUSED",
+  "ConnectionRefused",
+  "FailedToOpenSocket",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+
+/**
+ * Whether `error` is a fetch's own report that its request got no answer: a refused connection, a
+ * name that did not resolve, a reset. Bun 1.4 and undici reject such a request with a TypeError,
+ * and Bun 1.3 with a plain Error carrying a string `code` (`ConnectionRefused`,
+ * `FailedToOpenSocket`, `ECONNRESET`; measured on Bun 1.3.14). A deadline is a DOMException, whose
+ * `code` is a number, and is none of these; a request its caller stopped rejects with the signal's
+ * own reason, which may carry any code, so a caller tells that apart by its signal first.
+ */
+export function fetchFailed(error: unknown): error is Error {
+  if (error instanceof TypeError) return true;
+  return (
+    error instanceof Error &&
+    !(error instanceof DOMException) &&
+    "code" in error &&
+    typeof error.code === "string"
+  );
+}
 
 /**
  * Whether a fetch's failure says its request reached no server at all: nothing took the

@@ -4,13 +4,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -246,6 +246,64 @@ test("shows Document not found with a way back for an unknown slug", async () =>
   }
 });
 
+// A project's document is not removed, so its page offers no Delete. A document a database already
+// holds marked answers its read `410 ARTIFACT_DELETED`, and the page draws the deleted page from
+// the project's list with its deleted documents: who deleted it and when, that this Dispatch does
+// not restore documents yet, and no Restore, with none of its text.
+test("a project's document offers no Delete, and a marked one draws the deleted page with no Restore", async () => {
+  const deleted: Artifact = {
+    ...artifact,
+    deleted_at: "2026-11-30T10:00:00Z",
+    deleted_by: { id: "alice", kind: "user" },
+  };
+  const gone = new ApiError(410, {
+    code: "ARTIFACT_DELETED",
+    error:
+      "artifact design-notes (Design notes) was deleted by user alice at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet",
+  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(artifact);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Design notes",
+    version: 1,
+    unsettled: false,
+    token: "sha256:design-notes",
+  });
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([deleted]);
+  const live = renderDocumentPage();
+
+  try {
+    await screen.findByTestId("artifact-header");
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  } finally {
+    live.view.unmount();
+  }
+
+  getProjectArtifact.mockRejectedValue(gone);
+  const marked = renderDocumentPage();
+  try {
+    const page = await screen.findByTestId("deleted-document");
+    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", {
+      include_deleted: true,
+      unlinked: true,
+    });
+    expect(page.textContent).toContain("Deleted by alice at ");
+    expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
+    expect(within(page).queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
+  } finally {
+    marked.view.unmount();
+    listProjectArtifacts.mockRestore();
+    listAgents.mockRestore();
+    getArtifactText.mockRestore();
+    getArtifactSubscribers.mockRestore();
+    getArtifact.mockRestore();
+    getProjectArtifact.mockRestore();
+  }
+});
+
 test("shows Subscribed agents and unsubscribes after confirming the dialog", async () => {
   const user = userEvent.setup();
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(artifact);
@@ -274,22 +332,23 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       currentSubscribers = [];
     }
   );
-  // The subscriber's running state is the agent registry's, which lists it.
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
-    {
-      capabilities: [],
-      dir: "/workspaces/legion",
-      host: "example-host-devbox",
-      last_activity: null,
-      last_seen: 1,
-      machine_id: "example-host-devbox",
-      open_asks: 0,
-      roles: [],
-      session_id: "0123456789abcdef",
-      state: "live",
-      title: "Planner (live)",
-    },
-  ]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([
+      {
+        capabilities: [],
+        dir: "/workspaces/legion",
+        host: "example-host-devbox",
+        last_activity: null,
+        last_seen: 1,
+        machine_id: "example-host-devbox",
+        open_asks: 0,
+        roles: [],
+        session_id: "0123456789abcdef",
+        state: "live",
+        title: "Planner (live)",
+      },
+    ])
+  );
   const { runtime, view } = renderDocumentPage();
 
   try {
@@ -328,7 +387,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
   } finally {
     view.unmount();
     unsubscribeArtifactSession.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getArtifactSubscribers.mockRestore();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();

@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// facts is what one invocation directory says of its executed spawns, judged by the one failure
-// rule (analyze). The upload, the daily comparison and ran judge an invocation's test spawns by it.
+// facts holds the executed test groups that ran judges.
 type facts struct {
-	artifact *bep.Artifact
-	// tests are the executed test spawns, one group for each test directory (the target, its
-	// configuration, Bazel's run and shard) and action digest, with each try of it.
 	tests []*testGroup
-	// passes are the other spawns that executed with an action digest and passed: build actions
-	// and the test.xml generation of a test, each a candidate pass entry.
-	passes []*execlog.Spawn
 }
 
 // testGroup is one executed test spawn and its tries (--flaky_test_attempts runs the same spawn,
@@ -30,42 +23,7 @@ type testGroup struct {
 	label    string
 	bazelRun int32
 	shard    int32
-	tries    []*execlog.Spawn
-	// digest is the action digest, nil in the daily audit mode, which records none.
-	digest *execlog.Digest
-	key    string
-	keyErr error
-	// failed says a try failed by the failure rule; why says how each did.
-	failed bool
-	// unjudged says a try has no single TestResult to judge it by: where no try failed, the
-	// group has no result.
-	unjudged bool
-	exitCode int32
-	why      []string
-}
-
-// status is the group's status in an index row: a failure where a try failed, else a pass.
-func (g *testGroup) status() string {
-	if g.failed {
-		return statusFailure
-	}
-	return statusPass
-}
-
-// result is the group's status for a comparison: a failure where a try failed, no result ("")
-// where a try has no single TestResult, and a pass otherwise.
-func (g *testGroup) result() string {
-	switch {
-	case g.failed:
-		return statusFailure
-	case g.unjudged:
-		return ""
-	}
-	return statusPass
-}
-
-func (g *testGroup) describe() string {
-	return fmt.Sprintf("%s shard %d run %d", g.label, g.shard, g.bazelRun)
+	failed   bool
 }
 
 // shardOrRun is a test directory's shard or run component.
@@ -115,7 +73,7 @@ type resultKey struct {
 // digest. A try that matches no single TestResult is judged by its spawn alone, and leaves its
 // group with no result where no try failed.
 func analyze(a *bep.Artifact) *facts {
-	f := &facts{artifact: a}
+	f := &facts{}
 	results := map[resultKey][]*bep.TestResult{}
 	for i := range a.Stream.TestResults {
 		r := &a.Stream.TestResults[i]
@@ -130,9 +88,6 @@ func analyze(a *bep.Artifact) *facts {
 			continue
 		}
 		if s.Mnemonic != execlog.TestRunnerMnemonic || s.IsTestXMLGeneration() {
-			if s.Digest != nil && s.ExitCode == 0 && s.Status == "" {
-				f.passes = append(f.passes, s)
-			}
 			continue
 		}
 		dir := testDir(s)
@@ -145,30 +100,20 @@ func analyze(a *bep.Artifact) *facts {
 		}
 		g := groups[where+"\x00"+digest]
 		if g == nil {
-			g = &testGroup{label: s.TargetLabel, digest: s.Digest}
+			g = &testGroup{label: s.TargetLabel}
 			g.bazelRun, g.shard = coordinates(dir)
-			g.key, g.keyErr = a.Log.InputKey(s)
 			groups[where+"\x00"+digest] = g
 			f.tests = append(f.tests, g)
 		}
-		g.tries = append(g.tries, s)
 		failed := s.ExitCode != 0 || s.Status != ""
-		if failed {
-			g.why = append(g.why, fmt.Sprintf("try %d exited %d (%s)", attempt, s.ExitCode, strings.ToLower(strings.ReplaceAll(s.Status, "_", " "))))
-			if g.exitCode == 0 {
-				g.exitCode = s.ExitCode
-			}
-		}
 		matched := results[resultKey{s.TargetLabel, g.bazelRun, g.shard, attempt}]
 		if len(matched) != 1 {
-			g.unjudged = true
 			g.failed = g.failed || failed
 			continue
 		}
 		r := matched[0]
 		if r.Status != "PASSED" && !failed {
 			failed = true
-			g.why = append(g.why, fmt.Sprintf("try %d's TestResult is %s", attempt, r.Status))
 		}
 		for j, ref := range r.Outputs {
 			if ref.Name != playwrightReport {
@@ -176,7 +121,6 @@ func analyze(a *bep.Artifact) *facts {
 			}
 			if why := readPlaywright(a, *r, j); why != "" {
 				failed = true
-				g.why = append(g.why, fmt.Sprintf("try %d: %s", attempt, why))
 			}
 		}
 		g.failed = g.failed || failed

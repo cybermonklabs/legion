@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -40,8 +41,11 @@ const (
 )
 
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
-// pgx.ErrNoRows when the ask does not exist.
+// pgx.ErrNoRows when the ask does not exist or its request's caller does not read it (hidesID).
 func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID *string
 	if err := q.QueryRow(ctx, `
 		select `+askOwnerColumns+`
@@ -54,6 +58,9 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 // loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
 // event names, read in the same statement.
 func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, "", pgx.ErrNoRows
+	}
 	var issueKey, artifactID, scope *string
 	if err := q.QueryRow(ctx, `
 		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1
@@ -106,9 +113,8 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID := strings.TrimSpace(r.PathValue("session_id"))
-	if sessionID == "" {
-		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+	sessionID, ok := followerPathSession(w, r)
+	if !ok {
 		return
 	}
 	actor, ok := s.followerActor(w, r, sessionID)
@@ -119,6 +125,23 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// followerPathSession is the session a follower route's path names ({session_id}), trimmed: the id
+// the route compares with the caller's own session, and the exact key it follows, unfollows or
+// records a comment thread's choice under, in the row and in the event. A blank id is 400
+// FOLLOWER_INPUT. An id that holds a lone carriage return is warned of (warnOfALoneCR), read before
+// the trim could remove one. ok is false once it has written the refusal. The ask follower routes
+// of both versions and the comment thread's read it here.
+func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+	sent := r.PathValue("session_id")
+	warnOfALoneCR(r, "session_id", sent)
+	sessionID := strings.TrimSpace(sent)
+	if sessionID == "" {
+		writeError(w, r, apicode.FollowerInput, "follower session id is required")
+		return "", false
+	}
+	return sessionID, true
 }
 
 // askFollowerActor is whom a follower write by a credential that is no person at a browser is

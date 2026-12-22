@@ -393,13 +393,17 @@ export function referenceStandIns({
  * post in `deleted`, which names its actor (`rowReferenceNames`). The rule is made anew at every
  * poll of the agent registry, though it names those actors alike almost every time, so the rule
  * read before is kept while `cited` and `deleted` stand and the new rule names every actor in
- * them as the kept one does.
+ * them as the kept one does. That comparison names no session for the page's states read
+ * (`cached`): only a line that draws a citation or a deleted line names its author for it. So a
+ * new naming generation (`AgentText.generation`, a route change among them) hands on its own rule:
+ * a line kept on the rule before would not name its author again, and the page's set would let
+ * that author's session go while the line still draws its title.
  */
 function useNamedActorsAuthor(
   cited: LineNames["cited"],
   deleted: LineNames["deleted"]
 ): AgentText["author"] {
-  const { author } = useAgentText();
+  const { author, cached, generation } = useAgentText(cited, deleted);
   // Each post's author and each deleted post's actor as `author` names them, the names their
   // citations and deleted lines draw, and null for one that names nobody, whose line names none
   // (`citedPostName`, `deletedLineText`): read again only where one of the three changes.
@@ -407,14 +411,15 @@ function useNamedActorsAuthor(
     () =>
       JSON.stringify([
         ...[...cited.values()].map((post) =>
-          post.author === undefined ? null : author(post.author)
+          post.author === undefined ? null : cached.author(post.author)
         ),
-        ...[...deleted.values()].map(({ by }) => (by === null ? null : author(by))),
+        ...[...deleted.values()].map(({ by }) => (by === null ? null : cached.author(by))),
       ]),
-    [author, cited, deleted]
+    [cached, cited, deleted]
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while `cited`, `deleted` and `actors` stand, since `actors` is everything `author` is read for here
-  return useMemo(() => author, [actors, cited, deleted]);
+  // `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is
+  // everything `author` is read for here, and `generation` is the set `author` names in.
+  return useMemo(() => author, [actors, cited, deleted, generation]);
 }
 
 /**
@@ -422,7 +427,7 @@ function useNamedActorsAuthor(
  * (`LineNames`), read from what the page published; `issueKey` is undefined for a line of no
  * issue's. It is the same object while nothing a line names a reference by changes, a poll of
  * the agent registry that names every post's author and every deleted post's actor alike
- * included (`useNamedActorsAuthor`).
+ * included, and a new one at each naming generation (`useNamedActorsAuthor`).
  */
 export function useIssueNames(issueKey: string | undefined): LineNames {
   const { ambiguous, cited, deleted, edited, lines, names } = useKnownReferences();

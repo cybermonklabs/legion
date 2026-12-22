@@ -103,6 +103,13 @@ func TestSecretCreateEndsAStoreCallThatNeverAnswersAtItsDeadline(t *testing.T) {
 				}
 				broker = startSecretBrokerWith(t, rig.settings, rig.answer)
 				want = append(want, "context deadline exceeded", "did not answer within 300ms", "the store may hold NEW_TEST, made with its value, or no NEW_TEST at all", "`agent-secrets secret show NEW_TEST` says which")
+			case "onepassword":
+				rig := storeRigs["onepassword"](t)
+				held = rig.store
+				stores = rig.store.stores()
+				rig.store.(onePasswordTypeStore).rig.hangCreate = true
+				broker = startSecretBrokerWith(t, rig.settings, rig.answer)
+				want = append(want, "1Password did not answer within 300ms", "may hold NEW_TEST", "`agent-secrets secret show NEW_TEST`")
 			default:
 				t.Fatalf("the registry holds the store %s, which this test has no hung call for", store)
 			}

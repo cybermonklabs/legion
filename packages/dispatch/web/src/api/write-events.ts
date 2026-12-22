@@ -34,7 +34,7 @@ export function agentStateWritten(sessionId: string): WriteEvent {
 }
 
 /** Whether `event`'s actor is the viewer: a write from this page is the signed-in person's. */
-function byViewer(event: DispatchEvent, viewer: string | undefined): boolean {
+export function byViewer(event: DispatchEvent, viewer: string | undefined): boolean {
   return event.actor.kind === "user" && isViewer(event.actor.id, viewer);
 }
 

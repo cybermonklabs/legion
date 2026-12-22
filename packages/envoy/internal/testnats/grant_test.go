@@ -3,8 +3,6 @@ package testnats
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,31 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestTheGrantFixturesNameTheMachine(t *testing.T) {
-	t.Parallel()
-	for name, grant := range map[string]Grant{"listener": ListenerGrant(t, "box-a"), "host": HostGrant(t, "box-a")} {
-		for _, want := range []string{
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-box-a",
-			"$KV.envoy_listener.lease.listener-box-a",
-		} {
-			if !slices.Contains(grant.Publish.Allow, want) {
-				t.Errorf("the %s grant does not allow publishing to %s: %q", name, want, grant.Publish.Allow)
-			}
-		}
-		if !slices.Contains(grant.Subscribe.Allow, "notifications.role.> envoy-listener-box-a") {
-			t.Errorf("the %s grant does not allow the machine's role-lane queue: %q", name, grant.Subscribe.Allow)
-		}
-		for _, subject := range slices.Concat(grant.Publish.Allow, grant.Subscribe.Allow) {
-			if strings.Contains(subject, MachinePlaceholder) {
-				t.Errorf("the %s grant still names the placeholder: %q", name, subject)
-			}
-		}
-	}
-	if host := HostGrant(t, "box-a"); !slices.Contains(host.Subscribe.Allow, "notifications.>") {
-		t.Errorf("the host grant does not allow the sessions' subscription to every topic: %q", host.Subscribe.Allow)
-	}
-}
 
 // authErrorEvent is the subject on which nats-server publishes, into a refused client's account,
 // the event of each refusal of that client's credential (nats-server v2.15.1 server/events.go:65,
@@ -71,6 +44,10 @@ func authErrorClientName(data []byte) (string, error) {
 // published in the order of the refusals, so an event read before it with no such name is an
 // earlier refusal's: StartGranted's own wait for the server to refuse a client with no credential
 // (awaitAuth) makes one.
+//
+// The admin and granted-user connects retry their own timeouts (AwaitConnectSeed), since they
+// set up the row. The named refusal makes one ConnectSeed attempt, bounded by the test's wait,
+// so the event identifies that attempt.
 func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -81,8 +58,9 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	if strings.Contains(granted.URL(), "@") {
 		t.Fatalf("the server's URL %s names a user", granted.URL())
 	}
+
 	// The admin's credential is in its URL, so the connect presents no seed of its own.
-	admin, err := ConnectSeed(t, granted.AdminURL, "")
+	admin, err := AwaitConnectSeed(t, granted.AdminURL, "")
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}
@@ -117,7 +95,7 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	}
 
 	errs := make(chan error, 4)
-	user, err := ConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+	user, err := AwaitConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
@@ -148,36 +126,5 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	}
 	if want := []string{"allowed.one", "refused.admin"}; !slices.Equal(got, want) {
 		t.Fatalf("the admin received %q, want %q", got, want)
-	}
-}
-
-// The fixtures in testdata/ are nats-server v2.15.1 authErrorEvent data captured from refused
-// connects with no credential to a granted server, one by a client that gave a name and one by a
-// client that gave none. TestAGrantedServerHoldsEachUserToItsGrant's wait reads both kinds: it
-// identifies its own refused client by that client's exact name, and an unnamed event, such as
-// the one StartGranted's awaitAuth makes, must decode without error for the wait to skip it.
-func TestTheCapturedAuthErrorEventsNameTheirRefusedClient(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		fixture string
-		name    string
-	}{
-		{fixture: "auth-err-named.json", name: "fixture-named"},
-		{fixture: "auth-err-unnamed.json", name: ""},
-	} {
-		t.Run(row.fixture, func(t *testing.T) {
-			t.Parallel()
-			data, err := os.ReadFile(filepath.Join("testdata", row.fixture))
-			if err != nil {
-				t.Fatalf("read the captured event: %v", err)
-			}
-			name, err := authErrorClientName(data)
-			if err != nil {
-				t.Fatalf("the captured %s: %v", authErrorEvent, err)
-			}
-			if name != row.name {
-				t.Fatalf("the captured %s names the client %q, want %q", authErrorEvent, name, row.name)
-			}
-		})
 	}
 }

@@ -27,11 +27,19 @@ func waitText(role claim.Role) string {
 // whose try did not end in one waits for nothing.
 func queueTriedStart(t *testing.T, st *Store, id int64, role claim.Role, lastError string, awaitsPod bool) {
 	t.Helper()
+	queueTriedStartNaming(t, st, id, role, "", lastError, awaitsPod)
+}
+
+// queueTriedStartNaming is queueTriedStart for a start whose row names the claim named, "" for
+// none.
+func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, named claim.Token, lastError string, awaitsPod bool) {
+	t.Helper()
 	ctx := context.Background()
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (id, kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
-		values ($1, 'supervise', $2, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1), 0, now(), '',
+		values ($1, 'supervise', $2, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1,
+			'claim', nullif($4::text, ''))), 0, now(), '',
 			'tried', now() + interval '1 minute')`,
-		id, rootIssue, string(role)); err != nil {
+		id, rootIssue, string(role), string(named)); err != nil {
 		t.Fatal(err)
 	}
 	var awaitsPodAt *time.Time
@@ -58,14 +66,16 @@ func suspendedImplementer(t *testing.T, st *Store, suspendedBy supervise.Suspend
 
 // A start that waits because the issue's pod was built before its role is no delivery the pod
 // waits for: the pod cannot run it, and only its round or its release lets it start, so the idle
-// rule for a pod with no live claim must not wait on it. The view names such a start's role. The
-// wait is the row's awaits_pod_since alone (pods.StartWaitsForPodSQL): a start of the tester whose
-// last error reads as the same wait, but whose try did not record one, waits for its delivery as
-// any start does, and the view names no wait of it. The control is the readers testing the text
-// again, which reads the tester's row as a wait for the pod.
+// rule for a pod with no live claim must not wait on it. The view names such a start's role, and
+// the reason of the pod's running hold streak. The wait is the row's awaits_pod_since alone
+// (pods.StartWaitsForPodSQL): a start of the tester whose last error reads as the same wait, but
+// whose try did not record one, waits for its delivery as any start does, and the view names no
+// wait of it. The control is the readers testing the text again, which reads the tester's row as a
+// wait for the pod.
 func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
+	ctx := context.Background()
 	openRunningTree(t, st)
 	suspendedImplementer(t, st, supervise.SuspendedByOperator)
 	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
@@ -74,8 +84,11 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	if view.Waiting {
 		t.Errorf("the view reads a delivery waiting, want none: the one start waits for its pod")
 	}
-	if !slices.Equal(view.StartsWaitingForPod, []claim.Role{"checker"}) {
-		t.Errorf("the view's starts waiting for the pod = %v, want [checker]", view.StartsWaitingForPod)
+	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's starts waiting for the pod = %+v, want %+v", view.WaitingStarts, want)
+	}
+	if view.HeldFor != "" {
+		t.Errorf("the view's hold = %q, want none", view.HeldFor)
 	}
 
 	queueTriedStart(t, st, 32, claim.RoleTester, waitText(claim.RoleTester), false)
@@ -83,8 +96,38 @@ func TestTheIdleViewCountsAStartThatWaitsForItsPodAsNoDelivery(t *testing.T) {
 	if !view.Waiting {
 		t.Errorf("the view reads no delivery waiting, want the tester's start, whose try recorded no wait for the pod")
 	}
-	if !slices.Equal(view.StartsWaitingForPod, []claim.Role{"checker"}) {
-		t.Errorf("the view's starts waiting for the pod = %v, want [checker]: the tester's last error is no wait", view.StartsWaitingForPod)
+	if want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}}; !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's starts waiting for the pod = %+v, want %+v: the tester's last error is no wait", view.WaitingStarts, want)
+	}
+
+	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unowned_operator_suspended", At: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if view := idleViewOf(t, st, rootIssue); view.HeldFor != "unowned_operator_suspended" {
+		t.Errorf("the view's hold = %q, want unowned_operator_suspended", view.HeldFor)
+	}
+}
+
+// The view reads the slot each start that waits for the pod runs in: the slot of the claim its
+// row names (claim.Token.Slot), which can be no role's (`implementer-2`), and its role's own where
+// the row names none. It lists each role and slot once, in the order of their rows, so two starts
+// of the implementer in two slots are two, and two of one slot are one.
+func TestTheIdleViewReadsTheSlotOfEachStartThatWaitsForItsPod(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	suspendedImplementer(t, st, supervise.SuspendedByOperator)
+	second := claim.Token("legion-legion-legion-208-implementer-2")
+	queueTriedStart(t, st, 31, "checker", waitText("checker"), true)
+	queueTriedStartNaming(t, st, 32, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
+	queueTriedStartNaming(t, st, 33, claim.RoleImplementer, second, waitText(claim.RoleImplementer), true)
+	queueTriedStart(t, st, 34, claim.RoleImplementer, waitText(claim.RoleImplementer), true)
+
+	view := idleViewOf(t, st, rootIssue)
+	want := []pods.PodWaitingStart{{Role: "checker", Slot: "checker"}, {Role: claim.RoleImplementer, Slot: "implementer-2"},
+		{Role: claim.RoleImplementer, Slot: claim.Agent(claim.RoleImplementer)}}
+	if !slices.Equal(view.WaitingStarts, want) {
+		t.Errorf("the view's waiting starts = %+v, want %+v", view.WaitingStarts, want)
 	}
 }
 

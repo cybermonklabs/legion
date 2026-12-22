@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // releaseRoot is the live tree every release of these tests belongs to.
@@ -86,7 +87,7 @@ func releaseHarness(t *testing.T, open bool) (*harness, *statusRecorder) {
 func releaseHandlers() []intake.Handler {
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 8, testDispatchProject, log)}
 }
 
@@ -99,12 +100,14 @@ func deliverEcho(t *testing.T, h *harness, written dispatch.Issue) {
 	if written.Parent != nil {
 		parent = *written.Parent
 	}
+	handlers := releaseHandlers()
 	if _, err := intake.ApplyFact(context.Background(), h.store.Pool(), "dispatch", "echo-"+written.Key, intake.DispatchIssue{
 		Key: written.Key, Seq: written.LastSeq, Type: "issue.updated", Status: written.Status, Title: written.Title, Parent: parent,
 		DaemonActor: true, ResolvedRepo: written.ResolvedRepo, Blockers: written.BlockedBy, ClaimKnown: true,
-	}, releaseHandlers()...); err != nil {
+	}, handlers...); err != nil {
 		t.Fatalf("deliver the todo event of %s: %v", written.Key, err)
 	}
+	settleOwedPasses(t, h.store.Pool(), handlers...)
 }
 
 // outboxRows is every outbox row queued on issue, by kind: what the workflow started or told for it.
@@ -649,6 +652,7 @@ func assertWaveStartsChildrenFirst(t *testing.T, h *harness, leafToTop ...string
 		}, h.rankHandlers...); err != nil {
 			t.Fatalf("apply close of %s: %v", key, err)
 		}
+		settleOwedPasses(t, h.store.Pool(), h.rankHandlers...)
 		testrank.Drain(t, h.store.Pool(), h.rankHandlers...)
 	}
 }

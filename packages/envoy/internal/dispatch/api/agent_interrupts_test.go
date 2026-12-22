@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -238,6 +238,34 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 		if got := stream.Interrupts(interruptTestSession)[before:]; !slices.Equal(got, []string{turn, turn, turn, turn}) {
 			t.Fatalf("%s published %v, want each submitted turn ID once", prefix, got)
 		}
+	}
+}
+
+// A stop reaches the session through the agent stream as a frame with no event, and a write's
+// recipients are read from its events alone, so each answer the session gives calls the audience
+// unknown: a stop that withdrew nothing, one that withdrew a message, whose withdrawal event names
+// only some of what the stop reached, and a stop the session could not make.
+func TestEveryStopTheSessionAnswersCallsItsAudienceUnknown(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, _, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		stop := func(answer string) {
+			t.Helper()
+			response := dispatchRequest(t, handler, http.MethodPost, prefix+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: the stop the session answered %s = %d %s, want 200", prefix, answer, response.Code, response.Body)
+			}
+			if recipients := decodeBody[writeRecipientFields](t, response).Recipients; recipients == nil || recipients.Known {
+				t.Errorf("%s: the stop the session answered %s named the recipients %+v, want an unknown audience", prefix, answer, recipients)
+			}
+		}
+		setStopped(t, stream, interruptTestSession)
+		stop("stopped, with nothing withdrawn")
+		setStopped(t, stream, interruptTestSession, sendWithdrawalMessage(t, handler, "", interruptTestSession).ID)
+		stop("stopped, with a message withdrawn")
+		stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"This session cannot stop its turns."}`))
+		stop("cannot_stop")
 	}
 }
 
@@ -497,7 +525,7 @@ func TestShutdownEndsPendingLateStopWork(t *testing.T) {
 }
 
 func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
-	// Not parallel: its subtests swap the default logger (logtest.SetDefault).
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		expired       bool
@@ -530,11 +558,13 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			lifetime, shutdown := context.WithCancel(t.Context())
 			defer shutdown()
 			fake := clocktest.New(time.Now())
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime})
+			logs := &logtest.Buffer{}
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+				agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t), lifetime: lifetime,
+				logger: slog.New(slog.NewJSONHandler(logs, nil)),
+			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			fake.Set(databaseClock(t, database))
-			logs := &logtest.Buffer{}
-			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 			input := agentInterruptInput{TurnID: turn}
 			request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, input, "alice")
 			key := uuid.NewString()
@@ -735,10 +765,7 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 
 func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	t.Parallel()
-	const (
-		currentTurn = "running"
-		busTimeout  = 5 * time.Second
-	)
+	const currentTurn = "running"
 	uri, dispatch, seeds := agentstreamtest.Hub(t, interruptTestSession)
 	agentstreamtest.StandIn(t, uri, seeds[interruptTestSession], interruptTestSession, currentTurn)
 	source := agentstream.NewNATS(dispatch)
@@ -760,8 +787,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	}
 	expectReplay := func(phase string, seq int, turnID string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), busTimeout)
-		defer cancel()
+		ctx := testwait.Context(t)
 		frame, err := source.Replay(ctx, interruptTestSession)
 		if err != nil {
 			t.Fatalf("%s replay: %v", phase, err)
@@ -793,12 +819,8 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 	if err := source.Watch(interruptTestSession); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case frame := <-live:
-		expectTurn("live", frame, 1, currentTurn)
-	case <-time.After(busTimeout):
-		t.Fatal("timed out waiting for the stand-in's live turn frame")
-	}
+	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
+	expectTurn("live", frame, 1, currentTurn)
 
 	expectReplay("before Stop", 2, currentTurn)
 	expectInterrupt(t, postInterrupt(t, handler, "ended"), "ended", agentstream.NothingToStop, nil, "")
@@ -1133,12 +1155,12 @@ func TestAStopReachesTheSessionWhileItsPressTimeReadIsHeld(t *testing.T) {
 }
 
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	stream := agentstream.NewMemory()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	logs, logger := serverLog()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), logger: logger})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
 	setStopped(t, stream, interruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
-	logs := captureLog(t)
 	expectInterrupt(t, postInterrupt(t, handler, "turn"), "turn", agentstream.Stopped, []string{}, "")
 	if events := withdrawalEvents(t, database); len(events) != 0 {
 		t.Fatalf("skipped withdrawals appended %+v", events)
@@ -1174,14 +1196,14 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	trace := storetest.NewXidTracer()
+	trace := xidwindowtest.NewXidTracer()
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), tracer: trace})
 	issue := createInteractionIssue(t, handler, "STOP", "Test issue withdrawal", "Spec")
 	onIssue := sendWithdrawalMessage(t, handler, issue.Key, interruptTestSession)
 	direct := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, direct.ID, onIssue.ID)
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+		handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 	})
 	transactions := trace.Record(t, func() {
 		expectInterrupt(t, postInterrupt(t, marked, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")

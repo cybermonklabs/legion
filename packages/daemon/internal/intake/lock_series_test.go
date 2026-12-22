@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/lockobserve"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -81,7 +82,7 @@ func TestEachLockRecordsWaitAndHold(t *testing.T) {
 			finish := make(chan struct{})
 			done := make(chan error, 1)
 			go func() {
-				done <- store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				done <- store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 					pid <- int32(tx.Conn().PgConn().PID())
 					if err := SerializeFacts(ctx, tx); err != nil {
 						return err

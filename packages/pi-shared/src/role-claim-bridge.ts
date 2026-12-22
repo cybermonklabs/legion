@@ -1,3 +1,4 @@
+import type { RoleClaimRetryState } from "@legion/envoy-client/transport";
 import { envoyPluginInterface } from "./interface";
 import type { SessionContext } from "./pi-types";
 
@@ -16,7 +17,8 @@ export type LegionRoleClaim = (
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  retryState?: RoleClaimRetryState
 ) => Promise<void>;
 
 /**
@@ -93,32 +95,34 @@ export type LegionRoleClaimBridge = {
    * the controller role: the Legion entry's factory sets it from its environment, in that process
    * alone, so it is the same in every instance; false in any other process. While it is true, the
    * Envoy entry restores a resumed session's registered interests after unsubscribing every Slack
-   * topic among them (`slackTopicChannel`) from the listener and dropping it: a restored topic
-   * would be a plain subscription, which outlives the controller role, and the controller hears
-   * its listed channels only through the subscriptions its role owns, which it never registers.
+   * topic among them (`slackTopicChannel`) the session did not subscribe to itself from the
+   * listener and dropping it: such a topic would be a plain subscription, which outlives the
+   * controller role, and the controller hears its listed channels only through the subscriptions
+   * its role owns, which it never registers.
    */
   slackRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form, whose watched workflows'
-   * default-branch topics (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`) belong
-   * to the controller role: the Legion entry's factory sets it from its environment, in that
-   * process alone, so it is the same in every instance; false in any other process. While it is
-   * true, the Envoy entry restores a resumed session's registered interests after unsubscribing
-   * every such topic among them from the listener and dropping it, in the same removal as the
-   * Slack topics `slackRoleOwned` drops: an edge listener judges the GitHub topics of the
-   * session's stored row at each registration, so a restored one would refuse the role claim and
-   * every other topic while the edge cannot read the project's repositories, and the controller
-   * hears its watched workflows only through the subscriptions its role owns, which it never
-   * registers.
+   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
+   * sets it from its environment, in that process alone, so it is the same in every instance;
+   * false in any other process. A
+   * `task` subagent registers no Envoy session, so every delivery of such a process is the
+   * controller session's. While it is true, the Envoy entry:
+   *
+   * - checks a person's targeted Dispatch message or comment against the copy that Dispatch
+   *   stored, before delivery, including side turns. Every event Envoy delivers reaches the
+   *   session as it came.
+   * - restores a resumed session's registered interests after unregistering every GitHub topic
+   *   among them the session did not subscribe to itself, in the same removal as the Slack topics
+   *   `slackRoleOwned` drops: an edge listener judges the GitHub topics of the session's stored row
+   *   at each registration, so a restored one would refuse the role claim and every other topic
+   *   while the edge cannot read the project's repositories.
    */
-  watchedWorkflowsRoleOwned: boolean;
+  controllerProcess: boolean;
 };
 
 /**
  * Why a notice subscription (`LegionNoticeSubscription`) is refused when the session does not hold
- * the role its `whileHolding` names: the Envoy entry throws it, and the Legion controller reads it
- * (`refusedForRoleNotHeld`) to stop subscribing its role's topics with one log line rather than
- * giving each of them up.
+ * the role its `whileHolding` names: the Envoy entry throws it before opening the subscription.
  */
 export class RoleNotHeldError extends Error {
   override readonly name = "RoleNotHeldError";
@@ -126,16 +130,6 @@ export class RoleNotHeldError extends Error {
   constructor(sessionID: string, role: string) {
     super(`Envoy session ${sessionID} does not hold role ${role} for a notice subscription`);
   }
-}
-
-/**
- * Whether `error` is a subscription refused because the session does not hold the role it names
- * (`RoleNotHeldError`). It is read by its name, not by class, because it crosses plugin bundles:
- * the Envoy entry throws it from its own copy of this module, and the Legion entry reads it from
- * another (`listenerAskedToClaimAgain` in `./legion-claim-core`).
- */
-export function refusedForRoleNotHeld(error: unknown): boolean {
-  return error instanceof Error && error.name === "RoleNotHeldError";
 }
 
 /** The bridge, read from the interface at each call: a consumer never keeps the object, so the
@@ -173,10 +167,17 @@ export async function claimEnvoyRole(
   sessionID: string,
   role: string,
   context?: SessionContext,
-  replaces?: string
+  replaces?: string,
+  retryState?: RoleClaimRetryState
 ): Promise<void> {
   legionRoleClaimBridge().managedSessions.add(sessionID);
-  await boundInstance(sessionID, "a role claim").claim(sessionID, role, context, replaces);
+  await boundInstance(sessionID, "a role claim").claim(
+    sessionID,
+    role,
+    context,
+    replaces,
+    retryState
+  );
 }
 
 /**

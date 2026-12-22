@@ -31,6 +31,7 @@ import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
@@ -57,6 +58,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
@@ -71,6 +73,7 @@ import {
   usePublishReferenceNames,
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
@@ -326,7 +329,7 @@ function EditedDocument({
   const handlers = edited?.handlers ?? takesNoEditor;
   return edited === undefined ? null : (
     <DocumentStage artifactId={edited.artifactId}>
-      <EditorBox>
+      <EditorBox takesTyping>
         {typeof editor === "function" ? (
           editor(handlers)
         ) : (
@@ -727,7 +730,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1323,7 +1326,7 @@ test("f steps through a row's chips, links and then the controls no key presses"
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1437,7 +1440,7 @@ test("Home from a chip of the first row brings the row back on screen after the 
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -1548,8 +1551,11 @@ test("on a block of the focused row that keeps its tab stop, the keys the browse
       if (block === null) throw new Error(`the focused row keeps no tab stop named "${name}"`);
       return block;
     };
-    const code = await waitFor(() => kept(CONTROL_LABELS.scrolls_code));
-    const link = kept(CONTROL_LABELS.scrolls_table).querySelector<HTMLElement>("a[href]");
+    // The block the keys go to is the one the page keeps once the highlighter has answered.
+    await waitFor(() => kept(SCROLLER_LABELS.code));
+    await codeHighlightsSettled(row);
+    const code = await waitFor(() => kept(SCROLLER_LABELS.code));
+    const link = kept(SCROLLER_LABELS.table).querySelector<HTMLElement>("a[href]");
     if (link === null) throw new Error("the table draws no link");
     /** The rows as drawn, each with whether it is open: what a move or a fold changes. */
     const drawn = (): string[] =>
@@ -6772,7 +6778,7 @@ test("z holds the focused row on screen as the page grows, with the focus on a c
           {
             answered: true,
             gone: false,
-            reading: { tree: readingOf("The spec block") },
+            reading: { taskComments: WHOLE_TEXT, tree: readingOf("The spec block") },
             ref: `dispatch://${KEY}/spec#b-r1`,
           },
         ],
@@ -8960,6 +8966,59 @@ test("a landing's late fallback leaves the focus where the reader moved it", asy
   }
 });
 
+// The read that draws the reader's new row answers after the landing is set, and the landing waits
+// for it (`reachWritten`). A reader who acts in that wait - a press in another field, and words
+// typed there - has put the focus where they want it, and a read that took the focus to their new
+// row would leave the rest of their words there: the landing ends with the focus where they put
+// it, as the late fallback does. Here the read answers once the reader has typed, as a slow
+// server answers it.
+test("a reader who moves to another field before their written row is drawn in the outline keeps the focus and the words typed there", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const thread = (replies: TreeNode[]) =>
+    node({
+      children: [node({ children: replies, id: "comment-1", text: "A thread.", type: "comment" })],
+      id: KEY,
+      type: "issue",
+    });
+  const mine = node({
+    at: "2026-11-16T09:00:00Z",
+    author: { id: "alice", kind: "user" },
+    id: "comment-3",
+    text: "My reply.",
+    type: "comment",
+  });
+  const tree = renderPageTree(thread([]), "alice");
+  const { container } = tree.view;
+  const elsewhere = render(<input aria-label="Elsewhere" />).getByRole("textbox", {
+    name: "Elsewhere",
+  });
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  try {
+    await tree.land("comment-1", "newest", () => result.current.held() !== undefined);
+    await user.click(elsewhere);
+    await user.keyboard("ab");
+    await act(async () => tree.redraw(thread([mine])));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the read that drew the reader's new row took the focus from the other field"
+    ).toBe(elsewhere);
+    expect(elsewhere).toHaveValue("ab");
+    expect(
+      tree.writer()?.landing,
+      "the landing outlived the read that drew its row"
+    ).toBeUndefined();
+  } finally {
+    unmount();
+  }
+});
+
 // A write from the line at the foot that answered a turn of a thread the panel's history holds -
 // here the Legion daemon's message, whose thread the history draws whole (`agents-only.ts`) - is
 // the history's to land (`HeldLanding.in`). The outline draws no row of that turn, and it leaves
@@ -9414,7 +9473,7 @@ test("a chip drawn once the store holds its block's line draws it in the render 
   const chip: NodeChip = {
     answered: true,
     gone: false,
-    reading: { tree: readingOf("## Keep it\n\nKeep the model pure.") },
+    reading: { taskComments: WHOLE_TEXT, tree: readingOf("## Keep it\n\nKeep the model pure.") },
     ref: `dispatch://${KEY}/spec#b-r1`,
   };
   const row = (id: string) => node({ chips: [chip], id, text: "The words.", type: "comment" });

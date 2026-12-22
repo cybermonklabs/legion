@@ -11,8 +11,9 @@
  * That sum is the route of a `!` token credential. A broker credential (envoy-client's
  * `brokerCredential`) runs no token command: `DispatchClient` awaits the credential's headers, the
  * broker's token trade among them, before the fetch, and gives them the client's own deadline,
- * which is `OPEN_ASKS_TIMEOUT_MS` here, less the request's reserve (`credentialDeadline`). So on
- * that route the trade and the read share the read's 3 s, and the sum covers both.
+ * which is `OPEN_ASKS_TIMEOUT_MS` here, less the request's reserve (`credentialDeadline`). A trade
+ * of this machine's device login is the detached reader's (`./detached-reader`), and the hook waits
+ * on the reader's outcome within that same `OPEN_ASKS_TIMEOUT_MS`.
  */
 
 /** The bound on resolving jj's own user config chain for the overlay. Not
@@ -22,3 +23,10 @@
 export const JJ_BASE_CHAIN_TIMEOUT_MS = 3_000
 
 export const OPEN_ASKS_TIMEOUT_MS = 3_000
+
+/** The variables that name a shorter jj bound and a shorter read bound than the two above, each a
+ *  whole number of milliseconds from 1 to its default (`shorterInterval` in
+ *  `../src/shorter-interval.ts`): tests/open-asks-hook.test.ts's rows that run the hook's waits to
+ *  their ends name short ones, so each still meets its bound, sooner. */
+export const JJ_BASE_CHAIN_TIMEOUT_VARIABLE = "CLAUDE_ENVOY_JJ_CHAIN_TIMEOUT_MS"
+export const OPEN_ASKS_TIMEOUT_VARIABLE = "CLAUDE_ENVOY_OPEN_ASKS_TIMEOUT_MS"

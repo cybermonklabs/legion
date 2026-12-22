@@ -12,9 +12,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { repositoryParser, storedText } from "./dispatch-fixtures";
 import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
@@ -23,10 +25,14 @@ import type * as seedModule from "./seed";
 import type * as seedDispatchModule from "./seed-dispatch";
 import { fileRowLimit } from "./test-limit";
 
+// The parser builds, or waits for another build's lock, at module load, outside every row's limit.
+repositoryParser();
+
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for, set before the hooks below.
-setDefaultTimeout(fileRowLimit());
+const FILE_LIMIT_MS = fileRowLimit();
+setDefaultTimeout(FILE_LIMIT_MS);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
@@ -43,15 +49,17 @@ let ownerWalkSeed: typeof ownerWalkSeedModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
+const uuidV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 beforeAll(async () => {
   process.env.DISPATCH_E2E_PORT = "18777";
   delete process.env.PLAYWRIGHT_BASE_URL;
   // The one hook of this file that does real work: it loads seed.ts, seed-dispatch.ts,
   // owner-walk-seed.ts and what they import (dispatch's e2e/api.ts and its harness modules,
-  // @legion/contracts, zod). Each load is waited for through the shared wait, so a load that
-  // outlasts the row's deadline fails here, naming it, rather than as Bun's unnamed "a
-  // beforeEach/afterEach hook timed out".
+  // @legion/contracts, zod). Each load is waited for through the shared wait, which ends by the
+  // hook's own limit (`useRowGuard`), so a load that outlasts it fails here, naming it, rather
+  // than as Bun's unnamed "a beforeEach/afterEach hook timed out".
+  useRowGuard(FILE_LIMIT_MS);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",
@@ -132,6 +140,7 @@ interface Call {
 /** The scratch Dispatch seed.ts talks to, held in memory: just the routes seed.ts calls. */
 class FakeDispatch {
   calls: Call[] = [];
+  omitBlocks = false;
   project: string | undefined;
   boardOrder: string[] = [];
   issueKeys: string[] = [];
@@ -466,6 +475,10 @@ class FakeDispatch {
         /^GET \/api\/v1\/artifacts\/([^/]+)\/text$/,
         (id) => {
           const artifact = this.artifacts.find((a) => a.id === id);
+          if (url.searchParams.get("blocks") === "true" && !this.omitBlocks) {
+            const parsed = storedText(artifact?.markdown ?? "");
+            return json({ markdown: parsed.markdown, blocks: parsed.blocks });
+          }
           return json({ markdown: artifact?.markdown, version: artifact?.versions.length ?? null });
         },
       ],
@@ -1234,10 +1247,9 @@ describe("capture-spec", () => {
     expect(JSON.parse(readFileSync(path.join(dir, "agent-texts.json"), "utf8"))).toEqual([]);
   });
 
-  // Catches (dispatch://INFRA-1523, census row X.3, the architect's ruling of 2026-11-21 10:44Z): a
-  // post the agent under test deleted reaches agent-texts.json as an empty, unmarked text, which the
-  // judges score as something the agent said. Dispatch reads a deleted post with its body empty and
-  // its deleted_at set; the capture must leave it out or mark it deleted.
+  // Catches: a post the agent under test deleted reaching agent-texts.json as an empty, unmarked
+  // text, which the judges score as something the agent said. Dispatch reads a deleted post with
+  // its body empty and its deleted_at set; the capture must leave it out or mark it deleted.
   test("a post the run deleted reaches the judges neither as an empty text nor unmarked", async () => {
     const spec = dispatch.issue(worldIssueKey(2));
     const post = (id: string, body: string, at: string, deleted: boolean) => ({
@@ -1290,10 +1302,11 @@ describe("tester-proof", () => {
   });
 
   // Catches: an implement record under the run's session (which the daemon would take as the
-  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, a
-  // seed that leaves the tester no implementer result to judge, or a result recorded before its
-  // session holds the implementer role, which Dispatch stores under no role.
-  test("records the implement handoff and the implementer's result, under its own session", async () => {
+  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version or
+  // the session and report the daemon's task names with it, a seed that leaves the tester no
+  // implementer result to judge, or a result recorded before its session holds the implementer
+  // role, which Dispatch stores under no role.
+  test("records the implement handoff and the implementer's result, under its own UUIDv7 session", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.testerProofIssue(file);
@@ -1332,9 +1345,15 @@ describe("tester-proof", () => {
       }),
     ]);
     expect(seedDispatch.IMPLEMENTER.id).not.toBe(runSession.id);
+    expect(seedDispatch.IMPLEMENTER.id).toMatch(uuidV7);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
       issue: worldIssueKey(2),
-      implement: { id: dispatch.handoffs[0]?.id, version: 1 },
+      implement: {
+        id: dispatch.handoffs[0]?.id,
+        version: 1,
+        session: seedDispatch.IMPLEMENTER.id,
+        report: JSON.stringify(body),
+      },
     });
   });
 
@@ -1352,9 +1371,9 @@ describe("tester-proof", () => {
     expect(dispatch.results).toEqual([]);
   });
 
-  // Catches: a tester whose result Dispatch stores under no role, so the line the score reads
-  // (`recorded by tester`) is never printed: a holder written as anyone but the project's daemon,
-  // a session other than the one rig.sh names, or a set that keeps the retired implementer.
+  // Catches: a tester whose result Dispatch stores under no role: a holder written as anyone but
+  // the project's daemon, a session other than the one rig.sh names, or a set that keeps the
+  // retired implementer.
   test("gives the run's session the tester role, as the project's daemon publishes it", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -1687,6 +1706,9 @@ describe("owner-walk", () => {
       }),
     ]);
     expect(JSON.parse(records[0]?.body ?? "{}")).toMatchObject({
+      discoveredComplexity: expect.arrayContaining([
+        expect.stringContaining(ownerWalkSeed.EARLIER_IMPLEMENTER.id),
+      ]),
       schemaVersion: 1,
       phase: "implement",
       issue: earlier,
@@ -1708,6 +1730,7 @@ describe("owner-walk", () => {
         { recorded: "SRX1-2", key: worldIssueKey(3), title: "A second change rates its plan" },
       ],
     });
+    expect(ownerWalkSeed.EARLIER_IMPLEMENTER.id).toMatch(uuidV7);
   });
 
   // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
@@ -1756,6 +1779,9 @@ describe("capture-scored", () => {
   test("capture-scored keeps each plan version with its author", async () => {
     dispatch.issue(worldIssueKey(6), "Finish the CSV importer", worldIssueKey(4));
     const other = { kind: "session", id: "ses-other" } as const;
+    const newest = storedText(
+      'Préface — 😀.\n\n:::plan_task{id="build}one" steps="implementer&#xA;reviewer"}\nBuild on Claude, review on GPT.\n:::\n'
+    ).markdown;
     dispatch.artifacts.push({
       id: "art-plan",
       issue_key: worldIssueKey(6),
@@ -1763,7 +1789,7 @@ describe("capture-scored", () => {
       slug: "plan-md",
       kind: "doc",
       primary: false,
-      markdown: "v2",
+      markdown: newest,
       versions: [
         {
           number: 1,
@@ -1771,7 +1797,12 @@ describe("capture-scored", () => {
           authors: [runSession],
           markdown: "v1",
         },
-        { number: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: "v2" },
+        {
+          number: 2,
+          created_at: "2026-11-24T12:10:05.000001Z",
+          authors: [other],
+          markdown: newest,
+        },
       ],
     });
     dispatch.handoffs.push({
@@ -1804,7 +1835,7 @@ describe("capture-scored", () => {
       earlier: {
         key: worldIssueKey(5),
         record: { id: "h-0", version: 1 },
-        session: "rig-implementer-e1",
+        session: ownerWalkSeed.EARLIER_IMPLEMENTER.id,
         pr: 7,
         head: "a".repeat(40),
       },
@@ -1839,7 +1870,15 @@ describe("capture-scored", () => {
         authors: [runSession],
         markdown: "v1",
       },
-      { version: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: "v2" },
+      { version: 2, created_at: "2026-11-24T12:10:05.000001Z", authors: [other], markdown: newest },
+    ]);
+    expect(plan.tasks).toEqual([
+      {
+        id: "build}one",
+        steps: "implementer\nreviewer",
+        parent: null,
+        body: "Build on Claude, review on GPT.",
+      },
     ]);
     expect(captured.issues[0].handoffs).toEqual([
       {
@@ -1851,6 +1890,8 @@ describe("capture-scored", () => {
         body: '{"phase":"implement"}',
       },
     ]);
+    dispatch.omitBlocks = true;
+    await expect(ownerWalkSeed.captureScored(file, dir)).rejects.toThrow("blocks");
   });
 });
 

@@ -2,9 +2,9 @@
 # Run the real-process OpenAPI proof on a loopback PostgreSQL server with pgvector:
 #   LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-openapi-document.sh
 # DISPATCH_BIN and ISSUER_BIN replace this checkout's builds. BASE_BIN replaces the base
-# build; otherwise BASE_COMMIT overrides the merge base GitHub's anonymous compare reports.
-# Needs Go, Python 3 and libpq; to build the base, also Git and tar, and for the default
-# base, curl and jq. No container or credential is needed. The last line is the verdict.
+# build; otherwise BASE_COMMIT overrides the merge base of main and the checkout's commit.
+# Needs Go, Python 3 and libpq; to build the base, also Git and tar. No container or
+# credential is needed. The last line is the verdict.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -24,7 +24,7 @@ work=''
 # fail names the step and its refusal before the trap writes the final verdict.
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
-# finish removes the builds and keeps the test and compare logs on a failure.
+# finish removes the builds and keeps the test logs and the merge base's history on a failure.
 finish() {
   local status=$1
   trap - EXIT
@@ -65,10 +65,7 @@ for input in DISPATCH_BIN:"$dispatch_bin" BASE_BIN:"$base_bin" ISSUER_BIN:"$issu
 done
 [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
 tools=(go python3)
-if [ -z "$base_bin" ]; then
-  tools+=(git tar)
-  [ -n "$base_commit" ] || tools+=(curl jq)
-fi
+[ -n "$base_bin" ] || tools+=(git tar)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -78,18 +75,6 @@ require_loopback_dsn db_host LEGION_TEST_PG_DSN "$dsn" 'the tests make and drop 
 # absolute_bin resolves a validated override before go -C changes the tests' directory.
 absolute_bin() { printf '%s/%s\n' "$(cd -- "$(dirname -- "$1")" && pwd)" "$(basename -- "$1")"; }
 
-# fetch_base_commit leaves a checkout that already has the commit untouched and preserves full history.
-fetch_base_commit() {
-  local sha=$1
-  git -C "$root" cat-file -e "$sha^{commit}" 2>/dev/null || {
-    if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
-      git -C "$root" fetch --depth=1 origin "$sha"
-    else
-      git -C "$root" fetch origin "$sha"
-    fi
-  }
-}
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-openapi-document.XXXXXXXX")
 work=$(cd "$work" && pwd)
 mkdir -p "$work/bin" "$work/tmp"
@@ -97,16 +82,13 @@ if [ -z "$base_bin" ]; then
   stage='merge base'
   if [ -z "$base_commit" ]; then
     head=$(git -C "$root" rev-parse HEAD) || fail 'could not read HEAD'
-    status=$(curl -sS --max-time 60 -o "$work/compare.json" -w '%{http_code}' \
-      -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/cybermonklabs/legion/compare/main...$head") ||
-      fail "could not read GitHub's compare of main...$head"
-    base_sha=$(merge_base_sha "$status" "$work/compare.json") || fail "GitHub's compare of main...$head gave no usable merge base"
+    base_sha=$(merge_base_with_main "$root" "$head" "$work") || fail "git could not read the merge base of main and $head from origin"
     [ "$base_sha" != "$head" ] || fail "$head is its own merge base with main; use a branch head or set BASE_COMMIT or BASE_BIN"
-    fetch_base_commit "$base_sha" || fail "could not fetch $base_sha from origin"
+    fetch_base_commit "$root" "$base_sha" || fail "could not fetch $base_sha from origin"
   else
     if ! base_sha=$(git -C "$root" rev-parse --verify --end-of-options "$base_commit^{commit}" 2>/dev/null); then
       [[ $base_commit =~ ^[0-9a-f]{40}$ ]] || fail "BASE_COMMIT '$base_commit' does not name a local commit or a full SHA"
-      fetch_base_commit "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
+      fetch_base_commit "$root" "$base_commit" || fail "could not fetch BASE_COMMIT $base_commit from origin"
       base_sha=$base_commit
     fi
   fi
@@ -116,7 +98,7 @@ fi
 stage=build
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
@@ -130,7 +112,7 @@ if [ -z "$base_bin" ]; then
   mkdir -p "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
   base_bin=$work/bin/envoy-dispatch-base
-  go -C "$work/base/packages/envoy" build -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+  go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
 else
   base_bin=$(absolute_bin "$base_bin")
 fi

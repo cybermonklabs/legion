@@ -9,17 +9,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // startOfPhase is the work of a workflow start of testing on run 1, which the outbox's start row
 // names and its request carries (StartWork).
 var startOfPhase = StartWork{Phase: phase.Testing, Generation: 1}
 
-// phaseHoldsAnswering sets a machine's PhaseHolds to answer *holds for every delivery, and counts
+// stepStandsAnswering sets a machine's StepStands to answer *holds for every delivery, and counts
 // its calls in *asked where the test gives a counter to read.
-func phaseHoldsAnswering(holds *bool, asked *int) func(*Deps) {
+func stepStandsAnswering(holds *bool, asked *int) func(*Deps) {
 	return func(d *Deps) {
-		d.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) {
+		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
 			if asked != nil {
 				*asked++
 			}
@@ -45,6 +46,7 @@ func (h *harness) wantNoTimerFaults() {
 // and a spawn that names no work — the operator's — is judged by nothing and asks the judge
 // nothing.
 func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		start  StartWork
@@ -59,7 +61,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds, asked := tc.holds, 0
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, &asked)(&h.deps)
+			stepStandsAnswering(&holds, &asked)(&h.deps)
 			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
@@ -92,6 +94,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 // resumes no session and leaves the claim suspended by the daemon with the session it kept. The
 // control is the same resume while its work holds, which resumes that session.
 func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		holds bool
@@ -102,7 +105,7 @@ func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := tc.holds
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
 			suspended.SuspendedBy = SuspendedByDaemon
@@ -135,6 +138,7 @@ func TestARuleResumeOfWorkTheIssueLeftResumesNoSession(t *testing.T) {
 // The control is the same retry while its work holds, which relaunches the claim, in the new
 // session its FreshSession asks for.
 func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		holds bool
@@ -145,7 +149,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := tc.holds
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			failed := queuedClaim()
 			failed.State, failed.Generation, failed.Session, failed.SessionFile = StateFailed, 1, session, sessionFile
 			failed.Failure, failed.FailureCause = "launch failures ran out", CauseNeverRegistered
@@ -180,6 +184,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 // role's next work resumes it by rule. The control is the same parked start whose work still holds
 // at the turn, which launches.
 func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		holds  bool
@@ -190,7 +195,7 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
-			h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+			h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 			second := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.must(RequestSpawn{Claim: h.token})
 			h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
@@ -222,17 +227,16 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 	}
 }
 
-// A start that brings its role back and hands it nothing (the promotion's start of a role of a
-// mid-phase member that has run) can have its launch parked by the wake pacing, and while it
-// waits a task can reach the claim: a tester's return to implementing, whose task the outbox
-// delivers to the claim it finds launching (deliverLater), a production check look's task, or an
-// operator's own task, which names no phase. By the turn the issue has left the start's work, so
-// the launch goes on for the task the claim holds where its send would still deliver it
-// (pendingWorkHolds): the claim is not suspended, its process starts, and the task it is sent at
-// its ready is that one. A task of no phase is never put to the phase judge, and holds by it,
-// whatever that judge would answer of a phase, but a look's task is held to its look as its send
-// holds it (lookHolds): the launch goes on for an operator's task and for the task of a look that
-// holds. The controls are the same park over a newer task its send would drop as well
+// A start that brings its role back and hands it nothing can have its launch parked by the wake
+// pacing, and while it waits a task can reach the claim: a tester's return to implementing, whose
+// task the outbox delivers to the claim it finds launching (deliverLater), a production check
+// look's task, or an operator's own task, which names no phase. By the turn the issue has left the
+// start's work, so the launch goes on for the task the claim holds where its send would still
+// deliver it (pendingWorkHolds): the claim is not suspended, its process starts, and the task it is
+// sent at its ready is that one. A task of no phase is never put to the phase judge, and holds by
+// it, whatever that judge would answer of a phase, but a look's task is held to its look as its
+// send holds it (lookHolds): the launch goes on for an operator's task and for the task of a look
+// that holds. The controls are the same park over a newer task its send would drop as well
 // (pendingDrop) — a task of a phase the issue left, a look's whose look ended, a retro's wake its
 // tree takes no more, a retro after a close that is no longer open, an older daemon's ask of an
 // update round, the daemon's own delivery of a relaunch's record that no longer tells — each of
@@ -249,6 +253,7 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 // look's, the retro wake's, the retro's and the update round's tasks start a process. The relaunch
 // record's delivery is no work of the claim's (HoldsWork) before any drop is asked.
 func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T) {
+	t.Parallel()
 	look := CheckLook{Look: 2, OpenedAt: epoch}
 	lookTask := RequestDeliver{ID: "outbox:42", Row: 42, Task: "Production check of LEGION-209.", Generation: 1,
 		CheckLook: look, LookID: "LOOKIDOFLOOKTWO"}
@@ -278,7 +283,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			broughtBackHolds := true
 			h := pacedHarness(t, wakeRate, func(deps *Deps) {
-				deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 					if d.Phase == phase.Testing {
 						return broughtBackHolds, nil
 					}
@@ -336,8 +341,9 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 // retry no longer clearing Claim.Start): its turn then judges the work, and suspends the claim with
 // no process started.
 func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testing.T) {
+	t.Parallel()
 	holds := true
-	h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+	h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 	second := h.machineFor(wakeClaim(secondToken, StateQueued))
 	h.must(RequestSpawn{Claim: h.token})
 	h.mustPostTo(second, RequestSpawn{Claim: secondToken, Start: startOfPhase})
@@ -364,9 +370,10 @@ func TestAnOperatorsRetryOfAParkedStartOfWorkTheIssueLeftRunsItsLaunch(t *testin
 // The negative control is the read's failure handed to relaunchRefused, whose line says the
 // lifecycle check of the relaunch failed.
 func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
+	t.Parallel()
 	failing := false
 	h := pacedHarness(t, wakeRate, func(d *Deps) {
-		d.PhaseHolds = func(context.Context, Claim, Delivery) (bool, error) {
+		d.StepStands = func(context.Context, Claim, Delivery) (bool, error) {
 			if failing {
 				return false, errors.New("read LEGION-209: connection refused")
 			}
@@ -401,6 +408,7 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 // row's error among it (wantNoTimerFaults), and logs nothing at Error. The control is the same
 // parked start whose work still holds at the grant, which starts once while the next start waits.
 func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		holds bool
@@ -411,7 +419,7 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
 			h := podHarness(t, "")
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			first, second := h.podRole(claim.RoleArchitect, StateSuspended), h.podRole(claim.RoleImplementer, StateSuspended)
 			third := h.podRole(claim.RoleTester, StateSuspended)
 			h.mustPostTo(first.m, RequestResume{Claim: first.token, By: SuspendedByOperator})
@@ -447,6 +455,7 @@ func TestAStartParkedAtThePodsGateIsJudgedAgainAtItsGrant(t *testing.T) {
 // minute, over a claim that holds no task, starts no process and the claim is suspended for the
 // daemon. The control is the same retry while the work holds, which resumes the session again.
 func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		holds   bool
@@ -458,7 +467,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
 			h := newBareHarness(t)
-			phaseHoldsAnswering(&holds, nil)(&h.deps)
+			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateSuspended, 1, session, sessionFile
 			suspended.SuspendedBy = SuspendedByDaemon
@@ -495,6 +504,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 // The negative control is the window's end judging nothing (the startHolds of reviveAfterWindow's
 // closure deleted): the launch is then made for work the issue has left.
 func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		holds  bool
@@ -505,7 +515,7 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			holds := true
-			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { phaseHoldsAnswering(&holds, nil)(&h.deps) })
+			h, s := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 			until := h.clock.Now().Add(testProbe)
 			refused := false
 			s.refuseWhere(func(method string, _ Claim) bool {
@@ -550,6 +560,7 @@ func TestAStartWhoseSpawnMetTheWindowIsJudgedAtTheWindowsEnd(t *testing.T) {
 // deleted), which launches a second time, and the spawn's or the retry's row without suspended
 // among its ends, which joins the row's own error to the request's answer.
 func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
+	t.Parallel()
 	for _, request := range []struct {
 		name  string
 		claim func() Claim
@@ -579,7 +590,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 			t.Run(request.name+": "+tc.name, func(t *testing.T) {
 				holds := true
 				h := newBareHarness(t)
-				phaseHoldsAnswering(&holds, nil)(&h.deps)
+				stepStandsAnswering(&holds, nil)(&h.deps)
 				if err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
 					t.Fatal(err)
 				}
@@ -623,6 +634,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 // The negative control is the rebuild forgetting the start's work its row kept (rebuild building
 // over the row with Start cleared): the relaunch then launches.
 func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		holds  bool
@@ -636,7 +648,7 @@ func TestARebuiltParkedStartOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
 				h.pace = pacedDeps(wakeRate)
 				h.pace(&h.deps)
-				phaseHoldsAnswering(&holds, nil)(&h.deps)
+				stepStandsAnswering(&holds, nil)(&h.deps)
 			})
 			other := h.machineFor(wakeClaim(secondToken, StateQueued))
 			h.mustPostTo(other, RequestSpawn{Claim: secondToken})
@@ -686,6 +698,7 @@ func (j joinOf) Unwrap() []error { return j }
 // row's error that a decision moved its claim outside its end states, or a write that failed
 // beside the suspension. nil and a join of nothing are no start left.
 func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
+	t.Parallel()
 	left := fmt.Errorf("start of %s for phase testing of run 1: %w", testToken, ErrStartLeft)
 	outside := fmt.Errorf("supervise: row %q moved %s from %s to %s, %w", "launch", testToken, StateQueued, StateSuspended, errOutsideRow)
 	written := errors.New("put claim: the store did not answer")
@@ -720,6 +733,7 @@ func TestStartLeftAloneReadsAnAnswerOfTheStartLeftAndNothingMore(t *testing.T) {
 // The negative control is startReadFailed answering the read's error with no retryLaunchAtProbe:
 // the claim then stays queued with no process, and nothing starts one.
 func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		task    *Delivery
@@ -732,7 +746,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			readFails := true
 			h := newBareHarness(t)
-			h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 				switch {
 				case readFails && d.Phase == tc.failing:
 					return false, errors.New("read LEGION-209: connection refused")
@@ -773,6 +787,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 // written (NormalizeClaim), and the change is reported so the boot writes the row back. A claim
 // with no process keeps its start: its launch is still to be judged by it.
 func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T) {
+	t.Parallel()
 	process := &runtime.Locator{Runtime: "fake", Claim: testToken, Incarnation: "inc-1"}
 	for _, tc := range []struct {
 		name    string
@@ -791,5 +806,69 @@ func TestNormalizeClaimClearsTheStartOfAClaimThatRecordsItsProcess(t *testing.T)
 		if _, changed := NormalizeClaim(&c); c.Start != tc.want || changed != tc.changed {
 			t.Errorf("NormalizeClaim of %s left the start %+v and reported a change %v, want %+v and %v", tc.name, c.Start, changed, tc.want, tc.changed)
 		}
+	}
+}
+
+func TestKeptStartRetainsItsOriginalObligation(t *testing.T) {
+	want := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
+	start := StartWork{Agent: "worker", Obligation: want}
+	got := start.kept()
+	if got.Agent != "" || got.Obligation != want {
+		t.Fatalf("kept start = %+v, want no admission agent and original obligation %+v", got, want)
+	}
+}
+
+// A launch the previous daemon left parked keeps its original obligation through the restart: the
+// boot's relaunch of it (RequestSpawn.Unfinished) that fails records the failure against that
+// exact episode and the relaunch's own launch generation, read back from the stored claim, not
+// from anything the relaunch request carries. The negative control is the same restart of a
+// claim whose stored start holds no obligation, which records nothing.
+func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
+	identity := StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 2, Kind: "step", Subject: "LEGION-208/a/2/tester/4", Episode: 17}
+	for _, tc := range []struct {
+		name     string
+		identity StartObligation
+		want     bool
+	}{
+		{"a parked start with its obligation", identity, true},
+		{"a parked start with no obligation", StartObligation{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return true, nil }
+			var got StartObligation
+			var launch uint64
+			calls := 0
+			h.deps.RecordStartFailure = func(_ context.Context, _ claim.Token, o StartObligation, g uint64, _ string) (bool, error) {
+				calls++
+				got, launch = o, g
+				return true, nil
+			}
+			released := queuedClaim()
+			released.Generation, released.Start = 1, startOfPhase
+			released.Start.Obligation = tc.identity
+			if err := h.store.PutClaim(h.ctx, released); err != nil {
+				t.Fatal(err)
+			}
+			h.start(released)
+			h.restart()
+			h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
+
+			_ = h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
+
+			if !tc.want {
+				if calls != 0 {
+					t.Fatalf("recorded %d failures for a start with no obligation, want none", calls)
+				}
+				return
+			}
+			// The released claim is at launch 1; the boot's relaunch is launch 2, which fails and is
+			// the one recorded; its retry, launch 3, starts. A failure must name its own launch, so a
+			// later delayed write of it cannot overwrite launch 3's (the store's generation fence).
+			if calls != 1 || got != tc.identity || launch != 2 || h.claim().Generation != 3 {
+				t.Fatalf("recorded %d failures for %+v at launch %d (claim now at %d), want one for the original obligation %+v at the failed launch 2",
+					calls, got, launch, h.claim().Generation, tc.identity)
+			}
+		})
 	}
 }

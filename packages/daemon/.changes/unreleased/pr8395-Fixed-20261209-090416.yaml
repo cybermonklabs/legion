@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  Fixed load-sensitive shim adoption, workspace-read and git-lock-age tests.
+  Added `Clock.WithTimeout` to `internal/shim` so command budgets use the
+  injected clock, advanced the 200 ms timeout test only after `jj` records its
+  invocation, checked stale git-lock note ages against the request interval
+  while asserting that adoption preserves the planted lock time, and shared the
+  `useCommandBudget` and `commandBudgetMillis` test helpers in `shim/stop_test.go`.
+  Inherited-pipe drain bounds use `testwait.Remaining`; request budgets use the
+  injected clock.
+time: 2026-12-09T09:04:16Z
+custom:
+  Issue: pr8395

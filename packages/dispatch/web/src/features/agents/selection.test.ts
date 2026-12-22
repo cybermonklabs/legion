@@ -62,9 +62,6 @@ test("the header count scopes the selected count to the matching rows and names 
   );
 });
 
-// Only a current list says who is absent (`useAgents`): one whose latest read failed keeps its
-// last rows, so a selected session missing from them is of unknown state, as the composer's chip
-// says, and never no longer listed.
 test("a selected session missing from a current list is no longer listed, and one missing from a list that is not current is of unknown state", () => {
   // The same selection over the same rows; only whether the list is current differs.
   expect(summary(["planner", "gone"])).toBe(
