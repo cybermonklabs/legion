@@ -505,10 +505,11 @@ func TestADocumentRouteResolvesItsCallerOnce(t *testing.T) {
 	}
 }
 
-// TestTheGateRefusesACallerWhoseLookupFails: every row of the table whose class reads the caller's
-// viewer (all but sightOwn and sightDeployment; a bearer-only row refuses a browser first), its
-// handler replaced by a counter, is sent its probe at a browser while every read of the sign-in
-// fails (flakyIdentity): no handler runs, and the gate answers the lookup's own 503
+// TestTheGateRefusesACallerWhoseLookupFails: each row whose sight gate checks the caller,
+// with its handler replaced by a counter, is sent its probe at a browser while every sign-in
+// lookup fails. The roster's grant is checked by the real handler instead
+// (TestProjectExclusionRosterAdmitsOnlyTheProjectReader). No other handler runs, and
+// the gate answers the lookup's own 503
 // SIGNIN_UNAVAILABLE (requestViewerOf) on at least one row of each such class. Before the document
 // check's own tests found it, the gate took a failed lookup for a caller that did not authenticate
 // and passed the request on for a layer behind to refuse, so a handler that reads no caller of its
@@ -521,7 +522,7 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	served.deps.Identity = flaky
 	refusedBy := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Sight == sightRosterGrant || route.Auth == authBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -580,7 +581,7 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}}
 	classes := map[sightClass]int{}
 	for _, route := range readOnlyTable() {
-		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Auth == authBearer {
+		if route.Sight == sightOwn || route.Sight == sightDeployment || route.Sight == sightRosterGrant || route.Auth == authBearer {
 			continue
 		}
 		name := route.Method + " " + route.Pattern

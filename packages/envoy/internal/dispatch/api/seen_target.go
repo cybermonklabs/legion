@@ -35,7 +35,7 @@ import (
 // for a viewer that sees every row (viewerSeesEveryRow). A credential that does not resolve, a name
 // no row holds and a row the caller sees pass unmarked, to be answered as they were. The row is
 // read as it stands now (asof.WithoutCut), whatever cut the request reads at, since nothing moves
-// an ask or an issue between projects, and a failed read is a 500.
+// an ask or an issue between projects. A failed viewer read refuses before reading the row.
 func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	seen, hidden := s.seenTargetOf(route, handler)
 	if seen == nil {
@@ -51,7 +51,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 		r = requestWithViewer(r, caller)
 		viewer, err := s.requestViewer(r.Context())
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return
 		}
 		if viewerSeesEveryRow(viewer) {

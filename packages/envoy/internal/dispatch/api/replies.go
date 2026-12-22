@@ -638,9 +638,10 @@ type myRepliesRead struct {
 	from *myRepliesCursor
 	// after is where a Dismissed page reads forward from, the rows above it, oldest dismissal
 	// first; nil for none. Only GET /api/v2/me/threads names one.
-	after    *myRepliesCursor
-	issue    string
-	artifact *string
+	after     *myRepliesCursor
+	afterText *string
+	issue     string
+	artifact  *string
 	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree.
 	trees bool
 }
@@ -680,13 +681,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	// An Agent row has no issue and no document, so a read narrowed to one owner holds none.
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	var credential model.Actor
-	if wantReply {
-		var err error
-		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
+	credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
+	if err != nil {
+		return displaymodel.MyRepliesResponse{}, err
 	}
 
 	login := model.CanonicalLogin(caller.ID)
@@ -699,6 +696,15 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	viewer, err := snapshotSightViewer(ctx, tx, credential)
+	if err != nil {
+		return displaymodel.MyRepliesResponse{}, err
+	}
+	if after != nil {
+		if err := dismissedAfterWritten(ctx, tx, caller, *read.afterText, after); err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
+	}
 	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -725,11 +731,6 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
 	if wantReply {
-		// Resolve access in the read snapshot so that the page and the total use the same grants.
-		viewer, err := access.Resolve(ctx, tx, credential)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
 		countQuery, pageQuery := myRepliesQueries(state, from)
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)

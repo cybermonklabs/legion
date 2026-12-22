@@ -688,6 +688,17 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	state := query.State
 	var questions *referenceQuestions
 	if query.Source != "" {
+		// The map reads a document before the list snapshot opens. Refuse a restricted
+		// caller before reading that document; recheck inside the later list snapshot.
+		r = requestWithViewer(r, actor)
+		viewer, err := s.requestViewer(r.Context())
+		if err == nil {
+			err = requireUnrestrictedSnapshot(r.Context(), viewer)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		kind, id, err := askSource(query.Source)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -753,7 +764,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := access.Resolve(r.Context(), tx, actor)
+		viewer, err := snapshotSightViewer(r.Context(), tx, actor)
 		if err != nil {
 			return err
 		}
