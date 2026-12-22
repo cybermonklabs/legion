@@ -426,8 +426,9 @@ func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *
 			t.Fatalf("%s the second session = %d; body %s", op, status, body)
 		}
 		if op == "stop" {
-			testwait.Eventually(t, "the adopted process to stop before the explicit retry", func() bool {
-				return r.claim(registering.Token).Locator == nil
+			testwait.Eventually(t, "the adopted process to retire before the explicit retry", func() bool {
+				stopped := r.d.claim(registering.Token)
+				return stopped.State == string(supervise.StateRetired) && stopped.Locator == nil
 			})
 		}
 	}

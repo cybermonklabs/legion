@@ -55,28 +55,14 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
-// A plugin of the release before PlanRatingContract completes its retro with no rating, and the
-// daemon takes it and writes no rating. The case is the one a deploy meets: the implementer is in
-// its retro's turn when the daemon of the release before stops, and the daemon of this release
-// boots on the store it left, where the claim records the contract its plugin registered,
-// PlanRatingContract-1. The run is one of that release, whose sign-off moves the issue into its
-// retro (walkTodaysLine). That release wrote no plan: this one writes the run's plan at the move out
-// of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
-// one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
-// holds no row of it. Dispatch then holds what the release before wrote of the run: its step
-// records and no plan. This daemon's pass posts the relaunch of a stale claim in a turn that began
-// before the daemon started, and the claim holds that relaunch for its turn's end and is served
-// until then (refreshStalePlugins, supervise's holdStaleRelaunch, api's staleClaim). So the old plugin's
-// completion of the retro, which carries no rating, is taken: the issue moves to merging, the
-// relaunch comes at the turn's end, the walk ends at done, and the read by project lists the issue
-// with no plan and no rating. The merge's record ends after the retro's completion, and a lane runs
-// an issue's records one at a time in the order they are due (outbox_lanes.go), so a plan or a
-// rating the daemon had written after the boot would have run before the read holds the seven
-// records.
+// A plugin from before PlanRatingContract can finish its in-progress retro without a rating
+// after a daemon deploy. The same completion is refused on the current contract before the
+// deploy. The test rolls back the stored plugin contract and removes the plan node to match
+// what the old release left, without changing the running turn.
 //
-// Before the deploy, the same completion from the same claim at this release's contract is
-// refused PLAN_RATING_REQUIRED, so the contract the claim records is what decides, and the
-// daemon's own view of the claim after the boot must read the old contract.
+// The retro requires no newer plugin, so ending its turn leaves the adopted implementer idle.
+// The merge's step record follows the retro's completion on the issue's records lane, so the
+// project read after the seven step records catches any plan or rating the new daemon wrote.
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -104,12 +90,14 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	}
 
 	r.finish(implementer, "", r.retroCompletion(nil), phase.Merging)
-	// The stale claim's relaunch, which the boot held for the turn's end.
-	r.awaitLaunch(implementer.token)
+	implementer.waitState(supervise.StateIdle)
 	r.merge()
 	var steps stepRecordsRead
 	r.waitSteps("the seven records of the walk whose retro gave no rating", func(got stepRecordsRead) error { steps = got; return stepsHold(got, stepRecordsSeven) })
 	r.waitPlans("the finished issue whose retro gave no rating", []ratedWant{{walkIssue: r.issues[0], steps: steps, unplanned: true}})
+	if launched := launchesOf(r.rt, implementer.token); len(launched) != 0 {
+		t.Fatalf("the unrated retro relaunched the adopted implementer: %+v", launched)
+	}
 }
 
 // ratedWant is what the read by project must list of one issue: the issue, with the title Dispatch
