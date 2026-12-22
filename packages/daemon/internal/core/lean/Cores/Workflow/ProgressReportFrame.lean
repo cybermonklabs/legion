@@ -196,7 +196,7 @@ theorem stepAt_before {t : Task} {p : Int64} (hok : (stepAt t t.«at»).2 = true
 /-- A taken report of its task's current run returns, where it names a place, to one before its task's place. -/
 theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hC : Current s r) (hp : 0 < r.returnTo) :
     r.returnTo < (Case.task s r).«at» := by
-  have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inl hr)))
+  have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inr (Or.inl hr))))
   have he : returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo = "" :=
     Classical.byContradiction fun hw => hn ⟨hp, hw⟩
   have hsite : site s r = (Case.task s r).«at» := by

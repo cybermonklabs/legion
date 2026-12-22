@@ -62,7 +62,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 				readmitRoot(t, pool, engine, "LEGION-208")
 				walkTodaysLineTo(t, pool, engine, "LEGION-208", request.at)
 			}, codes[request.name].generation, func(fact intake.Fact, now record.Issue, _ record.StepEntry) *intake.Refusal {
-				return fact.(intake.ArchitectRequest).StaleGeneration(now.Generation)
+				return staleGenerationOf(fact, now.Generation)
 			}},
 		}
 		if request.at == phase.Accepting {
@@ -72,7 +72,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 				move(t, pool, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 			}, codes[request.name].entry, func(fact intake.Fact, _ record.Issue, nowEntry record.StepEntry) *intake.Refusal {
-				return fact.(intake.EnteredRequest).StaleEntry(nowEntry)
+				return staleEntryOf(fact, nowEntry)
 			}})
 		}
 		for _, window := range windows {

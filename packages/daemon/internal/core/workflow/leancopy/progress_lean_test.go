@@ -96,16 +96,20 @@ func TestLean_Faults_ProgressUnreadWaits_control(t *testing.T) {
 	progressModFaultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.control")
 }
 
+var progressModSignOffRest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRest",
+	"Workflow.SignOffRest.settleAttestations_of")
+
+func TestLean_SignOffRest_settleAttestations_of(t *testing.T) {
+	progressModSignOffRest.Check(t, "Workflow.SignOffRest.settleAttestations_of")
+}
+
 var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAttestPass",
-	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settle_preserves",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_grows_of",
-	"Workflow.ProgressReport.settleAttestations_keeps")
-
-func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
-	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
-}
+	"Workflow.ProgressReport.settleAttestations_keeps",
+	"Workflow.ProgressReport.grows_acceptedMove",
+	"Workflow.ProgressReport.acceptedMove_keeps")
 
 func TestLean_ProgressReport_settle_preserves(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_preserves")
@@ -121,6 +125,14 @@ func TestLean_ProgressReport_settleAttestations_grows_of(t *testing.T) {
 
 func TestLean_ProgressReport_settleAttestations_keeps(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settleAttestations_keeps")
+}
+
+func TestLean_ProgressReport_grows_acceptedMove(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.grows_acceptedMove")
+}
+
+func TestLean_ProgressReport_acceptedMove_keeps(t *testing.T) {
+	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.acceptedMove_keeps")
 }
 
 var progressModProgressAvailable = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAvailable",
@@ -1337,6 +1349,38 @@ func TestLean_ProgressReport_taken_keeps_of(t *testing.T) {
 	progressModProgressReportTaken.Check(t, "Workflow.ProgressReport.taken_keeps_of")
 }
 
+var progressModProgressRequests = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRequests",
+	"Workflow.ProgressRequests.moveBack_keeps",
+	"Workflow.ProgressRequests.waitAgent_unwaited",
+	"Workflow.ProgressRequests.restartOut_keeps",
+	"Workflow.ProgressRequests.eventKeeps_backward",
+	"Workflow.ProgressRequests.eventKeeps_retry",
+	"Workflow.ProgressRequests.eventKeeps_workerLost")
+
+func TestLean_ProgressRequests_moveBack_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.moveBack_keeps")
+}
+
+func TestLean_ProgressRequests_waitAgent_unwaited(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.waitAgent_unwaited")
+}
+
+func TestLean_ProgressRequests_restartOut_keeps(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.restartOut_keeps")
+}
+
+func TestLean_ProgressRequests_eventKeeps_backward(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_backward")
+}
+
+func TestLean_ProgressRequests_eventKeeps_retry(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_retry")
+}
+
+func TestLean_ProgressRequests_eventKeeps_workerLost(t *testing.T) {
+	progressModProgressRequests.Check(t, "Workflow.ProgressRequests.eventKeeps_workerLost")
+}
+
 var progressModProgressSelfCovered = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCovered",
 	"Workflow.Progress.write_selfCovered",
 	"Workflow.Progress.write_noMergeWaits",
@@ -1449,6 +1493,28 @@ func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settle_of")
+}
+
+var progressModProgressSignOff = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSignOff",
+	"Workflow.ProgressSignOff.settleSignOffs_of",
+	"Workflow.ProgressSignOff.settleSignOffs_keeps",
+	"Workflow.ProgressSignOff.signOff_cases",
+	"Workflow.ProgressSignOff.eventKeeps_signOff")
+
+func TestLean_ProgressSignOff_settleSignOffs_of(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_of")
+}
+
+func TestLean_ProgressSignOff_settleSignOffs_keeps(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_keeps")
+}
+
+func TestLean_ProgressSignOff_signOff_cases(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.signOff_cases")
+}
+
+func TestLean_ProgressSignOff_eventKeeps_signOff(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.eventKeeps_signOff")
 }
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
@@ -1753,4 +1819,65 @@ func TestLean_Witnesses_ReachMergeMissing_answer_closes(t *testing.T) {
 
 func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 	progressModWitnessesReachMergeMissing.Check(t, "Workflow.Witnesses.ReachMergeMissing.control_own_head_only")
+}
+
+var progressModWitnessesRoundQuietVerifying = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.RoundQuietVerifying",
+	"Workflow.Witnesses.RoundQuietVerifying.roundQuietTwo_holds",
+	"Workflow.Witnesses.RoundQuietVerifying.waits_rise",
+	"Workflow.Witnesses.RoundQuietVerifying.round_moves",
+	"Workflow.Witnesses.RoundQuietVerifying.roundQuiet_rejects")
+
+func TestLean_Witnesses_RoundQuietVerifying_roundQuietTwo_holds(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.roundQuietTwo_holds")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_waits_rise(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.waits_rise")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_round_moves(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.round_moves")
+}
+
+func TestLean_Witnesses_RoundQuietVerifying_roundQuiet_rejects(t *testing.T) {
+	progressModWitnessesRoundQuietVerifying.Check(t, "Workflow.Witnesses.RoundQuietVerifying.roundQuiet_rejects")
+}
+
+var progressModWitnessesSignOffSettleUnfixed = leanlink.NewTheorems("../../lean",
+	"Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+	"Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
+	"Workflow.Witnesses.SignOffSettleUnfixed.readings_agree",
+	"Workflow.Witnesses.SignOffSettleUnfixed.differs",
+	"Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+	"Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
+	"Workflow.Witnesses.SignOffSettleUnfixed.control",
+	"Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
+
+func TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_readings_agree(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.readings_agree")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_differs(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.differs")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_refutes(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.refutes")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_copy_meets(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_control(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.control")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_close_premises(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
 }
