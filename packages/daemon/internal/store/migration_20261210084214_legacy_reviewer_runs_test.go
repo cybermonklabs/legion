@@ -367,6 +367,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.StartFreshVersion)
 	store.ApplyVersion(t, st, store.TaskMergerDebtsVersion)
 	store.ApplyVersion(t, st, store.AuxiliaryAttestationRunsVersion)
+	store.ApplyVersion(t, st, store.PlanNeedsRecordedVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

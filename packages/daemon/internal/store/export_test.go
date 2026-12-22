@@ -30,3 +30,4 @@ const (
 )
 
 const PullRequestDraftVersion = 20261212225005
+const PlanNeedsRecordedVersion = 20261222060122

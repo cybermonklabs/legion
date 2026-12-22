@@ -19,29 +19,35 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 	r := newRig(t, phase.Implementing, nil)
 	records := record.NewStore()
 	const generation = 7
+	const place = 2
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, true,
 			contractTask{id: "b", roles: []string{"implementer"}},
 			contractTask{id: "m", needs: []string{"t"}, roles: []string{"implementer"}},
-			contractTask{id: "t", needs: []string{"b"}, roles: []string{"tester"}}); err != nil {
+			contractTask{id: "t", roles: []string{"implementer", "tester"}}); err != nil {
 			return err
 		}
-		for _, id := range []string{"b", "t"} {
-			if err := standTask(ctx, tx, id, contractStep(1), record.TaskDone); err != nil {
-				return err
-			}
-			if err := records.SetPassedHead(ctx, tx, issueKey, generation, id, "h"+id); err != nil {
-				return err
-			}
+		if err := standTask(ctx, tx, "t", contractStep(place), record.TaskDone); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, issueKey, generation, "t", "ht"); err != nil {
+			return err
 		}
 		if err := standTask(ctx, tx, "m", contractStep(1), record.TaskRunning); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleTester,
-			StepTask: "t", StepPlace: 1, HandoffCommit: "ht", HandoffRecord: "ordinary-report", CompletedAt: epoch.Add(-time.Minute)})
+			StepTask: "t", StepPlace: place, HandoffCommit: "ht", HandoffRecord: "ordinary-report", CompletedAt: epoch.Add(-time.Minute)})
 	})
-	line := r.load(workflow.Event{}).Tasks[2].Line[0]
-	worker := line.Claim
+	var worker string
+	for _, task := range r.load(workflow.Event{}).Tasks {
+		if task.ID == "t" && len(task.Line) >= place && task.Line[place-1].Role == workflow.Tester {
+			worker = task.Line[place-1].Claim
+		}
+	}
+	if worker == "" {
+		t.Fatal("the loaded task t has no tester claim")
+	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Plan(ctx, tx, issueKey, generation)
 		if err != nil {
@@ -51,7 +57,7 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		if !found {
 			t.Fatal("the fixture has no task t")
 		}
-		old, err := records.StartRun(ctx, tx, tester.ID, contractStep(1), record.RunStart{
+		old, err := records.StartRun(ctx, tx, tester.ID, contractStep(place), record.RunStart{
 			Claim: claim.Token(worker), StartedAt: epoch.Add(-time.Minute),
 			Entry:  record.RunEntry{Entry: 5, Task: "ordinary work", Given: "ordinary work"},
 			Record: func(record.StepRef) record.StepRecord { return record.StepRecord{} },
@@ -63,10 +69,10 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		return err
 	})
 	before := r.load(workflow.Event{})
-	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "b", Head: "hb"}}}
-	asked := workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: 1, Phase: workflow.Testing,
+	read := &workflow.AuxiliaryRead{Head: "ht", Inputs: []workflow.Input{{Key: "t", Head: "ht"}}}
+	asked := workflow.NewAwaitAgent(ms(epoch), workflow.Owe{Task: "t", Place: place, Phase: workflow.Testing,
 		Role: workflow.Tester, Claim: worker, AuxiliaryRead: read})
-	r.apply("extra-at-hb", asked)
+	r.apply("extra-at-ht", asked)
 	starts := r.starts()
 	if len(starts) != 1 {
 		t.Fatalf("want one queued start, got %d: %+v", len(starts), starts)
@@ -85,12 +91,12 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		t.Fatalf("starting the extra step changed standing or lost its open run: %s runs=%+v", describeTasks(open), open.OpenRuns)
 	}
 	const recorded = "extra-report"
-	r.apply("extra-at-hb-complete", workflow.NewReport(ms(epoch), workflow.Report{Key: "extra-report", Task: "t", Claim: worker,
+	r.apply("extra-at-ht-complete", workflow.NewReport(ms(epoch), workflow.Report{Key: "extra-report", Task: "t", Claim: worker,
 		Role: workflow.Tester, Entry: 6, Serving: generation, Generation: generation, Commit: "ht", Verdict: workflow.VerdictPass, Record: recorded,
-		Read: workflow.AttestationRead{Task: "t", Position: 1, Entry: 6, Head: read.Head, Inputs: read.Inputs}}))
+		Read: workflow.AttestationRead{Task: "t", Position: place, Entry: 6, Head: read.Head, Inputs: read.Inputs}}))
 	after := r.load(workflow.Event{})
 	if !reflect.DeepEqual(before.Tasks, after.Tasks) || !reflect.DeepEqual(before.Rows, after.Rows) || len(after.OpenRuns) != 0 || len(after.Evidence) != 1 ||
-		after.Evidence[0].Entry != 6 || after.Evidence[0].SourceHead != "hb" || after.Evidence[0].Report != recorded {
+		after.Evidence[0].Entry != 6 || after.Evidence[0].SourceHead != "ht" || after.Evidence[0].Report != recorded {
 		t.Fatalf("exact report was not taken independently: tasks=%s runs=%+v evidence=%+v", describeTasks(after), after.OpenRuns, after.Evidence)
 	}
 }
