@@ -286,8 +286,17 @@ function clientEnvironment(repo: string, env: Record<string, string | undefined>
   };
 }
 
-function client(repo: string, args: string[], env: Record<string, string | undefined> = {}) {
-  return Bun.spawnSync(clientArgs(repo, args), {
+function client(
+  repo: string,
+  args: string[],
+  env: Record<string, string | undefined> = {},
+  guardSeconds?: string
+) {
+  const command = clientArgs(repo, args);
+  const argv = guardSeconds
+    ? ["timeout", "-s", "INT", "-k", "1", guardSeconds, ...command]
+    : command;
+  return Bun.spawnSync(argv, {
     cwd: repo,
     env: clientEnvironment(repo, env),
     stdout: "pipe",
@@ -2198,7 +2207,7 @@ test("the client retries a Job read and reports missing evidence", () => {
   expect(result.stderr.toString()).toContain("no cc for --race");
   expect(readFileSync(join(out, "step-1.log"), "utf8")).toBe("partial log\n");
   expect(readFileSync(join(dir, "job-events"), "utf8")).toBe("first\ndeleted\n");
-  expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\nattempted\n");
+  expect(readFileSync(join(dir, "job-copies"), "utf8")).toBe("attempted\n");
   expect(result.stdout.toString()).toContain("Job admission: suspended=false start=not-started");
   expect(result.stdout.toString()).not.toContain("VERDICT");
 });
@@ -3046,7 +3055,7 @@ esac
   expect(readFileSync(deleted, "utf8")).toBe("deleted\n");
 });
 
-function artifactJob() {
+function artifactJob(guardSeconds?: string) {
   const dir = scratch();
   const repo = checkout(dir);
   const bin = join(dir, "bin");
@@ -3085,10 +3094,18 @@ ${straceAnswers}if [[ "$last" == gs://* ]]; then exit 0; fi
 case "$*" in
   *"objects describe"*"artifacts.tar"*) echo "\${ARTIFACT_SIZE:-1}";;
   *"objects describe"*) echo 1;;
-  *"/out/builds/"*"verdict.tsv"*) cp "$FIXTURE/verdict.tsv" "$last";;
+  *"/out/builds/"*"verdict.tsv"*)
+    if [ -n "\${VERDICT_COPIES:-}" ]; then printf 'copy\\n' >> "$VERDICT_COPIES"; fi
+    cp "$FIXTURE/verdict.tsv" "$last";;
   *"/out/builds/"*"run.json"*) cp "$FIXTURE/run.json" "$last";;
   *"/out/builds/"*"step-1.log"*) cp "$FIXTURE/step-1.log" "$last";;
-  *"/out/builds/"*"step-1.stderr.log"*) cp "$FIXTURE/step-1.stderr.log" "$last";;
+  *"/out/builds/"*"step-1.stderr.log"*)
+    if [ -n "\${HANG_STEP_LOG:-}" ]; then
+      trap '' TERM
+      : > "$HANG_STEP_LOG.started"
+      read -r _ < "$HANG_STEP_LOG"
+    fi
+    cp "$FIXTURE/step-1.stderr.log" "$last";;
   *"/out/builds/"*"artifacts.tar"*) if [ -n "\${DOWNLOAD_MARKER:-}" ]; then touch "$DOWNLOAD_MARKER"; fi; cp "$FIXTURE/artifacts.tar" "$last";;
 esac
 `,
@@ -3115,10 +3132,40 @@ esac
         FIXTURE: fixture,
         PATH: `${bin}:${process.env.PATH}`,
         ...env,
-      }
+      },
+      guardSeconds
     );
   return { dir, bin, fixture, step };
 }
+
+test("the client downloads the verdict once when the first Job read is Complete", () => {
+  const { dir, step } = artifactJob();
+  const copies = join(dir, "verdict-copies");
+  const result = step(join(dir, "out"), { VERDICT_COPIES: copies });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(result.stdout.toString()).toContain("VERDICT pass");
+  expect(readFileSync(copies, "utf8").trim().split("\n")).toHaveLength(1);
+});
+
+test("a gcloud download that ignores TERM times out as a missing verdict", () => {
+  const { dir, step } = artifactJob("45");
+  const out = join(dir, "out");
+  const blocked = join(dir, "blocked-log");
+  expect(Bun.spawnSync(["mkfifo", blocked]).exitCode).toBe(0);
+
+  const result = step(out, {
+    HANG_STEP_LOG: blocked,
+    LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT: "1",
+  });
+
+  expect(existsSync(`${blocked}.started`)).toBe(true);
+  expect(result.exitCode, result.stderr.toString()).toBe(3);
+  expect(result.stdout.toString()).not.toContain("VERDICT");
+  expect(readFileSync(join(out, "job.yaml"), "utf8")).not.toContain(
+    "LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT"
+  );
+  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).env).toEqual({});
+});
 
 test("the client downloads the step's artifacts to its output directory", () => {
   const { dir, bin, fixture, step } = artifactJob();
