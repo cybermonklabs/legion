@@ -209,6 +209,7 @@
       "id": "default",
       "state": "running",
       "needs": [],
+      "qualifiedNeeds": [],
       "kind": "step",
       "phase": "implementing",
       "branch": "legion/LEGION-208",

@@ -99,6 +99,7 @@
           "id": "default",
           "state": "running",
           "needs": [],
+          "qualifiedNeeds": [],
           "kind": "step",
           "phase": "reviewing",
           "branch": "legion/LEGION-208",
