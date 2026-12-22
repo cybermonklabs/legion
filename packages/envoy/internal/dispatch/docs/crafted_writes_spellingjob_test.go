@@ -125,11 +125,12 @@ type craftedCheck struct {
 // requireCraftedWrite holds a crafted write: stored, under the raised H (workBoundService), by no
 // hold, within the byte bound and never in the base's spelling, its answer the stored bytes, the
 // room's tree the parse of the stored bytes, each work-bound line naming its node's writer and
-// shape, the series counting each stop, each spelling the bound did not stop within its bound, the
-// stop or its absence where the row asserts one (craftedCheck.stop), each top-level block no line
-// names reading back as written, and where named is given the stored bytes the test's own
-// spelling. It prints the write's line, its time and node among its fields, extra too, whether or
-// not the write holds.
+// shape, or no node where none of the write's spellings left a node lossy unread (a stop at the
+// final whole reading), the series counting each stop, each spelling the bound did not stop
+// within its bound, the stop or its absence where the row asserts one (craftedCheck.stop), each
+// top-level block no line names reading back as written, and where named is given the stored
+// bytes the test's own spelling. It prints the write's line, its time and node among its fields,
+// extra too, whether or not the write holds.
 func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs *storetest.LockedLog, registry *metrics.Registry, w jobWrite, check craftedCheck, row string, extra ...string) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -163,12 +164,22 @@ func requireCraftedWrite(t *testing.T, service *Service, artifactID string, logs
 		lines := strings.Split(linesHolding(logs.String(), artifactID), "\n")
 		t.Fatalf("the room holds another tree than the parse of the stored bytes: %s\nthe document's last lines:\n%s", treeDifference(room, back), strings.Join(lines[max(0, len(lines)-12):], "\n"))
 	}
+	cut := false
+	for _, s := range w.spellings {
+		for _, loss := range s.spelling.Losses {
+			cut = cut || strings.Contains(loss.Cause, pmdoc.CauseWorkBound)
+		}
+	}
 	named := map[string]bool{}
 	for _, line := range stops {
-		if lossField(line, "writer") == "" || lossField(line, "shape") == "" || lossField(line, "block") == "" {
+		writer, shape, block := lossField(line, "writer"), lossField(line, "shape"), lossField(line, "block")
+		if !cut && writer == "" && shape == "" && block == "" {
+			continue
+		}
+		if writer == "" || shape == "" || block == "" {
 			t.Fatalf("a work-bound line names no writer, shape or block: %s", line)
 		}
-		named[lossField(line, "block")] = true
+		named[block] = true
 	}
 	for _, line := range jobLines(logs, roundTripLossLine, artifactID) {
 		named[lossField(line, "block")] = true

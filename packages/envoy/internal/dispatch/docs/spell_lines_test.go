@@ -5,10 +5,13 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // The six lines are the forms the deployment's spelling alert matches: a change to a message, a
@@ -50,6 +53,24 @@ func TestTheSpellingAlertLinesKeepTheirContract(t *testing.T) {
 				t.Fatalf("the lines read\n%s\nwant\n%s", got, form.want)
 			}
 		})
+	}
+}
+
+// A spelling the work bound stopped at its final whole reading cuts no node, and is still logged,
+// once, naming none, and counted once: the alert reads only the lines.
+func TestAWorkBoundStopThatCutNoNodeIsLoggedAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	var written bytes.Buffer
+	service := &Service{logger: slog.New(slog.NewTextHandler(&written, nil))}
+	registry := metrics.New()
+	service.RegisterSpellingEvents(registry)
+	service.logBounds("INFRA-1", "0b6f1c2e-0000-4000-8000-000000000001", "upload", pmdoc.DocumentSpelling{Rendered: true, Stopped: true})
+	lines := strings.Count(written.String(), workBoundStopMessage)
+	if counts := spellingEventCounts(t, registry); lines != 1 || counts[spellingEventWorkBound] != 1 {
+		t.Fatalf("the stop wrote %d work-bound lines and counted %d, want one of each:\n%s", lines, counts[spellingEventWorkBound], written.String())
+	}
+	if !strings.Contains(written.String(), "cause=work-bound writer=\"\" shape=\"\" block=\"\"") {
+		t.Fatalf("the stop's line names a node:\n%s", written.String())
 	}
 }
 

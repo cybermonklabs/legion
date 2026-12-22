@@ -616,14 +616,21 @@ func (r *spellRun) logUsed(issue func(artifactID string) string) {
 }
 
 // logBounds writes what a spelling a write stored stopped at: at the work bound, a line for each
-// node it left lossy unread, whatever else its loss's cause combines, and one count; at H, one line
-// naming each top-level block whose stored parse differs from the written block, and one count.
+// node it left lossy unread, whatever else its loss's cause combines, or one line naming no node
+// where the stop came at the final whole reading and cut none, since the alert reads the lines,
+// and one count; at H, one line naming each top-level block whose stored parse differs from the
+// written block, and one count.
 func (s *Service) logBounds(issue, artifactID, path string, spelling pmdoc.DocumentSpelling) {
 	if spelling.Stopped {
+		logged := false
 		for _, loss := range spelling.Losses {
 			if strings.Contains(loss.Cause, pmdoc.CauseWorkBound) {
 				logWorkBoundStop(s.log(), artifactID, issue, alertPath(path), loss.Writer, loss.Shape, loss.BlockID)
+				logged = true
 			}
+		}
+		if !logged {
+			logWorkBoundStop(s.log(), artifactID, issue, alertPath(path), "", "", "")
 		}
 		s.countSpellingEvent(spellingEventWorkBound)
 	}
