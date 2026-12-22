@@ -4011,7 +4011,9 @@ export const LegionPlanRegisterRequest = z.strictObject({
  * (`ISSUE_OUTSIDE_TREE`), a stop of a run of the issue that ended before the daemon applied it
  * (`TASK_STALE_GENERATION`), a stop of a root that waits on a person before its first step
  * (`TASK_AWAITING_PERSON`), which a later version of the plan changes, or which stops once the
- * person has answered, every task of an issue whose experiment's group runs the project's
+ * person has answered, since entry 20261220224631 (merged-work-verifies) a stop of a task of an
+ * issue whose merged work verifies (`MERGED_WORK_VERIFIES`), where no task runs and a later version
+ * that adds a task opens the issue's next change, every task of an issue whose experiment's group runs the project's
  * default steps, since its owner stops none of its tasks (`PLAN_NOT_TAKEN`, contract 220), and,
  * since entry 20261125161152 (gate-basis), a stop of a parent that waits in `awaiting_children` on its open Dispatch
  * children (`WAITING_ON_CHILDREN`, naming them and what the architect can do about each). A stop

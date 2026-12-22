@@ -147,10 +147,12 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_beside_merge
 // row it inserts walks the line besideMerge names (RunRetro.RetroBesideMerge): the retro beside
 // the merge for a run its first phase starts, and the line of the release before for a run whose
 // retro step starts with no row, which stands in that retro now. Its completion rules
-// (RunRetro.TaskAttestations) are the column's default for a run its first phase starts, the task
-// attestations as migration 20261206214137 sets it, and false for a run whose retro step starts
-// with no row, a run of the release before, which keeps that release's rules. A row it finds
-// keeps its line and its rules, which only the run's first write chooses.
+// (RunRetro.TaskAttestations) are, for a run its first phase starts, the rules its plan carried
+// from the run before (CarryRunRules, issue_plans.carried_task_attestations) where a next change
+// carried them, else the column's default, the task attestations as migration 20261206214137 sets
+// it; and false for a run whose retro step starts with no row, a run of the release before, which
+// keeps that release's rules. A row it finds keeps its line and its rules, which only the run's
+// first write chooses.
 func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tree string, at time.Time, besideMerge bool) error {
 	const conflict = `
 		on conflict (issue, generation) do update set tree = excluded.tree,
@@ -160,6 +162,16 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 	if !besideMerge {
 		query = `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
 		values ($1, $2, $3, $4, $5, false)` + conflict
+	} else {
+		// The rules a next change carried, where it carried any, go in first; the insert below then
+		// finds the row and keeps them.
+		carried := `with carried as (select bool_or(carried_task_attestations) as attests from issue_plans
+			where issue = $1 and generation = $2)
+		insert into run_retros (issue, generation, tree, started_at, retro_beside_merge, task_attestations)
+		select $1::text, $2::bigint, $3::text, $4::timestamptz, $5::boolean, carried.attests from carried where carried.attests is not null` + conflict
+		if _, err := tx.Exec(ctx, carried, issue, int64(generation), tree, at, besideMerge); err != nil {
+			return fmt.Errorf("mark run %d of %s started with its carried rules: %w", generation, issue, err)
+		}
 	}
 	if _, err := tx.Exec(ctx, query, issue, int64(generation), tree, at, besideMerge); err != nil {
 		return fmt.Errorf("mark run %d of %s started: %w", generation, issue, err)
@@ -167,6 +179,22 @@ func (s *Postgres) MarkRunStarted(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
+// CarryRunRules writes, on every version row of the plan of issue at generation to, the
+// completion rules of the run at generation from (run_retros.task_attestations, false for a run
+// with no row), as issue_plans.carried_task_attestations: a next change that carried the plan of
+// from with its run state (workflow's carryVersion) keeps the rules that run judged its tasks by.
+// The plan reads them where its own run has no row yet (record's planTaskAttestations), and that
+// run's row takes them at its start (MarkRunStarted). A generation whose plan the record does not
+// hold writes nothing.
+func (s *Postgres) CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error {
+	if _, err := tx.Exec(ctx, `update issue_plans set carried_task_attestations = coalesce(
+		(select task_attestations from run_retros where issue = $1 and generation = $2), false)
+		where issue = $1 and generation = $3`, issue, int64(from), int64(to)); err != nil {
+		return fmt.Errorf("carry the rules of run %d of %s to its plan at generation %d: %w", from, issue, to, err)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
 // RetroTaskHolds is whether issue, as the record holds it, takes the task of the open retro of its
 // run run, a task of no phase: out of the workflow, the retro after its close; or standing in
 // merging or verifying at that run's generation (StandsIn), the retro beside the merge, which goes

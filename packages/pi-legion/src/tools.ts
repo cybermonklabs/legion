@@ -1126,7 +1126,9 @@ export function createLegionTool(deps: {
         "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
         "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
         "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
-        "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
+        "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered), a stop " +
+        "of a task of an issue whose merged work verifies (MERGED_WORK_VERIFIES: no task runs then; a later version of the plan that " +
+        "adds a task opens the next change) and a stop " +
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +

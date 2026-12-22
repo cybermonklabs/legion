@@ -197,6 +197,10 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
+	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
+	EndedUnmerged bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared

@@ -7696,7 +7696,8 @@ The return of the failed input `id` from the stepping `B`, for the attesting tas
 (doc.go "To return"): an input that is not revocable (its steps did not pass, or its work is on main by its own pull
 request, `revocable`) or has no implementing place stays as it is. Else it leaves its place for its last implementing
 place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
-2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
+2026-12-19 04:37:14Z), moves there, running, its wait cleared, its pass count raised and its carried mark ended
+(`endedUnmerged`), and that place is entered
 moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
 and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
 it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
@@ -7706,7 +7707,7 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
   let k := (taskIndex B.s.tasks id).1
   let input := B.s.tasks.getD k default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
-                            pass := input.pass + 1 }
+                            pass := input.pass + 1, endedUnmerged := false }
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }
   let L := LeavesFor B input (lastImplementation input)
