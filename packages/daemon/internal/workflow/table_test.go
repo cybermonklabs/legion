@@ -52,7 +52,7 @@ func todaysTable() []Row {
 		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
 		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice}},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)

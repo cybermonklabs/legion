@@ -104,10 +104,6 @@ func backwardMergedWords(role, issue string, to Phase) string {
 	return fmt.Sprintf("the %s's move of %s to %s changed nothing: its pull request has merged; a merged change never moves back", role, issue, to)
 }
 
-func backwardLingeringWords(tree, role string, to Phase, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's backward move to %s of %s changed nothing", tree, role, to, issue)
-}
-
 func backwardStaleWords(issue, role string, at Phase, current, served int64) string {
 	return fmt.Sprintf("%s handed the %s phase %s again: this move back is of entry %d, which is %d behind the entry %d the phase is on, so it changed nothing. ",
 		issue, role, at, served, current-served, current) +
@@ -184,10 +180,6 @@ func stepMovedWords(role, issue, now, asked string) string {
 	return fmt.Sprintf("the %s's step of %s is the claim %s's now, not %s's, so nothing restarted it", role, issue, now, asked)
 }
 
-func restartLingeringWords(tree, role, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
-}
-
 // retryHeldParentWords is why a parent held before its retro is not retried, by the first hold on its
 // acceptance, or, where none holds it, by its tree (the engine's intake.RetryOfHeldParent and
 // RetryOfHeldParentUntilTreeRuns).
@@ -199,8 +191,5 @@ func retryHeldParentWords(s State, t Task) string {
 		return fmt.Sprintf("%s waits before %s while %s. %s This retry changed nothing.", s.Issue, before, holding+": "+hold.names, heldParentRetroStarts)
 	}
 	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", s.Tree, before)
-	if s.Lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", s.Tree, before)
-	}
 	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s. This retry changed nothing.", s.Issue, before, waits)
 }

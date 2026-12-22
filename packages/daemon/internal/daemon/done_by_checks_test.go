@@ -711,8 +711,8 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	// Item 6: the issue closes on its checks.
 	r.awaitCloseReadApplied(first, "the second production check's pass", reported, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(first, "the close", func(issue api.Issue) error {
-		if issue.Phase != phase.Done || issue.LingerUntil == nil {
-			return fmt.Errorf("it stands in %s, lingering until %v, want done with its tree lingering", issue.Phase, issue.LingerUntil)
+		if issue.Phase != phase.Done {
+			return fmt.Errorf("it stands in %s, want done", issue.Phase)
 		}
 		return nil
 	})

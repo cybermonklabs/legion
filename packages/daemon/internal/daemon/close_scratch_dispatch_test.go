@@ -20,17 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The daemon's own close — the done a merge writes, and the done an architect's close_root writes
-// — is queued in the very transaction that takes the record out of the workflow, so the ordinary
-// rule cannot judge its retry: that rule drops a row whose issue has left the workflow, which is
-// every close. One refusal is enough to meet it, and refusals are ordinary here: Dispatch moves an
-// issue's sequence on every event, the agent's next comment and the done reason the row itself
-// posts included. The row would then be dropped, the tree would linger and free its slot, and
-// Dispatch would show the issue open for good — nothing writes that status again, since the linger
-// writes none and a later event only keeps the status the record holds.
-//
-// Both closes are driven here against the real Dispatch server, each with one unrelated event
-// between the row's read and its write, and each must end with Dispatch showing done.
+// The daemon records the close before it writes done to Dispatch. A comment between the
+// read and write moves Dispatch's sequence and forces a retry. The retry must still write
+// done even though the daemon's own record is already closed.
 func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -47,7 +39,7 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			setDispatchStatus(t, baseURL, issue, tc.shown)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, tc.shown)
 
 			// A person leaves a comment while the row is between its read and its write: the
@@ -87,7 +79,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, "in_progress")
 
 	reopenTheIssue(t, pool, records, issue)
@@ -147,7 +139,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, "in_progress")
 
 	// The attempt that failed: Dispatch answered 5xx, so the row wrote nothing and waits. The run
@@ -198,7 +190,6 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	t.Helper()
 	reopened := recordOf(t, pool, records, issue)
 	reopened.Generation, reopened.Phase, reopened.Status = reopened.Generation+1, phase.Implementing, "in_progress"
-	reopened.LingerUntil = nil
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, records, reopened, phase.Implementing)
 		return err

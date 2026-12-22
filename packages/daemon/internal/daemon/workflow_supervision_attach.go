@@ -142,7 +142,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
-	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {

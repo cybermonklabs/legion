@@ -965,9 +965,7 @@ func (s TaskScope) pullRequestTask() string {
 // the join that task stands at, the scope is that step's view (TaskScope.of) with that step's own
 // run, so the entry it raises, its task and its step record are that step's own. The promotion of
 // a re-admitted tree (admit's startMidPhaseMembers) does not read it: it starts each open step's
-// worker on that step's own scope (OpenStepWorkers' Scope, StartPromotedWorker), so two open steps
-// of one role each start on their own task, and a hand-over reads the scope of its carried wait's
-// owner (TaskStepScope). Tests read it for the scope of a role's step.
+// worker on that step's own scope, so two open steps of one role each start on their own task.
 func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -985,9 +983,7 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // TaskStepScope is the scope of task of issue at its generation, with its stored run attached, and
 // the role of the running step that task stands at (record.Issue.Running), "" where it stands at
-// none; a run with no plan rows is its issue, whose one step is its task's. It is what a hand-over
-// holds its carried wait's start on (admit's readmit): the scope and the worker of the task whose
-// start the wait held, never a role's first step among the tasks.
+// none. Resuming a carried wait needs the task that waited, not the first task using its role.
 func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, claim.Role, error) {
 	var role claim.Role
 	for _, step := range issue.Running {
@@ -1192,10 +1188,8 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // (record.StepWaitVerifying: the guard of the settle held its rejoin or its return, core's
 // waitVerifying) runs no step and waits on no prerequisite, as a passed task does
 // (heldForVerifying): the verifying it waits for is the issue's own, so the issue stands in
-// verifying, where its close, its next change and the owner's tell reach it, and either close, of a
-// tree that lingers or not (closeLingeringMember, leave), ends the wait by moving every task
-// (endTasks). Read as running, it would keep the issue at its own phase,
-// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move).
+// verifying. Counting the held task as active would hide that phase and leave no transition
+// able to release the wait.
 //
 // Over every one of those, an issue whose change has not merged and whose plan is two or more
 // tasks with no needs among them, with no one task that merges, stands held for it

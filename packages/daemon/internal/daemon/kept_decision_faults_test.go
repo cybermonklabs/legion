@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -474,7 +475,7 @@ func (r *keptRun) reachesItsPublish(c keptSoughtCatchUp) (bool, int64) {
 		return false, 0
 	}
 	held := r.runner.supervisedClaim(architect)
-	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Lingers(), held) {
+	if catchUpSuperseded(*c.notice.CatchUp, held.Claim, &issue) || stoppedWithTree(tree.root.Phase == phase.Done, held) {
 		return false, 0
 	}
 	wake, err := r.runner.claimWakeOf(r.ctx, architect)
@@ -894,7 +895,7 @@ func keptArchitectStart(tree *keptTree, row record.OutboxRow) (record.SuperviseR
 // publish is one that supersedes nothing the re-hold reads (spentReholdOpRank).
 //
 // Once the state's marker has fired, the seek holds the state open for the rest of the run, as
-// holdsTheWindowOpen holds the hand-over's window (spentHold): the drive leaves out the listener's
+// holdsTheWindowOpen holds the carry's window (spentHold): the drive leaves out the listener's
 // switch (togglePublisher), and switches a listener standing at refusing or denying to delivering
 // (holdTheSpentState), so no refusal of the held tree's catch-up has quiesce relaunch its
 // architect (relaunchAfterRefusal); and for the held tree it leaves out the death of the process in

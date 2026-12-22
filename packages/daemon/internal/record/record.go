@@ -34,7 +34,6 @@ type Issue struct {
 	Generation      uint64
 	Status          string
 	Rank            string
-	LingerUntil     *time.Time
 	Hold            *Hold
 	LastDispatchSeq int64
 	// OwnState is the state of its own the issue was last moved into that no task row and no
@@ -51,16 +50,16 @@ type Issue struct {
 	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
 	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
 	// belongs to. It is a fact about the run, not about the issue's history. Promotion reads it
-	// because the spec exempts a tree Legion takes back after it finished and lingered: both that the
-	// issue ran and that the tree coming back is its own, since re-admission leaves such a root at
+	// because the spec exempts a tree Legion takes back after it finished: both that the issue ran
+	// and that the tree coming back is its own, since re-admission leaves such a root at
 	// phase.Admitted carrying no run, the same shape as a waiting root that only left the line and
-	// returned, or a child handed over from a finished tree as a root of its own, both of which are
-	// checked (blockers.Exempt).
+	// returned, or an orphan admitted as a root of its own, both of which are checked
+	// (blockers.Exempt).
 	//
 	// The workflow's transition writes the mark as the issue moves into such a phase
 	// (workflow.Engine.transition), the only way an issue first leaves phase.Admitted for one. It
-	// lasts through that phase's end and its root's leave into a linger, and re-admission keeps it
-	// when the root's own tree comes back, the work that earned it. Every other path that opens a run
+	// lasts through that phase's end and its root's leave, and re-admission keeps it when the root's
+	// own tree comes back, the work that earned it. Every other path that opens a run
 	// starts the run clean: a child's re-entry into its tree records its new generation without it
 	// (workflow.Engine.enterChild), and re-admission clears it when another tree's work reaches a root
 	// of its own without its run (admit.Admission.readmit), what that child ran being its old tree's.
@@ -81,23 +80,11 @@ type Issue struct {
 	// same observation showed it (record's Resolved), taken wherever Priority is taken: admission
 	// reads it (AdmissionPriority), the issue's own priority keeps its meaning.
 	Resolved Resolved
-	// Repo is the GitHub repository (owner/name) the issue targets, and DefaultBranch that
-	// repository's default branch: Dispatch's resolved repository and GitHub's default branch when
-	// the daemon first recorded the issue (a root's admission, a child's recording under its tree, an
-	// orphan's admission), and Dispatch's own correction of it from then on
-	// (Store.CorrectIssueRepository, the one writer that moves an issue onto another repository).
-	// No ordinary record of the issue moves them: a carried child, a re-admission, a hand-over and
-	// an observation prepared before a correction all keep what the record holds (Store.PutStanding
-	// names none of the three in its update). This release has one more writer, beside that one:
-	// its rename pass writes a configured rename's new name, in GitHub's spelling, over its old one
-	// on Repo and GitHubRepo once GitHub shows the transfer, while no pod of the issue is live,
-	// under tmux while no workspace directory of it is under the old name (RenameIssueRepository),
-	// and dispatch://INFRA-3532's own change removes that pass. It is no correction: a pair's two
-	// names are one repository (ghrepo.Renames.Same), so the issue stays where it is, and its
-	// statement matches the old name it replaces, never a copy read earlier, so it writes no stale
-	// repository back. Every repository-dependent action reads them. Repo is spelled as the issue's
-	// workspace and shared clone are, which can be a clone's spelling that differs from GitHub's in
-	// case.
+	// Repo and DefaultBranch are taken at first admission. A later observation can correct
+	// them through CorrectIssueRepository, or RenameIssueRepository can apply a confirmed
+	// configured rename without treating it as a change to a different repository.
+	// PutStanding never replaces them with an older copy. Repo uses the clone's spelling,
+	// which can differ from GitHubRepo in case.
 	Repo          string
 	DefaultBranch string
 	// GitHubRepo is GitHub's own spelling of Repo, taken with it and changed only with it: by a
@@ -198,11 +185,8 @@ type Issue struct {
 	// that queues the notice, and PutStanding keeps the stored value as it does for moved_at: every
 	// pass that records an issue holds a copy read before its own telling.
 	TreeStalledToldAt *time.Time
-	// ViewOf is the ancestor whose requirement blocks the issue's spec is a view on (the view
-	// fact of dispatch://INFRA-3320 R4): the nearest reviewed ancestor that marks requirement
-	// blocks, written at each registration of the issue's spec step, "" where there is none. It
-	// belongs to the issue whose documents were read, so a step a hand-over carries to a child
-	// carries none.
+	// ViewOf names the nearest reviewed ancestor with requirement blocks. It belongs to the
+	// issue whose spec was read; a carried step cannot set it for another issue.
 	ViewOf string
 	// ChildrenWait is the phase start the issue's one wait on its open Dispatch children holds, for
 	// the one task it names (ChildrenWait.Owner), nil for none. The issue stands in awaiting_children
@@ -237,11 +221,9 @@ type Issue struct {
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,
-	// which says so for a record built and not read back. PutStanding writes it when it records the
-	// issue, and when a write moves the issue to another tree, at the issue's generation: a root a
-	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
-	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
-	// is the generation the child entered its tree at, and nothing reads it.
+	// which supplies that default for a record built and not read back. A move between trees
+	// uses the issue's generation. Other writes leave it unchanged so a stale copy of the
+	// root cannot replace the generation of a later rerun.
 	TreeGeneration uint64
 	// DesignNewsPlacement changes when an issue joins another tree without opening a new run.
 	DesignNewsPlacement int64
@@ -626,71 +608,18 @@ type RepositoryChange struct {
 	Reason  string
 }
 
-// Lingers says whether the root lingers after its close: its linger deadline is set, and a
-// re-admission or a request on the root clears it (admit's readmit and continueChange). A request
-// on a closed root whose merge the record does not know waits for its merge read first, and clears
-// the linger only when the read's answer starts the root's next change (admit's applyMergeRead).
-func (i Issue) Lingers() bool { return i.LingerUntil != nil }
-
-// Lingering says whether the root's linger is still running at now: its deadline is set and now
-// is before it. It is not Lingers, which answers whether a deadline was ever armed and stays
-// true for ever after: nothing clears LingerUntil but a re-admission or a request on the root
-// (admit's readmit and continueChange, the latter after the request's merge read where it waits
-// for one), so a tree whose linger expired long ago, and a root a person parked, each still answer
-// Lingers.
-// The held list and member placement distinguish a parked tree that is still tearing down
-// from one whose linger has ended. A committed parent link must not interrupt that teardown.
-//
-// The zero moment reads every armed linger as still running, which is the conservative answer: a
-// reader with no clock of its own leaves the member where it stands rather than reading its tree
-// as torn down already.
-func Lingering(issue Issue, now time.Time) bool {
-	return issue.LingerUntil != nil && now.Before(*issue.LingerUntil)
+// ParkedRoot uses recorded status: a Dispatch park may not yet have taken effect.
+func ParkedRoot(root Issue) bool {
+	return root.Status == "backlog" || root.Status == "icebox"
 }
 
-// ParkedPastLinger is the common boundary for the held list's tree_parked reason and for
-// moving a parked member into a live tree. It uses the daemon's recorded status, not the
-// Dispatch status, because a visible status need not have taken effect in the workflow yet.
-// ParkedTree is broader: its decision relay also serves finished trees and trees still lingering.
-func ParkedPastLinger(root Issue, now time.Time) bool {
-	return (root.Status == "backlog" || root.Status == "icebox") && !Lingering(root, now)
-}
-
-// NextLingerEnd is the earliest linger deadline after now among issues and roots, the zero time
-// where none lies ahead: the next moment Lingering answers false for a record it answers true for
-// at now. An admission block is judged from a pass's live records and the tree roots that read
-// leaves out (LineFacts.Roots, where a lingering root stands, since its phase is done), and the
-// held list's tree_closed word reads such a root's linger against the pass's clock (HeldReasonOf),
-// so this is the next moment the block can change with no write: the daemon runs an admission pass
-// then (admit's queueAdmissionBlock tells it, internal/daemon's wakeAtLingerDeadlines). A record
-// whose linger is not a tree root's is read too, which can only add a wake whose pass finds nothing
-// changed.
-func NextLingerEnd(issues []Issue, roots map[string]Issue, now time.Time) time.Time {
-	var next time.Time
-	earlier := func(issue Issue) {
-		if Lingering(issue, now) && (next.IsZero() || issue.LingerUntil.Before(next)) {
-			next = *issue.LingerUntil
-		}
-	}
-	for _, issue := range issues {
-		earlier(issue)
-	}
-	for _, root := range roots {
-		earlier(root)
-	}
-	return next
-}
-
-// LingersAt says whether the root lingers after the close of its generation: it lingers, and
-// re-admission has not moved it to a later generation. A row a linger's expiry wrote acts in that
-// linger only, not in the tree's next run nor in a later linger of it.
-func (i Issue) LingersAt(generation uint64) bool {
-	return i.Lingers() && i.Generation == generation
+// A paused verification keeps its generation without closing the tree.
+func (i Issue) TreeClosedAt(generation uint64) bool {
+	return i.Phase == phase.Done && i.Generation == generation
 }
 
 // Readmittable says whether a todo on this record starts a new generation of its tree: it is a
-// root whose tree lingers after its close (Lingers), or a root that is done. A child's done is
-// only the child's.
+// root that is done. A child's done is only the child's.
 //
 // It is the one definition of that question, because two readers decide opposite ways on it and
 // neither may fire where the other does: admission re-admits such a todo at a new generation
@@ -698,13 +627,13 @@ func (i Issue) LingersAt(generation uint64) bool {
 // (workflow's releaseHeldRoot, whose branch reads `!issue.Readmittable()`). A case added to one
 // expression and not to the other would let one todo do both.
 func (i Issue) Readmittable() bool {
-	return claim.IsTreeRoot(i.Key, i.Tree) && (i.Lingers() || i.Phase == phase.Done)
+	return claim.IsTreeRoot(i.Key, i.Tree) && i.Phase == phase.Done
 }
 
 // Standing is where the issue stands for the gate every path that acts on an idle or released
-// pod reads (pods.InWorkflowNotLingering).
+// pod reads (pods.StillTheWorkflows).
 func (i Issue) Standing() pods.Standing {
-	return pods.Standing{Phase: i.Phase, Status: i.Status, Lingers: i.Lingers()}
+	return pods.Standing{Phase: i.Phase, Status: i.Status}
 }
 
 // CarriesRun says whether the issue carries a run: it started a phase, and its tree neither left
@@ -713,10 +642,10 @@ func (i Issue) Standing() pods.Standing {
 //
 // A child moving to a root of its own carries its run there when it has one: a child still
 // admitted never started under its old tree's gate, and a finished one (set back to todo during
-// its tree's linger, say) has no run to carry — carried at done, its new root would take a slot
+// its tree's close, say) has no run to carry — carried at done, its new root would take a slot
 // and start an architect with nothing to run. Every path that moves a child to a tree of its own
-// asks it: a hand-over's event, the outbox's direct consumption, and a person's labelling of an
-// orphan. And the promotion never holds a candidate that carries a run by its links, whatever
+// asks it: a person's labelling of an orphan, and a re-admission of a child into a tree of its own.
+// And the promotion never holds a candidate that carries a run by its links, whatever
 // they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
 // other issue's.
 //

@@ -229,7 +229,7 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 // the root's own document with no basis and resting on nothing, the root's architect gets a
 // basis-ended notice that names the act and who made it, and the ancestor's architect a
 // resting-root notice of the end: also where the ancestor is the root of its own tree, set done,
-// whose tree lingers once the seed reads. An ancestor the daemon records no tree of is told
+// whose tree is closed once the seed reads. An ancestor the daemon records no tree of is told
 // nothing, of the registration or of the end. The ancestor's retro row applies its event with no
 // copy of Dispatch before the engine (cueThenRead), so the event ends nothing itself and the seed's
 // read ends the wait: it holds the seed's verdict on that read, the path of a retro the copy does

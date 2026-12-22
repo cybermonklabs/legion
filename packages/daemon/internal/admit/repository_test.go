@@ -113,10 +113,9 @@ func TestARecordedRootsRepositoryFollowsDispatchAcrossAnEditAListingAndAReadmiss
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	until := fixedNow.Add(time.Hour)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: config.DesignGateRootIssues.Steps(), Repositories: testRepositories, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	putIssue(t, pool, record.Issue{Key: "LEGION-LINGER", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Project: testProject, Title: "lingering", Tree: "LEGION-LINGER",
-		Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", LingerUntil: &until, LastDispatchSeq: 1, HandedOver: true})
+		Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1, HandedOver: true})
 
 	moved := testRepositories.prepared(rootTodo("LEGION-LINGER", 2, "acme/widgets"))
 	moved.Status = "done"

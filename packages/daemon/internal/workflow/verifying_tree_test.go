@@ -3,7 +3,6 @@ package workflow
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -130,10 +129,6 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			rig := newWaitRig(t, "")
 			rig.seedRoot(phase.Done, "done")
 			rig.seedChild(waitChild, phase.Admitted, "todo")
-			closed := rig.issue(waitRoot)
-			lingered := rig.now.Add(-time.Hour)
-			closed.LingerUntil = &lingered
-			seedIssue(t, rig.pool, closed)
 			member := rig.issue(waitChild)
 			member.Generation, member.NextChange = changeGeneration, tc.nextChange
 			seedIssue(t, rig.pool, member)

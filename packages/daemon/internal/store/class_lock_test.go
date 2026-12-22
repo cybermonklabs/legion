@@ -58,7 +58,7 @@ func TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass(t *testing.T) {
 func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
-	openLingeringTree(t, store)
+	openClosedTree(t, store)
 	before := store.PG().ClassCounts()
 	ctx := pg.Track(context.Background(), pg.ClassSupervise)
 	root := supervise.Claim{

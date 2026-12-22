@@ -274,8 +274,6 @@ type Config struct {
 	Projects                    map[string]Project
 	Gates                       Gates
 	GitHubApps                  GitHubApps
-	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
-	Linger time.Duration
 	// ProductionCheckBound is how long a merged issue's production check stays open from its
 	// opening before its last look (`production_check_hours`, 14 days by default): the check's
 	// bound_at is its open plus this, and the look that starts there is the last one, told that
@@ -531,6 +529,7 @@ var tossedKeys = map[string]string{
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
 var warnedKeys = map[string]string{
+	"linger_hours":               "closed trees no longer wait for a linger deadline; remove linger_hours from legion.yaml",
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
@@ -601,7 +600,6 @@ type fileConfig struct {
 	Projects                    map[string]Project
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
-	Linger                      *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
@@ -1444,13 +1442,7 @@ func readInt(value *yaml.Node, key string) (*int, error) {
 	return &read, nil
 }
 
-// readHours is a key in hours (`linger_hours`, `production_check_hours`,
-// `worker_background_hours`, `stalled_tree_notice_hours`): a positive number of hours, a
-// decimal among them (0.3 is 18 minutes), bounded as the shipped key is, by the timer bound in
-// whole hours (config.ts MAX_TIMER_HOURS). A value too small to be a nanosecond is refused, never
-// read as zero: the engine arms the deadline it is given, so a zero would close a finished tree
-// at once and take its workspace with it, bound a check before its first look, or tell a
-// project's controller about every tree of it that is between two turns.
+// readHours reads a positive number of hours, including decimals, bounded by the timer limit.
 func readHours(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Hour, maxTimerSeconds/3600)
 }
@@ -1627,7 +1619,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		GitHubGraphQLShare:   DefaultGitHubGraphQLShare,
 		EnvoyURL:             defaultEnvoyURL,
 		Gates:                Gates{Design: DesignGateRootIssues.Steps()},
-		Linger:               72 * time.Hour,
 		ProductionCheckBound: 336 * time.Hour,
 		PodUpdateGrace:       defaultPodUpdateGrace,
 		StalledTreeNotice:    6 * time.Hour,

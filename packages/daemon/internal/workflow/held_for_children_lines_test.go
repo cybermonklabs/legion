@@ -447,11 +447,11 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 // reads them (internal/daemon's supervisor).
 
 func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
+	return c.store.ShownClaims(ctx, retriedProject, retriedProject)
 }
 
 func (c retriedClaims) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, time.Now().UTC(), after, limit)
+	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, after, limit)
 }
 
 func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
@@ -602,7 +602,7 @@ func heldParentReaders() []heldParentReader {
 		}},
 		{"record/project.go KeepsSlot and NeedsSlot, slot_rule.go InSlotlessPhase of MainRule, and children_first.go StartedParents", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
-			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, issue, true),
+			return fmt.Sprintf("keeps %t, needs %t, slotless %t, started parents %v", record.KeepsSlot(issue), record.NeedsSlot(issue, true),
 				record.MainRule.InSlotlessPhase(issue), record.StartedParents([]record.Issue{issue}, nil))
 		}},
 		{"classify ConflictNeedsMerge, MergeComesNext, MergeForwardStands (through the workflow's mergeForwardStands, at the place the workflow hands it, placeIn of PlacedAt) and ConflictDefersForRound on the issue's own line", func(t *testing.T, h heldParent) any {
@@ -699,7 +699,7 @@ func heldParentReaders() []heldParentReader {
 					for _, role := range roles {
 						for _, step := range steps {
 							answers = append(answers, fmt.Sprintf("%s ask of %s, %s %s: %q", ask.Role, ask.Phase, role, step,
-								leftMergeForwardAt(issue, s.standsAt(), false, &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
+								leftMergeForwardAt(issue, s.standsAt(), &asked, h.r.engine.Deployment(), role, step, ask.Head, withdrawnAt{})))
 						}
 					}
 				}
@@ -961,7 +961,7 @@ func heldParentReaders() []heldParentReader {
 		{"workflow dispatchIssue and releaseHeldRoot: a person's todo on the held root", func(t *testing.T, h heldParent) any {
 			return h.r.written(t, key, h.r.applying(h.r.moved(t, key, "todo", "")))
 		}},
-		{"workflow dispatchIssue, leave and beginLinger: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
+		{"workflow dispatchIssue, leave and stopTree: a person's backlog and done on the held root", func(t *testing.T, h heldParent) any {
 			var answers []string
 			for _, status := range []string{"backlog", "done"} {
 				answers = append(answers, status+": "+h.r.written(t, key, h.r.applying(h.r.moved(t, key, status, ""))))

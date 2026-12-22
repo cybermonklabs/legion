@@ -31,6 +31,9 @@ const (
 	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
+	// noLingerVersion is the version of 20261219224228_no_linger, which drops issues.linger_until,
+	// which this migration reads: a rollback past it undoes it first.
+	noLingerVersion = 20261219224228
 )
 
 // legacyReviewNow is the instant the state is read at and a start is made at.
@@ -425,6 +428,13 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the migration")
 
+	lingerBack, err := migrations.WayBack(noLingerVersion)
+	if err != nil {
+		t.Fatalf("read the way back of the linger removal: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, lingerBack); err != nil {
+		t.Fatalf("the way back of the linger removal: %v", err)
+	}
 	back, err := migrations.WayBack(legacyReviewerRunsVersion)
 	if err != nil {
 		t.Fatalf("read the way back: %v", err)
@@ -439,8 +449,8 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the way back")
 
-	if applied, err := st.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward = %d migrations, %v; want this one again", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
+		t.Fatalf("the roll forward = %d migrations, %v; want this one again and the linger removal", applied, err)
 	}
 	if got := legacyRows(t, st, legacyVersionRows); !reflect.DeepEqual(got, []string{"1"}) {
 		t.Fatalf("the version rows of the migration after the roll forward = %q, want one", got)

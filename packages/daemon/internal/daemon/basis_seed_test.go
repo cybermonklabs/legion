@@ -1271,14 +1271,13 @@ func TestTheTickQueuesOneSeedForEachStepOfAnotherProjectsBasis(t *testing.T) {
 	t.Parallel()
 	rig := newBasisSeedRig(t)
 	const open, parked, lingering = "LEGION-209", "LEGION-210", "LEGION-211"
-	until := time.Now().Add(time.Hour)
 	for _, issue := range []record.Issue{
 		{Key: open, Tree: open, Project: "LEGION", Title: "open", Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: "V", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		{Key: parked, Tree: parked, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog",
 			Rank: "W", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		{Key: lingering, Tree: lingering, Project: "LEGION", Title: "lingering", Phase: phase.Done, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-			Rank: "X", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
+			Rank: "X", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	} {
 		putOutboxIssue(t, rig.pool, rig.records, issue)
 		openTree(t, rig.pool, "LEGION", issue.Key)

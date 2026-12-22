@@ -1126,9 +1126,9 @@ func TestQueuedLingerRowsOfTheOlderShapeNameTheirLingerOrGo(t *testing.T) {
 		}
 		switch value := payload.(type) {
 		case record.SuperviseRequest:
-			got = append(got, fmt.Sprintf("%s %s linger=%d", queued.Issue, value.Op, value.Linger))
+			got = append(got, fmt.Sprintf("%s %s linger=%d", queued.Issue, value.Op, value.RootGeneration))
 		case record.WorkspaceRemove:
-			got = append(got, fmt.Sprintf("%s workspace_remove linger=%d", queued.Issue, value.Linger))
+			got = append(got, fmt.Sprintf("%s workspace_remove linger=%d", queued.Issue, value.RootGeneration))
 		}
 	}
 	if err := rows.Err(); err != nil {

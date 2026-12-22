@@ -339,7 +339,7 @@ func TestARejectionAfterARestartedAttesterAdvancesStillHoldsItsInput(t *testing.
 
 // Closing a member on its checks ends the whole verification, whether its merging task
 // sorts first or last in the plan's bulk close.
-func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
+func TestAStoppedTreeMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -361,10 +361,9 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			}
 
 			tree := "LEGION-207"
-			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: tree, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: tree,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			member.Tree, member.Parent = tree, &tree
 			seedIssue(t, rig.pool, member)
 			rig.engine.cfg.ProductionCheckRole = ""
@@ -377,7 +376,7 @@ func TestALingeringMemberEndsVerificationInEitherTaskOrder(t *testing.T) {
 			assertTask(t, tasks, "m", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
 			assertTask(t, tasks, tc.other, record.TaskDone, stepPlace(1))
 			if got := noticesOfKind(t, rig.pool, waitRoot, "child-closed"); len(got) != 1 {
-				t.Fatalf("the close queued %d child-closed notices, want one from the lingering close", len(got))
+				t.Fatalf("the checked close queued %d child-closed notices, want one", len(got))
 			}
 		})
 	}

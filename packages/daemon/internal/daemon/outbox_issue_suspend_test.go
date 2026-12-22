@@ -46,11 +46,8 @@ func (issueProvisionTokens) Token(context.Context, ghrepo.Repository) (string, e
 	return "fixture-provision-token", nil
 }
 
-// A close whose role stop is still pending acts on nothing, and the same close, resumed after the
-// daemon and its runtime restart, suspends the issue's Sandbox and deletes it: neither the runtime
-// nor the outbox keeps the pending effect in memory, and the database owns it. The stopped role's
-// session is the store's and outlives the Sandbox, which owned no part of it. The tree stays live
-// until its linger closes, and its cleanup then finds the issue's Sandbox already gone.
+// Restart while the stop is pending to exercise the durable suspension, not an in-memory
+// request. The session belongs to the session store and must survive Sandbox deletion.
 func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -91,7 +88,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	}
 	sup, stopRuntime := newSupervisorRuntime()
 	clock := time.Now()
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	// newRunner is the outbox over the given supervisor: the restart below builds a second one
 	// over the restarted runtime, since the outbox carries locks a copy must not.
 	newRunner := func(sup *supervisor) *outbox {
@@ -162,10 +159,10 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := api.mode(name); got != "deleted" {
-		t.Fatalf("Sandbox after linger cleanup = %s, want it still gone", got)
+		t.Fatalf("Sandbox after tree cleanup = %s, want it still gone", got)
 	}
 	if live, err := st.TreeLive(ctx, "legion", issue.Tree); err != nil || live {
-		t.Fatalf("tree after its linger cleanup is live = %t, %v; want its cleanup confirmed", live, err)
+		t.Fatalf("tree after cleanup is live = %t, %v; want its cleanup confirmed", live, err)
 	}
 }
 
@@ -415,8 +412,7 @@ func TestAnIdleReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 	})
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
-		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour}, quietLogger(), workflowtest.Core)
+		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 		rig.runner.handlers = []intake.Handler{engine}
 		// A person parks the root: the close stops its role and queues the issue's suspension.
 		if _, err := intake.ApplyFact(ctx, rig.pool, "dispatch", "park", intake.DispatchIssue{
@@ -626,8 +622,8 @@ type fenceRig struct {
 	root record.Issue
 	// rootSandbox is the root's own Sandbox, the one no child's departure may touch.
 	rootSandbox string
-	// architect is the root's working role, which keeps the tree live: a lingering tree has a
-	// start fence of its own, and the fence a rig reads must be the issue's own standing.
+	// Keep the root active so the test reads the child's start fence, not the root's.
+	// A closed root would also refuse the start.
 	architect    supervise.Claim
 	children     []fenceIssue
 	base         time.Time
@@ -704,8 +700,6 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
 	t.Cleanup(sup.stop)
-	// The root's architect works on, with its session, so the tree runs and never lingers. Each
-	// child's role stands stopped with its session kept, as a phase's end or a park leaves it.
 	architect := supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Tree: root.Key, TreeEpoch: 1, Issue: root.Key, Role: claim.RoleArchitect,
 		State: supervise.StateWorking, Generation: 1, Session: "saved-architect", SessionFile: "/legion/sessions/architect.jsonl"}
 	seeded := []supervise.Claim{architect}
@@ -732,7 +726,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	}
 	base := time.Now()
 	clock := base
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, logger, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, logger, workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", logger)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -939,9 +933,8 @@ func TestAStartThatOutlivesItsIssuesDepartureStartsNothing(t *testing.T) {
 // started by the run that brings it and never by the row the fence declined, and there are two
 // doors it comes in through. A parked child moved to todo re-enters under its live tree
 // (Engine.ReenterChild), which clears the run the park left and hands the waiting line its first
-// phase to start again. A tree whose linger expired and whose root a person sets back to todo is
-// re-admitted, and its promotion starts every member where it stood (admit's
-// startMidPhaseMembers). Each door is read in the lighter rig that can express it: the first over
+// phase to start again. Re-admission after the root's tree close starts its mid-phase members
+// where they stood. Each door is read in the lighter rig that can express it: the first over
 // the real Sandbox runtime, because what it must show is the pod built again behind the issue that
 // came back, and the second over the stand-in runtime, because what it must show is which rows the
 // re-admission wrote and which claim each brought back.
@@ -1059,7 +1052,7 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
+		Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	trees := outboxTreeStore(t, pool, root.Key)
 	sup.store, sup.deps.Store = trees, trees
@@ -1120,20 +1113,13 @@ func checkReopenedMembers(t *testing.T) {
 	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
 	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
 
-	// A person parks the root, which begins the tree's linger and suspends every member's
-	// claims where they stand (workflow's beginLinger). A root parked rather than finished
-	// hands no member to Legion when the linger ends (workflow's unfinishedHandOvers), so the
-	// member is still this tree's when the tree comes back.
+	// Park the root while the member is mid-phase. The tree closes without moving the member,
+	// so the next admission can bring back that member's existing run.
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
 		t.Fatal(err)
 	}
 	run("the root's park")
-	// The linger runs out: every role of every member is retired, keeping its session, and the
-	// tree's workspaces go.
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	run("the linger's close of the tree")
+	run("the park's close of the tree")
 	for _, tok := range []claim.Token{worker, earlier} {
 		if _, found := sup.Machine(tok); found {
 			t.Fatalf("the retired claim %s still has a machine", tok)
@@ -1152,7 +1138,7 @@ func checkReopenedMembers(t *testing.T) {
 		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
 	}
 	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
-		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
+		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the park left it", carried.Phase, carried.Generation)
 	}
 	// The rows admit.startMidPhaseMembers wrote for the member, which is the only pass that
 	// wrote a start of it here: the phase's own role, the implementer, through
@@ -1257,25 +1243,19 @@ func startRequestsOf(t *testing.T, pool *store.Pool, issue string) []record.Supe
 	return starts
 }
 
-// A production check's look starts its role behind a root that does not linger. The issue is
-// done, so the standing status fence (record.OutOfWorkflow) would decline any other start of it,
-// and its tree's linger has run out, so the lingering-tree guard never reaches the row: neither
-// of the two paths that let a check start through a closed issue before this one is open here.
-// What is left is the look's own exemption — the fence sits inside payload.CheckLook == 0, so a
-// look is the one start an issue out of the workflow still runs — and this arrangement is the
-// one that fence alone governs. The role the check records comes back in the stand-in runtime,
-// the claim records the row as its newest start, and the issue is still done when the look is
-// running: a look runs behind the close rather than reopening the issue.
+// A production check's look starts its role behind a closed root. The issue is done, so the
+// standing status fence (record.OutOfWorkflow) would decline any other start of it: the look's own
+// exemption — the fence sits inside payload.CheckLook == 0, so a look is the one start an issue
+// out of the workflow still runs — is what lets this one through. The role the check records comes
+// back in the stand-in runtime, the claim records the row as its newest start, and the issue is
+// still done when the look is running: a look runs behind the close rather than reopening the
+// issue.
 func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
 	root := checkRoot()
-	// The linger the close gave the tree has run out while the check stays open: the check
-	// outlives the tree it was opened under (two weeks against an hour), so this is the state a
-	// look spends nearly all its life in.
-	root.LingerUntil = nil
 	putOutboxIssue(t, pool, records, root)
 	putProductionCheck(t, pool, records, openCheck(root, "a1b2c3d4"))
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1284,7 +1264,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 
 	row := checkStart(t, root, 1)
 	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("check start under a root that does not linger = %v, want the implementer started", err)
+		t.Fatalf("check start under a closed root = %v, want the implementer started", err)
 	}
 	if got := machine.Claim(); got.LastStartRow != row.ID || len(rt.CallsOf("Resume")) != 1 {
 		t.Fatalf("implementer after the look's start = %s with last start %d and %d resumes, want it resumed by row %d",
@@ -1294,8 +1274,7 @@ func TestAProductionCheckLookStillStartsItsRole(t *testing.T) {
 	if after == nil {
 		t.Fatalf("%s is gone from the records after the look's start", root.Key)
 	}
-	if after.Status != "done" || after.Lingers() {
-		t.Fatalf("%s after the look's start = %q lingering until %v, want it left done under a tree that does not linger",
-			root.Key, after.Status, after.LingerUntil)
+	if after.Status != "done" || after.Phase != phase.Done {
+		t.Fatalf("%s after the look's start = %q in %s, want it left done", root.Key, after.Status, after.Phase)
 	}
 }

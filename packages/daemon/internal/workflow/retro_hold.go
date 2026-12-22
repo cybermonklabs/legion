@@ -122,33 +122,19 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, w.placePhase()))
 }
 
-// heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,
-// decided once (heldParentWaitOf) for both answers that say it: the refusal of a release of the
-// hold (planHoldRefusal) and the reason posted beside the status a todo on a held root is set back
-// to (releaseHeldRoot). from is the phase its held task's hold is from (TaskScope.placedAt), which
-// both answers name. held is the first of the three holds on its acceptance that holds it
-// (acceptanceHeld). With none holding it its tree alone holds it, since the settle of every fact
-// and every admission pass release such a parent in a tree that runs (settleBeside, the workflow
-// core's releaseHeldRetro, admit's
-// childrenWaits): the tree lingers after its root left the workflow, where lingers says so, and
-// otherwise its root waits in the line for the promotion that opens it, a hand-over among them
-// (record.TreeRuns, record.QueuedRoot).
+// The refusal and the status set-back must name the same hold. If no issue holds the parent,
+// the tree itself has not started or has stopped.
 type heldParentWait struct {
-	parent  record.Issue
-	from    phase.Phase
-	held    acceptanceHold
-	lingers bool
+	parent record.Issue
+	from   phase.Phase
+	held   acceptanceHold
 }
 
 // heldParentWaitOf decides why parent, whose task is held before its retro from the phase from,
 // still waits.
 func (e *Engine) heldParentWaitOf(ctx context.Context, tx pgx.Tx, parent record.Issue, from phase.Phase) (heldParentWait, error) {
 	held, err := e.acceptanceHeld(ctx, tx, parent)
-	if err != nil || held.code != "" {
-		return heldParentWait{parent: parent, from: from, held: held}, err
-	}
-	lingers, err := record.TreeLingers(ctx, e.store, tx, parent.Tree)
-	return heldParentWait{parent: parent, from: from, lingers: lingers}, err
+	return heldParentWait{parent: parent, from: from, held: held}, err
 }
 
 // refusal is the answer to a release of the hold, which would start the retro's role early: the
@@ -158,14 +144,14 @@ func (w heldParentWait) refusal() *intake.Refusal {
 	if w.held.code != "" {
 		return intake.RetryOfHeldParent(w.parent.Key, w.from, w.held.holding())
 	}
-	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree, w.lingers)
+	return intake.RetryOfHeldParentUntilTreeRuns(w.parent.Key, w.from, w.parent.Tree)
 }
 
 func (w heldParentWait) reason() string {
 	if w.held.code != "" {
 		return intake.HeldParentWaitsForChildren(w.parent.Key, w.from, w.held.holding())
 	}
-	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree, w.lingers)
+	return intake.HeldParentWaitsForTree(w.parent.Key, w.from, w.parent.Tree)
 }
 
 // A parent held before its retro (record.HoldForChildren) is released at the settle of every fact
@@ -176,8 +162,8 @@ func (w heldParentWait) reason() string {
 // wrote an issue, or which holds an ancestor a root stopped resting on in the fact (restEnded)
 // (settleBeside, StartHeldRetro). Every change of what stands beneath a parent is the write of an
 // issue of the parent's tree: an issue beneath it that leaves the workflow (leave), a re-parent in
-// Dispatch that moves one out from under it (admit's recordObservation), the parent itself handed
-// over as a root of its own with its hold and its plan once its old root's linger closes (admit's
+// Dispatch that moves one out from under it (admit's recordObservation), the parent itself labelled
+// by a person as a root of its own with its hold and its plan once its old root closed (admit's
 // readmit), and the promotion or the reopen of a root, which makes a tree that ran nothing run
 // again. A root that rests on the parent's approval stops resting on it when it leaves the workflow
 // or when its step's wait on the parent's approval request ends, each of which names the parent
@@ -185,7 +171,7 @@ func (w heldParentWait) reason() string {
 // The admission pass reads it for every held parent in its project (admit.childrenWaits,
 // StartHeldRetro). So nothing leaves a parent held with nothing
 // holding it in a tree that runs past the next settle or pass: such a parent stands in a tree that
-// runs nothing, whose root lingers or waits in the line, and the hold's refusal of a retry names
+// runs nothing, whose root left the workflow or waits in the line, and the hold's refusal of a retry names
 // that wait (planHoldRefusal) where it names no issue that holds it.
 
 // StartHeldRetro starts the retro of parent where it is held before it (record.HoldForChildren),
@@ -193,7 +179,7 @@ func (w heldParentWait) reason() string {
 // (record.TreeRunning), in the transaction whose settle or admission pass finds it so, and answers
 // whether it started it; every other issue it leaves as it stands. Where a hold still holds the
 // parent, its owner is told it if no notice of the run has named it yet (tellRetroHeld). A tree
-// that runs nothing, one whose root lingers or waits in the line for its tree to open, starts no
+// that runs nothing, one whose root left the workflow or waits in the line for its tree to open, starts no
 // retro, as it runs no transition: the promotion or the reopen that runs it again writes its root,
 // and that settle starts the retro. The settle reads each held parent of each tree the fact wrote
 // that the workflow core does not settle (settleBeside). The admission pass reads, with nobody

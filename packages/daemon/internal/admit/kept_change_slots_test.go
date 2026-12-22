@@ -18,36 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A request kept on a child in verifying (workflow's KeepRequest) starts the child's next change at
-// the controller's tick once the root no longer lingers, whether or not the tree runs: of the tree,
-// the judge's start of a change asks only whether its root lingers (workflow's startChangeIfDue).
-// The change then runs no phase worker before admission gives it a slot: it stands at admitted, and
-// its first phase starts only from the waiting line (record.Waiting's LineFirstPhase), which offers
-// it only in a tree that runs, on a slot, and can hold it longer, at the design gate for one. While
-// the tree is not live, this test finds no start of any agent on the tree. The tree reaches that
-// state as a parked tree does: the root parks and lingers, the linger ends with the tree's cleanup,
-// a person's todo on the root starts the root's next change (admit's continueChange, which ends the
-// linger), and the person takes the root's label off while it waits for a slot, so its tree is not
-// live and its root does not linger.
-
 // ksBlockers hold the admission's two slots (quiet(t, 2)) while the root's todo applies, so the
 // root waits in the line rather than being promoted at once.
 var ksBlockers = []string{"LEGION-750", "LEGION-751"}
 
-// ksParkedTree records mnwRoot parked at generation 1 with mnwMerged as its merge and its approved
-// gate, its linger's deadline past and its tree's cleanup confirmed, and mnwChild under it,
-// unlabelled, in verifying at generation 1 with mnwMerged as its merge. The tree's close retired
-// its claims and kept their rows (a cleanup confirms only once no claim of the tree is unretired),
-// so the root's architect and the child's architect and reviewer stand retired. The child's plan
-// is the owner's version 1 of one task a, done, and its checks are read once after its entry:
-// check c-after has no result, so the close waits, a read counts, and no read again is due. A
-// parked root's linger hands over only a member in merging (workflow's unfinishedHandOvers), so the
-// child stays in the tree, and the root lingers (record.Issue.Lingers) until a re-admission or a
-// request on it clears the linger: here a request whose merge the record knows, so at once.
+// An unanswered check keeps the child in verifying until the tick can act on its request.
 func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
-	root.LingerUntil = new(fixedNow.Add(-time.Hour))
 	putIssue(t, pool, root)
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
@@ -79,10 +57,7 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	}
 }
 
-// ksTree is whether mnwRoot's tree is live (record.TreeLive, workflow's RequestInPlace's test of a
-// child's tree) and whether its root lingers (record.Issue.Lingers, which record.TreeLingers, the
-// judge's start's test, reads).
-func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, lingers bool) {
+func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live bool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		store := record.NewStore()
@@ -93,9 +68,8 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 		if live, err = record.TreeLive(context.Background(), store, tx, *root, admission.engine.GatedSteps()); err != nil {
 			t.Fatalf("read whether the tree of %s is live: %v", mnwRoot, err)
 		}
-		lingers = root.Lingers()
 	})
-	return live, lingers
+	return live
 }
 
 // ksTick is the controller's tick through the daemon's whole chain (Handlers): the workflow's
@@ -167,19 +141,15 @@ func ksDescribe(starts []ksStart) []string {
 	return described
 }
 
-// ksStartedNoAgent fails the test unless mnwChild's next change is open at generation 2, carrying
-// the controller's request, in mnwRoot's tree that is still neither live nor lingering, and nothing
-// puts an agent to work on that tree: the child stands at admitted and holds no slot, and the outbox
-// holds no start queued on the root or the child after mark.
 func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, mark int64, when string) {
 	t.Helper()
 	got := issue(t, pool, mnwChild)
 	requests := mnwRequests(t, pool, mnwChild)
-	live, lingers := ksTree(t, pool, admission)
+	live := ksTree(t, pool, admission)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
-	t.Logf("%s: %s in %s (%s, own state %s) at generation %d, change %d; requests %+v; tree live %t, lingers %t; slot %t, starts %v",
-		when, mnwChild, got.Phase, got.Status, got.OwnState, got.Generation, got.NextChange, requests, live, lingers, slot, ksDescribe(starts))
+	t.Logf("%s: %s in %s (%s, own state %s) at generation %d, change %d; requests %+v; tree live %t; slot %t, starts %v",
+		when, mnwChild, got.Phase, got.Status, got.OwnState, got.Generation, got.NextChange, requests, live, slot, ksDescribe(starts))
 	if got.Generation != 2 || got.NextChange != 2 || got.Tree != mnwRoot {
 		t.Fatalf("%s: %s = generation %d with change %d in tree %s, want its next change open at generation 2 in %s", when, mnwChild,
 			got.Generation, got.NextChange, got.Tree, mnwRoot)
@@ -187,8 +157,8 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	if len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 2 {
 		t.Fatalf("%s: the requests of %s = %+v, want the controller's carried by generation 2", when, mnwChild, requests)
 	}
-	if live || lingers {
-		t.Fatalf("%s: the tree of %s is live %t, lingers %t; want it neither", when, mnwRoot, live, lingers)
+	if live {
+		t.Fatalf("%s: the tree of %s is live, want it stopped", when, mnwRoot)
 	}
 	if got.Phase != phase.Admitted || slot || len(starts) != 0 {
 		t.Fatalf("%s: %s stands in %s and holds a slot %t, and the outbox holds starts %v; want it at admitted with no slot and no "+
@@ -196,19 +166,8 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	}
 }
 
-// The controller's tick starts a kept request's change on a child in verifying while the child's
-// tree is not live and its root does not linger; no agent starts on that tree while it is not
-// live, and the child's phase worker starts only on the child's slot. After the person takes the
-// label off the root that waits for its slot, the blockers close and free both slots; nothing up to
-// here queues a start on the root or the child. The tick's judge (workflow's judgeEachOnChecks,
-// startChangeIfDue and StartNextChange) opens generation 2 carrying the request and leaves the
-// child at admitted. The same tick's admission pass, and the pass of the next tick, give it no slot
-// and queue no start on the root or the child, although a slot is free, since a first phase is
-// offered only in a tree that runs (record.Waiting). The control reads the same things: the label
-// comes back, the tree is live, the root's promotion queues a start on the root, and by the next
-// tick the child holds a slot, has started its first phase (the tree's design gate stands
-// approved), and the outbox holds the start of that phase's worker, waiting for the slot
-// (record.SuperviseRequest.NeedsSlot).
+// Free both slots before the tick so a full cap cannot explain why the stopped tree queues no
+// worker. The same child must start on a slot after the root gets its label back.
 func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -217,8 +176,8 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		seedSlotted(t, pool, blocker, "A")
 	}
 	ksParkedTree(t, pool, admission)
-	if live, lingers := ksTree(t, pool, admission); live || !lingers {
-		t.Fatalf("the parked tree of %s is live %t, lingers %t; want it lingering and not live", mnwRoot, live, lingers)
+	if ksTree(t, pool, admission) {
+		t.Fatalf("the parked tree of %s is live, want it stopped", mnwRoot)
 	}
 	mark := ksOutboxMark(t, pool)
 
@@ -228,14 +187,6 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	if requests := mnwRequests(t, pool, mnwChild); len(requests) != 1 || requests[0].role != claim.RoleController || requests[0].carriedBy != 0 {
 		t.Fatalf("the requests of %s after the controller's todo = %+v, want its one request kept, carried by no change", mnwChild, requests)
 	}
-	// While the root lingers, past its linger's deadline too, the tick's judge starts no change (D10).
-	ksTick(t, pool, admission, "ks-tick-0")
-	if got, requests := issue(t, pool, mnwChild), mnwRequests(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 ||
-		got.NextChange != 0 || len(requests) != 1 || requests[0].carriedBy != 0 {
-		t.Fatalf("%s after a tick while its root lingers = %s at generation %d with change %d, requests %+v; want it kept in verifying "+
-			"at generation 1, its request carried by no change", mnwChild, got.Phase, got.Generation, got.NextChange, requests)
-	}
-
 	unlabelled := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person")
 	unlabelled.HandedOver = false
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"), unlabelled)
@@ -243,13 +194,13 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		mnwMoves(t, pool, admission, mnwMove(blocker, "", "done", int64(i+1), "person"))
 	}
 	root := issue(t, pool, mnwRoot)
-	live, lingers := ksTree(t, pool, admission)
-	t.Logf("before the tick: %s at generation %d, change %d, labelled %t, slot %t; tree live %t, lingers %t; slots %+v", mnwRoot,
-		root.Generation, root.NextChange, root.HandedOver, holdsSlot(t, pool, mnwRoot), live, lingers, slots(t, pool))
-	if root.Generation != 2 || root.NextChange != 2 || root.HandedOver || live || lingers || len(slots(t, pool)) != 0 {
-		t.Fatalf("%s before the tick = generation %d, change %d, labelled %t; tree live %t, lingers %t; slots %+v; want its next change "+
-			"waiting unlabelled, its tree neither live nor lingering, and both slots free", mnwRoot, root.Generation, root.NextChange,
-			root.HandedOver, live, lingers, slots(t, pool))
+	live := ksTree(t, pool, admission)
+	t.Logf("before the tick: %s at generation %d, change %d, labelled %t, slot %t; tree live %t; slots %+v", mnwRoot,
+		root.Generation, root.NextChange, root.HandedOver, holdsSlot(t, pool, mnwRoot), live, slots(t, pool))
+	if root.Generation != 2 || root.NextChange != 2 || root.HandedOver || live || len(slots(t, pool)) != 0 {
+		t.Fatalf("%s before the tick = generation %d, change %d, labelled %t; tree live %t; slots %+v; want its next change "+
+			"waiting unlabelled, its tree stopped, and both slots free", mnwRoot, root.Generation, root.NextChange,
+			root.HandedOver, live, slots(t, pool))
 	}
 	if got := issue(t, pool, mnwChild); got.Phase != phase.Verifying || got.Generation != 1 {
 		t.Fatalf("%s before the tick = %s at generation %d, want it still kept in verifying at generation 1", mnwChild, got.Phase, got.Generation)
@@ -266,11 +217,11 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "person"))
 	ksTick(t, pool, admission, "ks-tick-3")
 	got := issue(t, pool, mnwChild)
-	live, lingers = ksTree(t, pool, admission)
+	live = ksTree(t, pool, admission)
 	slot := holdsSlot(t, pool, mnwChild)
 	starts := ksStarts(t, pool, mark)
-	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t, lingers %t; slot %t, starts %v",
-		mnwChild, got.Phase, got.Status, got.Generation, got.NextChange, live, lingers, slot, ksDescribe(starts))
+	t.Logf("after the label comes back and the next tick: %s in %s (%s) at generation %d, change %d; tree live %t; slot %t, starts %v",
+		mnwChild, got.Phase, got.Status, got.Generation, got.NextChange, live, slot, ksDescribe(starts))
 	worker := slices.ContainsFunc(starts, func(s ksStart) bool {
 		return s.issue == mnwChild && s.start.Phase == got.Phase && s.start.Task != "" && s.start.NeedsSlot
 	})
@@ -281,9 +232,9 @@ func TestAKeptChildChangeTheTickStartsInATreeThatIsNotLiveRunsNoAgentOutsideASlo
 		return s.issue == mnwChild && s.start.Role != claim.RoleArchitect && (s.start.Task == "" || !s.start.NeedsSlot)
 	})
 	rootStart := slices.ContainsFunc(starts, func(s ksStart) bool { return s.issue == mnwRoot })
-	if !live || lingers || !rootStart {
-		t.Fatalf("the tree of %s once its label is back is live %t, lingers %t, with starts %v; want it live, its promotion's start on %s "+
-			"among the starts read", mnwRoot, live, lingers, ksDescribe(starts), mnwRoot)
+	if !live || !rootStart {
+		t.Fatalf("the tree of %s once its label is back is live %t, with starts %v; want it live and its promotion to start %s",
+			mnwRoot, live, ksDescribe(starts), mnwRoot)
 	}
 	if got.Generation != 2 || got.Phase == phase.Admitted || !slot || !worker || stray {
 		t.Fatalf("%s once its tree runs = %s at generation %d, holding a slot %t, starts %v; want its first phase started on a slot, its "+

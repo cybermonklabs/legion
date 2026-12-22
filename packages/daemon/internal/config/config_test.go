@@ -241,7 +241,6 @@ func defaultsFor(port int) Config {
 			Implement: GitHubApp{AppID: "1", PrivateKey: "implement-test-key", Installations: map[string]string{}},
 			Review:    GitHubApp{AppID: "2", PrivateKey: "review-test-key", Installations: map[string]string{}},
 		},
-		Linger:               72 * time.Hour,
 		ProductionCheckBound: 336 * time.Hour,
 		PodUpdateGrace:       30 * time.Minute,
 		StalledTreeNotice:    6 * time.Hour,
@@ -427,7 +426,6 @@ github_apps:
   review:
     app_id: "22"
     private_key: review-key
-linger_hours: 96
 production_check_hours: 48
 worker_silence_minutes: 45
 hooks:
@@ -465,8 +463,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
-		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
+	if cfg.ProductionCheckBound != 48*time.Hour {
+		t.Errorf("ProductionCheckBound=%s, want 48h", cfg.ProductionCheckBound)
 	}
 	if cfg.WorkerSilence != 45*time.Minute {
 		t.Errorf("WorkerSilence = %s, want the file's 45m", cfg.WorkerSilence)
@@ -1443,11 +1441,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			name: "github_apps one_app_for_both_roles is not a boolean",
 			body: minimalFile + "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"1\", private_key: key}, one_app_for_both_roles: \"true\"}\n",
 			want: "github_apps.one_app_for_both_roles must be true or false",
-		},
-		{
-			name: "linger_hours exceeds the timer bound",
-			body: minimalFile + "linger_hours: 597\n",
-			want: "linger_hours must be at most 596",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2761,7 +2754,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "projects", line: "projects: {DEMO: {}}", class: modelled},
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
-		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
+		{key: "linger_hours", line: "linger_hours: 72", class: warned},
 		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
@@ -2846,15 +2839,14 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	for _, line := range []string{"max_fix_attempts: 3", "max_fix_attempts: nonsense", "max_fix_attempts: null"} {
 		t.Run(line, func(t *testing.T) {
-			body := minimalFile + "linger_hours: 7\nadmission_cap: 9\n" + line + "\n"
+			body := minimalFile + "admission_cap: 9\n" + line + "\n"
 
 			cfg, err := Load(writeConfigFile(t, body), noEnv)
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if cfg.Linger != 7*time.Hour || cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
-				t.Errorf("linger = %s, admission_cap = %d, project = %q; want 7h, 9 and DEMO",
-					cfg.Linger, cfg.AdmissionCap, cfg.Project)
+			if cfg.AdmissionCap != 9 || cfg.Project != "DEMO" {
+				t.Errorf("admission_cap = %d, project = %q; want 9 and DEMO", cfg.AdmissionCap, cfg.Project)
 			}
 			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "max_fix_attempts") {
 				t.Fatalf("Load warned %+v, want the one max_fix_attempts warning", cfg.Warnings)

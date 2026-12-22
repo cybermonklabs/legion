@@ -270,7 +270,7 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 // A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
 // and boot runs the admission pass again, and a child filed later during one wait is no second
 // telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
-// hand-over gives a sub-parent in a tree of its own — is.
+// person's labelled todo gives a sub-parent it carries into a tree of its own — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

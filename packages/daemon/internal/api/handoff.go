@@ -505,8 +505,8 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// and never reach the core: the new run's completion carries the new issue generation and
 	// serving run, another key. The tree's generation is part of it for the same reason:
 	// re-admission starts a new generation of the tree by bumping only the root's, and restarts a
-	// child's worker in the phase it stood in, so a child's completion refused before (while the
-	// tree lingered, or while the old gate was closed) would otherwise take the new generation's
+	// child's worker in the phase it stood in, so a child's completion refused before (while its
+	// tree was closed, or while the old gate was closed) would otherwise take the new generation's
 	// key. The entry is part of it so that a phase entered again at the same commit takes a key of
 	// its own.
 	//
@@ -583,7 +583,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
+		if role == claim.RoleImplementer && stands == phase.Implementing && req.Report != "" {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}
@@ -935,8 +935,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     its commit (the workflow core's pull_request event).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
-// for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
-// does not linger. It answers whether the completion goes on, false when it wrote the
+// for one that is not already applied (eventID, its key, read with intake.Applied) and whose
+// claim serves the run it completes (works). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {

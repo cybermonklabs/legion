@@ -182,7 +182,7 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 // plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
 // as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
 // Each statement selecting issueColumns is built once.
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
@@ -292,25 +292,18 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // columns (close_wait_since to standing_told_at) are
 // the record's own, written whole from the copy as every other field is, and so is
 // next_change_follows_repo, the repository of the merge the newest next change follows beside
-// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $61. The merge that
+// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $59. The merge that
 // change starts its branch from, next_change_start_number, _base and _head
-// (Issue.NextChangeStart), is written by the insert alone, $62 to $64, none where its number is 0,
+// (Issue.NextChangeStart), is written by the insert alone, $60 to $62, none where its number is 0,
 // as the insert alone writes tree_generation from the copy: a new row holds nothing another writer
 // set. The update names none of the three, so a copy read before a write of them never writes them
 // back: workflow's StartNextChange sets them whole through PutNextChangeStart,
-// FillNextChangeStartHead fills a missing head on the supervise lane, outside the lock a fact's
-// PutStanding holds, and the migration that added them (20261206031656) filled them from the
-// snapshot. tree_generation is the
-// tree's run (Issue.TreeGeneration): an insert writes the record's ($55), or its generation where
-// it gives none, and an update writes it only where the write moves the issue to another tree,
-// which takes the issue's generation: a root that a hand-over or an orphan's re-admission made
-// starts its tree's run at its own generation, and the tree it left keeps its own. Every other
-// update leaves it, so a root's next change, which raises the root's generation, leaves the tree's
-// run, and only a rerun of the whole tree raises it (ClearTreeGeneration). newest_next_change, the
-// generation the issue's newest next change opened, which no field of Issue carries, only rises: an
-// insert writes the next change the copy names ($49), and an update the greater of what the row
-// holds and that next change, so the end of the change and a re-admission, which write next_change
-// back to none, keep it (AssignTaskBranch reads it).
+// FillNextChangeStartHead fills a missing head without holding the fact lock.
+// An insert uses the supplied tree_generation ($54), or the issue's generation when absent.
+// A move to another tree uses the issue's generation. Other updates keep the tree generation,
+// so a root's next individual change does not move its members to another run.
+// Keep the maximum newest_next_change after a run ends: AssignTaskBranch needs to know
+// which generation opened the newest change even after next_change is cleared.
 //
 // The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
 // and awaiting_answered_step) are written with the answer's own moment beside them
@@ -319,11 +312,11 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // (issueColumns) takes the document only while that moment is the answer's now standing. A
 // zero version and an empty document or step are written as null, as the migration leaves them.
 //
-// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is the
+// The phase copy (phase $6, held_from $12, hold_reason $14 and observed_step_role) is the
 // standing PutStanding is handed, which only the workflow's one writer computes (workflow's
-// putStanding, PhaseCopy), and never a field of the issue handed in. issue_state ($59) is the
+// putStanding, PhaseCopy), and never a field of the issue handed in. issue_state ($58) is the
 // issue's own state as given (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
-// in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
+// in either: where the standing stands at step ($53, StandsAtOf), it is the one function of the
 // step role over the issue's step-run rows as they stand when the issue is written
 // (stepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
 // first, and it is empty at every other phase. So each write of the copy records in the column the
@@ -331,16 +324,12 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // issue's read computes the same function (observedStepRoleColumn). The copy is written in the one
 // statement that writes the issue, since the checks of the issues table hold the waits' columns
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
-// no check. children_wait_owner ($65) is the name alone of the task the wait on the children
+// no check. children_wait_owner ($64) is the name alone of the task the wait on the children
 // holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
 //
-// gateway_class_seq is the fencing counter of the issue's gateway-class mark. It is named nowhere
-// in the insert column list, so every newly recorded issue starts at the column's default 1. In the
-// update set it is raised by one only when $68 is true (PutStanding found the stored row's StartsNow
-// differs from the written issue's); otherwise the column keeps its stored value unchanged so a
-// copy read before another writer never writes it back. Its only other writer is
-// store.Store.RaiseGatewayClass, which also holds the row's lock (`for update`).
-var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
+// Increase gateway_class_seq only for a change to StartsNow, so an older copy of the issue
+// cannot overwrite a newer mark. RaiseGatewayClass takes the same issue row lock.
+var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
@@ -349,18 +338,17 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
 		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
-		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12, $13::text, $14,
-		nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
-		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
-		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
-		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
-		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
-		$64::text, $65::boolean, $66::text, $67::integer, $49::bigint)
+		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12::text, $13,
+		nullif($14::text, ''), $15, $16, $17, $18, $19, $20, $21, $22, nullif($23::text, ''), nullif($24::text, ''), $25, $26,
+		coalesce($27::text[], '{}'), $28, nullif($29::text, ''), nullif($30::integer, 0), $31, nullif($32::text, ''), nullif($33::text, ''), nullif($34::text, ''),
+		$35, $36, $37, $38, nullif($39::text[], '{}'), $40, $41, $42, $43, $44, $45, $46, $47, nullif($48::bigint, 0), nullif($49::integer, 0), $50, $51, $52,
+		coalesce(nullif($54::bigint, 0), $7),
+		case when $53::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $55, $56, $57, $58, nullif($59::text, ''),
+		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end,
+		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
-		linger_until = excluded.linger_until,
 		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
 		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
 		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
@@ -391,7 +379,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number,
-		gateway_class_seq = case when $68::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
+		gateway_class_seq = case when $67::boolean then issues.gateway_class_seq + 1 else issues.gateway_class_seq end
 		returning ` + observedIssueColumns + `, now()`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
@@ -493,7 +481,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var bindingAt *time.Time
 	var bindingOwed *bool
 	if err := row.Scan(&issue.Key, &issue.Tree, &issue.Project, &issue.Title, &issue.Parent, &phaseValue, &issue.OwnState, &generation, &issue.Status,
-		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &issue.LingerUntil, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
+		&issue.Rank, &issue.HandedOver, &issue.TakenBack, &heldFrom, &issue.LastDispatchSeq, &holdReason, &issue.DispatchStatus,
 		&issue.Repo, &issue.DefaultBranch, &issue.GitHubRepo, &repoBefore, &repoCorrectedAt, &repoChangePending, &repoChangeReason,
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
@@ -785,9 +773,7 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // keptCounts is the validity rule as SQL: the claim and the hold a kept row carries count only
 // while they stand in the same tree as the row's own issue. row is the kept row's alias and owner
-// the alias of the issues row of its issue, which is where the tree it is owed to is read. A void
-// claim or hold is ignored, so a hand-over, an orphaning, an adoption or a grandchild's
-// hand-over leaves nothing to move: the tree the row's issue stands in now names it.
+// the alias of the issue row. Claims and holds from a former tree do not follow a moved issue.
 func keptCounts(row, owner string) string {
 	return `(` + row + `.claimed_by is null or not exists (
 		select 1 from outbox claimer join issues claimed on claimed.key = claimer.issue
@@ -1445,7 +1431,7 @@ var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 // names (20261211232919) with the core-point lane's (projectKindDueKinds).
 // TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
-	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
+	OutboxKindTreeClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
 	OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue}
 

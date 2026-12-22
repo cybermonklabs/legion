@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -171,14 +170,13 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 		labelled bool
 	}{
 		{name: "no label"},
-		{name: "labelled"},
+		{name: "labelled", labelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			until := fixedNow.Add(time.Hour)
 			putIssue(t, pool, record.Issue{Key: bootRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
+				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
 			root := bootRoot
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: tc.labelled, LastSeq: 7},
@@ -187,7 +185,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 			got := maybeIssue(t, pool, bootChild)
 			if !tc.labelled {
 				if got != nil {
-					t.Fatalf("%s after the boot read = %#v, want no record: its tree lingers", bootChild, *got)
+					t.Fatalf("%s after the boot read = %#v, want no record: its tree is closed", bootChild, *got)
 				}
 				assertSlots(t, pool, nil)
 				return

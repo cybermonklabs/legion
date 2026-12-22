@@ -103,10 +103,6 @@ func behindClause(recordBacked bool, commit, head string, movedBack bool) string
 	return clause
 }
 
-func lingeringWords(tree, role string, reported Phase, issue string) string {
-	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the %s's completion of phase %s of %s changed nothing", tree, role, reported, issue)
-}
-
 // stepWord is the engine's record.PlanStep.Role of step, the word a refusal names it by in
 // "step N (word)" (returnStep): the role the plan names it with. The line's role of the owner's
 // acceptance is its architect (record.PlaceRole), and the plan names it acceptance, the one role the

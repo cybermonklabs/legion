@@ -155,10 +155,10 @@ func (r SlotRule) KeepsSlot(issue Issue) bool {
 }
 
 // NeedsSlot says whether issue must hold one of the cap's slots now under r, as the package's
-// NeedsSlot says it under the daemon's own rule: its tree is live, its root does not linger, and
-// it keeps a slot where it stands (KeepsSlot), including any required binding.
-func (r SlotRule) NeedsSlot(issue, root Issue, live bool) bool {
-	return live && !root.Lingers() && r.KeepsSlot(issue)
+// NeedsSlot says it under the daemon's own rule: its tree is live, and it keeps a slot where it
+// stands (KeepsSlot), including any required binding.
+func (r SlotRule) NeedsSlot(issue Issue, live bool) bool {
+	return live && r.KeepsSlot(issue)
 }
 
 // InSlotlessPhase is r's phase half read the other way round over the working phases: issue

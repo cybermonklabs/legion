@@ -12,7 +12,7 @@ func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 		name string
 		key  string
 		run  uint64
-		// root says whether key is the tree's root, which lingers at its close.
+		// root says whether key is the tree's root, which leaves the workflow at its close.
 		root  bool
 		setup func(t *testing.T, r *retroRig)
 		close func(t *testing.T, r *retroRig)
@@ -47,7 +47,7 @@ func TestACloseOfARunThatStartedOwesItsRetro(t *testing.T) {
 			mark := r.mark(t)
 			c.close(t, r)
 			if c.root {
-				lingering(t, r.pool, c.key)
+				rootLeft(t, r.pool, c.key)
 			} else {
 				issueStandsIn(t, r.pool, c.key, phase.Done)
 			}

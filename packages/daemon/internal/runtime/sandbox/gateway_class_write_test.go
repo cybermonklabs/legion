@@ -1858,16 +1858,12 @@ func TestTheBootFindsEveryGatewayClassDifferenceOfTheProject(t *testing.T) {
 	})
 }
 
-// A hashed legion.dev/issue label maps to its exact long key through the project's shown claims
-// alone (LongClaimIssues, dispatch://INFRA-8885 R1): a live claim's, and a retired claim's while
-// its tree lingers. A retired claim of a tree whose linger ended is no shown claim, so its Sandbox
-// maps through the key its own Secret carries, and one with no such Secret maps to no key. None of
-// the four keys has a record, so no record maps them first.
+// None of the four keys has a record, so the scan must resolve them by claim or by Secret.
 func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T) {
 	t.Parallel()
 	const boot int64 = 9
-	live, lingering, ended, unmapped := longKey("LIVE", 321), longKey("LINGERING", 322), longKey("ENDED", 323), longKey("ENDEDBARE", 324)
-	sandboxes := map[string]string{live: "uid-321", lingering: "uid-322", ended: "uid-323", unmapped: "uid-324"}
+	live, open, ended, unmapped := longKey("LIVE", 321), longKey("OPEN", 322), longKey("ENDED", 323), longKey("ENDEDBARE", 324)
+	sandboxes := map[string]string{live: "uid-321", open: "uid-322", ended: "uid-323", unmapped: "uid-324"}
 	var objects []k8sruntime.Object
 	for key, uid := range sandboxes {
 		objects = append(objects, markSandbox(t, issueName(t, key), uid, modeSuspended, issueLabelsOf(key), gatewayClassHigh, "2"))
@@ -1881,11 +1877,11 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	g.store.mu.Lock()
 	g.store.claims = []supervise.Claim{
 		{Token: claim.Token("legion-live-321-implementer"), Project: testProject, Tree: live, Issue: live, State: supervise.StateIdle},
-		{Token: claim.Token("legion-lingering-322-tester"), Project: testProject, Tree: lingering, Issue: lingering, State: supervise.StateRetired},
+		{Token: claim.Token("legion-open-322-tester"), Project: testProject, Tree: open, Issue: open, State: supervise.StateRetired},
 		{Token: claim.Token("legion-ended-323-tester"), Project: testProject, Tree: ended, Issue: ended, State: supervise.StateRetired},
 		{Token: claim.Token("legion-endedbare-324-tester"), Project: testProject, Tree: unmapped, Issue: unmapped, State: supervise.StateRetired},
 	}
-	g.store.shownTrees = map[string]bool{lingering: true}
+	g.store.shownTrees = map[string]bool{open: true}
 	g.store.mu.Unlock()
 	if err := g.r.SetGatewayClassBoot(boot); err != nil {
 		t.Fatal(err)
@@ -1896,7 +1892,7 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	}
 	want := []runtime.GatewayClassTarget{
 		{Issue: live, SandboxUID: "uid-321"},
-		{Issue: lingering, SandboxUID: "uid-322"},
+		{Issue: open, SandboxUID: "uid-322"},
 		{Issue: ended, SandboxUID: "uid-323"},
 		{Sandbox: issueName(t, unmapped), SandboxUID: "uid-324"},
 	}
@@ -1906,13 +1902,13 @@ func TestAHashedIssueLabelMapsThroughTheShownClaimsAndElseItsSecret(t *testing.T
 	slices.SortFunc(got, byString)
 	slices.SortFunc(want, byString)
 	if !slices.Equal(got, want) {
-		t.Fatalf("the scan found\n%+v\nwant\n%+v: the live and the lingering claim's keys from the shown claims, the ended tree's key from its Secret, and no key for the ended tree with none", got, want)
+		t.Fatalf("the scan found\n%+v\nwant\n%+v: the live claim and open tree from claims, the closed tree from its Secret, and no key for the closed tree without a Secret", got, want)
 	}
 	g.store.mu.Lock()
 	reads := slices.Clone(g.store.read)
 	g.store.mu.Unlock()
 	reads = slices.DeleteFunc(reads, func(read string) bool { return !strings.HasPrefix(read, "LongClaimIssues(") })
-	wantRead := fmt.Sprintf("LongClaimIssues(%s, %s, %s, %d)", testProject, testDispatchProject, rigNow.UTC().Format(time.RFC3339Nano), maxNameLength)
+	wantRead := fmt.Sprintf("LongClaimIssues(%s, %s, %d)", testProject, testDispatchProject, maxNameLength)
 	if !slices.Equal(reads, []string{wantRead}) {
 		t.Errorf("the scan read the shown claims' long keys as %v, want exactly [%s]", reads, wantRead)
 	}

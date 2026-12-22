@@ -3,7 +3,6 @@
   "Tree": "LEGION-208",
   "Generation": 7,
   "Owner": "legion-legion-legion-208-architect",
-  "Lingers": false,
   "MergerOwed": false,
   "Receipts": null,
   "Attests": true,
@@ -292,6 +291,5 @@
   "RunningAgentsKnown": true,
   "RunningAgents": null,
   "OpenRuns": null,
-  "TreeWaits": true,
-  "MergeCannotLand": true
+  "TreeWaits": true
 }

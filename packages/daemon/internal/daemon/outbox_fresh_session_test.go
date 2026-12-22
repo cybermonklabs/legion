@@ -535,13 +535,13 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 	}{
 		{name: "a cancelled release's resume leaves a step-suspended claim suspended", stepSuspended: true, row: releaseResume},
 		{name: "the boot's rule resume leaves a step-suspended claim suspended", stepSuspended: true, row: ruleResume},
-		{name: "control: a cancelled release's resume resumes a lingered claim", stepSuspended: false, row: releaseResume, wantResumed: true},
+		{name: "control: a cancelled release's resume resumes a claim its tree's stop suspended", stepSuspended: false, row: releaseResume, wantResumed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newAgentStartRig(t, false)
 			reason := "its claim's next work is another agent's"
 			if !tc.stepSuspended {
-				reason = "the tree lingers"
+				reason = "the tree's root left the workflow"
 			}
 			if err := r.machine.Handle(r.ctx, supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByDaemon,
 				Reason: reason, StepSuspend: tc.stepSuspended}); err != nil {
@@ -653,12 +653,11 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 			name: "a check look acts once the issue has moved past the step the suspension serves",
 			setup: func(t *testing.T, r *agentStartRig) record.OutboxRow {
 				putProductionCheck(t, r.runner.pool, r.runner.records, openCheck(r.issue, "a1b2c3d4"))
-				// The issue moves past the implementer's step — closed, its tree lingering — with its
-				// step_starts and plan_steps left as they are: only where the issue stands has changed, so
-				// the agent the steps name is still the suspended step's (step:1:p).
+				// The issue moves past the implementer's step — closed — with its step_starts and
+				// plan_steps left as they are: only where the issue stands has changed, so the agent the
+				// steps name is still the suspended step's (step:1:p).
 				moved := r.issue
-				until := time.Now().Add(time.Hour)
-				moved.Phase, moved.Status, moved.LingerUntil = phase.Done, "done", &until
+				moved.Phase, moved.Status = phase.Done, "done"
 				putOutboxIssue(t, r.runner.pool, r.runner.records, moved)
 				look := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 					Generation: 1, CheckLook: 1, LookID: checkLookID, Task: "Production check of " + r.issue.Key}, time.Now())

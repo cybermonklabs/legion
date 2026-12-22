@@ -42,7 +42,7 @@ func newAdoptionHarness(t *testing.T, cap int) *adoptionHarness {
 	records := record.NewStore()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: steps, Linger: time.Hour}, log, workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: steps}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, testDispatchProject, log)
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{
 		adoptionTree: {Key: adoptionTree, ResolvedRepo: "acme/widgets", Status: "in_progress"},
@@ -143,10 +143,9 @@ func (a *adoptionHarness) planAt(key string, generation uint64) *record.StoredPl
 
 func (a *adoptionHarness) seedParkedMember(tree, key, status string, at phase.Phase) {
 	a.t.Helper()
-	linger := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree,
 		Project: testDispatchProject, Title: tree, Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog",
-		HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &linger})
+		HandedOver: true, Rank: "C", LastDispatchSeq: 1})
 	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree,
 		Project: testDispatchProject, Title: key, Parent: record.ParentOf(tree), Phase: at, Generation: 1,
 		Status: status, DispatchStatus: status, Rank: "B", LastDispatchSeq: 1})

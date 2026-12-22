@@ -593,7 +593,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 }
 
 // closeTree is the operator closing a tree no workflow issue backs, through its root claim: the
-// tree's close, as the workflow's tree_close is for a tree whose linger expired. Without it a
+// tree's close, as the workflow's tree_close is for a tree whose root left the workflow. Without it a
 // root the operator spawned could never end — under a sandbox, its Sandbox and the tree volume
 // would stay for good. A workflow issue's tree is the workflow's to close, and a worker's claim is
 // stopped, not closed.
@@ -736,8 +736,8 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
 // in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
 // sorts after `after` in byte order. A page names the next token while more follow. Without a
-// parameter, the route returns all shown claims: live claims and retired claims of open or
-// lingering trees. A token or an issue beside another parameter, or an invalid limit, is
+// parameter, the route returns all shown claims: live claims and retired claims of open trees. A
+// token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //
 // The step record is the store's either way (supervise.Claim.Step), as it is in every other

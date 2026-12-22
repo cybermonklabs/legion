@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,6 +47,39 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
+}
+
+// holdFactLock takes the lock every fact applies under in a transaction of the test's own, as a
+// long fact holds it, and rolls that transaction back when the test ends.
+func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
+	t.Helper()
+	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
+	if err != nil {
+		t.Fatalf("begin the fact's transaction: %v", err)
+	}
+	t.Cleanup(func() { _ = fact.Rollback(context.Background()) })
+	if err := intake.SerializeFacts(context.Background(), fact); err != nil {
+		t.Fatalf("take the fact lock: %v", err)
+	}
+	return fact
+}
+
+// factLockWaited is whether, within ten seconds, a backend of pool's database waits on an
+// advisory lock: the fact lock is the only one the outbox takes, so a waiter is an outbox
+// transaction queued behind the fact that holds it.
+func factLockWaited(pool *store.Pool) bool {
+	return factLockWaitedWithin(pool, 10*time.Second)
+}
+
+// factLockWaitedWithin is factLockWaited within bound.
+func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
+	return testwait.Holds(bound, 10*time.Millisecond, func() bool {
+		var waiting int
+		err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted
+			  and database = (select oid from pg_database where datname = current_database())`).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under

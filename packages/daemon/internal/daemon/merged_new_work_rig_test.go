@@ -112,7 +112,7 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 	r := &mnwRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), seen: &outboxFactHandler{},
 		notices: &outboxPublisher{}, now: mnwStart()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: r.clock}, quietLogger(), workflowtest.Core)
+		Clock: r.clock}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 4, mnwProject, quietLogger())
 	r.admission.UseClock(r.clock)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, mnwProject), r.engine, r.admission, r.seen}

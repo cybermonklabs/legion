@@ -68,15 +68,13 @@ func TestAPersonCanReturnAChildToTodoUnderAReopenedRoot(t *testing.T) {
 		settleOwedPasses(t, h.store.Pool(), handlers...)
 	}
 
-	// A person closes the accepted root by hand, and its tree lingers.
 	apply("root-closed", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.closed",
 		Status: "done", Title: statusRoot, Rank: "A", HandedOver: true})
-	if root := readIssue(t, h, statusRoot); root == nil || !root.Lingers() {
-		t.Fatalf("the hand-closed root = %#v, want its tree lingering", root)
+	if root := readIssue(t, h, statusRoot); root == nil || root.Status != record.DoneStatus {
+		t.Fatalf("the hand-closed root = %#v, want status done", root)
 	}
-	if got := handoverRows(t, h, statusChild); got != 0 {
-		t.Errorf("hand-over rows on %s while its tree lingers = %d, want none: the close writes no fence of its own, and a row left here outlives the tree that wrote it",
-			statusChild, got)
+	if child := readIssue(t, h, statusChild); child == nil || child.Tree != statusRoot || child.Generation != 1 {
+		t.Fatalf("the child after its root closed = %#v, want generation 1 in %s's tree", child, statusRoot)
 	}
 
 	// Without a merge record, re-admission needs confirmation that the root's work never merged.
@@ -85,12 +83,11 @@ func TestAPersonCanReturnAChildToTodoUnderAReopenedRoot(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("confirm that the work of %s never merged: %v", statusRoot, err)
 	}
-	// A person reopens the root inside its linger: the tree is Legion's again, at a new generation.
 	apply("root-reopened", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: statusRoot, Rank: "A", HandedOver: true})
 	root := readIssue(t, h, statusRoot)
-	if root == nil || root.Lingers() || root.Generation != 2 || root.Phase != phase.Admitted {
-		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
+	if root == nil || !record.InWorkflow(*root) || root.Generation != 2 || root.Phase != phase.Admitted {
+		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2", root)
 	}
 
 	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")
@@ -103,16 +100,6 @@ func TestAPersonCanReturnAChildToTodoUnderAReopenedRoot(t *testing.T) {
 	if got := backlogWrites(t, h, statusChild); got != 0 {
 		t.Errorf("backlog writes queued for %s = %d, want none after the person's todo", statusChild, got)
 	}
-}
-
-// handoverRows is how many durable hand-over fences name issue.
-func handoverRows(t *testing.T, h *harness, issue string) int {
-	t.Helper()
-	var rows int
-	if err := h.store.Pool().QueryRow(context.Background(), "select count(*) from handovers where issue = $1", issue).Scan(&rows); err != nil {
-		t.Fatalf("count the hand-over rows of %s: %v", issue, err)
-	}
-	return rows
 }
 
 // backlogWrites is how many Dispatch writes putting issue back to backlog are queued.

@@ -24,10 +24,10 @@ import (
 
 const (
 	// failureHeldIssue is the held root whose implementer failed and whose tree still runs, and
-	// failureLingeringIssue the held root of a tree that lingers, whose implementer an operator
-	// retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
-	failureHeldIssue      = "LEGION-220"
-	failureLingeringIssue = "LEGION-221"
+	// failureRetiredIssue the held root of a hold that names no reason, whose implementer an
+	// operator retired after it failed. The two part on `holdReason` and agree on `heldFrom`.
+	failureHeldIssue    = "LEGION-220"
+	failureRetiredIssue = "LEGION-221"
 	// failureRetryRoot is the running root whose architect answers the holds of its two held
 	// children, one retry naming a reason and one naming none.
 	failureRetryRoot = "LEGION-222"
@@ -97,8 +97,7 @@ func failureRecordSettings(t *testing.T, limits supervise.Limits) Settings {
 
 // failureRecordState is the state internal/projection builds from those two claims and their two
 // held issues: the running tree's root carries both the reason and the phase it is held from, and
-// the lingering tree's root carries the phase alone, which is R4's deliberate difference
-// (internal/projection's own row holds the producer to it).
+// the root whose hold names no reason carries the phase alone.
 func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits supervise.Limits) State {
 	t.Helper()
 	return State{
@@ -122,12 +121,12 @@ func failureRecordState(t *testing.T, failed, retired supervise.Claim, limits su
 					}},
 				},
 			},
-			failureLingeringIssue: {
-				Key:        failureLingeringIssue,
+			failureRetiredIssue: {
+				Key:        failureRetiredIssue,
 				Generation: 1,
 				Phase:      phase.Held,
 				Status:     "in_progress",
-				Tree:       failureLingeringIssue,
+				Tree:       failureRetiredIssue,
 				Repo:       "acme/widgets",
 				HeldFrom:   string(phase.Implementing),
 				Workers: map[claim.Role]PhaseView{
@@ -204,11 +203,13 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 	h := newHarness(t)
 	limits := h.supervisor.deps.Limits
 	failed := failedWorker(t, h, failureHeldIssue, "ses_implementer_220")
-	retired := retiredAfterFailure(t, h, failureLingeringIssue, "ses_implementer_221")
+	retired := retiredAfterFailure(t, h, failureRetiredIssue, "ses_implementer_221")
+	// The root stands held in the workflow, so the operator's list shows its retired implementer
+	// (storetext.ShownRoots).
 	if _, err := h.store.Pool().Exec(h.ctx, `insert into issues
-		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
-		values ($1, $1, $2, 'lingering', 'done', 1, 'done', '1', 0, now() + interval '1 hour')`,
-		failureLingeringIssue, testDispatchProject); err != nil {
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, held_from)
+		values ($1, $1, $2, 'held', 'held', 1, 'in_progress', '1', 0, 'implementing')`,
+		failureRetiredIssue, testDispatchProject); err != nil {
 		t.Fatal(err)
 	}
 	state := failureRecordState(t, failed, retired, limits)
@@ -251,16 +252,16 @@ func TestTheFailureRecordOverTheRoutes(t *testing.T) {
 				served.Settings, limits)
 		}
 
-		// The lingering tree's root: the phase it is held from is served, the reason is not, and
-		// its implementer carries the record still although an operator retired it.
-		lingering := served.Issues[failureLingeringIssue]
-		if lingering.HeldFrom != string(phase.Implementing) || lingering.HoldReason != "" {
-			t.Errorf("the root of the lingering tree is held from %q for %q, want held from %s for no reason served",
-				lingering.HeldFrom, lingering.HoldReason, phase.Implementing)
+		// The root whose hold names no reason: the phase it is held from is served, no reason is,
+		// and its implementer carries the record still although an operator retired it.
+		reasonless := served.Issues[failureRetiredIssue]
+		if reasonless.HeldFrom != string(phase.Implementing) || reasonless.HoldReason != "" {
+			t.Errorf("the root held with no reason is held from %q for %q, want held from %s for no reason served",
+				reasonless.HeldFrom, reasonless.HoldReason, phase.Implementing)
 		}
-		retiredView := lingering.Workers[string(claim.RoleImplementer)].Claim
+		retiredView := reasonless.Workers[string(claim.RoleImplementer)].Claim
 		if retiredView.State != string(supervise.StateRetired) {
-			t.Fatalf("the lingering tree's implementer is %q, want it retired", retiredView.State)
+			t.Fatalf("the reasonless hold's implementer is %q, want it retired", retiredView.State)
 		}
 		// The record the retirement left untouched, read field by field: the moment crosses the
 		// wire as a timestamp, which is equal to the claim's rather than identical to it.

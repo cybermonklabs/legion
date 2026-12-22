@@ -63,10 +63,10 @@ func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cla
 // The served `treeRuns` is the daemon's own answer to whether a root's tree runs (record.TreeRuns,
 // dispatch://INFRA-3320, R4), on every root it records, read through the route a session reads
 // its record from, over the state the projection builds from a real store. Five roots, each a
-// case no other field of the record decides alone: a root whose tree runs, true; a root whose
-// tree finished and lingers, false, though its lifecycle still stands open; a root a person moved
-// to the backlog, which the leave left lingering at done (workflow's beginLinger) with Dispatch
-// showing backlog, false, though its lifecycle stands open too; a root a re-admission left at todo
+// case no other field of the record decides alone: a root whose tree runs, true; a root a person
+// closed, false, though its lifecycle still stands open while its close waits; a root a person
+// moved to the backlog, which the leave left at done with Dispatch showing backlog, false, though
+// its lifecycle stands open too; a root a re-admission left at todo
 // waiting in the line for its tree to be opened again, false, though the lifecycle of the run that
 // ended stands open as well; and a root a person answered, which waits in the line for its
 // architect's resume, true, since its tree runs while it waits there. A child carries no such
@@ -83,34 +83,32 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		return record.Issue{Key: key, Tree: key, Project: treeRunsProject, Title: key, Phase: at, Generation: generation, Status: status,
 			Rank: rank, HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	}
-	const running, lingering, readmitted, answered, child, parked = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
-	lingerUntil := treeRunsNow.Add(time.Hour)
+	const running, closed, readmitted, answered, child, parked = "LEGION-300", "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
 	answeredAt := treeRunsNow.Add(-10 * time.Minute)
 	parent := running
 
 	issues := []record.Issue{
 		root(running, phase.Planning, "in_progress", 1, "A"),
-		root(lingering, phase.Done, "done", 1, "B"),
+		root(closed, phase.Done, "done", 1, "B"),
 		root(readmitted, phase.Admitted, "todo", 2, "C"),
 		root(answered, phase.AwaitingPerson, "in_progress", 1, "D"),
 		{Key: child, Tree: running, Parent: &parent, Project: treeRunsProject, Title: child, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", Rank: "E", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 		root(parked, phase.Done, "backlog", 1, "F"),
 	}
-	issues[1].LingerUntil = &lingerUntil
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
-	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
+	issues[5].DispatchStatus = "backlog"
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
-		// Every one of the five trees once opened, and none has been cleaned up: the lingering
-		// tree, the parked one and the re-admitted one stand open from the run that ended, which
-		// is why the lifecycle alone would call each of them running.
-		for _, tree := range []string{running, lingering, readmitted, answered, parked} {
+		// Every one of the five trees once opened, and none has been cleaned up: the closed tree,
+		// the parked one and the re-admitted one stand open from the run that ended, which is why
+		// the lifecycle alone would call each of them running.
+		for _, tree := range []string{running, closed, readmitted, answered, parked} {
 			if _, err := records.OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -161,7 +159,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		runs bool
 	}{
 		{running, true},
-		{lingering, false},
+		{closed, false},
 		{parked, false},
 		{readmitted, false},
 		{answered, true},

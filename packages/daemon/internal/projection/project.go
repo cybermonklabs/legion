@@ -130,15 +130,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	// lingering is every tree whose root lingers, or closed after it lingered: only a root carries a
-	// linger deadline, and a re-admission or a request on the root clears it.
-	lingering := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
-		if issue.Lingers() {
-			lingering[issue.Key] = true
-		}
 	}
 	// Every experiment answer the record holds for this project's issues, by issue key, in one
 	// statement (record.Store.Assignments). The database is shared by every project's daemon, so
@@ -365,10 +359,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			Status:        issue.Status,
 			Repo:          issue.Repo,
 			DefaultBranch: issue.DefaultBranch,
-			// When this root's linger runs out, nil for every issue that is not a lingering
-			// root: it is what a reader of a held issue served no reason reads the suppression
-			// of that reason by (api.Issue.LingerUntil).
-			LingerUntil: issue.LingerUntil,
 			// The parent chain a labelled root is held under, empty for every other record: the
 			// hold on it is the ancestry hold, and nothing else on this wire names the chain.
 			Ancestry: issue.Ancestry,
@@ -425,21 +415,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// experiment was declared (contract 49).
 		view.Assignments = assignmentViews(assignments, issue.Key, issue.Tree, place)
 		view.MemoryGroup, view.MemoryDrawMode, view.MemoryDrawnAt = memoryOf(view.Assignments)
-		// An escalation waits on the controller only while its tree runs. A held issue of a tree
-		// that lingers or closed keeps the reason on its record, and shows it again once the tree is
-		// re-admitted, which leaves the issue held.
-		//
-		// The phase the hold took the issue out of is shown whatever the tree is doing, which is
-		// the deliberate difference: the reason is a decision to act on and a lingering tree has
-		// none, while the phase is a fact of the record, so every issue the body shows at
-		// `phase: held` names the phase that stopped wherever the record knows it. A hold whose
-		// origin the record does not know (record.Hold.From "") names none, and its empty heldFrom
-		// is left out of the body (api.Issue.HeldFrom).
+		// The record keeps the reason and the phase the hold interrupted.
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
-			if !lingering[issue.Tree] {
-				view.HoldReason = string(issue.Hold.Reason)
-			}
+			view.HoldReason = string(issue.Hold.Reason)
 		}
 		// What the issue's close waits for, from its stored wait (closeWaitView): an issue in
 		// verifying, and one before its merge that holds a reported defect.
@@ -1238,35 +1217,14 @@ func declaredPlaces(declared []config.Experiment) func(string) int {
 	}
 }
 
-// memoryOf is the three memory fields of an issue's view, read off the answer of the experiment
-// named `memory` among the issue's own (contract 49). They answer exactly what the four
-// issues.memory_* columns answered before this release, so the measurement job that reads them
-// needs no change, and the two classes the old columns told apart are told apart here by the
-// instant:
-//
-//   - a row that records a draw (DrawnAt is set) fills all three, whatever arm it drew: the arm
-//     `memory` is the group `memory`, and every other arm — the control `none` and the empty arm
-//     an experiment at mode off draws, which the memory draw before this release wrote as the
-//     word `none` — is the group `none`, with the row's own mode and instant beside it. A
-//     deployment at mode off has answered `none` for every tree it opened, and goes on doing so;
-//   - a row with no instant fills none of the three. That row is a hand-over settling a unit at
-//     no arm for an experiment the tree it left held no row for, which is the one shape the old
-//     column left empty (an empty memory_group with memory_drawn_at null, which the projection
-//     before this release skipped): a tree that answered nothing must go on answering nothing,
-//     or every reader counting exposed trees counts it anew.
-//
-// An issue no `memory` answer applies to carries none of the three either, which is what a tree
-// first opened before the experiment existed carries. The assignment itself is untouched by
-// this: `assignments` carries the settled row with its empty arm, which is how a reader tells a
-// unit settled at no arm from a unit never drawn.
+// The memory fields measure draws, not assignments settled without a draw. Preserve that
+// distinction so a reader does not count a carried empty assignment as another draw.
 func memoryOf(views []api.AssignmentView) (string, string, *time.Time) {
 	for _, view := range views {
 		if view.Experiment != config.MemoryExperimentName || view.DrawnAt == nil {
 			continue
 		}
-		// Every arm but the one named `memory` is the group `none` on the wire, the empty arm
-		// a mode-off draw and a hand-over leave included: the wire enum has those two words
-		// alone (packages/contracts/src/legion-api.ts, legionIssue).
+		// The wire enum has only memory and none, even when the recorded arm is empty.
 		group := config.MemoryVariantNone
 		if view.Variant == config.MemoryVariantMemory {
 			group = view.Variant

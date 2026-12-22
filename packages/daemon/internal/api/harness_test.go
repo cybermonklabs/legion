@@ -217,12 +217,12 @@ func (s *testSupervisor) restart(t *testing.T, token claim.Token) *supervise.Mac
 
 func (s *testSupervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
 	s.noteRead("ShownClaims()")
-	return s.store.ShownClaims(ctx, testProject, testDispatchProject, time.Now().UTC())
+	return s.store.ShownClaims(ctx, testProject, testDispatchProject)
 }
 
 func (s *testSupervisor) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
 	s.noteRead("ShownClaimsPage(%s, %d)", after, limit)
-	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, time.Now().UTC(), after, limit)
+	return s.store.ShownClaimsPage(ctx, testProject, testDispatchProject, after, limit)
 }
 
 func (s *testSupervisor) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {

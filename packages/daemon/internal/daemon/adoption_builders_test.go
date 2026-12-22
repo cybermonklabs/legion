@@ -449,10 +449,9 @@ func theArchitectsStartAdoptsNothing(r *adoptionRig) {
 // commits of the phase are the owner's.
 func aReadmissionAdoptsForThePhaseOwnerAlone(r *adoptionRig) {
 	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
-	until := time.Now().Add(time.Hour)
 	root := record.Issue{Key: adoptionLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: adoptionProject, Tree: adoptionLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
+		Rank: "U", LastDispatchSeq: 5, HandedOver: true}
 	parent := root.Key
 	r.put(root, record.Issue{Key: adoptionMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: adoptionProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,

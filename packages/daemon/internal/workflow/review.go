@@ -739,14 +739,9 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 // check ran nothing where the line names one (skippedClause) between the two parts, and then
 // ciMessageEnd. The settlement reaches the task whose branch the pull request is on. Each step's
 // stored worker and the task's implementation worker are told, with the owning architect. Another
-// task's agent of the same role hears nothing. A pull request no one task holds (a link of the
-// issue, or a branch no task holds) reaches the whole issue, as before tasks held branches of their
-// own: each running step at the phase the issue stands in is told, by its task, and the
-// implementation agent, which names no task, is the role's one worker. A repeated settlement that
-// changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
-// no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
-// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
+// task's agent of the same role hears nothing. A pull request no one task holds reaches the whole
+// issue. A repeated settlement that changes no conclusions tells nobody, because the settlement
+// line identifies conclusions, not Apps or run IDs. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
@@ -824,9 +819,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	}
 	if at == phase.AwaitingChildren {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	// Acceptance stays with the issue's own architect, even with no claim.
 	// In other phases the ordinary owner walk selects the architect. If this
@@ -1290,9 +1282,8 @@ func takeBackPushedDecision(pr *record.PullRequest) {
 // entry is raised (record.Store.ClearTreeGeneration, StartPromotedWorker), and the daemon recorded
 // the entry the reviewer's claim served when it submitted the review (record.SubmittedReview.Entry,
 // supervise.Claim.ServingAt). The number is never reset and each entry raises it, so a review of
-// an earlier entry - submitted before a re-admission and applied after it, however late, or before
-// a carried hand-over's promotion and applied after it - names a number the run has left and moves
-// nothing, and the first review of a new generation reads the whole change. No time is compared
+// an earlier entry, submitted before a new generation and applied after it, names a round that
+// has ended. The first review of a new generation reads the whole change. No time is compared
 // here: a review's submission time is GitHub's clock and an entry's is the daemon's, so the entry
 // recorded with the review is what says whether the review read the round that stands. A run the
 // store's upgrade filled from a row the entry upgrade filled (20261111225552_phase_entry) can hold
@@ -1821,9 +1812,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 	}
 	switch r.outcome {
 	case roundRejected:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
 		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
 			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
 			if err != nil || !ready {
@@ -1870,9 +1858,6 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		if r.stuckAs(before) {
 			return false, nil
 		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return false, err
-		}
 		return false, e.tellStuckReview(ctx, tx, s, r, by)
 	}
 	return false, nil
@@ -1887,9 +1872,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 //
 // It is deduped against the findings already told for the head (told, toldFindings), whose rule
 // record.ReviewDecision's ToldStuck states, and it appends its own finding to those, so a decision
-// an earlier release marked keeps the finding it told. The mark is written with the notice, so a
-// notice linger holds (record.TreeLingers) leaves none and the head is told when the tree runs
-// again.
+// an earlier release marked keeps the finding it told. The mark is written with the notice.
 //
 // The reviewer's own message is a role message (record.RoleMessage, the way the daemon reaches a
 // role holder with something to read): the reviewer approved that head and would otherwise watch
@@ -1902,9 +1885,6 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, s TaskScope
 	d := r.decisionOf(row)
 	if told(r, d) {
 		return nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return err
 	}
 	var reviewer claim.Token
 	if recordsSteps(issue) {

@@ -62,7 +62,6 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 		}
 	})
 
-	// The closed tree is past its linger so only the lack of a move keeps its admitted member here.
 	putIssue(t, pool, closedRoot(closedTreeOfItsOwn, 3))
 	putIssue(t, pool, treeMember(closedMember, closedTreeOfItsOwn, closedTreeOfItsOwn, "D", 3))
 

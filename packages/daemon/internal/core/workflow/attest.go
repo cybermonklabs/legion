@@ -1062,7 +1062,7 @@ func (st *stepping) settleAttestations() {
 // there, or the start obligation of a busy agent's held start) and withdraws what that entry
 // supersedes. Making a task done opens, closes and withdraws none.
 func (st *stepping) settlePass() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests {
 		return
 	}
 	st.finishAttested()

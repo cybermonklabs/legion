@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// releaseHeldRoot takes an authorized Dispatch Todo on a held root whose tree does not linger.
-// The hold is cleared, the issue returns to
+// releaseHeldRoot retries a held root on an authorized Dispatch todo. It returns to the
 // phase the hold came from and that phase's role is started with its task, which is the effect
 // of the architect's retry_or_escalate with retry. Nothing else moves: no new generation, no
 // reset of the rounds, no new pod, and no change of place in the admission line.
@@ -232,9 +231,6 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	case intake.EscalateDecision:
 		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
 	case intake.RetryDecision:
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return intake.Result{}, err
-		}
 		// The role the hold is from is the role of the step that works the held task there
 		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
@@ -327,8 +323,8 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // its entry again or resends the existing owe without raising a new entry. A busy agent's start stays
 // held, held again fresh where the retry asks for a fresh session (`--fresh-session`, the owe's
 // Fresh, which the start reads). The core refuses a role that does not work the task's step
-// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
-// (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
+// (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), and a retry when
+// another claim works the step (PHASE_NOT_RESTARTED).
 // A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
 // its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue held for its plan's
 // unrecorded needs is refused PLAN_SINKS_HELD with the hold's words before the core is asked
@@ -396,9 +392,6 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 // phase whose role stands on an entry a role's move back raised out of retro or merging is
 // restarted whatever its children are, as the admission pass leaves it (record.Run.AcceptedEntry,
 // StopForChildren): the child-wait guard holds only starts from a phase before retro.
-//
-// Its callers have established that the tree does not linger, which is what holds every member
-// where it stood.
 //
 // It answers the phase the issue ends in, which the caller that must write a status of its own
 // reads (releaseHeldRoot): the phase it works, where nothing moved, awaiting_children where a

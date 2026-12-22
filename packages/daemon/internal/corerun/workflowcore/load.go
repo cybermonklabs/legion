@@ -29,8 +29,8 @@ import (
 // marks of what the attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
 // request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
-// open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
-// than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
+// open runs of every generation (OpenRuns), whether its tree runs nothing yet (TreeWaits, read from
+// the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
 // its task held before its retro (settleSubject); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
@@ -94,10 +94,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	lingers, err := record.TreeLingers(ctx, c.store, tx, issue.Tree)
-	if err != nil {
-		return workflow.State{}, err
-	}
 	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 	if err != nil {
 		return workflow.State{}, err
@@ -124,7 +120,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
-		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
 	if issue.ChildrenWaitedAt != nil {
@@ -184,9 +180,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	if s.TreeWaits, err = c.flow.TreeWaits(ctx, tx, *issue); err != nil {
-		return workflow.State{}, err
-	}
-	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,11 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A supervise row serves one generation of its issue. A held tree (its implementer's claim failed)
-// is closed by a human, whose backlog lingers it and queues a suspend for every claim, then set
-// back to todo before those rows run. Generation 2 starts the implementer again; when the
-// generation-1 rows run, they must finish without acting, never suspending the new generation's
-// worker (nothing would restart it: the phase waits for that worker's handoff).
+// The implementer is already running again when the old rows run, so a stale stop would leave
+// the new generation waiting for a handoff that can never arrive.
 func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -106,20 +104,17 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	// the second runs that start.
 	for range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run the generation-1 linger rows: %v", err)
+			t.Fatalf("run the generation-1 rows: %v", err)
 		}
 	}
 	if got := machine.Claim().State; got != supervise.StateReady {
-		t.Fatalf("generation 2's implementer is %s after generation 1's linger rows ran, want ready", got)
+		t.Fatalf("generation 2's implementer is %s after generation 1's rows ran, want ready", got)
 	}
 	if left := unfinishedSuperviseRows(t, pool); left != 0 {
 		t.Fatalf("unfinished supervise rows = %d, want generation 1's finished without acting", left)
 	}
 }
 
-// A suspend of a claim that already runs nothing (failed or retired) is done: the linger's suspend
-// of a held tree's failed worker finishes, instead of being refused and retried for as long as the
-// daemon runs.
 func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -156,7 +151,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 // capability its registration was issued. A later question reaches it — one an Envoy message
 // starts a turn for, and one its architect delivers — and it answers with the issue still in
 // implementing and nothing relaunched; a completion it reports for a phase it no longer works is
-// refused. Only the issue's close stops it, and its session is kept.
+// refused. Only the issue's close stops it; cleanup retires the claim but keeps its session.
 func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -198,8 +193,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	// The linger outlasts the test's clock, so the close's suspends are all the close does here.
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
 	runner := &outbox{
 		dispatchProject: "LEGION",
@@ -264,7 +258,8 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, started := sup.Machine(implementer); !started || currentPhase() != phase.Implementing {
+	launching, started := sup.Machine(implementer)
+	if !started || currentPhase() != phase.Implementing {
 		t.Fatalf("after the completion the issue is in %s with the implementer started %t, want implementing with the implementer started", currentPhase(), started)
 	}
 	if got := machine.Claim().State; got != supervise.StateWorking {
@@ -320,23 +315,27 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 		t.Fatalf("answering suspended the planner %d times, released it %d times and launched it %d times, want once launched and never stopped", suspends, releases, launches)
 	}
 
-	// A person closes the issue: its tree lingers, and the close suspends the planner, keeping its
-	// session for a re-admission to resume.
+	// The implementer never registered. Closing must not ask it to finish a turn or wait for boot.
+	launching.Wait()
+	if got := launching.Claim().State; got != supervise.StateLaunching {
+		t.Fatalf("the implementer before the close is %s, want launching", got)
+	}
+
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-done", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
 		t.Fatalf("close the issue: %v", err)
 	}
-	run("the close's suspends")
+	run("the issue's suspension and the tree's close")
 	closed := machine.Claim()
-	if suspends, _, _ := stops(); closed.State != supervise.StateSuspended || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
-		t.Fatalf("after the close the planner is %+v with %d suspensions, want suspended once with its session kept", closed, suspends)
+	if suspends, _, _ := stops(); closed.State != supervise.StateRetired || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
+		t.Fatalf("after the close the planner is %+v with %d suspensions, want suspended once with its session kept, then retired", closed, suspends)
+	}
+	if got := launching.Claim().State; got != supervise.StateRetired {
+		t.Fatalf("the implementer after the same close is %s, want retired without waiting for boot", got)
 	}
 }
 
-// An issue's close suspends its workers, and a worker the close finds in a turn is suspended once
-// that turn ends rather than in the middle of a tool call (LEGION-283): the suspend row runs, the
-// claim answers that the suspension is held, the row is retried and the worker stays working with
-// no stop; once the turn ends the worker is suspended once with its session kept, and the row's
-// retry finishes it.
+// The close can run before the suspension does. Neither may interrupt a tool call, or the agent
+// loses the chance to record the result in its session before the workspace is removed.
 func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -372,21 +371,23 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: planner}); err != nil {
 		t.Fatalf("start the planning turn: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: 24 * time.Hour}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now()
+	removals := 0
 	runner := &outbox{
 		dispatchProject: "LEGION",
 		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
+		acts:          outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
-	suspendRow := func() (rows, attempts int) {
+	pending := func(op string) (rows, attempts int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(max(attempts), 0) from outbox
+			where kind = 'supervise' and payload->>'op' = $1 and payload->>'role' = 'planner'`, op).
 			Scan(&rows, &attempts); err != nil {
-			t.Fatalf("read the planner's suspend rows: %v", err)
+			t.Fatalf("read the planner's %s row: %v", op, err)
 		}
 		return rows, attempts
 	}
@@ -396,11 +397,16 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	clock = clock.Add(time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the close's suspends: %v", err)
+		t.Fatalf("run the close and suspend rows while the turn is running: %v", err)
 	}
-	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Suspend")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d suspend rows run %d times and %d suspensions, want working, the row run once and waiting, none",
-			machine.Claim().State, rows, attempts, len(rt.CallsOf("Suspend")))
+	for _, op := range []string{"suspend", "tree_close"} {
+		if rows, attempts := pending(op); rows != 1 || attempts != 1 {
+			t.Fatalf("while the turn runs, %s has %d pending rows and %d attempts, want one row that tried once", op, rows, attempts)
+		}
+	}
+	if got := machine.Claim().State; got != supervise.StateWorking || len(rt.CallsOf("Suspend")) != 0 || removals != 0 {
+		t.Fatalf("while its turn runs, the planner is %s with %d suspensions and %d removals, want working with neither",
+			got, len(rt.CallsOf("Suspend")), removals)
 	}
 
 	endTurn(ctx, t, machine, planner)
@@ -409,11 +415,16 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	clock = clock.Add(time.Hour)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting suspend: %v", err)
+		t.Fatalf("retry the close and suspend rows: %v", err)
 	}
-	if rows, _ := suspendRow(); rows != 0 || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the retry the planner's suspend rows left = %d and suspensions %d, want the row finished and one suspension",
-			rows, len(rt.CallsOf("Suspend")))
+	for _, op := range []string{"suspend", "tree_close"} {
+		if rows, _ := pending(op); rows != 0 {
+			t.Fatalf("after the turn, the planner still has %d %s rows, want none", rows, op)
+		}
+	}
+	if got := machine.Claim().State; got != supervise.StateRetired || len(rt.CallsOf("Suspend")) != 1 || removals != 1 {
+		t.Fatalf("after the retries, the planner is %s with %d suspensions and %d removals, want retired with one of each",
+			got, len(rt.CallsOf("Suspend")), removals)
 	}
 }
 
@@ -1028,13 +1039,8 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	}
 }
 
-// A root a human moves out of the workflow lingers: only the root is parked in done, and every
-// claim of every tree member is suspended, the root's own worker and its children's. A child keeps
-// its phase, so its running worker is one whose role works the child's phase, and its suspend must
-// act all the same: nothing else stops that worker before the linger's tree close, and a completion
-// from it would still advance the child inside a tree the human closed. The root's worker is
-// suspended with the root in done, a phase no role works. Found by #1347's review, whose test this
-// extends.
+// A child keeps its phase when its root leaves. Its worker must still stop, or it could report
+// completion after its tree has closed.
 func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1087,11 +1093,11 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := childWorker.Claim().State; got != supervise.StateSuspended {
-		t.Errorf("child implementer = %s after its root moved to backlog, want suspended", got)
+	if got := childWorker.Claim().State; got != supervise.StateRetired {
+		t.Errorf("child implementer = %s after its root moved to backlog, want retired", got)
 	}
-	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
-		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
+	if got := rootWorker.Claim().State; got != supervise.StateRetired {
+		t.Errorf("root implementer = %s after its root moved to backlog, want retired", got)
 	}
 }
 

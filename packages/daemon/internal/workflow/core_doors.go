@@ -160,38 +160,16 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
-// TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its
-// root stands now: its root waits in the line for the promotion that opens its tree, or another
-// rule of the tree's run holds it (record.TreeRunning), or the record holds no root. A root that
-// lingers is the linger's (record.TreeLingers), no wait of this.
+// TreeWaits says whether issue's tree runs nothing yet, as its root stands now: its root waits in
+// the line for the promotion that opens its tree, or left the workflow, or another rule of the
+// tree's run holds it (record.TreeRunning), or the record holds no root.
 func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil {
 		return root == nil, err
 	}
-	if root.Lingers() {
-		return false, nil
-	}
 	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
 	return !running, err
-}
-
-// MergeCannotLand says whether issue's own merge can no longer land in its tree's linger (the
-// engine's mergeCanLand false), read from the fact the settle follows (factRuns, its closed
-// lingers; none where ctx carries no fact). The core reads it only for a merge run while the tree
-// lingers, so a tree with no root or a root that does not linger answers true and reads nothing
-// more.
-func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil || !root.Lingers() {
-		return true, err
-	}
-	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
-	if !ok {
-		runs = &factRuns{}
-	}
-	canLand, err := e.mergeCanLand(ctx, tx, runs, issue, *root)
-	return !canLand, err
 }
 
 // CloseHeld says whether a merge of issue GitHub already made waits in merging rather than closing

@@ -67,14 +67,8 @@ func branchesRead(branches ...string) *intake.HeldRead {
 	return read
 }
 
-// A person decided to end a root held for a task its owner stopped before its implementer began a
-// turn (dispatch://INFRA-3570: the person's "Close it", a session's done set back by the daemon,
-// and the architect's close_root refused 409 CLOSE_AFTER_PHASE_STARTED). Its architect's close_root
-// now ends the tree, as for a root that started no phase: no worker of the root ever began a turn,
-// the route's read of GitHub shows no branch of its plan holding a commit main lacks and no open
-// pull request on one, and the record holds no open pull request of it. The reason is posted as
-// the close's status row, done is written over the status the record kept, and the tree lingers.
-// The architect's own turns are no worker's. A task on a branch of its own is read there too.
+// The architect's turns do not count as worker turns. The check must inspect
+// a task's own branch as well as the issue branch before closing the root.
 func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -98,8 +92,8 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 				intake.CloseRoot{Issue: root.Key, Reason: "the person answered: close it", Held: branchesRead(tc.branches...)}))
 
 			got := issueOf(t, pool, engine, root.Key)
-			if got.Phase != phase.Done || got.Status != record.DoneStatus || got.LingerUntil == nil {
-				t.Fatalf("%s after the close stands in %s, status %s, linger %v; want done, parked in done, lingering", root.Key, got.Phase, got.Status, got.LingerUntil)
+			if got.Phase != phase.Done || got.Status != record.DoneStatus {
+				t.Fatalf("%s after the close stands in %s with status %s, want done/done", root.Key, got.Phase, got.Status)
 			}
 			var write record.StatusWrite
 			if err := pool.QueryRow(t.Context(), `select payload->>'kind', payload->>'status', payload->>'observedStatus', payload->>'reason',
@@ -110,7 +104,8 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 			if want := record.CloseStatusWrite(record.DoneStatus, "in_progress", "Closed by its architect before its work ran: the person answered: close it", 1); write != want {
 				t.Fatalf("the status write %+v, want %+v", write, want)
 			}
-			assertOutboxCount(t, pool, "linger_close", 1)
+			assertOutboxCount(t, pool, string(record.OutboxKindTreeClose), 0)
+			assertOutboxCount(t, pool, string(record.OutboxKindWorkspaceRemove), 1)
 		})
 	}
 }
@@ -121,7 +116,6 @@ func TestAnArchitectClosesItsHeldRootWhoseWorkNeverRan(t *testing.T) {
 // through its workflow or a person, and close_root refuses it CLOSE_AFTER_PHASE_STARTED, naming
 // what ran. A close whose route read no branch, or none of a branch the root's plan names now,
 // judges nothing it read, and is refused CLOSE_BRANCHES_UNREAD for the architect to close again.
-// Each refusal leaves the root held, and queues no close and no linger.
 func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 	t.Parallel()
 	own := branchesRead("legion/LEGION-208")
@@ -164,10 +158,11 @@ func TestCloseRootRefusesAHeldRootWhoseWorkRanOrWentUnread(t *testing.T) {
 			if result.Refusal == nil || result.Refusal.Code != tc.code || !strings.Contains(result.Refusal.Message, tc.says) {
 				t.Fatalf("the close = %+v, want refused %s saying %q", result.Refusal, tc.code, tc.says)
 			}
-			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held || got.LingerUntil != nil {
-				t.Fatalf("%s after the refused close stands in %s, linger %v; want it still held", root.Key, got.Phase, got.LingerUntil)
+			if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Held {
+				t.Fatalf("%s after the refused close stands in %s, want it still held", root.Key, got.Phase)
 			}
-			assertOutboxCount(t, pool, "linger_close", 0)
+			assertOutboxCount(t, pool, string(record.OutboxKindTreeClose), 0)
+			assertOutboxCount(t, pool, string(record.OutboxKindWorkspaceRemove), 0)
 		})
 	}
 }

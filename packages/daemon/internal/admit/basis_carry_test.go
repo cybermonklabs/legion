@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The tree a linger hands a child of over in these tests (dispatch://INFRA-3320, R2 and R8): the
-// old root LEGION-208, done with its linger ended, whose spec step rests on the approval of
-// LEGION-100, the ancestor, and LEGION-209, the child the hand-over makes a root of its own.
 const (
 	carryRoot     = "LEGION-208"
 	carryChild    = "LEGION-209"
@@ -57,26 +54,20 @@ func carriedOnBasis() record.DesignGate {
 		ApprovedVersion: new(2), ApprovedMark: record.EventMark{Seq: 9, At: time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)}}, carryBasis())
 }
 
-// seedCarry records the old root done with its linger ended, with the view fact its own spec
-// registration wrote, its child mid-merge in its tree with the hand-over fence that the linger's
-// expiry wrote, each of gates as a row of the old root, and the ancestor as seed records it.
 func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, pgx.Tx, *record.Postgres) error, gates ...record.DesignGate) {
 	t.Helper()
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
-	until := fixedNow.Add(-time.Hour)
 	parent := carryRoot
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		puts := []error{
 			seedPut(ctx, tx, records, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until,
+				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done",
 				ViewOf: carryAncestor}),
 			seedPut(ctx, tx, records, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryChild, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",
 				Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: carryChild, Repo: "acme/widgets", Number: 42, Branch: "legion/" + carryChild,
 				HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: carryChild, Tree: carryRoot, Generation: 1}),
 		}
 		for _, gate := range gates {
 			puts = append(puts, records.PutGate(ctx, tx, gate))
@@ -86,107 +77,21 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 		}
 		for _, put := range puts {
 			if put != nil {
-				t.Fatalf("seed the lingering tree: %v", put)
+				t.Fatalf("seed the closed tree: %v", put)
 			}
 		}
 	})
 }
 
-// handOver applies the daemon's own todo of the child, which the linger's hand-over writes, and
+// carryOrphan applies a person's labelled todo of the child, an orphan of the closed tree, and
 // fails the test unless the child became a root of its own at generation 2.
-func handOver(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+func carryOrphan(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: carryChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: carryChild, Parent: carryRoot, Rank: "B", HandedOver: true}, admission.engine)
 	if got := issue(t, pool, carryChild); got.Tree != carryChild || got.Generation != 2 {
-		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2", got)
+		t.Fatalf("the labelled child = %#v, want its own tree at generation 2", got)
 	}
-}
-
-// A carried hand-over moves all checks of its run, including a recorded pass and a closed
-// not_run that still holds the close. A generation-zero check belongs to no carried run.
-func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	opened := fixedNow.Add(-time.Minute).Truncate(time.Microsecond)
-	merge := record.Merge{Number: 42, SHA: "carried-merge", Base: "main", Repo: "acme/widgets", MergedAt: opened}
-	seedCarry(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		issue, err := records.Issue(ctx, tx, carryChild)
-		if err != nil {
-			return err
-		}
-		issue.Status = "testing"
-		if err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
-			return err
-		}
-		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {
-			return err
-		}
-		for i, generation := range []uint64{1, 1, 1, 0, 1} {
-			check := record.ProductionCheck{Issue: carryChild, Project: testProject, Tree: carryRoot, Generation: generation,
-				Repo: merge.Repo, Number: merge.Number + i, MergeSHA: merge.SHA, Role: claim.RoleTester,
-				OpenedAt: opened.Add(time.Duration(i) * time.Second), BoundAt: opened.Add(time.Hour), Looks: 1, LookOpen: true}
-			if i != 0 {
-				check.MergeSHA = "earlier-merge"
-			}
-			if i == 2 {
-				check.ClosedAt, check.Outcome, check.LookOpen = &opened, record.CheckRecorded, false
-			}
-			if i == 4 {
-				check.ClosedAt, check.Outcome, check.LookOpen = &opened, record.CheckNotRun, false
-			}
-			if err := records.PutProductionCheck(ctx, tx, check); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	handOver(t, pool, admission)
-	admitted := issue(t, pool, carryChild)
-	if admitted.Phase != phase.Verifying || admitted.Merge.SHA != merge.SHA {
-		t.Fatalf("carried issue = %+v, want to retain verifying and its merge", admitted)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := t.Context(), record.NewStore()
-		checks, err := records.ProductionChecksOf(ctx, tx, carryChild, admitted.Generation)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(checks) != 4 || !checks[0].OpenedAt.Equal(opened) || checks[0].Tree != carryChild || checks[1].Tree != carryChild {
-			t.Fatalf("checks of the carried generation = %+v, want all four checks in the new tree", checks)
-		}
-		for _, c := range checks[:2] {
-			if !c.Open() || !c.LookOpen || c.Looks != 1 {
-				t.Fatalf("carried check = %+v, want look 1 still open", c)
-			}
-		}
-		facts := record.CloseFacts{Merge: admitted.Merge, Generation: admitted.Generation, Production: checks, ProductionOn: true}
-		wait := record.CloseWaitOf(facts)
-		if wait.Production != record.ProductionOpen {
-			t.Fatalf("production term = %q, want the carried checks to hold the close", wait.Production)
-		}
-		for i, outcome := range map[int]record.CheckOutcome{2: record.CheckRecorded, 4: record.CheckNotRun} {
-			closed, err := records.ProductionCheckAt(ctx, tx, carryChild, opened.Add(time.Duration(i)*time.Second))
-			if err != nil || closed == nil || closed.Generation != admitted.Generation || closed.Outcome != outcome || closed.Tree != carryChild {
-				t.Fatalf("closed check at opening %d = %+v, %v, want %s in the carried generation", i, closed, err, outcome)
-			}
-		}
-		for i := range facts.Production[:2] {
-			facts.Production[i].ClosedAt, facts.Production[i].Outcome = &opened, record.CheckRecorded
-		}
-		if wait := record.CloseWaitOf(facts); wait.Production != record.ProductionNotRun {
-			t.Fatalf("production term after both open checks pass = %q, want the carried not_run to hold", wait.Production)
-		}
-		facts.Production[3].Outcome = record.CheckRecorded
-		if wait := record.CloseWaitOf(facts); wait.Production != "" {
-			t.Fatalf("production term after the carried not_run also passes = %q, want no production hold", wait.Production)
-		}
-		legacy, err := records.ProductionCheckAt(ctx, tx, carryChild, opened.Add(3*time.Second))
-		if err != nil || legacy == nil || legacy.Generation != 0 || legacy.Tree != carryRoot {
-			t.Fatalf("unbound legacy check = %+v, %v, want it unchanged", legacy, err)
-		}
-	})
 }
 
 // mirrorAncestor records what Dispatch last showed of the ancestor in the daemon's mirror.
@@ -341,14 +246,15 @@ func sameBasis(got *record.GateBasis, want record.GateBasis) bool {
 		got.RegisteredAt.Equal(want.RegisteredAt) && got.Pending == nil
 }
 
-// A child that a linger hands over carries a step that an ancestor's approval opened with its
-// basis, the person's approval of an earlier version that the step keeps apart, and its rest on
-// the ancestor, while the ancestor is neither done nor accepted: the child reads the step as open
-// on that basis in its record, in the state GET /legion/v1/state serves (which read_record reads)
-// and in its catch-up, and the ancestor's sign-off waits for it as it waited for the old root. The
-// carry writes no view fact, so the child's tasks name no ancestor's requirements: its merger is
-// resumed on a task that names no ancestor, though the old root's spec was a view.
-func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
+// A child that a person labels out of its closed tree carries a step that an ancestor's approval
+// opened with its basis, the person's approval of an earlier version that the step keeps apart, and
+// its rest on the ancestor, while the ancestor is neither done nor accepted: the child reads the
+// step as open on that basis in its record, in the state GET /legion/v1/state serves (which
+// read_record reads) and in its catch-up, and the ancestor's sign-off waits for it as it waited for
+// the old root. The carry writes no view fact, so the child's tasks name no ancestor's
+// requirements: its merger is resumed on a task that names no ancestor, though the old root's spec
+// was a view.
+func TestACarriedOrphanCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -364,7 +270,7 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 			old := carriedOnBasis()
 			seedCarry(t, pool, tc.ancestor, old)
 
-			handOver(t, pool, admission)
+			carryOrphan(t, pool, admission)
 
 			gate, ok := childGates(t, pool)[record.DesignStepSpec]
 			if !ok || gate.ArtifactID != carryRootDoc || gate.LatestVersion != 4 || !gate.OnBasis() || !record.GateOpen(gate) ||
@@ -427,13 +333,13 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 	}
 }
 
-// A basis is only on an ancestor that is neither done nor accepted (R1), so a hand-over after the
+// A basis is only on an ancestor that is neither done nor accepted (R1), so a carry after the
 // ancestor is done, or accepted, carries no row for the step that rests on it: the child's
 // catch-up reports that step unregistered, and its architect registers the child's own document
 // for it. Every other step of the old root comes as before. Done is what the daemon's mirror of
 // Dispatch shows, and accepted is retro there, or retro or merging in the daemon's record, which
 // says so alone where the mirror still shows the ancestor at work.
-func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *testing.T) {
+func TestACarryOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *testing.T) {
 	t.Parallel()
 	steps := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
 	for _, tc := range []struct {
@@ -452,7 +358,7 @@ func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *test
 				ApprovedVersion: new(2)}
 			seedCarry(t, pool, tc.ancestor, criteria, carriedOnBasis())
 
-			handOver(t, pool, admission)
+			carryOrphan(t, pool, admission)
 
 			gates := childGates(t, pool)
 			if gate, ok := gates[record.DesignStepSpec]; ok {
@@ -489,7 +395,7 @@ func TestAHandOverOntoAnAcceptedAncestorCarriesNoRowForTheStepOnItsBasis(t *test
 // that ancestor opened the step, while the ancestor is neither done nor accepted: the child rests on
 // it as the old root did. A wait that never opened the step leaves no rest, and a rest on an
 // accepted ancestor does not come with the step.
-func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(t *testing.T) {
+func TestACarriedOrphanCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(t *testing.T) {
 	t.Parallel()
 	ended := record.CloseBasis(carriedOnBasis())
 	ended.LatestVersion = 5
@@ -521,7 +427,7 @@ func TestAHandOverCarriesAStepWithNoStandingBasisClosedWithTheRestTheOldRootHad(
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedCarry(t, pool, tc.ancestor, tc.old)
 
-			handOver(t, pool, admission)
+			carryOrphan(t, pool, admission)
 
 			gate, ok := childGates(t, pool)[record.DesignStepSpec]
 			if !ok || gate.ArtifactID != carryRootDoc || gate.LatestVersion != tc.latest || gate.Basis != nil || gate.KeptPerson != nil ||

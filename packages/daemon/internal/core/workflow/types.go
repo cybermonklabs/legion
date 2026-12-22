@@ -68,7 +68,6 @@ type State struct {
 	Tree        string
 	Generation  int64
 	Owner       string
-	Lingers     bool
 	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
@@ -101,9 +100,8 @@ type State struct {
 	RunningAgentsKnown bool
 	RunningAgents      []AgentOccupant
 
-	OpenRuns        []OpenRun
-	TreeWaits       bool
-	MergeCannotLand bool
+	OpenRuns  []OpenRun
+	TreeWaits bool
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
 	// architect's move back is fenced on; zero where no event names a task or no step is open.
 	OpenStep StepEntry

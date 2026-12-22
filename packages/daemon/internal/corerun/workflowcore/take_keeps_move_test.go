@@ -153,10 +153,10 @@ func TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun(t *testing.T) {
 			}
 			if task.State != workflow.TaskHeldForChildren || task.At != merge || task.Line[merge-1].Phase != workflow.Merging ||
 				slices.ContainsFunc(task.Line, func(step workflow.LineStep) bool { return step.Phase == workflow.Retro }) ||
-				task.PullState != workflow.PullRequestMerged || s.CloseHeld || s.OutOfWorkflow || s.Lingers || s.TreeWaits ||
+				task.PullState != workflow.PullRequestMerged || s.CloseHeld || s.OutOfWorkflow || s.TreeWaits ||
 				len(s.OpenRuns) != open {
-				t.Fatalf("the settle loads task %+v, close held %t, out of the workflow %t, lingers %t, tree waits %t, open runs %+v; want it held for its children at its merge on the line of the retro beside the merge, its own pull request merged, the close free, its tree running and %d open run: this case proves nothing",
-					task, s.CloseHeld, s.OutOfWorkflow, s.Lingers, s.TreeWaits, s.OpenRuns, open)
+				t.Fatalf("the settle loads task %+v, close held %t, out of the workflow %t, tree waits %t, open runs %+v; want it held for its children at its merge on the line of the retro beside the merge, its own pull request merged, the close free, its tree running and %d open run: this case proves nothing",
+					task, s.CloseHeld, s.OutOfWorkflow, s.TreeWaits, s.OpenRuns, open)
 			}
 			r.apply("settle", workflow.NewSettle(ms(epoch)))
 			for _, start := range r.starts() {

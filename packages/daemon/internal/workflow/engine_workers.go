@@ -108,7 +108,7 @@ type claimTarget struct {
 }
 
 // claimTargets is every claim of issue a request for all of them reaches (everyClaim, and the
-// linger's tree close, closeTreeRows), but except: each stored claim of issue
+// tree's close, closeTreeRows), but except: each stored claim of issue
 // (record.Store.IssueClaims), named by its token only where it is not its role's own, whether or
 // not its agent ever reported a handoff — its architect among them, which admission starts with a
 // root's tree and a child's first phase start starts for a child (StartFirstPhase). Two claims can

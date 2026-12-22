@@ -29,7 +29,6 @@
 //
 //   - Issue, Tree: the issue's key and its tree's root key; Generation: the issue's run.
 //   - Owner: the claim every notice of the issue's tasks is told to (the owning architect).
-//   - Lingers: the tree's root left the workflow and the tree lingers.
 //   - MergerOwed: the issue waits in verifying for its merger's completion of the merge.
 //   - Receipts, by (Claim, Commit, Generation, Entry): each merger's completion the step took in
 //     verifying while MergerOwed (rule 17): the Claim that sent it at Commit, the Generation it was
@@ -216,16 +215,9 @@
 //     start raised one), and RetroOpen, that it is its generation's retro and that retro of no
 //     phase, after the close or beside the merge, is open (record.RunRetro.Open). The runner may
 //     load it only for a Settle or a SettleStart: Step reads it nowhere else.
-//   - TreeWaits: the tree runs nothing yet for a cause other than its linger (record.TreeRunning
-//     false while Lingers is false): its lifecycle is not open under the workflow, or its root
-//     waits in the line for the promotion that opens it (record.QueuedRoot).
-//   - MergeCannotLand: the issue's merge, awaiting its landing in the tree its root lingers in, can
-//     no longer land there (the engine's mergeCanLand false): the linger has run out at the
-//     event's time (record.Lingering) or a fact closed it, the pull request of the task that merges
-//     is neither open nor merged while a link of its set holds the close (mergeToLand), and the
-//     close of the root's linger handed the issue over to no tree (record.Handover of the root's
-//     tree and generation). The runner may load it only for a Settle or a SettleStart, from the
-//     fact the settle follows, which alone knows whether it closed the linger.
+//   - TreeWaits: the tree runs nothing yet (record.TreeRunning false): its lifecycle is not open
+//     under the workflow, or its root waits in the line for the promotion that opens it
+//     (record.QueuedRoot).
 //
 // No field lives only in memory.
 //
@@ -403,8 +395,8 @@
 // wait. An unknown or already ended work point changes nothing.
 //
 // AgentAvailable reconciles retained starts: a removed, superseded or changed-claim task moots its
-// old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
-// core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
+// old start; a prior generation moots it by RunEnd. Eligible core-owned waiters start in Since/task
+// order. A running step or an earlier eligible legacy or
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
 // does not. Duplicate events cannot start or withdraw an ended wait again. No event of the core
 // withdraws waits on a lifecycle word (a run end, a backlog move, a project pause):
@@ -504,7 +496,7 @@
 //     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
 //     whose fail moved its task is a retry the runner answers (rule 1) or refused here: no fail
 //     leaves its task where it stands.
-//  11. Lingers: refuse 409 TREE_LINGERING; spent.
+//  11. No rule: no tree lingers, so no report is refused for its tree's standing.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
@@ -736,7 +728,7 @@
 //     run is BeforeWait; await_children names the start, and notice (awaiting-children) tells Owner
 //     in place of the move's phase-finished.
 //
-// To settle the attestations, where Attests and the tree does not linger: each task whose
+// To settle the attestations, where Attests: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
 // reviewer's own approval. One that implements nothing goes back to its first attesting place,
@@ -779,19 +771,18 @@
 // nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
 // settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
 // merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
-// Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
-// main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
-// report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
-// head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
-// staying in row and in the run's end for the close's unmerged heads (no more work is
-// asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
-// back with no report, its start owed with the words of the refusal the completion would have had
-// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
-// place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
-// report under the implement word, telling Owner phase-finished and ending row's run, where the tree
-// does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
-// another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
-// the tree lingers, nothing ends a hold. Anything else changes nothing more.
+// Commit, the event ends the hold: where T's work is on main (T on main, or PullRequest merged to
+// main), T moves on as a report's move does, carrying row's report at the head on main, and its
+// PassedHead is that head, PassedHeadOnMain kept only where that head was already its PassedHead
+// (the loader computes the fact at the passed head), the held Commit staying in row and in the
+// run's end for the close's unmerged heads (no more work is asked of a merged task); else T, its
+// Wait cleared and its Pass+1, enters its place again moved back with no report, its start owed
+// with the words of the refusal the completion would have had (closed without merging, or naming
+// the merged head), and row's run ends failed, returned to T's place. Else at p's Head equal to
+// row's Commit, T moves on as a report's move does, carrying row's report under the implement word,
+// telling Owner phase-finished and ending row's run, where PullRequest lets an implementation move
+// or is merged, and MovedAt is t; at another head, where p.Tells and PullRequest is open, notice
+// (pull-request-missing) to Owner. Anything else changes nothing more.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //
@@ -800,17 +791,15 @@
 //     the verifying held back, where the task still is in their case.
 //   - The attestations settle (To settle the attestations, above).
 //   - Each run of OpenRuns that is over ends, in OpenRuns' order. A run is over where it is of
-//     another generation than Generation, where its Task is no task of the state, where that task
-//     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
-//     step is the task's merge and MergeCannotLand is false; and never where RetroOpen. A task
-//     stands in a step at At where it is running, or held for a cause other than its children, its
-//     Wait is "" and At is a place of its line. A run a move of the same step already
-//     ended (an end_step of its Task and Place) is not ended again. For every other run that is
-//     over, each task Owed still holds for it (its Task, Role and Entry, where Entry is above 0) is
-//     mooted as run end, then end_step names the run (its Task, Place, Role, Claim, Entry and
-//     Generation) with Result stopped. Every run that is over leaves OpenRuns. The end of the runs
-//     of the tree's other members at its linger stays the engine's.
-//   - Where OutOfWorkflow, Lingers and TreeWaits are false, each task held_for_children at its
+//     another generation than Generation, where its Task is no task of the state, or where that
+//     task stands in no step at its Place; and never where RetroOpen. A task stands in a step at
+//     At where it is running, or held for a cause other than its children, its Wait is "" and At
+//     is a place of its line. A run a move of the same step already ended (an end_step of its Task
+//     and Place) is not ended again. For every other run that is over, each task Owed still holds
+//     for it (its Task, Role and Entry, where Entry is above 0) is mooted as run end, then end_step
+//     names the run (its Task, Place, Role, Claim, Entry and Generation) with Result stopped. Every
+//     run that is over leaves OpenRuns.
+//   - Where OutOfWorkflow and TreeWaits are false, each task held_for_children at its
 //     retro, or at its merge on the line of the retro beside the merge, is released. Where one of
 //     the three holds on the acceptance still holds it, the first in their order, that hold is told
 //     as a move tells it, in the words of the move RetroHeldMovedBack keeps, with no phase-finished
@@ -819,10 +808,10 @@
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
 //     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
 //     Body, under its phase's handoff word where the step's role writes that record.
-//   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
-//     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
-//     and Phase of its step at At, and JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false, each task of the state this pass
+//   - Each running task whose Wait is join, JoinUnqueued and not AgentHeldByChildren is joined
+//     again (join, Carried) at its JoinAttempt, with the Role, Place and Phase of its step at At,
+//     and JoinUnqueued becomes false.
+//   - Where Attests, each task of the state this pass
 //     begins with whose work is not on main (a merge into another issue's branch is no merge of its
 //     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
 //     of two cases returns as To return the inputs returns an input: at its last implementation
@@ -849,8 +838,7 @@
 //     and the next change reads it.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
-// members (the end of their runs at a linger, their joins, and the release of a held parent above
-// the issue) stays the engine's.
+// members (their joins, and the release of a held parent above the issue) stays the engine's.
 //
 // A SettleStart at time t ends, as a Settle's second pass does, each run of OpenRuns that is over,
 // where, before every other clause, a run of Starting's Task at Starting's Place, whatever its
@@ -966,7 +954,6 @@
 // The end of a deferred technical read (the merge-state read that decides it, or the entry sweep at
 // its deadline), the return of a parent out of its wait on its children, the release of a parent
 // held before its retro at the admission pass, what the engine's settle of a fact decides of the
-// tree's other issues (the end of their runs at a linger, their joins and the release of the held
-// parents above the issue), and the judge of a merged issue's close, which judge_close asks for,
-// are not decided here.
+// tree's other issues (their joins and the release of the held parents above the issue), and the
+// judge of a merged issue's close, which judge_close asks for, are not decided here.
 package workflow

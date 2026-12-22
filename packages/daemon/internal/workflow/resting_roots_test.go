@@ -156,11 +156,8 @@ const restingNamed = "LEGION-208 (its spec step, in implementing)"
 // The refusal of P's sign-off and close while R is in the workflow names R and says who moves it.
 const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
 
-// An ancestor's sign-off and close wait for the roots whose step rests on its approval, carried
-// to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
-// in R8's order after the issues beneath it; and its architect hears when each resting root starts
-// to rest on it and when it closes or leaves the workflow, at its start when the daemon recorded it
-// in no live tree then, and in each catch-up (k10, dispatch://INFRA-3320 R8).
+// An independently admitted root can hold the same basis as the root it took
+// the gate from. The ancestor must wait for that root too.
 func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("a resting root holds the sign-off until it is done, and the merge then closes the ancestor", func(t *testing.T) {
@@ -248,14 +245,13 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 
-	t.Run("a step carried to a handed-over child holds the sign-off as the root did", func(t *testing.T) {
+	t.Run("a different root carrying the closed root's step holds the sign-off", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		// The linger's hand-over made C a root of its own and carried R's step with its basis and
-		// its rest (admit's readmit, the orphan branch).
+		// The same basis still holds the ancestor when another root carries the step.
 		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
 			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)

@@ -36,8 +36,8 @@ func runningChild(i int) string { return fmt.Sprintf("LEGION-%d", 2000+i) }
 // seedRunningProject records runningTrees slotted roots, each implementing with a live child
 // implementing beside it, stillWaiting labelled todo roots waiting for a slot and stillWaiting
 // children held at admitted in the first trees, the roots and the children all waiting on
-// waitedOn, which Dispatch shows unfinished; and, when finished, finishedTrees done roots, one in
-// four still lingering, each with its done children, every one with a mirror row.
+// waitedOn, which Dispatch shows unfinished; and, when finished, finishedTrees done roots, each with
+// its done children, every one with a mirror row.
 func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,16 +81,11 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 			return
 		}
 		// A record seeded through the store costs about ten statements, so the finished trees
-		// past the first few are copies of the rows the seed wrote for one of them (copyFinished).
-		lingering := fixedNow.Add(time.Hour)
+		// past the first few are copies of the rows the seed wrote for one of them.
 		before := tableWrites(ctx, t, tx)
 		for i := range seededFinished {
 			root := finishedKey(i, 0)
-			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
-			if i%4 == 0 {
-				done.LingerUntil = &lingering
-			}
-			put(done)
+			put(record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"})
 			for c := 1; c <= finishedChildren; c++ {
 				put(record.Issue{Key: finishedKey(i, c), Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
 			}
@@ -110,10 +105,8 @@ func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
 	})
 }
 
-// seededFinished is how many finished trees seedRunningProject seeds through the store: the two
-// copyFinished copies from, the first lingering and the second not, and the next four, which it
-// holds each copy to.
-const seededFinished = 6
+// Seed one tree to copy and four to check the copy against.
+const seededFinished = 5
 
 // finishedKey is the key of the member-th record of the i-th finished tree, 0 for its root.
 func finishedKey(i, member int) string {
@@ -148,11 +141,8 @@ func tableWrites(ctx context.Context, t *testing.T, tx pgx.Tx) map[string]int64 
 	return counts
 }
 
-// copyFinished writes the rows of each finished tree past seededFinished in each table of
-// finishedTables as copies of the rows of the first seeded tree for a tree whose index is a
-// multiple of four, which lingers, and of the second for the rest, each record's key, tree,
-// parent and title its own. It first holds the copies of the seeded trees past those two to the
-// rows the seed wrote for them, every column of every row, so a copy cannot drift from the seed.
+// Compare the copies with records written through the store so the fixture cannot drift
+// from the store's writes.
 func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ownColumns := map[string]string{
@@ -166,10 +156,10 @@ func copyFinished(ctx context.Context, t *testing.T, tx pgx.Tx) {
 	size := fmt.Sprint(1 + finishedChildren)
 	made := `(select format('LEGION-%s', 10000 + tree * ` + size + ` + member) as key,
 			format('LEGION-%s', 10000 + tree * ` + size + `) as tree,
-			format('LEGION-%s', 10000 + case when tree % 4 = 0 then 0 else ` + size + ` end + member) as source
+			format('LEGION-%s', 10000 + member) as source
 		from unnest($1::int[]) tree, generate_series(0, ` + fmt.Sprint(finishedChildren) + `) member) made`
 	var checked, rest []int32
-	for i := 2; i < finishedTrees; i++ {
+	for i := 1; i < finishedTrees; i++ {
 		if i < seededFinished {
 			checked = append(checked, int32(i))
 		} else {

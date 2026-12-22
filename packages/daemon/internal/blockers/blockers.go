@@ -224,7 +224,7 @@ func ChildRows(issues []record.Issue, facts record.LineFacts) []record.BlockedIs
 // child, a re-admitted tree — is work already under way, which the promotion never holds by its
 // links (record.Issue.CarriesRun), by whichever door it arrives. Once it holds a slot, the rule
 // for a started issue (waitsOf) reads its links like any other. And a tree Legion takes back
-// after it has finished and lingered starts again at its person's word, though re-admission leaves
+// after it has finished starts again at its person's word, though re-admission leaves
 // it carrying no run: that is both halves at once, that it ran and that the tree coming back is its
 // own, which record.Issue.TakenBack holds. The mark is a fact about a run: the workflow writes it
 // as a phase of that run begins, re-admission keeps it when the root's own tree comes back, and
@@ -438,8 +438,8 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // drop sites on every judgement, whoever asked for the line: the state and the controller's
 // tick read them, and so does the admission pass's stalled-tree measure (admit's
 // tellStalledTrees), which takes the words of this judgement rather than walking the project's
-// issues again. The caller's clock decides whether a root still lingers and whether a decision
-// with hidden inputs has expired. The last decision Dispatch answered orders the line whether or not
+// issues again. The caller's clock decides whether a decision with hidden inputs has expired. The
+// last decision Dispatch answered orders the line whether or not
 // it is current (record.RankLine): each entry it ranks stands first, in its order, and the facts
 // say how many (record.LineFacts.RankRanked); an entry it does not rank, which joined the line or
 // changed part since, stands behind them and waits for a fresh read. Where Dispatch answered that

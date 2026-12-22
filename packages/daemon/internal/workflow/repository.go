@@ -167,8 +167,8 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // what it has. Every pass that reads a recorded issue's resolution calls it, once per issue,
 // inside the transaction that pass applies in: a live Dispatch event (Engine.dispatchIssue), the
 // listing admission reconciles at boot (its applySummary; the recovery listing takes no recorded
-// issue), admission's outbox hand-over (its consumeHandover), and the daemon's follow over
-// Dispatch's listing (its followRecorded), which reads an issue again wherever a pass can leave
+// issue), and the daemon's follow over Dispatch's listing (its followRecorded), which reads an
+// issue again wherever a pass can leave
 // its record on another repository than Dispatch resolves (its requestFollow and requestFollowOf
 // say who asks for one; this asks for one below). The correction is one statement in that
 // transaction (record.Store.CorrectIssueRepository, whose one caller this is): no move to the backlog, no rerun

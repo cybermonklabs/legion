@@ -203,9 +203,6 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "LR" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {ProductionCheck: claim.RoleTester}}
-	// A tree that leaves lingers as a deployment's does, past the end of the run, so no close of a
-	// tree runs among the rows.
-	proof.cfg.Linger = time.Hour
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)

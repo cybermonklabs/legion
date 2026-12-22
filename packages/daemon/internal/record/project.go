@@ -49,7 +49,7 @@ const BasisNotYetAccepted = "a basis is an ancestor not yet accepted, so request
 // here moves every reader of the rule with it.
 //
 // The list is exported because one reader cannot call the predicate at all. The pod gate is
-// deliberately one statement of "still the workflow's to run" (pods.InWorkflowNotLingering),
+// deliberately one statement of "still the workflow's to run" (pods.StillTheWorkflows),
 // and it takes the status rule as a parameter rather than restating it; a `select` cannot call
 // a Go predicate, so the store answer that must read that same rule over every issue of a
 // project at once — the candidate list of the release of a pod no claim owns
@@ -75,9 +75,9 @@ const StatusNotTakenYet = "Read the child in Dispatch for its status, and its Le
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it
-// will run — a root reopened inside its linger (admit's readmit) stands in admitted with no
+// will run — a root re-admitted after its close (admit's readmit) stands in admitted with no
 // role's phase until its task's first step starts (planning, in the default steps), and is
-// running again from the reopen. The production check's "runs again" predicate, RunsAgain, is
+// running again from the re-admission. The production check's "runs again" predicate, RunsAgain, is
 // built on it.
 //
 // It lives here, beside the status rule it is written over, because every judgement that reads
@@ -86,9 +86,9 @@ const StatusNotTakenYet = "Read the child in Dispatch for its status, and its Le
 // refusals among them — and internal/workflow, where it used to live, is the one package
 // several of those may not read.
 //
-// The rule itself is pods.Standing.InWorkflow, which the pod gate reads with the issue's linger
-// (pods.InWorkflowNotLingering) and this reads without it: one statement, so a terminal phase
-// added to it moves admission, the linger, the production check and the release gate together.
+// The rule itself is pods.Standing.InWorkflow, which the pod gate reads of an issue and its root
+// (pods.StillTheWorkflows): one statement, so a terminal phase added to it moves admission, the
+// tree's close, the production check and the release gate together.
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
 }
@@ -101,7 +101,7 @@ func VerificationParked(issue Issue) bool {
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
 // waiting in verifying for the checks of its goal. It is the production check's "runs again": an
 // issue in verifying has merged its work and no role works the wait, so its looks run there, and
-// ordinary looks are deferred while a root reopened inside its linger or a done child set back
+// ordinary looks are deferred while a root re-admitted after its close or a done child set back
 // to todo runs again. A next change closes the earlier run's open check as not run, but may open
 // its own retained-merge reassessment (ProductionCheck.Reassesses) beside its phase work.
 // Readers that admit those looks use that distinction without weakening this predicate.
@@ -157,9 +157,9 @@ func CarriedNow(defect Defect, issue Issue) bool {
 }
 
 // Stopped is whether the issue's own record says its work has stopped: it is out of the
-// workflow, or its tree lingers. It is the one statement of that rule, and the readers that
-// must agree — the boot's claim release pass and the row it queues — both call it.
-func Stopped(issue Issue) bool { return !InWorkflow(issue) || issue.Lingers() }
+// workflow. It is the one statement of that rule, and the readers that must agree — the boot's
+// claim release pass and the row it queues — both call it.
+func Stopped(issue Issue) bool { return !InWorkflow(issue) }
 
 // StandsAt is the phase an issue's work stands at: the issue's own phase, or, where that phase
 // is phase.Held and the record names the phase the hold came from, that phase (Hold.From). A
@@ -250,8 +250,8 @@ func Accepted(issue Issue) bool {
 // mirror of Dispatch's issues or in its record of the ancestor; the record's own status is done
 // (DoneStatus); or the daemon records it in its retro or its merge (Accepted). Where neither the
 // mirror nor the record knows the ancestor, nothing the daemon holds says that it is accepted. A
-// root a person moved to the backlog or to icebox stands at phase done while its tree lingers
-// (workflow's beginLinger), and R1 counts backlog and icebox as not accepted, so the phase alone
+// root a person moved to the backlog or to icebox stands at phase done (workflow's stopTree), and
+// R1 counts backlog and icebox as not accepted, so the phase alone
 // says nothing: a real close is the status Dispatch shows, or the record's own status, which the
 // daemon's own close of a root (workflow's closeRoot) writes done in the transaction that queues
 // the status write to Dispatch, so a reader inside a later transaction sees the close before
@@ -714,7 +714,7 @@ type LineFacts struct {
 	// — classification alone does (HeldFacts.treeRoot) — and the gates it reads are the gates
 	// of roots among the pass's own issues, so the line cannot change for either read.
 	Roots map[string]Issue
-	// Now is the time JudgeLine uses to check linger and the expiry of a rank decision.
+	// Now is the time JudgeLine uses to check the expiry of a rank decision.
 	Now time.Time
 	// RankState is the stored decision and unread state JudgeLine read in its transaction.
 	RankState RankState
@@ -821,11 +821,11 @@ func (f LineFacts) KeepsSlot(issue Issue) bool {
 	return f.Rule.KeepsSlot(issue)
 }
 
-// NeedsSlot is NeedsSlot under the facts' rule: issue's tree is live, its root does not linger,
+// NeedsSlot is NeedsSlot under the facts' rule: issue's tree is live,
 // and it keeps a slot where it stands (KeepsSlot). The release (admit's releaseSlots) and the
 // line (Waiting) both ask it, so no pass offers a slot to an issue the release would free.
-func (f LineFacts) NeedsSlot(issue, root Issue, live bool) bool {
-	return f.Rule.NeedsSlot(issue, root, live)
+func (f LineFacts) NeedsSlot(issue Issue, live bool) bool {
+	return f.Rule.NeedsSlot(issue, live)
 }
 
 // InSlotlessPhase is the complement of KeepsSlot over the working phases
@@ -1405,8 +1405,7 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // rule through its facts (LineFacts.KeepsSlot), so one rule answers both there too.
 //
 // Whether the issue is in the workflow at all is InWorkflow's one statement, which this reads
-// rather than writing a second copy of: the linger InWorkflow leaves out is read by no part of
-// the slot rule either, and NeedsSlot asks the tree's own terms beside this.
+// rather than writing a second copy of, and NeedsSlot asks the tree's own terms beside this.
 //
 // It is the daemon's own rule's half (MainRule.KeepsSlot). The readers inside the admission pass,
 // the engine and the projection ask the rule they were given (LineFacts.KeepsSlot,
@@ -1419,8 +1418,8 @@ func KeepsSlot(issue Issue) bool {
 	return MainRule.KeepsSlot(issue)
 }
 
-// NeedsSlot says whether issue must hold one of the cap's slots now: its tree is running — live,
-// with a root that does not linger after its close — and the issue keeps a slot where it stands
+// NeedsSlot says whether issue must hold one of the cap's slots now: its tree is live (LiveRoots,
+// which no root that left the workflow is) and the issue keeps a slot where it stands
 // (KeepsSlot). An issue holds its admission slot while it stands where the rule keeps one
 // (SlotRule.KeepsSlotAt), including accepting, retro and merging only with a live binding.
 // Nothing of a tree that has left the workflow works until its re-admission runs it again,
@@ -1428,7 +1427,7 @@ func KeepsSlot(issue Issue) bool {
 //
 // The Dispatch status KeepsSlot reads is asked because a person's park, close or icebox takes
 // the issue out of the workflow before anything moves its phase: the workflow's own leave
-// records the linger in the same fact, but a pass that reads the record between the two would
+// writes the phase in the same fact, but a pass that reads the record between the two would
 // otherwise count a parked root's slot against the cap for good.
 //
 // It is the one statement of the release of an issue that needs no slot at all, and the two
@@ -1438,20 +1437,20 @@ func KeepsSlot(issue Issue) bool {
 // answers true (Waiting). The other release, of a started issue that goes on
 // working and waits on another issue, is not stated here: it is admit's releaseSlotsForWaits,
 // judged by blockers.waitsOf. This answers true of such an issue all the same, so the issue
-// keeps its place in the line while it holds no slot. root is the record of
-// the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
+// keeps its place in the line while it holds no slot. live is whether the issue's tree is live
+// (LiveRoots). The design gate is read
 // by no part of this: a gate open or closed changes neither whether the tree runs nor whether
 // the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
 // suspends no claim, moves no phase and writes no Dispatch status.
 //
 // It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the
 // reason KeepsSlot is (20261111214351_issue_released_for_wait's header names it).
-func NeedsSlot(issue, root Issue, live bool) bool {
-	return MainRule.NeedsSlot(issue, root, live)
+func NeedsSlot(issue Issue, live bool) bool {
+	return MainRule.NeedsSlot(issue, live)
 }
 
 // CanWaitOnPerson says whether root may enter awaiting_person now: it is a root of a tree in the
-// workflow, standing at admitted and not lingering after its close, a worker of it has work
+// workflow, standing at admitted, a worker of it has work
 // there (AtWork), and the daemon has started it, which is what the slot row it holds says
 // (slotted). The row no longer says a worker of the issue has work — an issue keeps it while it
 // waits on a person, and while it waits on its review unless it also waits on another issue
@@ -1477,11 +1476,11 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 // row itself. The wait it starts keeps that row, since an issue in awaiting_person is an issue
 // the daemon has started (KeepsSlot).
 func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
-	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
+	return slotted && root.Phase == phase.Admitted && InWorkflow(root) && AtWork(root, gate)
 }
 
 // CatchesUp says whether a boot's catch-up reads issue: a tree root, which the records it is read
-// from hold of the daemon's project alone, not lingering, and one of three things —
+// from hold of the daemon's project alone, and one of three things —
 //
 //   - a root in awaiting_person;
 //   - a root the boot's admission pass could move into it (workflow's ReconcileAwaiting) — at
@@ -1502,7 +1501,7 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 // before the catch-up has applied anything. The daemon's boot holds every root this names out of
 // its admission pass until its catch-up has applied it.
 func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false
 	}
 	if issue.Phase == phase.AwaitingPerson {
@@ -1600,9 +1599,8 @@ const WaitingLineBand = "within its band of Dispatch's delivery rank, among the 
 // the line, because the row is what releases that start (SuperviseRequest.NeedsSlot)
 // and an issue holding one waits for nothing here, and it takes out a queued root the daemon
 // granted that row in this tree, whose architect is writing the spec and whose second
-// promotion would reopen an open tree. An issue whose tree is not live, or whose root lingers,
-// is out of the line too: nothing of a tree that has left the workflow is started again until
-// its re-admission opens it.
+// promotion would reopen an open tree. An issue whose tree is not live is out of the line too:
+// nothing of a tree that has left the workflow is started again until its re-admission opens it.
 //
 // Beside the line it answers with a held row for every candidate it leaves behind, the word for
 // why coming from the one ladder (HeldReasonOf) rather than from the site that drops it, so one
@@ -1691,9 +1689,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// past — a run that ended before its slot came, whose row the repair pass finishes
 		// (admit's finishFencedStarts) — waits for nothing and must not take a slot from an issue
 		// that does.
-		root, recorded := byKey[issue.Tree]
+		_, recorded := byKey[issue.Tree]
 		_, running := live[issue.Tree]
-		if !recorded || !facts.NeedsSlot(issue, root, running) {
+		if !recorded || !facts.NeedsSlot(issue, running) {
 			hold(issue)
 			continue
 		}
@@ -1748,9 +1746,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		// nothing would promote it, the release would keep its row (NeedsSlot) and no later pass
 		// would find it again. A root that arrives in accepting, retro or merging holds no row at all and
 		// reaches the line by the other half of the branch, as any queued root does. The tree it
-		// left usually takes a carried row back first — its root lingers from its close, and the
-		// release reads the linger in the transaction that records the close, before the
-		// hand-over writes the root of its own — so the carried row is the case this is written
+		// left usually takes a carried row back first — its root's close leaves the workflow, and
+		// the release reads that in the transaction that records the close, before the
+		// re-admission writes the root of its own — so the carried row is the case this is written
 		// against rather than the usual one. It is the one statement of that reasoning: the doc
 		// above, QueuedRoot, WaitsForSlot and AwaitsPromotion, which reads it, each point here
 		// rather than repeating it.
@@ -1862,7 +1860,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 //
 // The issue must stand where its first phase can start — at admitted, waiting on no person and
 // in the workflow by its status — and its tree must run: its root recorded among the pass's
-// issues, not lingering, and live, since the line is work the daemon is about to start and a
+// issues and live, since the line is work the daemon is about to start and a
 // tree that has left runs nothing. A root that handed work to a person starts nothing of its tree
 // while it waits: its members start with its resume (admit's promotion of the answered root). The
 // tree's design gate must stand open.
@@ -1898,7 +1896,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
-	if _, live := line.Live[issue.Tree]; !recorded || root.Lingers() || !live {
+	if _, live := line.Live[issue.Tree]; !recorded || !live {
 		return false
 	}
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
@@ -1984,18 +1982,18 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
 // tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
 // (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
-// cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
+// cleanup reserved or confirmed, as after a tree's close, or no lifecycle at all. Such a
 // tree has nothing open to run in, and only the promotion opens its next epoch.
 // The other is a root on the next change a request started (OnNextChange,
 // admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
 // ends any), whatever its lifecycle says. That change keeps the gate the generation before it
-// opened, so the gate says nothing of the change's own generation. A request inside the linger,
-// or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
-// and the root's architect suspended by the linger. Read as running, the tree would start the
+// opened, so the gate says nothing of the change's own generation. A request after the root's
+// close and before a tree_close row reserved the cleanup finds the lifecycle open and the root's
+// architect suspended by the close. Read as running, the tree would start the
 // root's first phase and never that architect: only the promotion starts it
-// (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
-// and the opening of the gate it cleared is its new generation's own, so that opening makes the
-// tree run at once (MembersReturnOwed).
+// (workflow's StartPromotedArchitect). A re-admission before that cleanup finds the lifecycle
+// open, and the opening of the gate it cleared is its new generation's own, so that opening makes
+// the tree run at once (MembersReturnOwed).
 //
 // The one record that carries a run and has still to run here is a root that has just arrived
 // from another tree with the phase it ran there (Issue.HandedOverFrom): that run belonged to the
@@ -2045,13 +2043,11 @@ func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeG
 		TreeRuns(root, lifecycle, gate)
 }
 
-// treeLive is TreeLive over the facts of one root already in hand: its tree's lifecycle and its
-// own design gate. It is the one statement of the rule; the pass that judges many trees reads it
-// through liveRoots and the one that judges a single root through TreeLive, so no reader of
-// "this tree is live" can answer differently from another.
+// The lifecycle stays open while checks or retros delay cleanup. Conversely, parking an
+// outstanding verification changes status without ending the root's phase.
 func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
 	switch {
-	case root.Lingers():
+	case root.Phase == phase.Done:
 		return false
 	case root.AwaitingPerson():
 		return true
@@ -2059,11 +2055,7 @@ func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 	return lifecycle.OpenUnderWorkflow() || QueuedRoot(root, lifecycle, gate)
 }
 
-// TreeLive says whether root's tree is live: its lifecycle stands open under the workflow's own
-// authority and the root does not linger after its close, or the root waits in the line for its
-// tree to be opened (including a root held by its ancestry), or it waits on a person
-// with its architect live. A Todo child of a live tree does not become an orphan
-// just because its parent is not recorded yet.
+// A todo child of a live tree joins that tree even if its Dispatch parent has no Legion record.
 //
 // The lifecycle is what says a tree runs, not the slot rows: a slot now counts one issue the
 // daemon has started, so a tree runs with every one of its issues waiting for a slot, and a
@@ -2074,7 +2066,7 @@ func treeLive(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 // opened is live, so that a todo child recorded under it joins the tree its promotion opens,
 // and runs nothing yet. steps are the design-gate steps the deployment gates.
 func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if root.Lingers() {
+	if root.Phase == phase.Done {
 		return false, nil
 	}
 	if root.AwaitingPerson() {
@@ -2087,22 +2079,19 @@ func TreeLive(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []D
 	return treeLive(root, lifecycle, gate), nil
 }
 
-// TreeRuns says whether this generation of root's tree is running under the workflow: its
-// lifecycle stands open under the workflow's own authority, the root does not linger after its
-// close, and the root is not itself waiting in the line for that tree to be opened (QueuedRoot).
+// TreeRuns excludes roots whose phase ended or whose next tree has not opened yet.
 //
-// Boot resume, stranded-claim detection and root status protection need the same boundary:
-// a root waiting to open a tree starts nothing until promotion. Re-admission can clear the
-// linger while the previous lifecycle is still open, so the lifecycle alone is not enough.
+// The old lifecycle can remain open while the root is stopped or queued for its next run.
+// Boot resume, stranded-claim detection and root status protection must not treat it as running.
 func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
+	return lifecycle.OpenUnderWorkflow() && root.Phase != phase.Done && !QueuedRoot(root, lifecycle, gate)
 }
 
 // TreeRunning is TreeRuns for a caller holding one root and no facts of a pass: it reads that
 // root's tree lifecycle and its design gate, and asks the one rule. steps are the design-gate
 // steps the deployment gates.
 func TreeRunning(ctx context.Context, store Store, tx pgx.Tx, root Issue, steps []DesignStep) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
+	if !claim.IsTreeRoot(root.Key, root.Tree) || root.Phase == phase.Done {
 		return false, nil
 	}
 	lifecycle, gate, err := RootFacts(ctx, store, tx, root, steps)
@@ -2199,14 +2188,6 @@ func liveRoots(issues []Issue, facts LineFacts, queued []Issue) map[string]struc
 	}
 	for _, issue := range queued {
 		live[issue.Key] = struct{}{}
-	}
-	// A root of a tree that lingers is live in no reading of it, whatever its own record says it
-	// waits for: its re-admission is what opens the tree again, and it is that write, not this,
-	// that ends the linger.
-	for _, issue := range issues {
-		if issue.Lingers() {
-			delete(live, issue.Key)
-		}
 	}
 	return live
 }

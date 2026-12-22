@@ -34,15 +34,15 @@ const (
 // could hear them, and the claim's write of the delivery that task is queued as takes those rows
 // from the start row and holds them: they stand where they always stood, under the issue each was
 // decided on, and the delivery's confirmation is what tells them. Such a task waits on the claim,
-// unsent, while its root is parked, lingering or waiting for its slot (supervise's
-// Deps.RootHears), and the root's linger can hand a child of that tree to Legion meanwhile. The
-// child is a tree of its own from then on, so a hold of a claim of the tree it left counts for
-// nothing and the child's own architect names what was decided on it; the old architect's task
-// must stop naming it, or the next run of the tree the child left is told a decision it is owed
-// nothing of. The task is re-read where the machine owns it, as it is about to be sent
-// (supervise's Deps.RootTask, the daemon's rootTask), and what the record still shows in this
-// root's tree is what goes.
-func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T) {
+// unsent, while its root is parked, closed or waiting for its slot (supervise's Deps.RootHears),
+// and a person's labelled todo can carry a child of that tree into a tree of its own meanwhile
+// (admission's orphan carry). The child is a tree of its own from then on, so a hold of a claim of
+// the tree it left counts for nothing and the child's own architect names what was decided on it;
+// the old architect's task must stop naming it, or the next run of the tree the child left is told
+// a decision it is owed nothing of. The task is re-read where the machine owns it, as it is about
+// to be sent (supervise's Deps.RootTask, the daemon's rootTask), and what the record still shows
+// in this root's tree is what goes.
+func TestAHeldTaskIsSentWithoutTheDecisionsACarryGaveToTheChild(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)
 	rig.waitForSlot()
@@ -54,7 +54,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s and %s", pending, onTheRoot, onTheChild)
 	}
 	if prompts := rig.conn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the lingering root's architect was prompted %#v, want the task held while nobody hears it", prompts)
+		t.Fatalf("the closed root's architect was prompted %#v, want the task held while nobody hears it", prompts)
 	}
 	held := keptDecisions(t, rig.pool, rig.records, heldTaskRoot)
 	if len(held) != 2 {
@@ -67,10 +67,10 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 		}
 	}
 
-	rig.linger()
-	rig.handOver()
+	rig.close()
+	rig.carry()
 	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
-		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
+		t.Fatalf("the carried child keeps %s, want the one decision the held task named of it", keptRefs(kept))
 	}
 
 	rig.readmit()
@@ -83,7 +83,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 		t.Fatalf("the prompt %q does not name %s, the decision still owed to this root", prompts[0].Message, onTheRoot)
 	}
 	if strings.Contains(prompts[0].Message, onTheChild) {
-		t.Fatalf("the prompt %q names %s, which the hand-over gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
+		t.Fatalf("the prompt %q names %s, which the carry gave to %s's own architect", prompts[0].Message, onTheChild, heldTaskChild)
 	}
 	// What was sent is what the store holds, so a restart sends no more than this one did.
 	sent := rig.storedDelivery()
@@ -99,7 +99,7 @@ func TestAHeldTaskIsSentWithoutTheDecisionsAHandOverGaveToTheChild(t *testing.T)
 	}
 }
 
-// A held task the hand-over leaves naming nothing is retired rather than sent: everything it
+// A held task the carry leaves naming nothing is retired rather than sent: everything it
 // carried is owed to the child's architect now, the start row that queued it is recorded on the
 // claim (supervise.Claim.DeliveredRows) so no retry gives it again, and a prompt would tell this
 // architect a decision of a tree it no longer holds.
@@ -113,10 +113,10 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 		t.Fatalf("the architect's held task = %#v, want the start's task naming %s", pending, onTheChild)
 	}
 
-	rig.linger()
-	rig.handOver()
+	rig.close()
+	rig.carry()
 	if kept := keptDecisions(t, rig.pool, rig.records, heldTaskChild); len(kept) != 1 || kept[0].Ref != onTheChild {
-		t.Fatalf("the handed-over child keeps %s, want the one decision the held task named of it", keptRefs(kept))
+		t.Fatalf("the carried child keeps %s, want the one decision the held task named of it", keptRefs(kept))
 	}
 
 	rig.readmit()
@@ -132,23 +132,9 @@ func TestAHeldTaskNamingOnlyTheHandedOverChildsDecisionsIsRetired(t *testing.T) 
 	}
 }
 
-// A held task of a root a hand-over carried in keeps its take-the-phase-up instruction when a
-// decision it named leaves it. The root stands in the phase that came with it (implementing), its
-// architect's held task is the start task of that shape, naming two decisions, and only one of
-// them is still held by the delivery: a newer decision on the other's reference replaced it, so
-// the task names it no longer and is narrowed at the send (the daemon's rootTask).
-//
-// The narrowing reads whether the root was carried from the hand-over row of its generation, as
-// the sweep does (workflow.ArchitectCarried). The mark on the issue (record.Issue.HandedOverFrom)
-// is gone by then, since the promotion that opened the root's own tree cleared it, and a
-// narrowing that read the mark would take every carried root for one past admitted under its
-// own power, whose rewrite is the decisions' text alone.
-//
-// Whether the held task carried the instruction is the entry its delivery is of, and not its
-// text (workflow.NarrowRootTask). The held task here ends in words a later release could have
-// written in place of the derivation's closing sentence, and the instruction is kept all the same.
-// The control is the same delivery of no entry, which a release before the architect held an
-// entry queued, and whose narrowing is the decisions' own text alone.
+// The issue's carry mark clears at promotion, so narrowing must recover the phase instruction
+// from the carried root's entry, not from the issue or from the task's wording. Without an
+// entry, the rewritten task contains only the remaining decision.
 func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -162,11 +148,11 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: key, Generation: 2})
 	}); err != nil {
-		t.Fatalf("record %s as a root a hand-over created at generation 2: %v", key, err)
+		t.Fatalf("record %s as a carried root at generation 2: %v", key, err)
 	}
 	root := readIssue(t, pool, key)
 	if root == nil || root.HandedOverFrom != "" {
-		t.Fatalf("the carried root = %+v, want it recorded with the hand-over mark cleared, as its promotion leaves it", root)
+		t.Fatalf("the carried root = %+v, want its promotion to have cleared the carry mark", root)
 	}
 
 	token := mustClaimToken(t, key, claim.RoleArchitect)
@@ -282,8 +268,8 @@ func TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsN
 // heldTaskRig is one root whose architect is up, with a child of its tree, over the real parts the
 // daemon wires: the record store on a database of its own, the workflow engine, admission, the
 // outbox runner, and a claim supervisor whose Deps.RootHears and Deps.RootTask are the production
-// answers (workflowRuntime) and whose claim store is the daemon's own, so the task pending on the
-// claim stands in `pending_task_deliveries` where a hand-over reads it.
+// answers (workflowRuntime). The shared claim store keeps the unconfirmed task where
+// admission can read it during the carry.
 type heldTaskRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -332,7 +318,8 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 			Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1},
 		// The child stands in the root's tree in a phase of its own, which is what makes it work
-		// the linger's end hands to Legion with its run (record.Issue.CarriesRun).
+		// a person's labelled todo carries into a tree of its own with its run
+		// (record.Issue.CarriesRun).
 		child: record.Issue{Key: heldTaskChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: heldTaskProject, Tree: heldTaskRoot, Parent: &parent, Title: "Child", Phase: phase.Planning,
 			Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
@@ -425,23 +412,18 @@ func (r *heldTaskRig) decide(issue string) string {
 
 // waitForSlot is the root handed to Legion and waiting in `todo` for an admission slot, with no
 // slot of its own: a root with no architect to hear a person's decision (record.WaitsForSlot,
-// workflow.ArchitectHears), which is the reading Deps.RootHears holds a start task to. Its tree is
-// not lingering, so the start row of that task runs against the claim rather than finishing
+// workflow.ArchitectHears), which is the reading Deps.RootHears holds a start task to. Its root is
+// in the workflow, so the start row of that task runs against the claim rather than finishing
 // without acting.
 func (r *heldTaskRig) waitForSlot() {
 	r.t.Helper()
-	r.root.Status, r.root.HandedOver, r.root.LingerUntil = "todo", true, nil
+	r.root.Status, r.root.HandedOver = "todo", true
 	r.put(r.root)
 }
 
-// linger is the root closed and its tree's linger ended, which is where the end of a linger hands
-// a child still in the workflow to Legion (workflow's unfinishedHandOvers).
-func (r *heldTaskRig) linger() {
+func (r *heldTaskRig) close() {
 	r.t.Helper()
-	// The hand-over row (handOver) stands only once the root's linger has ended (workflow's
-	// lingerExpired), so the deadline is now, not after it.
-	until := time.Now()
-	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Done, "done", &until
+	r.root.Phase, r.root.Status = phase.Done, "done"
 	r.put(r.root)
 }
 
@@ -451,7 +433,7 @@ func (r *heldTaskRig) readmit() {
 	r.t.Helper()
 	r.root.Generation++
 	r.root.TreeGeneration = r.root.Generation
-	r.root.Phase, r.root.Status, r.root.LingerUntil = phase.Admitted, "in_progress", nil
+	r.root.Phase, r.root.Status = phase.Admitted, "in_progress"
 	readmitOutboxRoot(r.t, r.pool, r.records, r.root)
 }
 
@@ -500,25 +482,18 @@ func (r *heldTaskRig) runRow(id int64) {
 	}
 }
 
-// handOver is the linger's end for the child: the durable fence the workflow writes and the
-// labelled todo Dispatch then shows for it, which admission re-admits as an orphan carrying its
-// run and promotes into a tree of its own.
-func (r *heldTaskRig) handOver() {
+// carry is a person's labelled todo on the child while its tree is closed, which admission
+// re-admits as an orphan carrying its run and promotes into a tree of its own.
+func (r *heldTaskRig) carry() {
 	r.t.Helper()
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutHandover(r.ctx, tx, record.Handover{Issue: heldTaskChild, Tree: r.root.Tree,
-			Generation: r.root.Generation})
-	}); err != nil {
-		r.t.Fatalf("record the hand-over of %s: %v", heldTaskChild, err)
-	}
 	seq := r.child.LastDispatchSeq + 1
-	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", heldTaskChild, seq),
+	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("carry:%s:%d", heldTaskChild, seq),
 		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
 			Status: "todo", Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
 		r.engine, r.admission)
 	carried := readIssue(r.t, r.pool, heldTaskChild)
 	if carried == nil || carried.Tree != heldTaskChild {
-		r.t.Fatalf("the handed-over child = %+v, want a tree of its own", carried)
+		r.t.Fatalf("the carried child = %+v, want a tree of its own", carried)
 	}
 	r.child = *carried
 }

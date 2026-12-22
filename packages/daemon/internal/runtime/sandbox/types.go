@@ -177,10 +177,10 @@ type Store interface {
 	// process now, a locator or a state with one (token:state), or "" when none does: a Sandbox
 	// labelled for another tree is then this tree's to relabel (ensureSandbox).
 	IssueRunsElsewhere(ctx context.Context, project, issue, tree string) (string, error)
-	// IssueSandboxHome is the tree issue's Sandbox belongs to now, or "" when none: the issue's own
-	// key while a live hand-over of it is pending, else its record's tree while that tree's lifecycle
-	// is open or releasing, or, for a tree never opened, while the issue waits for admission or
-	// lingers after its own close. The orphan sweep keeps a Sandbox whose home is the tree it is
+	// IssueSandboxHome is the tree issue's Sandbox belongs to now, or "" when none: its record's
+	// tree while that tree's lifecycle is open or releasing (its cleanup not confirmed), or, for a
+	// tree never opened, while the issue waits for admission as a handed-over root at todo. The
+	// orphan sweep keeps a Sandbox whose home is the tree it is
 	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
 	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
@@ -199,13 +199,9 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
-	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
-	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
-	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
-	// gateway-class mark's mapping of such a label reads after the project's records
-	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
-	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
+	// LongClaimIssues lists the distinct keys of shown claims that may match a hashed Sandbox label.
+	// A Sandbox of a retired claim from a closed tree maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a

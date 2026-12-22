@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -14,13 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A snapshot that moves a recorded issue's status wrote it
-// straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
-// workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
-// snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
-// Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
-// through the engine first, exactly as the live event it stands in for would, before recording it.
+// A snapshot that moves a recorded issue's status wrote it straight through recordObservation,
+// with no suspend and no close of the tree — the engine's own leave never ran, so a root parked
+// while the daemon was down kept its workers with no slot and its tree open, and the record's
+// LastDispatchSeq moved to the snapshot's own sequence, so the real Dispatch event, once it
+// finally arrived, was dropped by Engine.dispatchIssue's sequence check. applySummary now routes a
+// status-changing snapshot through the engine first, exactly as the live event it stands in for
+// would, before recording it.
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -41,7 +42,7 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind parked record, want it held")
 	}
-	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing {
 		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
 	}
 
@@ -50,22 +51,35 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 
 	got := issue(t, pool, "LEGION-756")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("released LEGION-756 = %#v, want phase done with a linger armed (the engine's own beginLinger), not just the record's status moved", got)
+	if got.Phase != phase.Done || !got.TreeClosedAt(1) {
+		t.Fatalf("released LEGION-756 = %#v, want phase done with its tree closed at generation 1 (the engine's own leave), not just the record's status moved", got)
 	}
 	if got.Status != "backlog" {
 		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
+	if suspends, closes := treeStopRows(t, pool, "LEGION-756"); suspends == 0 || closes == 0 {
+		t.Fatalf("released LEGION-756 queued %d suspends and %d tree closes of generation 1, want both: the engine's leave stops the tree and closes it", suspends, closes)
+	}
+}
+
+// treeStopRows counts the supervise rows of key that a root's leave queues: its suspends
+// (workflow's stopTree) and its tree closes of root generation 1 (workflow's closeTree).
+func treeStopRows(t *testing.T, pool *pgxpool.Pool, key string) (suspends, closes int) {
+	t.Helper()
 	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
+		request, ok := e.payload.(record.SuperviseRequest)
+		if !ok || e.issue != key {
+			continue
+		}
+		switch {
+		case request.Op == "suspend":
+			suspends++
+		case request.Op == "tree_close" && request.RootGeneration == 1:
+			closes++
 		}
 	}
-	if !sawLingerClose {
-		t.Fatal("no linger_close queued for released LEGION-756, want the tree's own linger deadline armed")
-	}
+	return suspends, closes
 }
 
 // The same regression, reached through Reconcile's own immediate-apply path (the consumer already
@@ -96,18 +110,12 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 
 	got := issue(t, pool, "LEGION-757")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("reconciled LEGION-757 = %#v, want phase done with a linger armed", got)
+	if got.Phase != phase.Done || !got.TreeClosedAt(1) {
+		t.Fatalf("reconciled LEGION-757 = %#v, want phase done with its tree closed at generation 1", got)
 	}
 	assertSlots(t, pool, nil)
-	var sawLingerClose bool
-	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
-		}
-	}
-	if !sawLingerClose {
-		t.Fatal("no linger_close queued for the reconciled LEGION-757, want the tree's own linger deadline armed")
+	if suspends, _ := treeStopRows(t, pool, "LEGION-757"); suspends == 0 {
+		t.Fatal("no suspend queued for the reconciled LEGION-757, want the engine's leave to stop its tree")
 	}
 }
 
@@ -172,7 +180,7 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-AGENT")
-	if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil {
+	if got.Status != "in_progress" || got.Phase != phase.Implementing {
 		t.Fatalf("reconciled LEGION-AGENT = %#v, want its slot state unchanged: the engine never applied this level-sequence status", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
@@ -225,8 +233,8 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 			}
 
 			got := issue(t, pool, "LEGION-RUN")
-			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil || got.LastDispatchSeq != 7 {
-				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, not lingering, at the listing's sequence", got)
+			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LastDispatchSeq != 7 {
+				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, at the listing's sequence", got)
 			}
 			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
 		})

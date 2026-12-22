@@ -603,9 +603,11 @@ func TestTheHandOnGoesOnPastAnIssueWithNoRecord(t *testing.T) {
 		return record.NewStore().MoveTask(t.Context(), tx, row.ID, stepPlace(1), record.TaskDone)
 	})
 
+	// Each write names its issue among the fact's writes, LEGION-999 first, though no row of either
+	// issue holds a stacked check wait to clear.
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 		for _, key := range []string{"LEGION-999", root.Key} {
-			if err := engine.store.DeleteHandover(ctx, tx, key); err != nil {
+			if err := engine.store.ClearStackedCheckWaits(ctx, tx, key); err != nil {
 				return err
 			}
 		}
@@ -947,7 +949,7 @@ func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T
 		// see b's running step and leave c waiting, without logging a hand-on.
 		logged.Reset()
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.store.DeleteHandover(ctx, tx, root.Key)
+			return engine.store.ClearStackedCheckWaits(ctx, tx, root.Key)
 		})
 
 		tasks := tasksOf(t, pool, engine, root.Key)

@@ -125,11 +125,10 @@ func TestAGiveIsJudgedOnTheRecordItsSecondDeliveryReads(t *testing.T) {
 // A give of a plan delivered again writes nothing a second time and tells nobody a second time,
 // whatever its first delivery came to, and answers the same: a give refused for good (an issue that
 // started its work before Legion took plans), one an issue's group takes no plan for
-// (PLAN_NOT_TAKEN), one in a lingering tree, one whose first apply failed and rolled back, which
-// its second delivery takes and its third writes nothing of, one taken, and one taken before its
-// tree began to linger, which is refused TREE_LINGERING after that. Every table's rows, read before
-// and after each delivery (testdb.TableRows), hold it: no row written, deleted or changed in place,
-// so no plan row, no notice, no outbox row, no message on the issue, no mark of a refusal.
+// (PLAN_NOT_TAKEN), one whose first apply failed and rolled back, which its second delivery takes
+// and its third writes nothing of, and one taken. Every table's rows, read before and after each
+// delivery (testdb.TableRows), hold it: no row written, deleted or changed in place, so no plan row,
+// no notice, no outbox row, no message on the issue, no mark of a refusal.
 //
 // The faults it catches: a delivery that writes again (its control: planGiven writing a give of the
 // version in force as a later version, under which the taken give's second delivery fails as a
@@ -165,15 +164,6 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 			},
 			[]delivery{{false, planNotTakenOfB("LEGION-208")}, {false, planNotTakenOfB("LEGION-208")}}},
-		{"a plan given in a lingering tree",
-			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
-				root := stepRoot(t, pool, phase.Implementing)
-				seedAt(t, pool, root, phase.Implementing)
-				member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
-				leaveAs(t, pool, engine, root.Key, "done")
-				return planID(member.Key, member.Generation, 1), ownersPlan(t, member.Key, member.Generation, 1, widget(t))
-			},
-			[]delivery{{false, lingeringPlan()}, {false, lingeringPlan()}}},
 		{"a plan whose first apply failed",
 			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
 				root := stepRoot(t, pool, phase.Admitted)
@@ -194,16 +184,6 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 				return planID(root.Key, root.Generation, 1), ownersPlan(t, root.Key, root.Generation, 1, widget(t))
 			},
 			[]delivery{{true, nil}, {false, nil}, {false, nil}}},
-		{"a plan taken before its tree began to linger",
-			func(t *testing.T, pool *pgxpool.Pool, engine *Engine) (string, intake.PlanGiven) {
-				root := stepRoot(t, pool, phase.Implementing)
-				member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
-				id, given := planID(member.Key, member.Generation, 1), ownersPlan(t, member.Key, member.Generation, 1, widget(t))
-				mustTake(t, "version 1", applyFacts(t, pool, engine)(id, given))
-				leaveAs(t, pool, engine, root.Key, "done")
-				return id, given
-			},
-			[]delivery{{false, lingeringPlan()}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -221,11 +201,4 @@ func TestARedeliveredPlanGiveWritesNothingASecondTime(t *testing.T) {
 			}
 		})
 	}
-}
-
-// lingeringPlan is the refusal of version 1 of the plan of LEGION-209 while its tree LEGION-208
-// lingers.
-func lingeringPlan() *intake.Refusal {
-	return &intake.Refusal{Status: 409, Code: "TREE_LINGERING",
-		Message: "the tree LEGION-208 is lingering after it left the workflow, so version 1 of the owner's plan of LEGION-209 changed nothing"}
 }

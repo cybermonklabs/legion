@@ -1733,10 +1733,9 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: readmittedAt + 1},
 		events: []json.RawMessage{specChanges(20, 3, "name the rollback path")}}
 	pool, w := catchUpRig(t, client, 1)
-	lingers := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		root := captureRoot(phase.Done, nil)
-		root.Status, root.DispatchStatus, root.LingerUntil = "done", "done", &lingers
+		root.Status, root.DispatchStatus = "done", "done"
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}

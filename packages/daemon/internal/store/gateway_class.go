@@ -13,16 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
-// project, in byte order (sandbox.Store.LongClaimIssues): a live claim, or a retired claim of a tree
-// that is open or still lingers at now, or of an open operator tree (storetext.ShownRetiredTokens,
-// whose dispatchProject names the issues' project), as recordedNames reads them. A retired claim
-// of a tree whose linger ended gives no key, so the read reads no claim of such a tree, and none of
-// every claim of the project (dispatch://INFRA-8885 R1). The Sandbox runtime asks it only to map a
-// hashed issue label to its exact key where no record of the project does; a Sandbox no shown
-// claim maps is mapped by the key its own Secret carries (sandbox's secretIssueKey). It holds no
-// other claim's columns.
-func (s *Store) LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
+// LongClaimIssues supplies issue keys that the Sandbox runtime cannot recover from hashed labels.
+// The runtime reads the Sandbox's Secret when neither the issue record nor a shown claim has the key.
+func (s *Store) LongClaimIssues(ctx context.Context, project, dispatchProject string, atLeast int) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read the long issue keys of the shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		return storetext.LiveRead(ctx, tx, func() ([]string, error) {
 			rows, err := tx.Query(ctx, `with retired_tokens as materialized (`+storetext.ShownRetiredTokens+`)
@@ -31,7 +24,7 @@ func (s *Store) LongClaimIssues(ctx context.Context, project, dispatchProject st
 					union all
 					select c.token, c.issue from retired_tokens r
 					cross join lateral (select token, issue from claims where token = r.token offset 0) c
-				) shown where octet_length(issue) >= $4 order by token collate "C"`, project, dispatchProject, now, atLeast)
+				) shown where octet_length(issue) >= $3 order by token collate "C"`, project, dispatchProject, atLeast)
 			if err != nil {
 				return nil, err
 			}

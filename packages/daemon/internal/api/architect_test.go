@@ -503,10 +503,6 @@ type keyedAnswer struct {
 	err   error
 }
 
-func (r *statusRecorder) HandOver(context.Context, dispatch.Issue, string) error {
-	return errors.New("the architect routes hand nothing over")
-}
-
 func (r *statusRecorder) ReleaseClaim(context.Context, string) error {
 	return errors.New("the architect routes release no claim")
 }

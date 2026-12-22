@@ -778,7 +778,7 @@ func (r *Runtime) sandboxIssueKey(ctx context.Context, s *sandbox, known *issueK
 			}
 			known.records = records
 		}
-		claims, err := r.store.LongClaimIssues(ctx, r.project, r.dispatchProject, r.now(), maxNameLength)
+		claims, err := r.store.LongClaimIssues(ctx, r.project, r.dispatchProject, maxNameLength)
 		if err != nil {
 			return "", fmt.Errorf("sandbox runtime: read the long issue keys of the shown claims: %w", err)
 		}

@@ -219,21 +219,21 @@ func TestAnOwnWriteEventTakesItsRecordedAskerAgainstScratchDispatch(t *testing.T
 
 // A controller's write that did not land leaves its row at the reading it read, which its asker
 // keeps. A person then comments on the issue, which moves its sequence and no status, and the
-// outbox hands the issue to Legion at the sequence after the comment, against the real Dispatch: the
-// outbox records the hand-over's own row, naming no asker, before its write. The event log then
-// holds the comment, which no issue fact is, and the hand-over's issue event. A plain view applies
-// nothing to the rows. Applied through the fact path as the consumer decodes them, the comment takes
-// no row and moves no applied sequence of the issue, so the daemon's applied sequence does not stand
-// past the stale row: the guard on it is not what keeps the hand-over from the controller's asker.
-// Nothing under the fact lock can tell that the controller's write never landed, so the hand-over's
-// event first waits (intake.PendingOwnWrite) and changes nothing. The event log settles the row
-// (intake.SettleOwnWrites, as the daemon's catch-up runs it): its first issue fact past the
-// controller's reading is the hand-over's, past the hand-over's own reading, so the controller's
-// write never landed and its row goes. The hand-over's own row is then the newest row below its
-// event, it names no asker, so the event takes none, and it takes that row. The negative control is
-// the release before, which recorded no row for the outbox's write: the same event, decoded from the
-// same log, then takes the stale controller's asker.
-func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
+// outbox writes the workflow's move of the issue at the sequence after the comment, against the
+// real Dispatch: the outbox records the write's own row, naming no asker, before its write. The
+// event log then holds the comment, which no issue fact is, and the write's issue event. A plain
+// view applies nothing to the rows. Applied through the fact path as the consumer decodes them, the
+// comment takes no row and moves no applied sequence of the issue, so the daemon's applied sequence
+// does not stand past the stale row: the guard on it is not what keeps the write from the
+// controller's asker. Nothing under the fact lock can tell that the controller's write never landed,
+// so the write's event first waits (intake.PendingOwnWrite) and changes nothing. The event log
+// settles the row (intake.SettleOwnWrites, as the daemon's catch-up runs it): its first issue fact
+// past the controller's reading is the outbox write's, past that write's own reading, so the
+// controller's write never landed and its row goes. The outbox write's own row is then the newest
+// row below its event, it names no asker, so the event takes none, and it takes that row. The
+// negative control is the release before, which recorded no row for the outbox's write: the same
+// event, decoded from the same log, then takes the stale controller's asker.
+func TestAnOutboxWriteAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
@@ -242,7 +242,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
 	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
 	ctx := context.Background()
-	seedClosedTreeOf(t, pool, records, issue)
+	seedRunningTreeOf(t, pool, records, issue)
 
 	stale, err := client.IssueRow(ctx, issue)
 	if err != nil {
@@ -250,36 +250,36 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	}
 	recordOwnWriteIn(t, pool, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:legacy:" + issue + ":did-not-land"})
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Hand it to Legion."}, nil, asPerson)
+	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Carry on."}, nil, asPerson)
 
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the hand-over: %v", err)
+		t.Fatalf("run the status write: %v", err)
 	}
-	handed, err := client.IssueRow(ctx, issue)
-	if err != nil || handed.Status != "todo" || !handed.HandedOver || handed.LastSeq != stale.LastSeq+2 {
-		t.Fatalf("the handed-over issue = %+v, %v; want todo, handed over, at %d", handed, err, stale.LastSeq+2)
+	moved, err := client.IssueRow(ctx, issue)
+	if err != nil || moved.Status != "testing" || moved.LastSeq != stale.LastSeq+2 {
+		t.Fatalf("the moved issue = %+v, %v; want testing at %d", moved, err, stale.LastSeq+2)
 	}
-	wantRows := []string{fmt.Sprintf(`(%d,todo,controller,"")`, stale.LastSeq), fmt.Sprintf(`(%d,todo,"","")`, stale.LastSeq+1)}
+	wantRows := []string{fmt.Sprintf(`(%d,todo,controller,"")`, stale.LastSeq), fmt.Sprintf(`(%d,testing,"","")`, stale.LastSeq+1)}
 	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, wantRows) {
-		t.Fatalf("the rows of %s after the hand-over = %q, want the stale controller's and the hand-over's own, %q", issue, got, wantRows)
+		t.Fatalf("the rows of %s after the status write = %q, want the stale controller's and the outbox write's own, %q", issue, got, wantRows)
 	}
 	events := loggedEventsAfter(t, client, issue, stale.LastSeq)
 	if len(events) != 2 || events[0].seq != stale.LastSeq+1 || events[0].kind != "comment.created" || events[1].seq != stale.LastSeq+2 {
-		t.Fatalf("the events after the stale reading = %+v, want the person's comment and then the hand-over's event", events)
+		t.Fatalf("the events after the stale reading = %+v, want the person's comment and then the status write's event", events)
 	}
 	if _, isIssue := events[0].fact.(intake.DispatchIssue); isIssue {
 		t.Fatalf("the comment decoded to an issue fact %+v, want none", events[0].fact)
 	}
-	handOver, ok := events[1].fact.(intake.DispatchIssue)
-	if !ok || !handOver.DaemonActor || handOver.Status != "todo" || handOver.Requester != "" {
-		t.Fatalf("the hand-over's event decoded to %+v, want the daemon's todo naming no asker", events[1].fact)
+	written, ok := events[1].fact.(intake.DispatchIssue)
+	if !ok || !written.DaemonActor || written.Status != "testing" || written.Requester != "" {
+		t.Fatalf("the status write's event decoded to %+v, want the daemon's testing naming no asker", events[1].fact)
 	}
 
 	view := &factCollector{}
-	applyOwnWriteFact(t, pool, "plain-view", intake.ObservedIssue(handed), view)
+	applyOwnWriteFact(t, pool, "plain-view", intake.ObservedIssue(moved), view)
 	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, wantRows) {
 		t.Fatalf("the rows after a plain view = %q, want them as they stood, %q", got, wantRows)
 	}
@@ -294,34 +294,34 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, wantRows) {
 		t.Fatalf("the rows after the comment = %q, want them as they stood, %q", got, wantRows)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "hand-over-before-the-log", handOver, mirror, seen); !waitsForAnEarlierWrite(err) {
-		t.Fatalf("the hand-over's event before the log settled the controller's row = %v, want a Waiting RetryLater", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "status-write-before-the-log", written, mirror, seen); !waitsForAnEarlierWrite(err) {
+		t.Fatalf("the status write's event before the log settled the controller's row = %v, want a Waiting RetryLater", err)
 	}
 	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, wantRows) {
-		t.Fatalf("the rows after the hand-over's event waited = %q, want them as they stood, %q", got, wantRows)
+		t.Fatalf("the rows after the status write's event waited = %q, want them as they stood, %q", got, wantRows)
 	}
 	if err := intake.SettleOwnWrites(ctx, pool, issue, stale.LastSeq, issueFactsOf(events), events[len(events)-1].seq); err != nil {
 		t.Fatalf("settle the rows of %s from its event log: %v", issue, err)
 	}
 	if got, want := ownWriteRowsIn(t, pool, issue), wantRows[1:]; !slices.Equal(got, want) {
-		t.Fatalf("the rows after the log settled them = %q, want only the hand-over's own, %q", got, want)
+		t.Fatalf("the rows after the log settled them = %q, want only the outbox write's own, %q", got, want)
 	}
-	applyOwnWriteFact(t, pool, "hand-over", handOver, mirror, seen)
+	applyOwnWriteFact(t, pool, "status-write", written, mirror, seen)
 	got := seen.facts[len(seen.facts)-1].(intake.DispatchIssue)
 	if got.Requester != "" || got.PersonActor != "" || got.StatusMoveSeq != 0 {
-		t.Fatalf("the hand-over's event reached the handlers as %+v, want no asker of the stale controller's write", got)
+		t.Fatalf("the status write's event reached the handlers as %+v, want no asker of the stale controller's write", got)
 	}
 	if left := ownWriteRowsIn(t, pool, issue); len(left) != 0 {
-		t.Fatalf("the rows after the hand-over's event = %q, want none", left)
+		t.Fatalf("the rows after the status write's event = %q, want none", left)
 	}
 
 	release := isolatedOutboxPool(t)
 	recordOwnWriteIn(t, release, record.OwnWriteAsker{Issue: issue, ReadingSeq: stale.LastSeq, Status: "todo", Requester: claim.RoleController,
 		Operation: "legion:legacy:" + issue + ":did-not-land"})
 	control := &factCollector{}
-	applyOwnWriteFact(t, release, "hand-over-with-no-row", handOver, control)
+	applyOwnWriteFact(t, release, "status-write-with-no-row", written, control)
 	if took := control.facts[0].(intake.DispatchIssue); took.Requester != claim.RoleController {
-		t.Fatalf("with no row of the hand-over's own, its event reached the handlers as %+v; the negative control wants the stale controller's asker", took)
+		t.Fatalf("with no row of the outbox write's own, its event reached the handlers as %+v; the negative control wants the stale controller's asker", took)
 	}
 }
 
@@ -332,25 +332,21 @@ func waitsForAnEarlierWrite(err error) bool {
 	return errors.As(err, &later) && later.Waiting
 }
 
-// seedClosedTreeOf records issue's closed tree, as the record holds it once its root's linger ended
-// with the root done, and the hand-over fence of issue, as handover_scratch_dispatch_test.go does.
-func seedClosedTreeOf(t *testing.T, pool *store.Pool, records record.Store, issue string) {
+// seedRunningTreeOf records issue at work in the tree of a running root.
+func seedRunningTreeOf(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	const root = "LEGION-900"
-	until := time.Now().UTC()
 	parent := root
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-			Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
+			Project: "LEGION", Title: root, Phase: phase.Implementing, Generation: 2, Status: "in_progress", HandedOver: true}, phase.Implementing); err != nil {
 			return err
 		}
-		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-			Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}, phase.Implementing); err != nil {
-			return err
-		}
-		return records.PutHandover(ctx, tx, record.Handover{Issue: issue, Tree: root, Generation: 2})
+		_, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+			Project: "LEGION", Title: issue, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}, phase.Implementing)
+		return err
 	}); err != nil {
-		t.Fatalf("seed the closed tree of %s: %v", issue, err)
+		t.Fatalf("seed the running tree of %s: %v", issue, err)
 	}
 }
 
@@ -363,49 +359,56 @@ func (d fencingDispatch) PostMessage(ctx context.Context, key, body, idempotency
 	return d.outboxDispatch.PostMessage(ctx, key, body, idempotencyKey)
 }
 
-// An outbox hand-over due at a reading where another write's row stands — a controller's write
+// watchedFencingDispatch is fencingDispatch with beforeWrite run as each status write goes, before
+// Dispatch takes it.
+type watchedFencingDispatch struct {
+	fencingDispatch
+	beforeWrite func()
+}
+
+func (d watchedFencingDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	d.beforeWrite()
+	return d.fencingDispatch.SetStatusAt(ctx, issue, status)
+}
+
+// An outbox status write due at a reading where another write's row stands — a controller's write
 // that did not settle — sends nothing at that reading and never writes over that row: it posts the
 // row's fence (record.OwnWriteAsker.Fence), after which that write has landed or never will, and
-// the row runs again. Its next attempt reads the issue past the fence, records its own row there,
-// naming no asker, before its write, and hands the issue over. The controller's row stands, for the
-// issue's next event past its reading to take.
+// reads the issue again (errOwnWriteFenced). It then reads the issue past the fence, and, its write
+// still wanted (statusStillWanted), records its own row there, naming no asker, before its write,
+// and writes the status in the same attempt. The controller's row stands, for the issue's next
+// event past its reading to take.
 func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	const issue = "LEGION-910"
-	seedClosedTreeOf(t, pool, records, issue)
+	seedRunningTreeOf(t, pool, records, issue)
 	fake := &outboxDispatch{issue: dispatch.Issue{Key: issue, Status: "in_progress", LastSeq: 7}}
 	controller := record.OwnWriteAsker{Issue: issue, ReadingSeq: 7, Status: "todo", Requester: claim.RoleController, Operation: "legion:legacy:" + issue + ":unsettled"}
 	recordOwnWriteIn(t, pool, controller)
 	var during []string
-	fake.handOverHook = func() error {
+	watched := watchedFencingDispatch{fencingDispatch: fencingDispatch{fake}, beforeWrite: func() {
 		during = ownWriteRowsIn(t, pool, issue)
-		return nil
-	}
+	}}
 	now := time.Now().UTC()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.HandOverStatusWrite("todo", "in_progress", "LEGION-900", 2), now))
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: fencingDispatch{fake}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: watched, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the hand-over: %v", err)
+		t.Fatalf("run the status write: %v", err)
 	}
-	if len(fake.handOvers) != 0 || len(fake.messages) != 1 || fake.messages[0] != controller.Fence() {
-		t.Fatalf("the first attempt handed over %v and posted %q, want nothing handed over and the controller's write's fence, %q", fake.handOvers, fake.messages, controller.Fence())
+	if len(fake.messages) != 1 || fake.messages[0] != controller.Fence() {
+		t.Fatalf("the attempt posted %q, want the controller's write's fence once, %q", fake.messages, controller.Fence())
 	}
-	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, []string{`(7,todo,controller,"")`}) {
-		t.Fatalf("the rows after the fence = %q, want the controller's as it stood", got)
+	if len(fake.statuses) != 1 || fake.statuses[0] != "testing" || !slices.Equal(fake.statusSeqs, []int64{8}) {
+		t.Fatalf("the attempt wrote %v at sequences %v, want testing once, at the reading past the fence, 8", fake.statuses, fake.statusSeqs)
 	}
-	if _, err := pool.Exec(context.Background(), `update outbox set next_at = $2 where issue = $1`, issue, now); err != nil {
-		t.Fatalf("make the hand-over due again: %v", err)
+	want := []string{`(7,todo,controller,"")`, `(8,testing,"","")`}
+	if !slices.Equal(during, want) {
+		t.Fatalf("the rows while the status write went = %q, want the controller's and the outbox write's own past the fence, %q", during, want)
 	}
-	if err := runner.RunOnce(context.Background()); err != nil {
-		t.Fatalf("run the hand-over again: %v", err)
-	}
-	if len(fake.handOvers) != 1 {
-		t.Fatalf("the hand-overs after the second attempt = %v, want one", fake.handOvers)
-	}
-	if want := []string{`(7,todo,controller,"")`, `(8,todo,"","")`}; !slices.Equal(during, want) {
-		t.Fatalf("the rows while the hand-over went = %q, want the controller's and the hand-over's own past the fence, %q", during, want)
+	if got := ownWriteRowsIn(t, pool, issue); !slices.Equal(got, want) {
+		t.Fatalf("the rows after the status write = %q, want the controller's still standing beside the outbox write's own, %q", got, want)
 	}
 }
 

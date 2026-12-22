@@ -91,11 +91,17 @@ func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	}
 }
 
-// settleFact applies a fact that writes only the issue's record, which runs the settle
-// (held_release_test.go).
+// Write the same standing so the normal fact settle reads the stored task state.
 func settleFact(t *testing.T, rig *waitRig) {
 	t.Helper()
 	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
+		issue, err := rig.engine.store.Issue(ctx, tx, waitRoot)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			t.Fatalf("cannot settle unrecorded issue %s", waitRoot)
+		}
+		return rig.engine.store.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	})
 }

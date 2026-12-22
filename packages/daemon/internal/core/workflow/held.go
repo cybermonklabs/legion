@@ -11,7 +11,7 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // pull request can still change: one that closes without merging (a reopen is a new pull request),
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
-// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// on main instead (applyOnMain).
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !s.OwnsPullRequest(p.PullRequest) {
 		return s, nil
@@ -42,19 +42,17 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// the task's work is on main, the hold ends by applying the task's step as work on main, so no
 	// task on main is sent back.
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
-		if !s.Lingers {
-			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-			ended, worked := endingOf(s, t, Implementing, row, entry)
-			if onMain(t) || mergedToMain(pr) {
-				word, _ := handoffOf(Implementing)
-				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
-			} else {
-				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
-			}
+		entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+		ended, worked := endingOf(s, t, Implementing, row, entry)
+		if onMain(t) || mergedToMain(pr) {
+			word, _ := handoffOf(Implementing)
+			st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
+				Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
+		} else {
+			st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
 		}
 	case row.Commit == pr.Head:
-		if !s.Lingers && appliesImplementation(pr) {
+		if appliesImplementation(pr) {
 			word, _ := handoffOf(Implementing)
 			st.s.MovedAt = at
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)

@@ -130,8 +130,7 @@ func VerdictOf(err error) Verdict {
 	return KeyedVerdict(answer.Status, answer.Code, answer.Echoed, answer.Replayed)
 }
 
-// Unlanded says whether err, the answer to one unkeyed write (HTTPClient.SetStatusAt,
-// HTTPClient.HandOver), says that very request never lands: Dispatch's own refusal of it, a 4xx
+// Unlanded reports whether Dispatch's answer to SetStatusAt proves the write did not land: a 4xx
 // carrying one of Dispatch's codes, but a 401, a 408 and a 429, the statuses Dispatch's keyed
 // layer stores no verdict for (storedKeyStatus), or its answer that it kept the issue as it stands
 // (StatusKept). A 5xx, a transport failure and a codeless 4xx of whatever stands in front of

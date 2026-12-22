@@ -335,7 +335,7 @@ type PullRequest struct {
 	// merging, which replaces the observation with a new identity even at a previously observed
 	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
 	// once, only while its generation, task, repository, number, base, head and identity still
-	// match and the issue still stands in merging in a tree that does not linger.
+	// match and the issue still stands in merging.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.

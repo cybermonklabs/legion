@@ -56,7 +56,7 @@ func TestARetroAfterACloseKeepsThePodWhileTheOlderOfTwoChecksIsOpen(t *testing.T
 	}
 }
 
-// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
+// The end of a child's retro after its close, the last open retro of a tree whose root closed,
 // leaves the root's pod while any production check of the root is open, not only the newest
 // (suspendRootPod): here the root's check of an earlier merge is still open and a later merge's
 // check, the newest row, has closed. The child's own pod goes (stopIssueAfterRetro), and the root's
@@ -70,7 +70,7 @@ func TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen(t
 	r.runTo(t, child, phase.Implementing)
 	r.person(t, child, "done")
 	r.person(t, root, "done")
-	lingering(t, r.pool, root)
+	rootLeft(t, r.pool, root)
 	if result := r.report(t, root, 1); result.Refusal != nil {
 		t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
 	}

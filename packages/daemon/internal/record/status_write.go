@@ -3,8 +3,8 @@ package record
 // A Dispatch status write is the one outbox payload whose retry is judged differently for each
 // thing a write can be for, so what it is for is a value of its own (StatusRowKind), stored in
 // the row and set by one constructor per kind. They live here rather than beside the other
-// payloads because they are a vocabulary in their own right: six kinds, six constructors and
-// the rule that every reader of the list is held to the same six.
+// payloads because they are a vocabulary in their own right: five kinds, five constructors and
+// the rule that every reader of the list is held to the same five.
 
 // StatusRowKind is what a status row is for, and the one thing that decides the rule the outbox
 // judges its retry by (the daemon's stillWanted). It is stored in the payload rather than worked
@@ -28,23 +28,19 @@ const (
 	// row from the workflow's other status rows, which suppress nothing: while one is pending for
 	// an issue, no second one is queued for it. The outbox's status executor also drops such a row
 	// at delivery when the re-read issue no longer carries the label: a person who took it off
-	// withdrew the handover. A HandOverStatusRow, also a todo, is not one.
+	// withdrew the handover.
 	PersonHandoverStatusRow StatusRowKind = "person-handover"
 	// ReassertStatusRow observes a status the daemon intends to undo, including statuses
 	// outside the workflow. The ordinary rule would drop the row for seeing the very
 	// status it exists to undo.
 	ReassertStatusRow StatusRowKind = "reassert"
-	// HandOverStatusRow hands a child of a closed tree to Legion: the write also puts
-	// dispatch.LegionLabel on the issue, in the same Dispatch write, and the runner makes it while
-	// the label is missing even where Dispatch already shows Status.
-	HandOverStatusRow StatusRowKind = "hand-over"
 	// CloseStatusRow is the daemon's own close of an issue: the done a merge or an architect's
 	// close_root writes, queued in the transaction that takes the record out of the workflow. The
 	// ordinary rule cannot judge it, for the reason the re-assert's cannot: one refusal — an
 	// agent's comment, a handoff record, or the done reason this row itself just posted — sends
 	// it to its retry, which would find the record already out of the workflow and drop the write
-	// that puts Dispatch there, leaving the issue open in Dispatch for good while the tree
-	// lingers and frees its slot. Its own rule asks the question that matters instead: the close
+	// that puts Dispatch there, leaving the issue open in Dispatch for good after its tree closed
+	// and freed its slot. Its own rule asks the question that matters instead: the close
 	// still stands in the record at the generation the row names.
 	CloseStatusRow StatusRowKind = "close"
 	// NextChangeStatusRow is the todo that starts an issue's next change (the workflow's
@@ -60,14 +56,14 @@ const (
 
 // StatusRowKinds is every kind of status row, listed once. The daemon's rule switch, the
 // migration that gave the stored rows their kind and the tests of both packages read this list,
-// so a kind is added in one place and every reader of it is held to the same six.
-var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, HandOverStatusRow, CloseStatusRow, NextChangeStatusRow}
+// so a kind is added in one place and every reader of it is held to the same five.
+var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow, ReassertStatusRow, CloseStatusRow, NextChangeStatusRow}
 
 // StatusWrite is a Dispatch status the daemon writes. ObservedStatus is the status Dispatch shows
 // until the write runs: the runner writes Status only while Dispatch still shows ObservedStatus, so a
 // move someone else made since the write was queued stands. Kind is what the write is for, set by
 // the constructor its queueing site goes through — OrdinaryStatusWrite, PersonHandoverStatusWrite,
-// ReassertStatusWrite, HandOverStatusWrite, CloseStatusWrite or NextChangeStatusWrite — which are
+// ReassertStatusWrite, CloseStatusWrite or NextChangeStatusWrite — which are
 // the only places one is built, so no row reaches the outbox without a kind (validateOutboxPayload
 // refuses one that does).
 type StatusWrite struct {
@@ -79,11 +75,6 @@ type StatusWrite struct {
 	// nothing else on Dispatch explains (workflow's moveReason: a worker's backward move). Empty
 	// for a write with no reason to record.
 	Reason string `json:"reason,omitempty"`
-	// HandOverTree and HandOverLinger fence a hand-over (HandOverStatusRow): the runner writes it
-	// only while the issue is still that tree's and the tree's root still lingers at that
-	// generation (Issue.LingersAt), so a root re-admitted since keeps the issue as its child.
-	HandOverTree   string `json:"handOverTree,omitempty"`
-	HandOverLinger uint64 `json:"handOverLinger,omitempty"`
 	// CloseGeneration fences the daemon's own close (CloseStatusRow) on the run it closed: every
 	// attempt of the row writes done only while the record still holds that generation, so a
 	// person's reopen, which re-admits the issue in a generation of its own, drops a close that
@@ -92,8 +83,8 @@ type StatusWrite struct {
 	// such a write on nothing — which writes as that release wrote it.
 	CloseGeneration uint64 `json:"closeGeneration,omitempty"`
 	// ObservedSeq is the Dispatch sequence of the write that a set-back undoes (ReassertStatusRow):
-	// a session's write, or the daemon's own hand-over todo that arrived stale (ReassertStatusWrite
-	// names each case). A set-back never writes over a status change that came after that write and
+	// a session's write (ReassertStatusWrite names each case). A set-back never writes over a
+	// status change that came after that write and
 	// that the daemon did not make (a person's, the owning architect's, or a session's next status,
 	// which a set-back of its own answers): the workflow drops the row as it applies such a change's
 	// event (SupersededSetBacks), and before each write the runner reads the issue's events after
@@ -122,19 +113,12 @@ func PersonHandoverStatusWrite(status, observed string) StatusWrite {
 }
 
 // ReassertStatusWrite preserves the recorded state against a Dispatch status it cannot take,
-// for example an unauthorized session write on a running root or a stale daemon handover.
+// for example an unauthorized session write on a running root.
 // A child can also keep its running next change rather than replace it on another Todo.
 // Acceptance and close requests can queue the undo before writing to Dispatch. Those rows
 // may run before the write lands, so the outbox fences the unlanded request at observedSeq.
 func ReassertStatusWrite(status, observed string, observedSeq int64) StatusWrite {
 	return StatusWrite{Kind: ReassertStatusRow, Status: status, ObservedStatus: observed, ObservedSeq: observedSeq}
-}
-
-// HandOverStatusWrite hands a child of tree to Legion at status, fenced on that tree and on the
-// root generation whose linger queued the write (HandOverStatusRow).
-func HandOverStatusWrite(status, observed, tree string, linger uint64) StatusWrite {
-	return StatusWrite{Kind: HandOverStatusRow, Status: status, ObservedStatus: observed,
-		HandOverTree: tree, HandOverLinger: linger}
 }
 
 // CloseStatusWrite is the daemon's own close of an issue, to status (done) from the observed

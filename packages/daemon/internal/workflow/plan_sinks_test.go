@@ -106,9 +106,6 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	return engine, logged, root, implemented
 }
 
-// sinksSeen is what the tests below read of key once a fact applied, for a failure's message: where
-// it stands, its linger, each task, the starts of the merger and of the implementer's retro, and the
-// held notices.
 func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) string {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -116,12 +113,8 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 	for id, task := range tasksOf(t, pool, engine, key) {
 		tasks = append(tasks, fmt.Sprintf("%s %s at %+v", id, task.State, task.Place))
 	}
-	linger := "none"
-	if issue.LingerUntil != nil {
-		linger = issue.LingerUntil.String()
-	}
-	return fmt.Sprintf("phase %s, hold %+v, status %s, linger until %s; tasks %v; merger starts %d; held notices %+v",
-		issue.Phase, issue.Hold, issue.Status, linger, tasks, len(roleStartsOf(t, pool, key, claim.RoleMerger)),
+	return fmt.Sprintf("phase %s, hold %+v, status %s; tasks %v; merger starts %d; held notices %+v",
+		issue.Phase, issue.Hold, issue.Status, tasks, len(roleStartsOf(t, pool, key, claim.RoleMerger)),
 		noticesOf(t, pool, key, "held"))
 }
 
@@ -129,9 +122,8 @@ func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) str
 // of this release stores, written to its rows directly, holds its issue where its state is loaded,
 // and the workflow core steps none of its work. Before the hold, the pass of b's implementation,
 // b's last step, moved b on through the core's move past its last step, as no task of such a plan
-// merges: on a run of the earlier rule b ended done, and the issue with it, with no merge and no
-// linger; on a run of task attestation b ended passed beside a, each waiting for a merge's gate
-// that no task holds, with nothing left to move either. Now the completion is refused
+// merges: one rule ended b and the issue without a merge; task attestation ended b passed beside
+// a, each waiting at a merge gate no task holds. Now the completion is refused
 // PLAN_SINKS_HELD, unspent, b stands running at its step, the issue is held for the plan from
 // implementing, its architect is told the version once, and the log holds one line of the hold's
 // beginning and one line for each refused call: the same completion sent three times writes three

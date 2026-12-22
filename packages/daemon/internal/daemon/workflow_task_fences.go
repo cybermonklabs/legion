@@ -310,14 +310,14 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
 // run names no phase, so no phase ever drops it, and it waits on the claim until that claim next
-// runs — which a park, a hand back to `todo` or a linger can put generations later. The decisions
+// runs — which a park, a hand back to `todo` or a close can put generations later. The decisions
 // such a task names are held by its delivery and told when the turn that takes it starts
 // (store's holdKeptDecisions, tellKeptDecisions), so sending it while the tree has nobody to act on
 // it would spend a person's decision on an architect no run of the root owns. The answer is the
 // workflow's one reading of that question
 // (workflow.ArchitectHears), which the hand-over of a released decision reads too, in a short
-// read-only transaction of its own: a root that hears is one that is its tree's root, runs, does
-// not linger and does not wait in `todo` for its slot.
+// read-only transaction of its own: a root that hears is one that is its tree's root, is in the
+// workflow and does not wait in `todo` for its slot.
 //
 // A claim on an issue the daemon does not record hears, as it holds for the phase: there is no
 // record only for a claim the workflow never made.
@@ -338,9 +338,10 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
-// its linger expires, never on an operator's close of its root claim. The machine asks it where
-// the close is decided rather than a round trip before it, for the operator's own close and for a
-// refused stop of the tree's root, whose refusal then names that close. The workflow's linger
+// its root leaves the workflow (the workflow's tree_close), never on an operator's close of its
+// root claim. The machine asks it where the close is decided rather than a round trip before it,
+// for the operator's own close and for a refused stop of the tree's root, whose refusal then names
+// that close. The workflow's tree
 // close is never asked: it holds that same issue record, so asking would refuse exactly the
 // closes the workflow is entitled to make. It is not a lock on what it reads: admission and the
 // engine commit issue records in their own transactions and take no machine lock, so one can

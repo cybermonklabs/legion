@@ -574,7 +574,7 @@ func fixtureRows(t *testing.T) []planRow {
 		one("internal/store Store.RecordClaimsTx 1",
 			scans(pgplan.Scan{Index: "claims_live", Key: []string{"project"}, Rows: planLive}, byIssueScan(3)),
 			tx(func(ctx context.Context, tx pgx.Tx, f *planFixture) error {
-				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", time.Now().UTC(), []string{"LEGION-44", "LEGION-46"})
+				_, err := f.st.RecordClaimsTx(ctx, tx, "legion", "LEGION", []string{"LEGION-44", "LEGION-46"})
 				return err
 			})),
 		// The live claims of the project, read through claims_live, or the claims of the issues the
@@ -742,21 +742,21 @@ func projectRows() []planRow {
 		pgplan.Scan{Index: "claims_pkey", Key: []string{"token"}, Rows: pgplan.ProjectLegion})
 	return []planRow{
 		one("internal/store Store.ShownClaimsPage 1", shown, func(ctx context.Context, f *planFixture) error {
-			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit)
+			_, _, err := f.st.ShownClaimsPage(ctx, "legion", "LEGION", "", ClaimsPageLimit)
 			return err
 		}),
 		one("internal/store Store.ShownClaimsTx 1", shown, func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
+			_, err := f.st.ShownClaims(ctx, "legion", "LEGION")
 			return err
 		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
+				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION")
 				return err
 			})
 		}),
 		one("internal/store Store.LongClaimIssues 1", shown, func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.LongClaimIssues(ctx, "legion", "LEGION", time.Now().UTC(), 63)
+			_, err := f.st.LongClaimIssues(ctx, "legion", "LEGION", 63)
 			return err
 		}),
 	}

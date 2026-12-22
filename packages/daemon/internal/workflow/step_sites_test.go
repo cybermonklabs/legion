@@ -65,7 +65,7 @@ func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) re
 func stepRootAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, generation uint64) record.Issue {
 	t.Helper()
 	root := record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
-		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+		Project: "LEGION", Title: "root", Phase: at, Generation: generation, Status: "in_progress", HandedOver: true, Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -98,7 +98,7 @@ func stepChildOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, o
 func stepChildRecord(key string, at phase.Phase, hold *record.Hold) record.Issue {
 	parent := "LEGION-208"
 	return record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: parent, Project: "LEGION",
-		Title: key, Parent: &parent, Phase: at, Hold: hold, Generation: 3, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
+		Title: key, Parent: &parent, Phase: at, Hold: hold, Generation: 3, Status: "in_progress", HandedOver: true, Rank: "V", LastDispatchSeq: 1}
 }
 
 // seedChildPR gives LEGION-209 its pull request #43 in state, with its merge commit where merged.

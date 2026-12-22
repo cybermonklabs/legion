@@ -84,10 +84,8 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
 			root.Merge.Number, root.Key, root.Key)).Refusal, nil
 	}
-	// A held root whose read of its branches decides nothing yet (intake.CloseBranchesUnread) is
-	// refused so only after every refusal the record makes alone, so the route's judgement before
-	// its read of GitHub (api's refusedBeforeRead) answers each of those whatever GitHub answers.
-	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
+	// The route checks refusals the record can decide before it reads branches from GitHub.
+	leaving := record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
 		refusal, err := e.heldCloseRefusal(ctx, tx, root, planOf, branches)

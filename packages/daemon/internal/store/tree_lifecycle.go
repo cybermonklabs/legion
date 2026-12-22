@@ -66,18 +66,18 @@ func (s *Store) openTreeLifecycle(ctx context.Context, project, tree string, aut
 func runNothing(context.Context, pgx.Tx) error { return nil }
 
 // ReopenTreeForRetro reopens the lifecycle of project's tree for the retro Legion runs after a
-// close, where the tree's linger has ended and its cleanup has retired every claim: the retro's
-// agent, and the root architect a finding of it wakes, launch only in a lifecycle the workflow
-// runs (Store.AdmitClaim, Store.CheckLaunch), and nothing else opens a tree past its linger again
-// but a re-admission, which no closed issue gets. The reopen is the next epoch under the
-// workflow, as admission's re-admission opens one (treelifecycle.Open), and the workflow closes
-// it again the hour after the last retro after a close of the tree ends (its
-// closeTreeAfterRetros), whose tree_close reserves this epoch's cleanup.
+// close, where the tree has closed and its cleanup has retired every claim: the retro's agent, and
+// the root architect a finding of it wakes, launch only in a lifecycle the workflow runs
+// (Store.AdmitClaim, Store.CheckLaunch), and nothing else opens a closed tree again but a
+// re-admission, which no closed issue gets. The reopen is the next epoch under the workflow, as
+// admission's re-admission opens one (treelifecycle.Open), and the workflow closes it again the
+// hour after the last retro after a close of the tree ends (its closeTreeAfterRetros), whose
+// tree_close reserves this epoch's cleanup.
 //
 // It answers the lifecycle and whether this call reopened it. A tree absent from the table
-// reopens nothing, and neither does one open under the workflow: its linger has not ended, or it
-// ended while a retro after a close of the tree was open, which reserves no cleanup
-// (ReserveWorkflowTreeCleanup), so the start runs in the epoch the tree holds. A cleanup reserved
+// reopens nothing, and neither does one open under the workflow: its root's close has not closed
+// it yet, which waits for every retro after a close of the tree to end and reserves no cleanup
+// while one is open (ReserveWorkflowTreeCleanup), so the start runs in the epoch the tree holds. A cleanup reserved
 // and not yet confirmed is a wait (treelifecycle.ErrCleanupReserved): the release that confirms it
 // retires the claims a reopen would launch into, so the reopen follows the confirmation, on the
 // start row's backoff. A tree the operator holds is refused (treelifecycle.ErrAuthorityHeld): the
@@ -168,22 +168,22 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 
 // ReserveWorkflowTreeCleanup records the workflow close before any resource snapshot. A retry of an
 // unconfirmed reservation resumes regardless of a subsequent re-admission; a retry after the
-// cleanup confirmed reserves nothing; a fresh reservation first proves the root is still lingering
-// at the close's generation, so a close naming a generation the root never had, or no generation,
-// reserves nothing either, and the outbox's ordinary fences finish it. So does a close of a tree
-// that never had a lifecycle: a root that left admission's waiting line before a slot opened its
-// tree lingers like any root, but its tree holds nothing a cleanup releases (a carried child's
-// own Sandbox is the orphan sweep's once that linger ends, IssueSandboxHome).
+// cleanup confirmed reserves nothing; a fresh reservation first proves the root stands closed at
+// the close's generation (out of the workflow, its phase done), so a close naming a generation the
+// root never had, or no generation, reserves nothing either, and the outbox's ordinary fences finish
+// it. So does a close of a tree that never had a lifecycle: a root that left admission's waiting
+// line before a slot opened its tree closes like any root, but its tree holds nothing a cleanup
+// releases (a carried child's own Sandbox is the orphan sweep's once that close ends,
+// IssueSandboxHome).
 //
 // Nor does a fresh reservation start while a retro Legion runs after the close of an issue of the
-// tree is open (run_retros: opened, not ended; INFRA-5602's P8). The linger's end applies at its
-// deadline with such a retro open and closes every other claim of the tree, whose tree_close
-// retires its claim through the outbox's ordinary fences, but the retro keeps its agent and its
-// pod: a reservation would refuse every launch into the tree (CheckLaunch) and wait for that agent
-// to retire (pendingTreeClaims), so the agent an idle release took, and the root architect a
-// finding of it wakes, could not come back while the retro runs. The workflow writes the close of
-// what that end left once the tree's last open retro has ended, and its tree_close reserves the
-// cleanup then.
+// tree is open (run_retros: opened, not ended; INFRA-5602's P8). The workflow writes the tree's
+// close once its last open retro has ended, but a retro can open in a closed tree after (the close
+// of a member that ran under it), whose agent keeps its pod: a reservation would refuse every
+// launch into the tree (CheckLaunch) and wait for that agent to retire (pendingTreeClaims), so the
+// agent an idle release took, and the root architect a finding of it wakes, could not come back
+// while the retro runs. The end of that retro closes the tree again, and its tree_close reserves
+// the cleanup then.
 func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error) {
 	var lifecycle treelifecycle.Lifecycle
 	var reserved bool
@@ -212,15 +212,15 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return nil
 		}
 		var generation int64
-		var lingering, retroOpen bool
+		var closed, retroOpen bool
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
-		if err := tx.QueryRow(ctx, `select generation, linger_until is not null,
+		if err := tx.QueryRow(ctx, `select generation, phase = 'done',
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree).Scan(&generation, &lingering, &retroOpen); err != nil {
+			from issues where key = $1 for update`, tree).Scan(&generation, &closed, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
-		if uint64(generation) != rootGeneration || !lingering || retroOpen {
+		if uint64(generation) != rootGeneration || !closed || retroOpen {
 			return nil
 		}
 		lifecycle, err = treelifecycle.ReserveCleanup(ctx, tx, project, tree, treelifecycle.AuthorityWorkflow)
@@ -363,17 +363,13 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 
 // IssueSandboxHome is the tree an issue's Sandbox belongs to now, or "" when it belongs to none and
 // is anybody's to delete. It belongs to a tree only while the issue is in that tree or can still be
-// admitted into it:
-//   - a live hand-over fence (not cancelled, naming the tree the issue's record still names, which
-//     every consumer of a hand-over requires): the issue's own key, the tree the hand-over makes;
-//   - otherwise the tree its record names, while that tree's lifecycle is open or releasing (its
-//     cleanup not confirmed), or, for a tree that has never had a lifecycle, while the issue waits
-//     in admission's line (todo, handed over, its own root: record.Waiting) or lingers after its own
-//     close (linger_until ahead), the point at which a root's own close would release it.
+// admitted into it: the tree its record names, while that tree's lifecycle is open or releasing
+// (its cleanup not confirmed), or, for a tree that has never had a lifecycle, while the issue waits
+// in admission's line (todo, handed over, its own root: record.Waiting).
 //
 // So a carried child that leaves the line before admission opens its tree — set to backlog,
-// icebox or done, or its label taken off — keeps its Sandbox for its own linger at most, and a
-// tree whose cleanup confirmed holds none. The orphan sweep keeps a Sandbox whose home is the
+// icebox or done, or its label taken off — keeps no Sandbox, and a tree whose cleanup confirmed
+// holds none. The orphan sweep keeps a Sandbox whose home is the
 // tree it is labelled with; a tree's cleanup deletes every Sandbox of its own tree, carrying
 // nothing over, since an issue pod's disk goes with its pod and its next launch makes both again.
 //
@@ -381,16 +377,15 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 // it): the issues table holds every project's records, and the Sandbox of the operator's spawn
 // of another project's issue is this project's, labelled with that issue. That project's record
 // of the issue is no record of this one's, so it keeps no such Sandbox past its own tree, whatever
-// it says of that project's line, linger or hand-over.
+// it says of that project's line.
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select coalesce((select case
-			when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
 			when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
 				case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
 					then i.tree else '' end
-			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
+			when i.status = 'todo' and i.handed_over and i.key = i.tree then i.tree
 			else '' end
 		from issues i where i.key = $2 and lower(i.project) = $1), '')`, project, issue).Scan(&home)
 	})

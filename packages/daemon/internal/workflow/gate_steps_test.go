@@ -39,7 +39,7 @@ const gatedRoot = "LEGION-208"
 // is what every reader of the step set takes.
 func stepsEngine(steps []record.DesignStep, log *slog.Logger) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: steps, Linger: time.Hour, ReviewAppLogin: testReviewApp,
+		Project: "LEGION", Steps: steps, ReviewAppLogin: testReviewApp,
 		Repositories: testRepositories, Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, log, testCore)
 }
@@ -212,7 +212,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 		for _, slot := range slots {
 			issue, recorded := byKey[slot.Issue]
 			_, running := live[issue.Tree]
-			if recorded && record.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if recorded && record.NeedsSlot(issue, running) {
 				continue
 			}
 			if err := store.ReleaseSlot(scoped, tx, slot.Issue); err != nil {
@@ -711,7 +711,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	seedTreeLifecycle(t, pool, "LEGION-209")
 	// The old root's own rows, and the copies the hand-over left on the new root: the Verification
-	// document took a new version while the old tree lingered, so that step's copy is closed.
+	// document took a new version after the old tree's root closed, so that step's copy is closed.
 	for _, issue := range []string{gatedRoot, "LEGION-209"} {
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(1)})
 		seedGate(t, pool, record.DesignGate{Issue: issue, Step: record.DesignStepSpec, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4)})

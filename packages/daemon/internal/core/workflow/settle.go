@@ -43,27 +43,25 @@ func settle(s State, at core.Time) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, the tree
-// does not linger, t's own pull request did not merge to main (it would stand as on main,
-// standsOnMain, or as merged at the merge's gate, mergeAttested; a merge into another issue's branch
-// is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
-// has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
-// input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable). While a task verifies the pass holds such a task instead
-// (returnLacking).
+// returnsLacking says whether the settle's last pass returns task t of s: the plan attests, t's own
+// pull request did not merge to main (it would stand as on main, standsOnMain, or as merged at the
+// merge's gate, mergeAttested; a merge into another issue's branch is no merge of its work), t
+// passed, or merges and waits for attestation at the merge's gate, which has not merged it, and t is
+// in one of the pass's cases: its own head's read stands and lacks an input (readLacksInput); or it
+// implements and cannot be read, no run of it at its place standing in the current generation
+// (unreadable). While a task verifies the pass holds such a task instead (returnLacking).
 func returnsLacking(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
-// its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
-// stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable). While a task verifies rejoinAttester
-// holds such a task instead.
+// its own step runs again): the plan attests, t's work is not on main (it stands as on main and holds
+// no task), t passed, or merges and waits for attestation at the merge's gate, implements nothing,
+// and cannot be read (unreadable). While a task verifies rejoinAttester holds such a task instead.
 func rejoinsUnread(s State, t Task) bool {
-	return s.Attests && !s.Lingers && !onMain(t) &&
+	return s.Attests && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
 		!implements(t) && unreadable(s, t)
 }
@@ -98,7 +96,7 @@ func lackingWhy(s State, t, u Task) FailedInput {
 // supersedes; a rejoin withdraws the task's owed tasks as entry superseded and opens nothing; a wait
 // for a verifying opens, closes and withdraws none.
 func (st *stepping) returnLacking() {
-	if !st.s.Attests || st.s.Lingers {
+	if !st.s.Attests {
 		return
 	}
 	s0 := st.s
@@ -171,15 +169,12 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 // for none, is the place a start is about to begin at. The run of the place starting again is over,
 // whatever its generation and its retro. Otherwise it is never over while its retro of no phase is
 // open (RetroOpen), which runs after the issue left its phases; and it is over where it is of
-// another generation than the issue's, where its task is no task of the issue's plan, where its task
-// stands in no step at r's place (stepStanding), or, where it does stand there, while the issue's
-// tree lingers, unless that step is the task's merge and that merge can still land in the linger
-// (MergeCannotLand false, the engine's mergeCanLand). The linger rule of the other members of the
-// tree stays the engine's.
+// another generation than the issue's, where its task is no task of the issue's plan, or where its
+// task stands in no step at r's place (stepStanding).
 //
 // Obligations (C5): runOver decides alone, and opens, closes and withdraws nothing. A run the place
-// starting again or the tree's linger makes over is ended by endOverRuns, which withdraws, as run
-// end, the step obligation of the task still owed for it.
+// starting again makes over is ended by endOverRuns, which withdraws, as run end, the step
+// obligation of the task still owed for it.
 func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	if starting != nil && r.Task == starting.Task && r.Place == starting.Place {
 		return true
@@ -194,12 +189,8 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 	if !ok {
 		return true
 	}
-	t := s.Tasks[ti]
-	place, stands := stepStanding(t)
-	if !stands || place != r.Place {
-		return true
-	}
-	return s.Lingers && (t.Line[place-1].Phase != Merging || s.MergeCannotLand)
+	place, stands := stepStanding(s.Tasks[ti])
+	return !stands || place != r.Place
 }
 
 // stepStanding is the place of the step t stands in (the engine's standingStep): its place where it
@@ -227,8 +218,8 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 
 // releaseHeldRetro releases the issue's own task held before its retro for its children (the
 // engine's StartHeldRetro, of the loaded issue alone; the release of the other held parents of the
-// tree stays the engine's), where the issue is in the workflow and its tree runs (neither Lingers nor
-// TreeWaits). Where one of the three holds on the acceptance still holds the task, the owner is told
+// tree stays the engine's), where the issue is in the workflow and its tree runs (TreeWaits false).
+// Where one of the three holds on the acceptance still holds the task, the owner is told
 // that hold where no notice of the retro's run named it (holdRetro). Where none does, the task runs
 // again where it stands, MovedAt is the settle's time, and its retro, or on the line of the retro
 // beside the merge its merge, is entered as the pass of its last step would have entered it,
@@ -240,7 +231,7 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 // superseded, a task still owed at that place and role and the task's earlier held start. A hold it
 // tells opens none. It closes none.
 func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
+	if st.s.OutOfWorkflow || st.s.TreeWaits {
 		return
 	}
 	for ti := range st.s.Tasks {
@@ -283,15 +274,11 @@ func lastReport(s State, t Task) Handoff {
 // from a generation the issue has left (the engine's joinAgain, of the loaded issue alone): each
 // running task whose step waits for its join, whose join no row of the issue's generation makes
 // (JoinUnqueued), and whose start the issue's wait on its open children does not hold, is joined at
-// its own JoinAttempt (join, Carried, keeping the start the task's row keeps). A tree that lingers
-// joins nothing, as no move starts anything there.
+// its own JoinAttempt (join, Carried, keeping the start the task's row keeps).
 //
 // Obligations (C5): it opens, closes and withdraws none: a join owes no task to a claim, and the
 // start it holds is owed only once the join is made.
 func (st *stepping) joinCarried() {
-	if st.s.Lingers {
-		return
-	}
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]
 		step, ok := stepAt(t, t.At)

@@ -2614,7 +2614,7 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 // The daemon lists held rows by next_at and then id (record.Store.HeldRows) and measures each
 // one's wait from its next_at (projection's Project), so no row has waited longer than the one
 // before it. LEGION-208's start waits behind a lifecycle row of its own that is running.
-// LEGION-209's rows are its tree's close (workflow's lingerExpired), which writes each role's
+// LEGION-209's rows are its tree's close (workflow's closeTree), which writes each role's
 // tree_close before the issue's workspace_remove, at one moment. The state carries both records
 // and no admission block: the line reads none, and LEGION-208, at implementing, holds a slot.
 func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {

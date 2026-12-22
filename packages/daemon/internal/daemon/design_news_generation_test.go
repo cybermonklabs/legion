@@ -223,16 +223,8 @@ func TestAnOpeningTheLastRunCarriedClearsNoOpeningOfTheNextRunUnderTheSameNumber
 	r.wantTold("after the old run's turn ended", pathChild, record.AudienceHolder, 4, true)
 }
 
-// A root set back to todo starts a new generation of its whole tree: the clear empties what the
-// holders of every issue of it took, and raises the root's generation alone. The reviewer of a
-// child is in the turn that confirmed the news of version 5 when a person closes the root and
-// sets it back to todo inside the linger, before the suspension the linger queued has stopped
-// that turn. The child keeps its own generation, so its tree root's is what says the credit is of
-// the run that ended: the child's holder reads as having taken nothing. The tree's next run then
-// learns from the review history that its holder stood on version 4 (record.Store.FillTold, the
-// reconcile's write), and that is what it took: version 5 is owed to it, while the old credit
-// stands and after the old turn's result. Counted by the child's own generation alone, the old
-// credit would have reached from version 4 and told that run version 5.
+// The child keeps its own generation when its root closes and re-enters. Its reviewer's
+// version credit must still expire: the turn that confirms it belongs to the old tree run.
 func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T) {
 	t.Parallel()
 	r, reviewer, _, token := generationRig(t)
@@ -243,8 +235,8 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
 	r.statusEvent(pathRoot, record.DoneStatus)
-	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
-		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
+	if root := readIssue(t, r.pool, pathRoot); root.Phase != phase.Done {
+		t.Fatalf("%s = %+v after a person closed it, want it closed at done: the case's own premise", pathRoot, root)
 	}
 	// The root closed with no merge in its record: a person's confirmation that its work never
 	// merged (D17) is what lets the todo take today's re-admission.
@@ -277,9 +269,8 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	treeRun := readIssue(t, r.pool, pathRoot).TreeRun()
-	ended := time.Now().Add(-time.Hour)
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: treeRun, LingerUntil: &ended,
+		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: treeRun,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})
 	for _, key := range []string{member, sibling} {
 		putOutboxIssue(t, r.pool, r.records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

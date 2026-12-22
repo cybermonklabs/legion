@@ -305,7 +305,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
@@ -531,7 +531,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, now, s.recordIssues(key, issues, live))
+			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.project, s.recordIssues(key, issues, live))
 		},
 	})
 	if err != nil {
@@ -651,7 +651,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project, now)
+	claims, err := s.store.ShownClaimsTx(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}

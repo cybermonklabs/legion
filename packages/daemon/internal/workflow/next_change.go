@@ -715,7 +715,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
+// table's (enterVerifying) and a merge GitHub reports (closeMerged). It answers the change's end
 // (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
@@ -765,19 +765,8 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // closes with, or the phase done), even while it still stands in verifying. The guard is the
 // engine's alone: the workflow core holds no rule of it.
 //
-// In a tree that lingers the reason is recorded and no change starts (D10). A root the workflow
-// closed or parked lingers until a re-admission or a request on it clears the linger
-// (record.Issue.Lingers, true past the linger's deadline too; a request that waits for its merge
-// read clears it only when the read answers), so the change waits for that, not for the tree to
-// run. Whether the tree runs is not asked: where the root does not linger the change starts all
-// the same, as the controller's tick starts the change a child's kept request asks for
-// (judgeEachOnChecks, KeepRequest). The change stands at admitted, and admission gates its phase
-// workers, since only the waiting line starts its first phase: never before its tree runs and it
-// takes a slot, and later where the line holds it longer, at the design gate for one
-// (record.Waiting, record.LineFirstPhase, admit's slotFor). A start that takes no slot by design,
-// such as an architect's, is not one of them. An issue whose change is already open is refused by
-// StartNextChange's one guard, which this function does not repeat: a rule written twice has no
-// control that can fail. It answers whether a change started.
+// Starting a change here need not wait for its tree to run. Admission still gates its phase
+// workers on a live tree and a slot. StartNextChange alone guards against a second open change.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
@@ -815,9 +804,6 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 		e.logOnCommit(ctx, "workflow: the next change of an issue waits for its open runs", "issue", key,
 			"generation", issue.Generation, "runs", len(open))
 		return false, nil
-	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return false, err
 	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
 	return started != nil, err

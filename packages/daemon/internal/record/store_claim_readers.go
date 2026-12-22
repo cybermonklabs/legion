@@ -546,7 +546,7 @@ func SessionHeld(ctx context.Context, tx pgx.Tx, project string, token claim.Tok
 
 // RecentClaimIssues finds the shown claims' issues whose role is held or changed recently.
 // The issue-prefix range also includes claims held under another project token.
-func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error) {
+func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
 		return nil, err
@@ -556,7 +556,7 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 				select c.issue from claims c
 				where not c.retired and strpos(c.issue, '-') > 0 and c.issue collate "C" >= ($2 || '-') collate "C"
 					and c.issue collate "C" < ($2 || '.') collate "C"
-					and (c.updated_at >= $4 or (c.state, c.suspended_by) in (select * from unnest($5::text[], $6::text[])))
+					and (c.updated_at >= $3 or (c.state, c.suspended_by) in (select * from unnest($4::text[], $5::text[])))
 				order by c.issue collate "C"
 			)
 			select distinct issue from (
@@ -567,13 +567,13 @@ func (s *Postgres) RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchPro
 				) i cross join lateral (
 					select issue, updated_at from claims where issue collate "C" = i.key collate "C"
 						and strpos(issue, '-') > 0 and retired offset 0
-				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $4
+				) c where starts_with(c.issue, $2 || '-') and c.updated_at >= $3
 				union all
 				select c.issue from tree_lifecycles l cross join lateral (
 					select issue, updated_at from claims where tree = l.tree and retired offset 0
 				) c where l.project = $1 and l.authority = 'operator' and l.cleanup_confirmed_at is null
-					and starts_with(c.issue, $2 || '-') and c.updated_at >= $4
-			) shown order by issue`, project, dispatchProject, now, since, roleHoldingStates, roleHoldingSources)
+					and starts_with(c.issue, $2 || '-') and c.updated_at >= $3
+			) shown order by issue`, project, dispatchProject, since, roleHoldingStates, roleHoldingSources)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of %s with a recent claim: %w", dispatchProject, err)
 	}

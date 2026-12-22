@@ -109,10 +109,7 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 		t.Fatalf("control: r waiting for its attestation stands the issue in %s with own state %q, want testing", issue.Phase, issue.OwnState)
 	}
 
-	// A fact that writes only the issue's record runs the settle (held_release_test.go).
-	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
-	})
+	settleFact(t, rig)
 	if r := tasksOf(t, rig.pool, rig.engine, waitRoot)["r"]; r.State != record.TaskRunning || r.StepWait != record.StepWaitVerifying {
 		t.Fatalf("after the settle r = %s waiting for %q, want running and held for the verifying", r.State, r.StepWait)
 	}
@@ -121,10 +118,8 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	}
 }
 
-// A passing read closes a lingering tree's member in verifying. If the close moves only m,
-// the held running r still stands in testing and overwrites the member's done standing.
-// The control is the same close with r passed.
-func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
+// Closing only task m lets a still-running task r overwrite the member's done standing.
+func TestACheckedCloseOfAStoppedTreeMemberEndsEveryTask(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{true, false} {
 		name := "r held running for the verifying"
@@ -148,10 +143,9 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 			}
 
 			treeRoot := "LEGION-207"
-			until := rig.now.Add(time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: treeRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: treeRoot,
 				Project: member.Project, Title: "root", Generation: gen, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
+				Rank: "U", LastDispatchSeq: 1}, phase.Done)
 			member.Tree, member.Parent = treeRoot, &treeRoot
 			seedIssue(t, rig.pool, member)
 			// This project closes on the Dispatch check alone.
@@ -174,15 +168,15 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 				t.Errorf("the member was not marked closed on its checks; stored wait: %+v", rig.stored(waitRoot))
 			}
 			if got := rig.rows(waitRoot, string(record.OutboxKindIssueSuspend)); got != suspensions {
-				t.Errorf("the member's close queued %d pod suspensions, want none in a lingering tree", got-suspensions)
+				t.Errorf("the member's close queued %d pod suspensions, want none after the tree already stopped", got-suspensions)
 			}
 			if closed.Phase != phase.Done || closed.Status != "done" {
-				t.Errorf("the lingering close wrote the issue at %s with status %q and own state %q; want done, status done",
+				t.Errorf("the checked close wrote the issue at %s with status %q and own state %q; want done, status done",
 					closed.Phase, closed.Status, closed.OwnState)
 			}
 			for id, task := range tasksOf(t, rig.pool, rig.engine, waitRoot) {
 				if task.StepWait != record.StepWaitNone {
-					t.Errorf("after the lingering close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
+					t.Errorf("after the checked close task %s is %s waiting for %q, want no task waiting", id, task.State, task.StepWait)
 				}
 			}
 		})

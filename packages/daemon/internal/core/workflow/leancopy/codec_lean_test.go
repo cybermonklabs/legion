@@ -73,7 +73,7 @@ func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 }
 
 func (g *codecGen) state() workflow.State {
-	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(), Lingers: g.flag(),
+	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(),
 		MergerOwed: g.flag(), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
 		Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
 		PullRequest: g.pullRequest(), Implementer: g.text(), MovedAt: core.Time(g.num()),

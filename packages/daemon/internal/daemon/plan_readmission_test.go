@@ -6,7 +6,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -43,7 +42,6 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
-			r.waitLingerEnded(1)
 			r.waitTreeCleaned()
 
 			before := recordOf(t, r.st.Pool(), r.records, root)
@@ -153,7 +151,7 @@ func TestAPlanGivenBeforeAChildsTodoWaitsThroughItsRootsReadmission(t *testing.T
 			r.walkSteps([]string{"implementer", "reviewer"})
 			r.waitPhaseOf(root, phase.Verifying)
 			r.doneByPerson()
-			r.waitLingerEnded(1)
+			r.waitTreeCleaned()
 			ran := r.storedPlan(root, 1)
 			if ran == nil || len(ran.Tasks) != 1 || ran.Tasks[0].State != record.TaskDone {
 				t.Fatalf("the plan of %s at generation 1 after its merge = %+v, want its task a done", root, ran)
@@ -184,8 +182,7 @@ func TestAPlanGivenBeforeAChildsTodoWaitsThroughItsRootsReadmission(t *testing.T
 				t.Fatalf("%s is recorded while in backlog, want it unrecorded", child)
 			}
 
-			// The linger's close of the tree suspended the architect, and the change's promotion resumes
-			// it in its own session, whose pane comes up in that launch (reattach).
+			// The next change must resume the architect's saved session, not create a new one.
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
@@ -293,31 +290,8 @@ func stepRoles(steps []record.PlanStep) string {
 	return strings.Join(roles, " ")
 }
 
-// waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
-// generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
-// passed, and it closes the tree.
-func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
-	r.t.Helper()
-	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
-		var applied int
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
-			event).Scan(&applied); err != nil {
-			r.t.Fatalf("count the end of the linger of %s: %v", r.key, err)
-		}
-		return applied == 1
-	})
-}
-
-// waitTreeCleaned waits for the cleanup of the walk's tree, which the end of its linger began
-// (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The outbox closes the
-// tree after that end is applied: it suspends and retires every claim of the tree, each retirement
-// through the runtime's release of the claim, and the confirmation follows the last of them and
-// the runtime's release of the tree (store.CleanupReservedTree). So a test that acts at the
-// linger's end, a stop of the daemon among its acts, acts at any point of that close. Once the
-// cleanup is confirmed, each pane of the tree is gone, as the runtime's release stopped its
-// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of a
-// retired claim, and would refuse the hello of its pane.
+// Wait for cleanup, not just the root's closed status: a restart must not reconnect any of
+// the retired panes, and a readmission must not race the old tree's release.
 func (r *stepRecordsRig) waitTreeCleaned() {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {

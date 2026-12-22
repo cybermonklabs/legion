@@ -105,7 +105,9 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 // each under the key by step, so that block fails on such an issue while the key stands. This
 // test runs rollBackStore.wayBack: the phase step key's block, then the step records' block.
 // The first keeps the row of each role with the highest entry; the witness then reads it.
-// Other migrations, including the claim backstop and idle decline, remain applied.
+// Other migrations, including the claim backstop and idle decline, remain applied. Both runs come
+// after the linger removal's way back, which a rollback past it needs first: it adds back
+// issues.linger_until, which the witness reads.
 func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)
@@ -115,6 +117,7 @@ func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *test
 		values ('LEGION-208', 'implementer', '', '', '', 1, 3, 't', 0)`)
 	s.row("LEGION-208", "retro", 0, "open")
 
+	s.exec(wayBackOf(t, noLingerVersion, noLingerRelease))
 	stepRecords := wayBackOf(t, migrations.StepRecordsRollForward, stepRecordsRelease)
 	_, err := s.store.Pool().Exec(t.Context(), stepRecords)
 	if err == nil || !strings.Contains(err.Error(), "more than one row returned by a subquery used as an expression") {

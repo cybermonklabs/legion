@@ -140,7 +140,7 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 	}
 	parent := startsRoot
 	for _, issue := range []record.Issue{
-		{Key: startsRoot, Tree: startsRoot, Rank: "U"},
+		{Key: startsRoot, Tree: startsRoot, Rank: "U", HandedOver: true},
 		{Key: startsChild, Tree: startsRoot, Parent: &parent, Rank: "V"},
 	} {
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project = "acme/widgets", "main", "acme/widgets", "LEGION"

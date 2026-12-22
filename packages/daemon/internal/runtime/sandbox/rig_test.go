@@ -588,13 +588,10 @@ func (s *fakeStore) ReadClaim(_ context.Context, token claim.Token) (supervise.C
 	return c, found, nil
 }
 
-// LongClaimIssues answers as the store's read of the shown claims does: the key of each claim that
-// is not retired, and of each retired claim whose tree is shown (open or lingering), here the trees
-// the test names in shownTrees. A retired claim of any other tree gives no key.
-func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error) {
+func (s *fakeStore) LongClaimIssues(_ context.Context, project, dispatchProject string, atLeast int) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %s, %s, %d)", project, dispatchProject, now.UTC().Format(time.RFC3339Nano), atLeast))
+	s.read = append(s.read, fmt.Sprintf("LongClaimIssues(%s, %s, %d)", project, dispatchProject, atLeast))
 	if dispatchProject == "" {
 		return nil, errors.New("LongClaimIssues was asked with no Dispatch project")
 	}

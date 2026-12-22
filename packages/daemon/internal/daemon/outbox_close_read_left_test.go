@@ -62,12 +62,9 @@ func (c *closeReadLeftClock) set(at time.Time) {
 }
 
 // closeReadLeftRig is the real outbox runner and workflow engine over a record of their own, both
-// on clock, the engine lingering a root's tree for an hour after it leaves. The runner reads
-// Dispatch through a closeReadBoard whose one check after the merge has no result, so a read that
-// answers leaves the close of an issue in verifying waiting, and it runs the reads of checks alone
-// (closeReadLeftHold), logging to logs. The board counts each results read it is asked (reads) and
-// runs duringRead, where set, at the start of each. entered is when each issue the rig seeds
-// entered verifying: a minute before the clock first read.
+// on clock. The board's production check has no result, so a successful read leaves a verifying
+// issue waiting. The runner holds the other lanes so the test can control when the read returns.
+// The board counts reads and calls duringRead, when set, before each answer.
 type closeReadLeftRig struct {
 	t          *testing.T
 	ctx        context.Context
@@ -96,7 +93,7 @@ func newCloseReadLeftRig(t *testing.T, clock func() time.Time) *closeReadLeftRig
 				r.duringRead()
 			}
 		}}
-	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour, Clock: clock}, quietLogger(), workflowtest.Core)
+	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}, quietLogger(), workflowtest.Core)
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, dispatch: r.board,
 		handlers: []intake.Handler{r.engine}, now: clock, log: jsonLogger(r.logs), hold: closeReadLeftHold,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}

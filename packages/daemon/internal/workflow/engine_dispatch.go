@@ -57,9 +57,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// The mark of a parent change, which admission reads after this handler to run this fact's
 	// pass in its own transaction (DispatchParentChangedInFact), is kept here too, before anything
 	// below records the observation: the event of a next change's own todo write
-	// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover) are consumed after
-	// they write the observed parent and sequence (keepStatus), as keepStatus or another workflow
-	// write past the sequence fence does, and admission then finds the record level with the
+	// (ownNextChangeWrite) is consumed after it writes the observed parent and sequence
+	// (keepStatus), as keepStatus or another workflow write past the sequence fence does, and
+	// admission then finds the record level with the
 	// observation. The first recording of a child above counts too (recordChild): its new parent
 	// can make a queued root adoptable even when the Dispatch ancestry has not changed.
 	var adopted bool
@@ -88,16 +88,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	// An event of a next change's own todo write is matched by the write's UUID (ownNextChangeWrite).
 	// Its status moves nothing, however far the record has moved on. Its known links still apply.
-	// This runs before the hand-over and sequence fences. Of the
+	// This runs before the sequence fence. Of the
 	// events the record has already applied, only a redelivery of the matched event and one whose
-	// identity the sweep retired are consumed there, so they delete no fence and queue no
+	// identity the sweep retired are consumed there, so they queue no
 	// re-assert; where the identity is not matched yet and the record has already passed the
 	// write's own event, that event takes row 5: not matched, it takes dispatchIssue's path, as a
 	// fact with no write id does.
 	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
-		return intake.Result{}, err
-	}
-	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
 	// Admission, which runs after this handler, records every newer observation of a recorded
@@ -298,21 +295,20 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
 	// A todo on an issue in verifying or at done is a request for new work (D17). Where its change
-	// starts in place (RequestInPlace: a root in verifying whose tree does not linger, or a child of
-	// a live tree), the engine's door decides and places it (requestDoor), and today's path below
-	// takes what it leaves. A root at done, a lingering root and a child of a tree that is not live
-	// or has no root record are admission's, which runs after this handler.
+	// starts in place (RequestInPlace: a root in verifying, or a child of a live tree), the
+	// engine's door decides and places it (requestDoor), and today's path below takes what it
+	// leaves. A root at done and a child of a tree that is not live or has no root record are
+	// admission's, which runs after this handler.
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
 			return intake.Result{}, err
 		}
 	}
-	// A todo written on a held root whose tree does not linger releases the hold
-	// (releaseHeldRoot). Its test is the complement of admission's own, by construction and not
-	// by a reader's care: both ask record.Issue.Readmittable, so the two can never both fire. A
-	// root that lingers or stands done is re-admitted there at a new generation, and a root held
-	// from a phase stands at neither, which keeps the park and un-park of a lingering root on
-	// its new generation. A held child is untouched, and comes back through ReenterChild below.
+	// A todo written on a held root releases the hold (releaseHeldRoot). Its test is the
+	// complement of admission's own, by construction and not by a reader's care: both ask
+	// record.Issue.Readmittable, so the two can never both fire. A root that stands done is
+	// re-admitted there at a new generation, and a root held from a phase does not stand there.
+	// A held child is untouched, and comes back through ReenterChild below.
 	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Held && issue.Hold != nil && !issue.Readmittable() {
 		return intake.Result{}, e.releaseHeldRoot(ctx, tx, *issue, fact)
 	}
@@ -439,7 +435,7 @@ func (e *Engine) foreignRootStatusWrite(ctx context.Context, tx pgx.Tx, issue re
 		return false, nil
 	}
 	running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)
-	if err != nil || (!running && !(issue.AwaitingPerson() && !issue.Lingers())) {
+	if err != nil || (!running && !issue.AwaitingPerson()) {
 		return false, err
 	}
 	agent, err := e.store.SessionClaimsTree(ctx, tx, issue.Tree, session)
@@ -574,47 +570,4 @@ func dispatchCloseAncestors(fact intake.DispatchIssue) []string {
 		return []string{fact.Parent}
 	}
 	return fact.CloseAncestors
-}
-
-// rejectStaleHandover consumes a daemon-authored todo that was written for a closed tree but
-// arrived after its root came back. The durable hand-over fence is checked in intake's serialized
-// transaction, not before the outbox PATCH: otherwise the reopen and this event could both act on
-// the child. Keep the child in its live tree, reassert its workflow status, and fence admission
-// from seeing this todo by recording the event sequence.
-//
-// It runs before dispatchIssue's sequence fence, so the todo can reach it after a newer event of
-// the child was applied: delivered late, or replayed from a message the intake gave up on, however
-// late. Such a todo is still consumed, its fence row deleted and the status reasserted, but it
-// records nothing on the child: the newer event's title, sequence and Dispatch status stand, and
-// the sequence they hold already fences admission from it.
-func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
-	if !fact.DaemonActor || !fact.HandedOver || fact.Status != "todo" {
-		return false, nil
-	}
-	handover, err := e.store.Handover(ctx, tx, issue.Key)
-	if err != nil || handover == nil {
-		return false, err
-	}
-	root, err := e.store.Issue(ctx, tx, handover.Tree)
-	if err != nil {
-		return false, err
-	}
-	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
-		return false, nil
-	}
-	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
-		return false, err
-	}
-	if !issue.Outdates(record.EventSeq, fact.Seq) {
-		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
-	}
-	if issue.Status != fact.Status {
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-			return false, err
-		}
-	}
-	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
-	return true, nil
 }

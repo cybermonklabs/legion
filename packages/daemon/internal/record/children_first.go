@@ -12,8 +12,8 @@ import (
 )
 
 // ChildrenFirstCandidates is every issue of issues whose own first phase has not started yet and
-// could: it stands at phase.Admitted, Dispatch still shows it in the workflow, its tree is not
-// lingering, and its tree's design gate stands open. Those are the only issues whose first phase
+// could: it stands at phase.Admitted and in the workflow, its tree's root is recorded and has
+// not ended its run, and the tree's design gate stands open. Those are the only issues whose first phase
 // the children-first rule can hold, so they are the only parents whose Dispatch children this
 // judgement reads (readChildWaits). A parent whose phases started is read by StartedParents, since
 // an open child holds every later phase start of it too (dispatch://INFRA-3320 R9). The keys come
@@ -33,12 +33,8 @@ func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string
 	}
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
-		// The root must be among the records and must not linger. A root whose tree has left the
-		// workflow is no part of a live read at all — its phase is done and its status is not
-		// todo (Store.LiveIssues) — so an unrecorded root is a tree that has gone, and reading
-		// the zero record's linger would answer false for exactly the case this test is for.
 		root, recorded := byKey[issue.Tree]
-		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Lingers() {
+		if issue.Phase != phase.Admitted || !InWorkflow(issue) || !recorded || root.Phase == phase.Done {
 			continue
 		}
 		if !gates[issue.Tree].Open() {

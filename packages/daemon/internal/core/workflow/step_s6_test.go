@@ -378,31 +378,16 @@ func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	}
 }
 
-func TestStepRetryRefusals(t *testing.T) {
+func TestStepRetryRefusesAnotherClaim(t *testing.T) {
 	t.Parallel()
 	other := testerRetry()
 	other.Claim = "u"
-	lingering := s6At(3)
-	lingering.Lingers = true
-	for _, c := range []struct {
-		name string
-		s    State
-		r    Retry
-		code string
-	}{
-		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
-		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
-		// hold_test.go's TestARetryInALingeringTreeKeepsTheHoldAndItsReason.
-		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			if _, effects := retryAt(c.s, c.r); !slices.Equal(refusalCodes(effects), []string{c.code}) {
-				t.Errorf("the retry answered %v, want one %s", refusalCodes(effects), c.code)
-			}
-		})
+	_, effects := retryAt(s6At(3), other)
+	if got := refusalCodes(effects); !slices.Equal(got, []string{"PHASE_NOT_RESTARTED"}) {
+		t.Errorf("the retry answered %v, want one PHASE_NOT_RESTARTED", got)
 	}
-	if _, effects := retryAt(s6At(3), other); !slices.Equal(refusalWords(effects), []string{stepMovedWords(Tester, "L-7", "t", "u")}) {
-		t.Errorf("the refusal of another claim says %q", refusalWords(effects))
+	if got := refusalWords(effects); !slices.Equal(got, []string{stepMovedWords(Tester, "L-7", "t", "u")}) {
+		t.Errorf("the refusal of another claim says %q", got)
 	}
 }
 

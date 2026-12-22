@@ -18,12 +18,12 @@ import (
 // (keptLaneAudit): the four callers of runOne, the step that runs rows beside each other, and the
 // row an interleaving runs inside a catch-up's publish.
 const (
-	keptSiteRunRow         = "runRow"
-	keptSiteTogether       = "runTogether"
-	keptSiteRaceCatchUp    = "raceRow's catch-up"
-	keptSiteRaceOpRow      = "the race op's row"
-	keptSiteHandOverStarts = "the hand-over's start rows"
-	keptSiteLeftovers      = "quiesce's leftovers"
+	keptSiteRunRow      = "runRow"
+	keptSiteTogether    = "runTogether"
+	keptSiteRaceCatchUp = "raceRow's catch-up"
+	keptSiteRaceOpRow   = "the race op's row"
+	keptSiteMoveStarts  = "the carry's start rows"
+	keptSiteLeftovers   = "quiesce's leftovers"
 )
 
 // keptLaneAudit holds one kept-decision run to the rule a lane of the daemon claims rows by

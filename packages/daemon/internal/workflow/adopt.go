@@ -41,7 +41,6 @@ func subtreeOf(member record.Issue, members []record.Issue) []record.Issue {
 
 // RanAsRoot returns why the issue must keep its own tree, or "" if it can join another.
 // A lifecycle records a promotion or an operator's spawn even before the first phase starts.
-// A carried run or a handover makes the issue independent even if it never took a root slot.
 func (e *Engine) RanAsRoot(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -58,10 +57,10 @@ func (e *Engine) RanAsRoot(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 		return "it ran as a tree of its own", nil
 	}
 	if issue.CarriesRun() || issue.TakenBack {
-		return "it carries a run handed over to it as a root of its own", nil
+		return "it carries a run of its own", nil
 	}
 	if issue.HandedOverFrom != "" {
-		return "it was handed over as a root of its own", nil
+		return "it already stands as an independent root", nil
 	}
 	return "", nil
 }
@@ -176,9 +175,8 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue)
 	return nil
 }
 
-// A new generation fences the old tree's queued work. Its suspend and close rows can
-// still stop a claim that remains in the old tree; workspace removal uses the old tree
-// and linger as its fence. Stop the old claims even if the new generation must wait.
+// Suspend and close rows can still stop a claim in the old tree after this generation advances.
+// Workspace removal is fenced by the old tree and its root's generation.
 func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root record.Issue) error {
 	if member.Generation == ^uint64(0) {
 		return fmt.Errorf("adopt %s into %s: generation overflows", member.Key, root.Tree)
@@ -192,9 +190,6 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	// Each branch below writes the member's next generation with no hold, and moves no task of the
 	// run it leaves, so a task held with the member runs again where it stands (ReleaseHeldTasks).
 	if err := e.ReleaseHeldTasks(ctx, tx, member); err != nil {
-		return err
-	}
-	if err := e.store.DeleteHandover(ctx, tx, member.Key); err != nil {
 		return err
 	}
 	if err := e.ClearGeneration(ctx, tx, member, e.now()); err != nil {
@@ -212,7 +207,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 	// (record.Issue.SetChildrenWait), as a todo member's fresh record holds none (enterChild): no
 	// task of the next run takes it.
 	member.Tree, member.Project, member.Generation, member.OwnState = root.Tree, root.Project, next, record.IssueDone
-	member.LingerUntil, member.Ancestry = nil, nil
+	member.Ancestry = nil
 	member.SetChildrenWait(nil)
 	return e.WriteIssue(ctx, tx, member)
 }
@@ -248,9 +243,8 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 }
 
 // AdoptMember follows the committed Dispatch parent link without opening a run.
-// A parked tree past its linger gives up the member and its subtree. A closed tree
-// past its linger gives up only the member, if its first phase has not started and
-// it has no next change. A tree still lingering can resume with its members in place.
+// A parked tree gives up the member and its subtree. A closed tree gives up only the member
+// if its first phase has not started and it has no next change.
 //
 // No moving issue may hold an admission slot: that work still belongs to the old
 // tree. The moved issues keep their generations and plans, and the source tree's
@@ -262,12 +256,9 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	return e.adoptMember(ctx, tx, member, &fact)
 }
 
-// memberMoveOwed is the processed-event source of a parent link a member's own event moved that
-// AdoptMember could not follow then: its old tree still lingered, its new tree was not live, or an
-// issue of the moving subtree held an admission slot. Its event id is owedMoveID's. The mark is
-// what lets a closed tree give up the member once the hold ends: a closed tree gives up only a
-// member whose own link moved, never one that stands beneath a member it gave up, and the record
-// alone cannot tell the two apart.
+// memberMoveOwed marks a parent link the daemon could not follow because the new tree was not
+// live or a moving issue still held a slot. It separates an issue whose own parent changed from
+// a descendant whose parent moved away without it.
 const memberMoveOwed = "member-move-owed"
 
 // owedMoveID names member's owed move to parent at member's placement
@@ -337,14 +328,9 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if err != nil || source == nil {
 		return false, err
 	}
-	now := e.now()
-	parked := record.ParkedPastLinger(*source, now)
-	closedTree := source.Status == record.DoneStatus && !record.Lingering(*source, now)
-	if !parked && !closedTree {
-		if !record.Lingering(*source, now) {
-			return false, nil
-		}
-		return false, e.oweMove(ctx, tx, *member, parentKey, relinked)
+	parked := record.ParkedRoot(*source)
+	if !parked && source.Status != record.DoneStatus {
+		return false, nil
 	}
 	parent, err := e.store.Issue(ctx, tx, parentKey)
 	if err != nil || parent == nil || parent.Project != member.Project || parent.Tree == member.Tree {
@@ -353,9 +339,7 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if !parked && (member.Phase != phase.Admitted || record.OnNextChange(*member)) {
 		return false, nil
 	}
-	// With no event of the member's own, only its own link held back moves it: a member left beneath
-	// one its tree handed over or gave up has a parent in another tree and moved nothing. A parked
-	// tree's member follows its parent at its own event.
+	// A member that stayed behind when its parent moved has not changed its own parent link.
 	if !relinked && (fact == nil || !parked) {
 		owed, err := e.store.Processed(ctx, tx, memberMoveOwed, owedMoveID(*member, parentKey))
 		if err != nil || !owed {
@@ -409,9 +393,6 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		if err := e.StopLeftTree(ctx, tx, *issue); err != nil {
 			return false, err
 		}
-		if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
-			return false, err
-		}
 		issue.Tree, issue.Ancestry = root.Tree, nil
 		if parked && !record.OutOfWorkflow(issue.Status) {
 			issue.Status = source.Status
@@ -444,7 +425,7 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 func moverOf(fact *intake.DispatchIssue) string {
 	switch {
 	case fact == nil:
-		return " The move waited until its old tree's linger had ended, its new tree was live and no issue of it held an admission slot. " +
+		return " The move waited for its new tree to be live and its issues to release their admission slots. " +
 			"Decide whether to resume paused work before setting any issue to todo."
 	case fact.ParentChanged && fact.DispatchUser() != "":
 		return fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())

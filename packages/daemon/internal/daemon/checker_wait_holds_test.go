@@ -60,7 +60,7 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			if issue.name == "other-role" {
 				target = rig.startArchitect(issue)
 			}
-			checkerWaitStanding(t, rig, issue, "lingering")
+			checkerWaitStanding(t, rig, issue, "closed")
 			check := checkerWaitOpen(t, rig, issue, 1)
 			if issue.name == "running-again-open-look" {
 				checkerWaitNewRunReleased(t, rig, issue, check)
@@ -183,7 +183,7 @@ func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state su
 	})
 }
 
-// checkerWaitRunsAgain is a person's todo of issue inside its linger, which starts its next change.
+// checkerWaitRunsAgain is a person's todo of issue after its close, which starts its next change.
 // It waits until the new run owns the issue (record.RunsAgain).
 //
 // The todo first records the merge of check's pull request on the issue's branch, the evidence the

@@ -234,9 +234,4 @@ func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
 	if waiting, _ := Waiting(issues, nil, LineFacts{}); len(waiting) != 0 {
 		t.Fatalf("waiting = %v, want %s held under the tree of %s", waiting, held.Key, awaiting.Key)
 	}
-	until := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
-	awaiting.LingerUntil = &until
-	if _, live := LiveRoots([]Issue{awaiting}, LineFacts{})[awaiting.Key]; live {
-		t.Fatalf("a lingering root waiting on a person is live, want it not live, as TreeLive reads it")
-	}
 }

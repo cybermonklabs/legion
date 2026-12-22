@@ -97,7 +97,6 @@ type Client interface {
 	// ISSUE_CLAIMED when this caller may not release the holder, and 409 CLAIM_CONTENDED when
 	// the holder changed twice while the request ran, so nothing was applied.
 	ReleaseClaim(ctx context.Context, key string) error
-	HandOver(ctx context.Context, issue Issue, status string) error
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
@@ -424,8 +423,7 @@ func (s IssueSummary) Issue() Issue {
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
-// the client boundary, as IssueSummary's is. Labels remain available to readers, while HandOver
-// adds LegionLabel through Dispatch's additive labels_add update rather than rewriting them.
+// the client boundary, as IssueSummary's is. Labels remain available to readers.
 type Issue struct {
 	Key               string
 	Project           string

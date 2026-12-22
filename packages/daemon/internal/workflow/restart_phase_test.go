@@ -62,8 +62,6 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	}
 }
 
-// The core refuses a retry of a role that works no step of the issue's task, and one in a
-// lingering tree, each starting nothing and moving nothing.
 func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()

@@ -249,7 +249,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root = "LEGION-1"
 	seedWaiting(t, pool, root, "A")
 
@@ -267,9 +267,9 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// a tree that was drawn already, so none of them draws.
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 
-	// The root signs off, lingers, and a person hands it back to Legion: a new generation of the
-	// same tree, recorded from the copy read before the draw.
-	linger(t, pool, root)
+	// The root signs off, its tree closes, and a person hands it back to Legion: a new generation
+	// of the same tree, recorded from the copy read before the draw.
+	signOffRoot(t, pool, root)
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so the todo re-admits it as today.
 	confirmNeverMerged(t, pool, root)
@@ -305,7 +305,7 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
-	linger(t, pool, root)
+	signOffRoot(t, pool, root)
 	seedWaiting(t, pool, root, "A")
 
 	tick(t, pool, admission, "next-epoch")
@@ -338,7 +338,7 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	seedWaiting(t, pool, root, "A")
 
@@ -349,8 +349,8 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	if got := memoryOf(t, pool, root); got != wantMemory {
 		t.Fatalf("the admitted root was drawn %s, want %s", got, wantMemory)
 	}
-	// The root signs off and lingers; an hour later the project is off, and the child is handed to
-	// Legion as a root of its own.
+	// The root signs off and its tree closes; an hour later the project is off, and the child is
+	// handed to Legion as a root of its own.
 	later := fixedNow.Add(time.Hour)
 	admission.UseExperiments(declaring(config.ExperimentOff))
 
@@ -381,7 +381,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
@@ -418,7 +418,7 @@ func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t 
 		t.Fatalf("the released child holds %v, want no answer of its own", got)
 	}
 	// And no later pass draws for the root either: a re-admission opens the same row again.
-	linger(t, pool, root)
+	signOffRoot(t, pool, root)
 	// The root closed with no merge in its record: a person confirmed that its work never merged
 	// (D17), so the todo re-admits it as today.
 	confirmNeverMerged(t, pool, root)
@@ -448,7 +448,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	admission.UseExperiments(declaring(config.ExperimentOn))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
@@ -464,8 +464,8 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	if got := memoryOf(t, pool, root); got != noDraw {
 		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s, want %s", got, noDraw)
 	}
-	// The root signs off and lingers; an hour later the child is handed to Legion as a root of its
-	// own, and the hand-over records which tree it left (record.Issue.HandedOverFrom).
+	// The root signs off and its tree closes; an hour later the child is handed to Legion as a root
+	// of its own, and the hand-over records which tree it left (record.Issue.HandedOverFrom).
 	later := fixedNow.Add(time.Hour)
 
 	handOverChild(t, pool, admission, engine, root, child, "B", later)
@@ -510,7 +510,7 @@ func TestAChildHandedOverFromATreeNeverOpenedIsDrawnAtItsOwnFirstOpen(t *testing
 	admission.UseExperiments(declaring(config.ExperimentRandom))
 	source.next = pinnedSource(0)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-1", "LEGION-2"
 	// The old tree as the record holds it: a root recorded and waiting for a slot, and a child
 	// recorded under it. No pass admits the root here, so nothing ever opens its tree.
@@ -574,7 +574,7 @@ func TestAHandedOverChildsMemoryDoesNotTurnOnWhichRootIsPromotedFirst(t *testing
 			handing.UseExperiments(declaring(config.ExperimentRandom))
 			handingSource.next = refusingSource(t)
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+				Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			// The old tree as the record holds it: a root waiting for a slot it never gets, so
 			// nothing ever opens its tree.
 			seedWaiting(t, pool, root, "B")
@@ -635,7 +635,7 @@ func handOverChild(t *testing.T, pool *pgxpool.Pool, admission *Admission, engin
 	if got := answers(t, pool, child); len(got) != 0 {
 		t.Fatalf("a child of the tree holds %v, want none: a tree's answers are its root's", got)
 	}
-	linger(t, pool, root)
+	signOffRoot(t, pool, root)
 	admission.now = func() time.Time { return at }
 	apply(t, pool, admission, "child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
 		Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: rank, HandedOver: handed}, engine)
@@ -680,9 +680,9 @@ func lifecycleRows(t *testing.T, pool *pgxpool.Pool, tree string) int {
 	return rows
 }
 
-// linger signs key off and leaves it lingering with its slot given back, the state a root is in
-// when a person hands it to Legion again or its children are handed over as trees of their own.
-func linger(t *testing.T, pool *pgxpool.Pool, key string) {
+// signOffRoot signs key off and leaves its tree closed with its slot given back, the state a root
+// is in when a person hands it to Legion again or labels its children as trees of their own.
+func signOffRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	ctx := context.Background()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -691,8 +691,7 @@ func linger(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil || stored == nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		until := fixedNow.Add(time.Hour)
-		stored.Phase, stored.Status, stored.LingerUntil = phase.Done, "done", &until
+		stored.Phase, stored.Status = phase.Done, "done"
 		if err := seedPut(ctx, tx, records, *stored); err != nil {
 			t.Fatalf("sign %s off: %v", key, err)
 		}

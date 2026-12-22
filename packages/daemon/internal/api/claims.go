@@ -38,7 +38,7 @@ type Supervisor interface {
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
 	// Create pins an existing claim or admits a new one. The caller releases the pin.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
-	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	// ShownClaims is the live claims and retired claims of open trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)

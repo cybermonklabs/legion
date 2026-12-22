@@ -1114,7 +1114,7 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 		engine := readsAfter(0)
 		var why string
 		onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-			why = leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, role, step, conflictHead, withdrawnAt{})
+			why = leftMergeForwardAt(s.issue, s.standsAt(), &pr, engine.cfg.Deployment, role, step, conflictHead, withdrawnAt{})
 			return nil
 		})
 		return why
@@ -2256,7 +2256,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 			pr := recordedPR(t, pool, "LEGION-208")
 			engine := readsAfter(0)
 			onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
+				if why := leftMergeForwardAt(s.issue, s.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in merging is undelivered: %s", why)
 				}
 				if err := engine.store.HoldTask(ctx, tx, s.taskID, ""); err != nil {
@@ -2266,7 +2266,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
+				if why := leftMergeForwardAt(held.issue, held.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
 				}
 				if err := engine.store.HoldTask(ctx, tx, s.taskID, record.HoldForChildren); err != nil {
@@ -2276,7 +2276,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+				if why := leftMergeForwardAt(held.issue, held.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 					t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
 				}
 				return engine.store.ReleaseTask(ctx, tx, s.taskID)
@@ -2290,7 +2290,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				t.Fatalf("the backward move left the issue in %s, want %s", issue.Phase, target)
 			}
 			onTask(t, pool, engine, issue.Key, plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
+				if why := leftMergeForwardAt(s.issue, s.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
 					t.Errorf("a queued merger ask still reaches %s after the backward move", target)
 				}
 				return nil
@@ -2312,7 +2312,7 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	pr := recordedPR(t, pool, "LEGION-208")
 	engine := readsAfter(0)
 	onTask(t, pool, engine, "LEGION-208", plan.DefaultTask, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardLanded, conflictHead, withdrawnAt{}); why == "" {
+		if why := leftMergeForwardAt(s.issue, s.standsAt(), &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardLanded, conflictHead, withdrawnAt{}); why == "" {
 			t.Fatal("the queued merger landing still reaches retro after the backward move")
 		}
 		return nil

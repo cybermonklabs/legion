@@ -90,9 +90,9 @@ func RequestOf(fact intake.DispatchIssue) Request {
 }
 
 // RecordedRequest is the request an issue's own record shows and no event of this transaction
-// brings: a stranded child's accepted todo at its root's promotion, or a hand-over the outbox
-// completes (admit's consumeHandover). It reaches a todo the record already took (Recorded), so
-// the change carries the request its door kept where one did (KeepRequest), or that its waiting
+// brings: a stranded child's accepted todo at its root's promotion. It reaches a todo the record
+// already took (Recorded), so the change carries the request its door kept where one did
+// (KeepRequest), or that its waiting
 // merge read held (endPendingRead), with who asked. Otherwise it names no actor, so it counts as a
 // person's that names no person (D17).
 func RecordedRequest(issue record.Issue) Request {
@@ -240,8 +240,8 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 // to place. It is the one statement of that placement, which the engine's doors and admission's
 // (admit's strandedRequest and applyMergeRead) all ask.
 //
-// A root in verifying whose tree does not linger starts its change in place. A root at done or
-// lingering is admission's to re-admit (record.Issue.Readmittable). A child, in verifying or at
+// A root in verifying starts its change in place. A closed root at done is admission's to
+// re-admit (record.Issue.Readmittable). A child, in verifying or at
 // done, starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
 // not live it is admission's: a labelled child becomes a root of its own (admit's orphan), and an
 // unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
@@ -351,12 +351,8 @@ func requestRow(issue record.Issue, req Request, now time.Time) record.Defect {
 // asked for (StartRequestedChange, with a request that reaches the todo the record took), and in
 // verifying the judge of the close does (startChangeIfDue), which the controller's tick reaches as
 // do other events: once the change's moment has come (changeDue) and no run of the child is open,
-// it starts the change in place unless the root lingers, whether or not the tree runs. A root the
-// workflow closed or parked lingers until a re-admission or a request on it clears the linger,
-// which for a request that waits for its merge read is when the read answers
-// (record.Issue.Lingers). The change then waits at admitted, and only the waiting line starts its
-// first phase: never before its tree runs and it takes a slot, and later where the line holds it
-// longer, at the design gate for one (record.Waiting, record.LineFirstPhase). A later request of a
+// it starts the change in place. Only admission starts its first phase: the tree must run,
+// and the issue needs a slot and any required design approval. A later request of a
 // person while a person's request waits for its merge read is kept beside it
 // (pendingRequestEvent), and the change the read starts carries both. A door whose request the
 // record answers while a read waits ends that read and keeps the read's request where the door's

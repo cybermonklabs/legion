@@ -27,17 +27,11 @@ import (
 // task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed sends a phase worker's failure to the workflow core without holding the task.
-// The architect receives the worker-died notice. Only an escalation reaches the controller.
-// The failure is of the task whose step the failed claim runs (scopeOfRole: for a plan of several
-// tasks the task whose step the claim's agent runs). The tree's architect failing holds nothing,
-// since a phase is its
-// worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
+// A phase belongs to its worker, so an architect's failure holds no task. While the root is
 // not done the controller hears it from a row of its own, because every notice of the tree that no
 // child's own architect takes reaches that architect and nobody inside the tree is left to act on
-// its own. A root that is done is parked, lingers or is closed, and the controller does nothing for
-// it, so that copy is not written (#4065). That is why the architect's branch comes before the
-// lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
+// its own. A root that is done is parked or closed, and the controller does nothing for
+// it, so that copy is not written (#4065). The row sent to the architect's own role finishes undelivered once its
 // claim has failed (the daemon's notice executor).
 //
 // The worker-died names the failure the fact carries: the one word for
@@ -74,15 +68,15 @@ const phaseHeldLine = "workflow: a phase is held"
 // worker-died names the failure, as a finished role's does, so the architect above it reads why the
 // child's architect stopped, and its reason says what the daemon does next; no controller copy goes
 // with it, since an architect inside the tree is left to act on it. A child that left the workflow
-// or a member of a lingering tree tells nobody, as below.
+// tells nobody, as below.
 //
 // A phase role that finished its phase stays live until its issue closes, so its claim can fail
 // while another role works the issue's phase, or while the issue waits on a person: the architect
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
 // and nothing is held, since the phase is not that role's. A later start of the role relaunches its
 // session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
-// tree holds its members where they stood, so neither tells anyone.
+// suspended its claims (a parked child) or closed them (a child closed as done), so it tells
+// nobody.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
@@ -133,9 +127,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
 			return intake.Result{}, nil
-		}
-		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
@@ -188,8 +179,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
-		return intake.Result{}, err
+	if issue.Phase == phase.Done {
+		return intake.Result{}, nil
 	}
 	// On an issue working its next change, a failure naming a look it does not charge
 	// (chargedCheck) holds no phase the claim took since. An ordinary rerun keeps the phase path

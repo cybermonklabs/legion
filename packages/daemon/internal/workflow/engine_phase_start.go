@@ -376,15 +376,15 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // gateOpened moves an admitted member of a tree whose gate is open into the first step of its
 // plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
+// that row, so no worker's push is the one that creates the branch. A member admitted before the
+// daemon queued such rows gets its row here. The plan
 // is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
 // offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
 // whose needs are done starts at its first step (startReady), which writes the plan node after the
 // first task's status and tells the architect the gate's opening once, after that task's start
 // (noticeFor). The gate's opening is the move out of admitted (Table's one row of
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
+// opening. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
 // (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
 // needs, its generation's own or one carried from an earlier
@@ -424,8 +424,8 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
 		return err
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
-		return err
+	if issue.Phase != phase.Admitted {
+		return nil
 	}
 	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
 }

@@ -87,10 +87,7 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 			if loaded["b"].State != coreworkflow.TaskDone || loaded["k"].State != coreworkflow.TaskDone || loaded["m"].State != wantM {
 				t.Fatalf("after the retro b = %+v, k = %+v, m = %+v; want b and k done and m %s", loaded["b"], loaded["k"], loaded["m"], wantM)
 			}
-			// A fact that writes only the issue's record runs the settle (held_release_test.go).
-			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-				return rig.engine.store.DeleteHandover(ctx, tx, waitRoot)
-			})
+			settleFact(t, rig)
 			if a := loadedTasks(t, rig)["a"]; a.State != coreworkflow.TaskPassed || a.Pass != 0 || a.PullState != coreworkflow.PullRequestOpen ||
 				a.PassedHeadOnMain {
 				t.Fatalf("a after the retro and a settle = %+v, want passed, not returned, its own pull request open and not on main", a)
@@ -98,8 +95,8 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 			if merged {
 				rig.stands(waitRoot, phase.Verifying, "retro")
 			}
-			if until := rig.issue(waitRoot).LingerUntil; until != nil {
-				t.Fatalf("the tree lingers until %s before a's read, and the settle returns nothing in a linger, whatever verifies", until)
+			if root := rig.issue(waitRoot); !record.InWorkflow(root) {
+				t.Fatalf("the root before a's read stands in %s/%s, want it in the workflow", root.Phase, root.Status)
 			}
 
 			var read record.TaskBranch

@@ -270,11 +270,6 @@ type workflowRuntime struct {
 	// entrySweep is tickEntrySweep's period, zero being entrySweepInterval; a test shortens it
 	// so it waits out its own period rather than the daemon's minute.
 	entrySweep time.Duration
-	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
-	// block rule, Admission.Apply), the next moment that block can change with no write, to the
-	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
-	// admission pass.
-	lingerWake *lingerWake
 	rankWake   chan struct{}
 	// rankClock is the rank reader's clock (rankReadClock): the request stamp of each decision, and
 	// the waits for a retry and for a decision's expiry. nil means real; a test supplies a
@@ -731,11 +726,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
 		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
 	})
-	// Every admission pass that judges the block reports the next linger deadline it reads, and
-	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
-	// pass reports only with the state events on, which the boot turns on after this.
-	w.lingerWake = newLingerWake()
-	w.admission.UseLingerWake(w.lingerWake.arm)
 	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
 	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
 	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,

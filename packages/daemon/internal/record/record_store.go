@@ -253,7 +253,7 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's issues whose tree does not linger, each task's
+	// DeferredReviewRows lists, of this project's issues, each task's
 	// reviewer row now (rowNowOrder) that holds an outstanding notice and a completion no later
 	// than completedBy, by issue and task, whatever phase the issue stands in: the reader judges
 	// each row's task where it stands. A notice outstanding on another row of the reviewer is not
@@ -575,7 +575,7 @@ type Store interface {
 	OpenRetrosOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]RunRetro, error)
 	// TreeTakesRetroWake is whether the architect of tree's root takes the wake of a retro's
 	// finding at now: a retro after a close of the tree is open, or the last one ended within
-	// pods.RetroWakeWindow of now, whatever the tree's linger. RetrosOfTreeEndedSince is every
+	// pods.RetroWakeWindow of now. RetrosOfTreeEndedSince is every
 	// retro after a close of tree's issues that ended at since or later, by its end.
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
@@ -1571,7 +1571,7 @@ type Store interface {
 	// for that claim): the set a role-holder publication sends.
 	RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error)
 	// RecentClaimIssues is the shown claims' issues that hold a role or changed since.
-	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since, now time.Time) ([]string, error)
+	RecentClaimIssues(ctx context.Context, tx pgx.Tx, dispatchProject string, since time.Time) ([]string, error)
 	// StatePublished says whether the state events are on (Postgres.PublishState): the switch a
 	// writer reads before it judges an event of its own, the admission pass before its block
 	// (QueueAdmissionBlock).
@@ -1728,13 +1728,6 @@ type Store interface {
 	// state row project's daemon committed, 0 while the project has none, and the store id the
 	// row was made with, empty while there is none.
 	StatePublication(ctx context.Context, tx pgx.Tx, project string) (StatePublication, error)
-	Handover(ctx context.Context, tx pgx.Tx, issue string) (*Handover, error)
-	PutHandover(ctx context.Context, tx pgx.Tx, handover Handover) error
-	CancelTreeHandovers(ctx context.Context, tx pgx.Tx, tree string, generation uint64) error
-	DeleteHandover(ctx context.Context, tx pgx.Tx, issue string) error
-	// DeleteHandoverAt deletes issue's fence only while it is the one tree and linger generation
-	// name: a newer linger's fence on the same issue belongs to its own outbox row.
-	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
 	// PutStatusWriteAttempt keeps the attempt of the identity of a next change's status write,
 	// made at the row's first attempt and moved to the attempt's read sequence at a later one,
 	// only while leaseToken holds the row, and answers false, writing nothing, where it does not

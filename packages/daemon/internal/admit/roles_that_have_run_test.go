@@ -40,7 +40,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}
 
-	// seedTree records the tree a re-admission opens: the root its linger closed at generation 1,
+	// seedTree records the tree a re-admission opens: the root closed at generation 1,
 	// and, where stands names a phase, one member of it left standing there by the close. The
 	// root closed with no merge in its record, and a person confirmed that its work never merged
 	// (D17), so the re-admission is today's.
@@ -144,7 +144,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 
 	newEngine := func() *workflow.Engine {
 		return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	}
 
 	t.Run("a mid-phase member brings back the roles that have run", func(t *testing.T) {

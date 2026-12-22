@@ -132,11 +132,6 @@ func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
 	}
 }
 
-// A close holds no completion either, a reopen being a new pull request. The completion held at h2
-// whose pull request then closes without merging, at another head or at its own, ends as the refusal
-// it would have had at its own time, closed without merging: the implementer's start is owed again
-// at its place, moved back, with those words and no report, and the held run ends failed, returned
-// to that place. While the tree lingers, nothing ends.
 func TestACloseEndsAHeldCompletion(t *testing.T) {
 	t.Parallel()
 	words := "pull request acme/widgets#42 of task a is closed without merging, so this completion cannot move the task; nothing was recorded. " +
@@ -158,11 +153,6 @@ func TestACloseEndsAHeldCompletion(t *testing.T) {
 		if !owes || !ends || got.Tasks[0].At != 2 {
 			t.Errorf("closed at %s: the close emitted\n%s\nand left task a at %d; want the implementer's start owed again at place 2 with %q and no report, the held run ended failed, and a at 2",
 				head, encoded(effects), got.Tasks[0].At, words)
-		}
-		lingering := held()
-		lingering.Lingers = true
-		if _, effects := Step(lingering, pullRequestAt(300, closed, true)); len(effects) != 0 {
-			t.Errorf("closed at %s while the tree lingers: the close emitted\n%s\nwant nothing", head, encoded(effects))
 		}
 	}
 }
@@ -307,8 +297,6 @@ func atPullRequest(s State, pr PullRequest) State {
 }
 
 func heldSequences() []sequence {
-	closedAtCommit := heldPullRequest("h2")
-	closedAtCommit.State = PullRequestClosed
 	another := heldPullRequest("h2")
 	another.Number = 43
 	otherRepository := heldPullRequest("h2")
@@ -316,7 +304,6 @@ func heldSequences() []sequence {
 	noneRecorded := atPullRequest(held(), PullRequest{})
 	stacked := heldPullRequest("h2")
 	stacked.State, stacked.MergedIntoIssueBase = PullRequestMerged, true
-	lingering := with(held(), func(s *State) { s.Lingers = true })
 	pastImplementing := with(atTesting(), func(s *State) {
 		s.Implementer = cImplementer
 		s.PullRequest = heldPullRequest("h1")
@@ -403,33 +390,12 @@ func heldSequences() []sequence {
 			},
 		},
 		{
-			name:    "a lingering tree's held completion stays held at its commit, and a pull request at another head is still told",
-			control: "the move on a pull request event does not read Lingers; and the notice of another head reads it",
-			start:   lingering,
-			steps: []step{
-				{pullRequestAt(300, heldPullRequest("h2"), true), atPullRequest(lingering, heldPullRequest("h2")), nil},
-				{pullRequestAt(400, heldPullRequest("h3"), true), with(atPullRequest(lingering, heldPullRequest("h3")), func(s *State) { s.LastEffect = 2 }),
-					[]Effect{toldAt(2, "h3")}},
-			},
-		},
-		{
 			name:    "the notice of a held completion names the topic of the claim the implementer's step works under, not the step's start claim",
 			control: "the notice names the claim the step's start ran under",
 			start:   checkerCompleted,
 			steps: []step{
 				{pullRequestAt(300, heldPullRequest("h3"), true), with(atPullRequest(checkerCompleted, heldPullRequest("h3")), func(s *State) { s.LastEffect = 1 }),
 					[]Effect{toldAt(1, "h3")}},
-			},
-		},
-		{
-			// A pull request closed without merging ends the hold, at the completion's commit too, as
-			// the close's refusal (TestACloseEndsAHeldCompletion, closed at h2); while the tree lingers
-			// it ends nothing, and the close at the completion's commit moves nothing either.
-			name:    "a pull request closed at the completion's commit moves nothing and ends nothing while the tree lingers",
-			control: "the end of a hold does not read Lingers; or the move on a pull request event does not ask whether the pull request lets an implementation move",
-			start:   lingering,
-			steps: []step{
-				{pullRequestAt(300, closedAtCommit, true), atPullRequest(lingering, closedAtCommit), nil},
 			},
 		},
 		{

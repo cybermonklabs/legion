@@ -434,20 +434,20 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		"internal/store Store.IdlePods 1":     func() error { _, err := st.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
+			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", []string{"ALPHA-7", "ALPHA-1"})
 			return err
 		}),
 		"internal/store Store.ShownClaimsTx 1": func() error {
-			_, err := st.ShownClaims(ctx, "alpha", "ALPHA", time.Now().UTC())
+			_, err := st.ShownClaims(ctx, "alpha", "ALPHA")
 			return err
 		},
 		"internal/store recordedNames 1": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, _, _, err := recordedNames(ctx, tx, "alpha", "ALPHA", time.Now().UTC())
+			_, _, _, err := recordedNames(ctx, tx, "alpha", "ALPHA")
 			return err
 		}),
 		recentClaimIssues: tx(func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now().UTC()
-			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour), now)
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour))
 			return err
 		}),
 	}

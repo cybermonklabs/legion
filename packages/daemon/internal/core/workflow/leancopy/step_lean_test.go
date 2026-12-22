@@ -409,9 +409,9 @@ func seedRuns(seed uint64) []seedRun {
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
-// before it and its own entered once, with by chance: its pull request merged to main, the tree
-// lingering, the issue out of the workflow, its step's entry raised since, that entry owed, its
-// start held for a busy agent (fresh or not), task a held before its retro, and the open run the
+// before it and its own entered once, with by chance: its pull request merged to main, the issue out
+// of the workflow, its step's entry raised since, that entry owed, its start held for a busy agent
+// (fresh or not), task a held before its retro, and the open run the
 // architect's move back is fenced on. The events are moves back, retries and lost workers, each
 // drawn whole: its role, its claim, the phase and the place it names, its entry, generation and run.
 // A second stream of its own draws task a's own step never entered (a store from before runs) or
@@ -447,8 +447,6 @@ func generateRequests(seed uint64) (workflow.State, []workflow.Event) {
 	switch r.IntN(8) {
 	case 0:
 		s.Tasks[0].PullState = workflow.PullRequestMerged
-	case 1:
-		s.Lingers = true
 	case 2:
 		s.OutOfWorkflow = true
 	case 3:
@@ -584,16 +582,12 @@ func generateMergedGate(seed uint64) (workflow.State, []workflow.Event) {
 }
 
 // generateHeldCompletion draws, on a stream of its own, task a whose implementer completed at `h2`
-// while the record held no pull request, so the task stands held at its implementing step; the tree
-// lingers by chance. The events are the issue's own pull requests: at the completion's commit, which
-// moves the task on unless the tree lingers (held.go:27), and at another head, which tells the owner;
-// and now and then another pull request (another number), which changes nothing. The state holds the
-// task's own pull request, as the loader reads it at the event: the row its handler wrote. The core
-// derives from it whether an event's pull request is the task's own (State.OwnsPullRequest).
+// while the record held no pull request, so the task stands held at its implementing step. The
+// state holds the task's pull request as the loader reads it after the event handler's write, so
+// the core can distinguish that pull request from an event of a different one.
 func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6538))
 	s := caseAt(2, false)
-	s.Lingers = r.IntN(2) == 0
 	s.Implementer = genClaim(workflow.Implementer)
 	// The completion stands in the record, which held no pull request at its commit when it was taken.
 	s.Rows = append(slices.Clone(s.Rows), caseImplemented())
@@ -622,8 +616,8 @@ func generateHeldCompletion(seed uint64) (workflow.State, []workflow.Event) {
 // standing at its testing step, held for its children before its retro, waiting for its join at its
 // implementing step, or at its merge; the record's open runs of the issue's own (of this generation
 // or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
-// a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
-// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance.
+// a place the task left); a task still owed for a run; a tree waiting to run, an issue out of the
+// workflow, and the children that hold the retro, each by chance.
 // The events are the settle and the settle before a start of task a at one of its places.
 func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 	r := rand.New(rand.NewPCG(seed, 6536))
@@ -713,9 +707,7 @@ func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
 		s.Owed = []workflow.Owed{{Effect: 5, Claim: line[a.At-1].Claim, Task: "a", Place: a.At, Role: line[a.At-1].Role, Entry: 1}}
 		s.LastEffect = 5
 	}
-	s.Lingers = r.IntN(4) == 0
 	s.Attests = gated || r.IntN(4) == 0
-	s.MergeCannotLand = r.IntN(2) == 0
 	s.TreeWaits = r.IntN(4) == 0
 	s.OutOfWorkflow = r.IntN(8) == 0
 	if r.IntN(2) == 0 {
@@ -1033,7 +1025,7 @@ func (g *stepGen) tick() core.Time {
 func (g *stepGen) start() workflow.State {
 	r := g.r
 	g.s = workflow.State{Issue: genIssue, Tree: genTree, Generation: 1 + r.Int64N(3), Owner: genOwner,
-		Lingers: r.IntN(12) == 0, OutOfWorkflow: r.IntN(10) == 0, OwnArchitect: genOwnArch,
+		OutOfWorkflow: r.IntN(10) == 0, OwnArchitect: genOwnArch,
 		Implementer: g.pick("", genClaim(workflow.Implementer), "legion-infra-LEG-7-impl")}
 	if r.IntN(10) == 0 {
 		g.s.Issue = "legion"
@@ -2295,7 +2287,7 @@ func (g *stepGen) expected(t workflow.Task, place int64) []workflow.Input {
 // moves says whether a taken report of the step task t stands at moves t on: the generator draws most
 // reports where one does, since a task that never moves reaches no later rule.
 func (g *stepGen) moves(t workflow.Task) bool {
-	if g.s.Lingers || t.State != workflow.TaskRunning || t.At < 1 {
+	if t.State != workflow.TaskRunning || t.At < 1 {
 		return false
 	}
 	step, pr := t.Line[t.At-1], g.s.PullRequest
@@ -2405,7 +2397,7 @@ var stepRules = []string{
 	"refuse HANDOFF_ALREADY_RECORDED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
 	"refuse HANDOFF_RUN_SUPERSEDED", "refuse HANDOFF_NOT_CURRENT_STEP",
-	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse RETURN_REFUSED",
+	"refuse HANDOFF_STALE_ENTRY", "refuse RETURN_REFUSED",
 	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
@@ -2443,7 +2435,6 @@ var stepRules = []string{
 	"merger receipt kept", "no run, the completion recorded in an earlier generation",
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
-	"pull request event at the held completion's commit moves nothing in a lingering tree",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
 	"retro held under a resting root with no steps",
 	"report of a run whose start recorded another phase", "report of a role its task gives no place",
@@ -2462,7 +2453,6 @@ var stepRules = []string{
 	"settle releases a retro held for children", "settle carries an unqueued join",
 	"settle before a start ends an earlier generation's run at its place",
 	"settle before a start ends an open retro's run at its place",
-	"lingering settle keeps a merge run that can still land", "lingering settle ends a merge run that cannot land",
 	"hand-off withdraws a stale owed task", "hand-off the core already waits on opens nothing",
 	"one run-end pass ends two runs of one place at generation 0",
 	"one run-end pass ends two runs of one place at a nonzero generation",
@@ -2655,19 +2645,6 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			}
 			if slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectJoin && f.Join.Carried }) {
 				seen["settle carries an unqueued join"] = true
-			}
-			for _, o := range before.OpenRuns {
-				i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == o.Task })
-				if !before.Lingers || i < 0 || o.Generation != before.Generation || before.Tasks[i].At != o.Place ||
-					before.Tasks[i].Wait != "" || before.Tasks[i].Line[o.Place-1].Phase != workflow.Merging {
-					continue
-				}
-				if !before.MergeCannotLand && slices.Contains(after.OpenRuns, o) {
-					seen["lingering settle keeps a merge run that can still land"] = true
-				}
-				if before.MergeCannotLand && ended(o.Task, o.Place, func(g int64) bool { return g == o.Generation }) {
-					seen["lingering settle ends a merge run that cannot land"] = true
-				}
 			}
 		}
 		// endOverRuns reads only the end_steps written before it (settle_gen0_test.go): two over runs of
@@ -2867,20 +2844,6 @@ func reached(seen map[string]bool, hits map[string]int) func(workflow.State, wor
 			}
 			return
 		case workflow.EventPullRequest:
-			// pullRequestEvent's linger test (held.go:27): in a lingering tree, an own pull request at
-			// the held completion's commit that would let the implementation move moves nothing.
-			if p, pr := e.PullRequest, e.PullRequest.PullRequest; before.OwnsPullRequest(pr) && before.Lingers && (pr.State == workflow.PullRequestOpen ||
-				pr.State == workflow.PullRequestMerged) && !pr.MergedIntoIssueBase {
-				t, ok := genTask(before.Tasks, p.Task)
-				if ok && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) && t.At >= 1 &&
-					t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Implementing {
-					row, _ := genRowOf(before.Rows, workflow.Row{Task: t.ID, Place: genRolePlace(t, workflow.Implementer), Role: workflow.Implementer})
-					if u, _ := genTask(after.Tasks, t.ID); row.Commit != "" && row.Commit == pr.Head && len(effects) == 0 &&
-						after.MovedAt == before.MovedAt && u.At == t.At {
-						seen["pull request event at the held completion's commit moves nothing in a lingering tree"] = true
-					}
-				}
-			}
 			switch {
 			case !before.OwnsPullRequest(e.PullRequest.PullRequest):
 				seen["pull request event of another pull request"] = true

@@ -131,7 +131,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 	pool := migratedPool(t)
 	rig := &ownerRig{t: t, pool: pool, admission: newAdmission(t, 10, slog.New(slog.NewTextHandler(io.Discard, nil))),
 		engine: workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
+			Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
 			ProductionCheckBound: 48 * time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)}
 	issues := map[string]*record.Issue{
 		ownerRoot:       ownedMember(ownerRoot, "", "A", phase.Implementing, "in_progress"),
@@ -151,7 +151,7 @@ func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig
 				t.Fatalf("put %s: %v", key, err)
 			}
 		}
-		if issues[ownerRoot].Lingers() {
+		if !record.InWorkflow(*issues[ownerRoot]) {
 			return
 		}
 		slot := 0
@@ -354,9 +354,9 @@ func childNotices(rows []effect) []record.Notice {
 func (r *ownerRig) assertLeft(key, status string) {
 	r.t.Helper()
 	got, root := issue(r.t, r.pool, key), issue(r.t, r.pool, ownerRoot)
-	if got.Phase != phase.Done || got.Status != status || got.LingerUntil != nil {
-		r.t.Fatalf("%s after the move to %s = phase %s, status %s, linger %v: want it out of the workflow at phase done with status %s",
-			key, status, got.Phase, got.Status, got.LingerUntil, status)
+	if got.Phase != phase.Done || got.Status != status {
+		r.t.Fatalf("%s after the move to %s = phase %s, status %s: want it out of the workflow at phase done with status %s",
+			key, status, got.Phase, got.Status, status)
 	}
 	rows := rowsFor(effects(r.t, r.pool), key)
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
@@ -394,7 +394,7 @@ func TestAnUnprovenSessionCannotCloseARunningRoot(t *testing.T) {
 			fact := rig.write(ownerRoot, record.DoneStatus, dispatch.Actor{Kind: "session", ID: session})
 			got := issue(t, rig.pool, ownerRoot)
 			if got.Phase != before.Phase || got.Status != before.Status || got.Generation != before.Generation ||
-				got.LingerUntil != nil || got.LastDispatchSeq != fact.Seq || got.DispatchStatus != record.DoneStatus {
+				got.LastDispatchSeq != fact.Seq || got.DispatchStatus != record.DoneStatus {
 				t.Fatalf("root after %s's done = %+v, want its phase, status and generation kept with Dispatch done at %d", session, got, fact.Seq)
 			}
 			rows := effects(t, rig.pool)
@@ -691,16 +691,15 @@ func (r *ownerRig) outcome() moveOutcome {
 	return got
 }
 
-func TestAControllersChildMoveInALingeringTreeHasTheSameEffectsAsAPersons(t *testing.T) {
+func TestAControllersChildMoveInAParkedTreeHasTheSameEffectsAsAPersons(t *testing.T) {
 	t.Parallel()
-	until := fixedNow.Add(time.Hour)
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
 			move := func(actor dispatch.Actor) moveOutcome {
 				rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 					delete(issues, ownerGrandchild)
 					root := issues[ownerRoot]
-					root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "backlog", "backlog", &until
+					root.Phase, root.Status, root.DispatchStatus = phase.Done, "backlog", "backlog"
 				})
 				rig.write(ownerChild, status, actor)
 				return rig.outcome()
@@ -710,7 +709,7 @@ func TestAControllersChildMoveInALingeringTreeHasTheSameEffectsAsAPersons(t *tes
 				t.Fatalf("%s after a person's %s = phase %s, status %s, want it out of the workflow: the comparison would be of two writes that did nothing", ownerChild, status, got.Phase, got.Status)
 			}
 			if controller := move(controllerStatusActor); !reflect.DeepEqual(controller, person) {
-				t.Fatalf("the controller's %s on %s in a lingering tree left %+v, want what a person's left, %+v", status, ownerChild, controller, person)
+				t.Fatalf("the controller's %s on %s in a parked tree left %+v, want what a person's left, %+v", status, ownerChild, controller, person)
 			}
 		})
 	}

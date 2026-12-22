@@ -256,8 +256,8 @@ func backwardWorker(s State, t Task, role string) string {
 // backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
 // places that run as step where to is step and is no one place, in the engine's order: a target
 // named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; the task's work not on main; the tree not lingering; a worker's move of
-// the entry its role stands on, by the claim that works the step.
+// running the task's step; the task's work not on main; a worker's move of the entry its role stands
+// on, by the claim that works the step.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)
 	stands := actStanding(t)
@@ -280,8 +280,6 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNotTheRoleWords(stands, s.Issue, owners, b.Role, b.To))
 	case onMain(t):
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardMergedWords(b.Role, s.Issue, b.To))
-	case s.Lingers:
-		return backwardRefused(409, "TREE_LINGERING", backwardLingeringWords(s.Tree, b.Role, b.To, s.Issue))
 	case b.Entry != 0 && b.Entry < entry.Entry:
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardStaleWords(s.Issue, b.Role, stands, entry.Entry, b.Entry))
 	}
@@ -513,8 +511,8 @@ func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
 }
 
 // retryJudge is what the one restart of the worker of a step decides. The role must work the task's
-// step (PHASE_NOT_RESTARTED); a parent held before its retro is refused as its hold says; a lingering
-// tree moves nothing; a retry asked for one claim is refused where another claim works the step now.
+// step (PHASE_NOT_RESTARTED); a parent held before its retro is refused as its hold says; a retry
+// asked for one claim is refused where another claim works the step now.
 // A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it
 // waits since, where it was not fresh, and a plain retry, or a fresh one of a start held fresh,
 // changes nothing. A task that runs free at its step has the entry its step stands on owed again to
@@ -534,8 +532,6 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
 	case t.State == TaskHeldForChildren:
 		return restartRefusal(409, "HELD_FOR_CHILDREN", retryHeldParentWords(s, t))
-	case s.Lingers:
-		return restartRefusal(409, "TREE_LINGERING", restartLingeringWords(s.Tree, r.Role, s.Issue))
 	}
 	worker := stepWorker(s, t, r.Role)
 	if r.Claim != "" && isIssueKey(s.Issue) && worker != r.Claim {
@@ -624,10 +620,9 @@ func (st *stepping) keepLost(p *LostWorker) {
 // w.Limit of them, this one counted, fall at that claim's run, whenever each fell, the entry is not
 // owed again, and the architect is told that the restarts stopped. A retry, a ready agent or a
 // delivered start clears no point; a new run of the step counts from none. A limit of 0 bounds nothing.
-// Nothing else changes: no hold, no new entry, and in a lingering tree or an issue out of the
-// workflow nothing at all.
+// Nothing else changes: no hold, no new entry, and in an issue out of the workflow nothing at all.
 func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
-	if s.Lingers || s.OutOfWorkflow || w.Claim == "" {
+	if s.OutOfWorkflow || w.Claim == "" {
 		return restart{kind: restartNothing}
 	}
 	run, ok := lostRun(s, w)

@@ -45,7 +45,7 @@ func (liveTrees) IssuesClaims(context.Context, string, []string) ([]supervise.Cl
 func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
-func (liveTrees) LongClaimIssues(context.Context, string, string, time.Time, int) ([]string, error) {
+func (liveTrees) LongClaimIssues(context.Context, string, string, int) ([]string, error) {
 	return nil, nil
 }
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {

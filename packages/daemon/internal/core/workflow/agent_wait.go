@@ -238,9 +238,6 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 			i++
 		}
 	}
-	if st.s.Lingers {
-		return st.s, st.effects
-	}
 	i := 0
 	for range len(st.s.AgentWaiters) {
 		w := waiterAt(st.s.AgentWaiters, i)

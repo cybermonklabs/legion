@@ -33,8 +33,8 @@ func TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAga
 	// merged is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(t, r.pool, pathRoot)
 	r.statusEvent(pathRoot, "todo")
-	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || root.Lingers() {
-		t.Fatalf("%s = %+v after it was closed and set back to todo, want generation %d and no linger", pathRoot, root, before.Generation+1)
+	if root := readIssue(t, r.pool, pathRoot); root.Generation != before.Generation+1 || !record.InWorkflow(*root) {
+		t.Fatalf("%s = %+v after it was closed and set back to todo, want generation %d back in the workflow", pathRoot, root, before.Generation+1)
 	}
 	var promoted []reviewerStartRow
 	for _, row := range reviewerStartRows(t, r) {

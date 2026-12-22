@@ -58,23 +58,10 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The close from verifying keeps the open retro beside the merge, as a close from merging does
-// (TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro). The issue
-// walks into merging, where the sign-off starts the merger and the retro beside it; its pull
-// request merges while the retro is open, so it stands in verifying with the retro open; then the
-// terms of its close are met, a read of its checks and the pass of its production check, and it
-// closes from verifying to done (closeOnChecks). The close owes no second retro, since the run's
-// retro started at the sign-off (retroAtClose), and the root's close spares the retro's agent from
-// the linger's suspension (beginLinger). After the close the run_retros row is still open, with no
-// end and no outcome, nothing stops the implementer's claim, and no IssueSuspend takes its pod. The
-// retro's later report is then taken: it ends the row passed by the report and rates the plan on
-// the retro's step record, and that end, not the close, retires the implementer
-// (finishRetroAfterClose). Its control: the close from verifying ending the open retro
-// (EndOpenRetro in closeOnChecks), under which the row is no longer open after the close and the
-// report is refused RETRO_NOT_OPEN.
+// The implementer needs the claim and pod after the root's close to report the open retro.
 func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
-	t.Run("a root, whose close lingers its tree", func(t *testing.T) {
+	t.Run("a root, whose close stops its tree", func(t *testing.T) {
 		t.Parallel()
 		const key, run = "LEGION-208", uint64(1)
 		r := newRetroRig(t)
