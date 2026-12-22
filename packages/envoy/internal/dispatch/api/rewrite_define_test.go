@@ -3354,7 +3354,7 @@ func TestARewritesSideQuestionIsStoredWhileItsRunsRowIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
 	if _, err := holder.Exec(ctx, `select from ask_rewrites where ask_id = $1 for update`, id); err != nil {
 		t.Fatal(err)
 	}
