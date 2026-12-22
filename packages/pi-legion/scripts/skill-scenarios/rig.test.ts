@@ -4030,9 +4030,9 @@ controller_session "$3" "$R/fixed"
     async () => {
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
-      // make_omp_home links each label's .omp/natives to the operator home's (env names no
-      // XDG_CACHE_HOME, whose omp cache it would take instead), so links there to the binary's one
-      // cached copy leave Oh My Pi nothing to extract under the memory root.
+      // make_omp_home links each label's .omp/natives to the operator home's, unless
+      // $XDG_CACHE_HOME/omp exists (hence env's XDG_CACHE_HOME: undefined), so links there to the
+      // binary's one cached copy leave Oh My Pi nothing to extract under the memory root.
       await linkOmpNatives(profileOmp, operatorHome);
       // rig.sh holds SKILL_SCENARIOS_OMP to bin/omp of the release archive whose sha256 is the
       // worker image's ARG OMP_SHA256; under bazel test it reads that from the declared omp's
