@@ -1,8 +1,7 @@
 // Package gateway serves harness sessions to clients over ACP, the Agent Client Protocol (version
-// 1). It writes only what clients send, inputs and cancel and compaction requests, to the session
-// log, and it streams each session's committed events back as session/update notifications. It
-// drives no turn: a driver that holds the session's lease does. So a client needs no connection to
-// any driver, and the gateway keeps no session state that the log does not hold.
+// 1). It commits client inputs, requests, and fork openings to the session log and streams
+// committed events back to clients. Only a driver with the lease runs turns, so clients need no
+// connection to a driver.
 //
 // ACP v1 has no delivery id, no wake flag and no turn-result code; the gateway reads them from
 // session/prompt's _meta, answers them in Legion's methods and notification, and states these
@@ -37,11 +36,14 @@ import (
 
 // Log is the part of the session log the gateway reads and writes. sessionlog.Log has it.
 type Log interface {
+	sessionlog.HistoryLog
+	CreateFork(context.Context, uuid.UUID, event.Actor, sessionlog.SessionSpec, event.Event) (uuid.UUID, error)
+	Checkpoint(context.Context, uuid.UUID, int64) (*event.Event, error)
+	ConfirmRewound(context.Context, uuid.UUID, int64) (int64, error)
 	Create(ctx context.Context, creator event.Actor, s sessionlog.SessionSpec) (uuid.UUID, error)
 	AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts sessionlog.AppendOpts) (seq int64, dup bool, err error)
 	Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error
 	Load(ctx context.Context, sid uuid.UUID) (sessionlog.Snapshot, error)
-	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
 }
@@ -67,8 +69,9 @@ type Gateway struct {
 	log  Log
 	opts Options
 
-	mu      sync.Mutex
-	streams map[uuid.UUID]map[*stream]struct{}
+	mu       sync.Mutex
+	streams  map[uuid.UUID]map[*stream]struct{}
+	watchers map[uuid.UUID]map[chan struct{}]struct{}
 }
 
 // New is a Gateway on log. It follows the log's commits until ctx ends: the streams of every
@@ -81,7 +84,7 @@ func New(ctx context.Context, log Log, opts Options) (*Gateway, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gateway: follow the log's commits: %w", err)
 	}
-	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}}
+	g := &Gateway{log: log, opts: opts, streams: map[uuid.UUID]map[*stream]struct{}{}, watchers: map[uuid.UUID]map[chan struct{}]struct{}{}}
 	go g.follow(ctx, notices)
 	return g, nil
 }
@@ -109,12 +112,28 @@ func (g *Gateway) follow(ctx context.Context, notices <-chan sessionlog.Notice) 
 func (g *Gateway) kick(sid uuid.UUID) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for sessionID, streams := range g.streams {
-		if sid != uuid.Nil && sessionID != sid {
-			continue
+	if sid != uuid.Nil {
+		for s := range g.streams[sid] {
+			s.kickNow()
 		}
+		wakeWatchers(g.watchers[sid])
+		return
+	}
+	for _, streams := range g.streams {
 		for s := range streams {
 			s.kickNow()
+		}
+	}
+	for _, watchers := range g.watchers {
+		wakeWatchers(watchers)
+	}
+}
+
+func wakeWatchers(watchers map[chan struct{}]struct{}) {
+	for wake := range watchers {
+		select {
+		case wake <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -135,6 +154,62 @@ func (g *Gateway) detach(s *stream) {
 	if len(g.streams[s.sid]) == 0 {
 		delete(g.streams, s.sid)
 	}
+}
+
+// waitOnSession uses the same commit notices as the client streams, without streaming events to
+// a client that did not load the session. Register before reading to cover a racing commit.
+func (g *Gateway) waitOnSession(ctx context.Context, sid uuid.UUID, read func() (bool, error)) error {
+	wake := make(chan struct{}, 1)
+	g.mu.Lock()
+	if g.watchers[sid] == nil {
+		g.watchers[sid] = map[chan struct{}]struct{}{}
+	}
+	g.watchers[sid][wake] = struct{}{}
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.watchers[sid], wake)
+		if len(g.watchers[sid]) == 0 {
+			delete(g.watchers, sid)
+		}
+		g.mu.Unlock()
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if done, err := read(); done || err != nil {
+			return err
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (g *Gateway) waitForEvent(ctx context.Context, sid uuid.UUID, next int64, match func(event.Event) bool) (event.Event, error) {
+	var found event.Event
+	err := g.waitOnSession(ctx, sid, func() (bool, error) {
+		for {
+			events, err := g.log.Range(ctx, sid, next, next+pageSize-1)
+			if err != nil {
+				return false, err
+			}
+			for _, ev := range events {
+				if match(ev) {
+					found = ev
+					return true, nil
+				}
+				next = ev.Seq + 1
+			}
+			if len(events) < pageSize {
+				return false, nil
+			}
+		}
+	})
+	return found, err
 }
 
 // The gateway is the live sink of a driver in its process (Delta, AttemptFailed, Committed,

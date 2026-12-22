@@ -494,6 +494,9 @@ func TestToolChangeFallback(t *testing.T) {
 					if !errors.Is(err, ErrToolChangeUnsupported) || !strings.Contains(err.Error(), "model "+req.Model.ID+" ("+string(kind)+")") {
 						t.Errorf("Call returned %v, want ErrToolChangeUnsupported naming model %s and %s", err, req.Model.ID, kind)
 					}
+					if err != nil && !ToolChangeUnsupportedText(err.Error()) {
+						t.Errorf("the recorded tool-change error was not recognized: %v", err)
+					}
 					onlyBaseline(t, s)
 					return
 				}

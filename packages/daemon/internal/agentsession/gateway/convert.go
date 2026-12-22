@@ -349,6 +349,11 @@ func (r replayer) checkpoint(ctx context.Context, ev event.Event) error {
 			return err
 		}
 	}
+	for _, u := range windowUpdates(cp.AfterItems) {
+		if err := r.c.sendUpdate(ctx, r.sid, u, updateMeta{seq: ev.Seq, checkpoint: true}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

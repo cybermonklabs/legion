@@ -55,9 +55,15 @@ func (p copyPoint) result(id string) event.Item {
 	return modelcall.ResultItem(id, event.StatusMayHaveRun, event.TextResult(text, true))
 }
 
+type windowLog interface {
+	Head(context.Context, uuid.UUID) (sessionlog.Head, error)
+	Checkpoint(context.Context, uuid.UUID, int64) (*event.Event, error)
+	Range(context.Context, uuid.UUID, int64, int64) ([]event.Event, error)
+}
+
 // WindowAt reads the checkpoint and the bounded tail of the session that owns at. The log's
 // fork and rewind writes separately reject points in a rewind gap under the source row lock.
-func WindowAt(ctx context.Context, log sessionlog.Log, sid uuid.UUID, at int64, o AtOptions) (At, error) {
+func WindowAt(ctx context.Context, log windowLog, sid uuid.UUID, at int64, o AtOptions) (At, error) {
 	point := copyPoint{sid: sid, seq: at, AtOptions: o}
 	for {
 		head, err := log.Head(ctx, sid)
@@ -127,8 +133,10 @@ func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep
 	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
 	cp.Fork = &fork
 	if keep != nil {
-		allowed := toolIntersection(at.Head.Tools, keep)
-		if len(allowed) < len(at.Head.Tools) {
+		allowed := WindowToolNames(at.Head, at.AfterItems, at.WindowItems)
+		before := len(allowed)
+		allowed = slices.DeleteFunc(allowed, func(name string) bool { return !slices.Contains(keep, name) })
+		if len(allowed) < before {
 			cp.AfterItems = append(slices.Clone(cp.AfterItems), event.ToolsAllowed(allowed))
 		}
 	}
@@ -163,6 +171,15 @@ func checkpointEvent(cp event.Checkpoint, raw []byte) (event.Event, error) {
 		ev.Raw = raw
 	}
 	return ev, err
+}
+
+// WindowToolNames gives the advertised tools that the window's latest withdrawal still allows.
+// After items follow the opening, so their newest marker takes precedence.
+func WindowToolNames(head event.WindowHead, after, opening []event.Item) []string {
+	if keep, ok := NewestToolList(after, opening); ok {
+		return toolIntersection(head.Tools, keep)
+	}
+	return toolIntersection(head.Tools)
 }
 
 // NewestToolList searches groups from newest to oldest and each group from its last item.

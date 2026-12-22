@@ -209,6 +209,31 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 	}
 }
 
+func TestHistoryStopsAtTheLastEvent(t *testing.T) {
+	s := &fakeSession{events: []event.Event{{Seq: 1, Kind: event.KindDocRevision, Body: json.RawMessage(`{"text":"last"}`)}}}
+	res, err := builtins(t).RunDriver(t.Context(), s, Env{}, "history", History, args(t, map[string]any{"from_seq": 1, "to_seq": 100}))
+	if err != nil || res.IsError || !strings.Contains(res.Content[0].Text, "last") || strings.Contains(res.Content[0].Text, "[read on from") {
+		t.Fatalf("history through the end of the log: %+v, %v", res, err)
+	}
+}
+
+func TestHistoryByteLimitIncludesExplanationAndCursor(t *testing.T) {
+	const entryOverhead = len("seq 1 doc_revision by  at 0001-01-01T00:00:00Z\n\n\n")
+	const explanation = len(abandonedNote) + len("\n [abandoned]")
+	events := make([]event.Event, 9)
+	for i := range events {
+		n := historyEventText
+		if i == 7 {
+			n = historyBytes - 7*historyEventText - 8*entryOverhead - explanation
+		}
+		events[i] = event.Event{Seq: int64(i + 1), Kind: event.KindDocRevision, Body: []byte(strings.Repeat("x", n))}
+	}
+	text := renderHistory(events, []int64{1}, 0)
+	if len(text) > historyBytes || !strings.Contains(text, abandonedNote) || !strings.Contains(text, "[read on from seq 8]") {
+		t.Fatalf("history: %d bytes, tail %q", len(text), text[max(0, len(text)-120):])
+	}
+}
+
 func TestTaskFork(t *testing.T) {
 	t.Parallel()
 	reg := builtins(t)

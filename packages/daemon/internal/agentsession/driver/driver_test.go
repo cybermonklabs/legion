@@ -3150,7 +3150,8 @@ func decodeMethod(ev event.Event) event.Method {
 }
 
 func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
-	r, sid, point, _ := rewindFixture(t)
+	r, sid, point, oldHead := rewindFixture(t)
+	child := rewindChild(t, r, sid, oldHead, false)
 	pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "waiting at close"})
 	request := requestRewind(t, r, sid, point)
 	atWrite := make(chan struct{})
@@ -3199,6 +3200,11 @@ func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
 	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the driver to release the closed session", func() bool {
 		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
 	})
+	for _, ev := range r.events(child) {
+		if ev.Kind == event.KindCloseRequested {
+			t.Fatalf("the refused rewind sent a close to the detached child: %s", ev.Body)
+		}
+	}
 }
 
 func TestRewindOutboxResent(t *testing.T) {

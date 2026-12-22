@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -40,8 +41,9 @@ type conn struct {
 	// shows those itself, so its streams do not send them back.
 	mine []string
 	// actor is set at most once: by stdio configuration or the first successful authenticate.
-	actor  event.Actor
-	legion bool
+	actor     event.Actor
+	legion    bool
+	airRewind bool
 	// arrivals counts the prompt and cancel lines the connection read, in the order it read them;
 	// uncommitted holds, by session id, the prompts read whose input has not committed yet, by
 	// arrival (ordered); promptIDs finds one of them by its JSON-RPC id (responseWatch).
@@ -108,6 +110,12 @@ func (c *conn) optedIn() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.legion
+}
+
+func (c *conn) canRewind() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.airRewind
 }
 
 // arrivalKey is the _meta key under which deliveryReader hands a prompt or cancel its arrival on
@@ -272,22 +280,23 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 	return s
 }
 
-// Initialize states loadSession, session/close, the prompt content this agent takes, the Legion
-// extensions and how session/load replays in agentCapabilities._meta, the token method on a
-// listener's connection, and, as the steering convention puts it, steering in the answer's own
-// _meta. A client whose capabilities' _meta holds legionacp.KeyExtensions gets
-// legionacp.MethodTurnEnded; to others, which may answer an unknown notification with an error,
-// none is sent.
+// Initialize advertises the harness's capabilities. Only clients that opt into Legion receive
+// its notifications: other clients may answer an unknown notification with an error. JetBrains
+// AIR rewind requires separate opt-in.
 func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
 	defer asRefusal(&err)
 	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
+	var jetbrains legionacp.JetBrainsCapabilities
+	rewind := params.ClientCapabilities.Meta.Get(legionacp.AirMetaKey, &jetbrains) == nil &&
+		jetbrains.AIR.Version >= 1 && slices.Contains(jetbrains.AIR.Capabilities, legionacp.AirCapabilityRewind)
 	c.mu.Lock()
 	c.legion = optedIn
+	c.airRewind = rewind
 	c.mu.Unlock()
 	caps := acp.AgentCapabilities{
 		LoadSession:         true,
 		PromptCapabilities:  acp.PromptCapabilities{Image: true, EmbeddedContext: true},
-		SessionCapabilities: acp.SessionCapabilities{Close: &acp.SessionCloseCapabilities{}},
+		SessionCapabilities: acp.SessionCapabilities{Close: &acp.SessionCloseCapabilities{}, Fork: &acp.SessionForkCapabilities{}},
 	}
 	if err := caps.Meta.Set(legionacp.KeyExtensions, legionacp.Extensions()); err != nil {
 		return acp.InitializeResponse{}, err
@@ -306,6 +315,11 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ ac
 	}
 	if err := resp.Meta.Set(legionacp.SteeringKey, legionacp.SteeringSupported{Supported: true}); err != nil {
 		return acp.InitializeResponse{}, err
+	}
+	if rewind {
+		if err := resp.Meta.Set(legionacp.AirMetaKey, legionacp.RewindCapability()); err != nil {
+			return acp.InitializeResponse{}, err
+		}
 	}
 	return resp, nil
 }
@@ -471,15 +485,14 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 	return replay{checkpoint: snap.Checkpoint, events: evs}
 }
 
-// Prompt commits the prompt as an input and answers when the turn that took it ends. The input
-// is committed before anything else happens to it: a repeat of its delivery id appends nothing
-// and waits for the same turn. The SDK ends this request's context on a session/cancel and when a
-// newer prompt of the session arrives, but neither ends the turn, and no input is dropped: the
-// prompt commits and waits on the connection's context, and a cancelled turn ends it cancelled.
-// A prompt always wakes its session, so no prompt waits on a quiet input: a quiet input goes
-// through legionacp.MethodSubmit, which answers at once. A prompt that names no delivery id has
-// one from deliveryReader, so the client's retry of one JSON-RPC request is one input.
-func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
+// Prompt commits one wake input per delivery id. After it commits, the answer waits on the
+// connection context: the SDK may cancel the request when a cancel or a newer prompt arrives,
+// before the log says how this input ended. An input held back by a rewind has not committed yet
+// and waits on the request context until it can append.
+// Prompts always wake; a quiet input goes through legionacp.MethodSubmit, which answers at once.
+// deliveryReader gives a prompt without an explicit delivery ID one based on the JSON-RPC
+// request ID, so retries of the same request on the connection commit only one input.
+func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
 	defer asRefusal(&err)
 	arrival := arrivalOf(params.Meta)
 	defer c.committed(string(params.SessionId), arrival)
@@ -502,14 +515,18 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	in.Prompt = true
 	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
 		return acp.PromptResponse{}, logError(sid, err)
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendRequest(c.ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
+	seq, dup, err := c.appendRequestWithWait(c.ctx, ctx, sid, actor, event.KindInput, in, sessionlog.AppendOpts{})
 	c.committed(string(params.SessionId), arrival)
+	if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled && c.ctx.Err() == nil {
+		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+	}
 	if err != nil {
-		return acp.PromptResponse{}, err
+		return acp.PromptResponse{}, logError(sid, err)
 	}
 	end, err := c.waitTurn(sid, seq, dup)
 	if err != nil {
@@ -517,6 +534,13 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	}
 	if end.ended {
 		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
+	}
+	if end.rewound {
+		resp := acp.PromptResponse{StopReason: acp.StopReasonCancelled}
+		if err := resp.Meta.Set(legionacp.KeyRewoundAt, end.seq); err != nil {
+			return acp.PromptResponse{}, err
+		}
+		return resp, nil
 	}
 	reason, _ := legionacp.StopReason(string(end.body.Code))
 	resp := acp.PromptResponse{StopReason: reason, Usage: usage(end.body.Usage)}
@@ -528,11 +552,9 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.Prompt
 	return resp, nil
 }
 
-// waitTurn waits for the end that answers input seq of sid: the turn_ended that lists it, or the
-// session's end. A connection that streams sid waits on its stream. One that does not starts a
-// stream from seq, so the pump reads every event after the input; for a repeat of an input that
-// may be old, it first reads the events after the input itself, and starts the stream after them,
-// so the client is not sent the session's history.
+// waitTurn waits for the turn_ended that lists input seq, the rewind checkpoint that clears it,
+// or the session's end. A connection that streams sid waits on its stream. For an old duplicate
+// on a new connection, scan for the answer before starting the stream to avoid sending history.
 func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
 	c.mu.Lock()
 	s, ok := c.streams[sid]
@@ -570,8 +592,7 @@ func (c *conn) scanEnd(sid uuid.UUID, seq int64) (turnEnd, bool, int64, error) {
 	}
 }
 
-// answers says whether ev ends the wait of input seq: a turn_ended that lists it, or a
-// session_ended.
+// answers recognizes an input taken by a turn, cleared by a rewind, or left when the session ends.
 func answers(ev event.Event, seq int64) (turnEnd, bool) {
 	switch ev.Kind {
 	case event.KindSessionEnded:
@@ -581,6 +602,10 @@ func answers(ev event.Event, seq int64) (turnEnd, bool) {
 		if err == nil && slices.Contains(end.InputSeqs, seq) {
 			return turnEnd{seq: ev.Seq, body: end}, true
 		}
+	case event.KindCheckpoint:
+		if r := rewindRef(ev); r != nil && slices.Contains(r.ClearedInputs, seq) {
+			return turnEnd{seq: ev.Seq, rewound: true}, true
+		}
 	}
 	return turnEnd{}, false
 }
@@ -589,15 +614,30 @@ func answers(ev event.Event, seq int64) (turnEnd, bool) {
 // its delivery id: the log keeps one entry per delivery id and answers a repeat with its seq. The
 // log refuses every gateway input to an ended session.
 func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
-	ev, err := event.New(kind, event.AuthorGateway, body)
-	if err != nil {
-		return 0, false, err
-	}
-	seq, dup, err := c.g.log.AppendInput(ctx, sid, actor, ev, opts)
+	seq, dup, err := c.appendRequestWithWait(ctx, ctx, sid, actor, kind, body, opts)
 	if err != nil {
 		return 0, false, logError(sid, err)
 	}
 	return seq, dup, nil
+}
+
+func (c *conn) appendRequestWithWait(ctx, waitCtx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
+	ev, err := event.New(kind, event.AuthorGateway, body)
+	if err != nil {
+		return 0, false, err
+	}
+	for {
+		seq, dup, err := c.g.log.AppendInput(ctx, sid, actor, ev, opts)
+		if !errors.Is(err, sessionlog.ErrRewinding) {
+			return seq, dup, err
+		}
+		if err := c.waitForRewinds(waitCtx, sid); err != nil {
+			return 0, false, err
+		}
+		// After the first refusal the input is still uncommitted, so cancellation also
+		// stops a retry racing the rewind checkpoint.
+		ctx = waitCtx
+	}
 }
 
 // Cancel appends a cancel request, which the session's driver applies to the turn running when

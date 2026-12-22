@@ -54,6 +54,9 @@ func turnEndedNote(sid uuid.UUID, seq int64, end event.TurnEnded) legionacp.Turn
 // HandleExtensionMethod answers the Legion methods and the steering convention, for any session,
 // whether or not this connection loaded it.
 func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (_ any, err error) {
+	if method == legionacp.MethodRewind && !c.canRewind() {
+		return nil, methodNotFound(method)
+	}
 	defer asRefusal(&err)
 	var envelope struct {
 		Meta      acp.Meta `json:"_meta"`
@@ -94,6 +97,18 @@ func (c *conn) HandleExtensionMethod(ctx context.Context, method string, params 
 			return nil, err
 		}
 		return c.history(ctx, actor, p)
+	case legionacp.MethodRewind:
+		var p legionacp.RewindParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.rewind(ctx, actor, p, envelope.Meta)
+	case legionacp.MethodBTW:
+		var p legionacp.BTWParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		return c.btw(ctx, actor, p)
 	case legionacp.MethodSteering:
 		var p legionacp.SteeringParams
 		if err := decodeParams(params, &p); err != nil {
@@ -300,21 +315,36 @@ func (c *conn) history(ctx context.Context, actor event.Actor, p legionacp.Histo
 	if err := c.g.log.Permit(ctx, sid, actor, access.Read); err != nil {
 		return legionacp.HistoryResult{}, logError(sid, err)
 	}
-	to := min(p.To, p.From+legionacp.HistoryPage-1)
-	evs, err := c.g.log.Range(ctx, sid, p.From, to)
+	head, err := c.g.log.Head(ctx, sid)
+	if err != nil {
+		return legionacp.HistoryResult{}, logError(sid, err)
+	}
+	to := p.From + min(p.To-p.From, legionacp.HistoryPage-1)
+	evs, err := sessionlog.HistoryRange(ctx, c.g.log, head, p.From, to)
+	if err != nil {
+		return legionacp.HistoryResult{}, logError(sid, err)
+	}
+	abandoned, err := sessionlog.HistoryAbandoned(ctx, c.g.log, head, p.From, to)
 	if err != nil {
 		return legionacp.HistoryResult{}, logError(sid, err)
 	}
 	r := legionacp.HistoryResult{Events: make([]legionacp.HistoryEvent, 0, len(evs))}
 	for _, ev := range evs {
 		record := legionacp.HistoryEvent{Seq: ev.Seq, Kind: string(ev.Kind), At: ev.At, Author: string(ev.Author), Epoch: ev.Epoch, Body: ev.Body, RawSize: len(ev.Raw)}
+		if ev.Session != sid {
+			record.Session = ev.Session.String()
+		}
+		for len(abandoned) != 0 && abandoned[0] < ev.Seq {
+			abandoned = abandoned[1:]
+		}
+		record.Abandoned = len(abandoned) != 0 && abandoned[0] == ev.Seq
 		if ev.Actor.Kind != "" {
 			record.Actor = ev.Actor.String()
 			record.Via = ev.Actor.Via
 		}
 		r.Events = append(r.Events, record)
 	}
-	if to < p.To && len(evs) > 0 && evs[len(evs)-1].Seq == to {
+	if to < min(p.To, head.HeadSeq) {
 		r.Next = to + 1
 	}
 	return r, nil
