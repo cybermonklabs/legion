@@ -425,7 +425,9 @@ func newEventStoreGroup(ctx *pulumi.Context, name string, vpcId pulumi.StringInp
 
 // eventStoreAmi is amiId, or, when it is empty, the latest Amazon Linux 2023 AMI of instanceType's
 // architecture, arm64 when the type runs it and x86_64 otherwise, each read through the component's
-// aws provider (ec2:DescribeInstanceTypes, then ssm:GetParameter of AWS's public parameter).
+// aws provider (ec2:DescribeInstanceTypes, then ssm:GetParameter of AWS's public parameter). The
+// provider marks every parameter's value sensitive, and the SDK then the whole read, but a public
+// AMI's id is no secret: a preview shows it.
 func eventStoreAmi(ctx *pulumi.Context, amiId, instanceType string, invoke pulumi.InvokeOption) pulumi.StringInput {
 	if amiId != "" {
 		return pulumi.String(amiId)
@@ -437,9 +439,9 @@ func eventStoreAmi(ctx *pulumi.Context, amiId, instanceType string, invoke pulum
 		}
 		return "x86_64"
 	}).(pulumi.StringOutput)
-	return ssm.LookupParameterOutput(ctx, ssm.LookupParameterOutputArgs{
+	return pulumi.Unsecret(ssm.LookupParameterOutput(ctx, ssm.LookupParameterOutputArgs{
 		Name: pulumi.Sprintf("/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-%s", arch),
-	}, invoke).InsecureValue()
+	}, invoke).InsecureValue()).(pulumi.StringOutput)
 }
 
 // newEventStoreRole registers <name>-instance-role, the role the instance runs as, with

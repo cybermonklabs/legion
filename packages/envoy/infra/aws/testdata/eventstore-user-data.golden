@@ -264,16 +264,17 @@ write_files:
     permissions: "0755"
     content: |
       #!/bin/sh
-      # mount-data DEVICE MOUNT
+      # mount-data DEVICE MOUNT SIZE_GIB
       set -u
       d=$1
       m=$2
+      want=$(($3 * 1073741824))
       if mountpoint -q "$m"; then exit 0; fi
       tries=0
-      until [ -b "$d" ]; do
+      until [ -b "$d" ] && [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge "$want" ]; do
         tries=$((tries + 1))
         if [ "$tries" -gt 120 ]; then
-          echo "mount-data: $d is not attached after 10 minutes" >&2
+          echo "mount-data: $d is not attached at $3 GiB after 10 minutes" >&2
           exit 1
         fi
         sleep 5
@@ -298,6 +299,7 @@ write_files:
         echo "mount-data: data volume $d left unmounted: $why" >&2
         exit 1
       fi
+      resize2fs "$d" || echo "mount-data: resize2fs exited $? growing $d to $3 GiB" >&2
       mkdir -p "$m/clickhouse"
   - path: /etc/event-store/fetch-reader-secrets
     permissions: "0755"
@@ -352,7 +354,9 @@ write_files:
       Type=oneshot
       RemainAfterExit=yes
       TimeoutStartSec=infinity
-      ExecStart=/etc/event-store/mount-data /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0 /var/lib/event-store
+      ExecStart=/etc/event-store/mount-data /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0 /var/lib/event-store 100
+      Restart=on-failure
+      RestartSec=30
 
       [Install]
       WantedBy=multi-user.target
@@ -361,13 +365,13 @@ write_files:
     content: |
       [Unit]
       Description=The event store's ClickHouse
-      Requires=docker.service event-store-data.service
-      Wants=network-online.target
+      Requires=docker.service
+      Wants=network-online.target event-store-data.service
       After=docker.service network-online.target event-store-data.service
-      AssertPathIsMountPoint=/var/lib/event-store
 
       [Service]
       ExecStartPre=-/usr/bin/docker rm -f clickhouse
+      ExecStartPre=/usr/bin/mountpoint -q /var/lib/event-store
       ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect event-store >/dev/null 2>&1 || /usr/bin/docker network create event-store'
       ExecStart=/usr/bin/docker run --rm --name clickhouse --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=clickhouse --network event-store -p 8123:8123 -p 9000:9000 --ulimit nofile=262144:262144 -e CLICKHOUSE_REPLICA=example-store -e CLICKHOUSE_SKIP_USER_SETUP=1 -v /var/lib/event-store/clickhouse:/var/lib/clickhouse -v /etc/event-store/config.d:/etc/clickhouse-server/config.d:ro -v /etc/event-store/users.d:/etc/clickhouse-server/users.d:ro example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111
       ExecStartPost=/bin/systemctl restart --no-block event-store-access-sync.service
@@ -383,8 +387,8 @@ write_files:
     content: |
       [Unit]
       Description=The event store's access sync, which makes the events database and reloads its users
-      Requires=docker.service clickhouse.service
-      Wants=network-online.target
+      Requires=docker.service
+      Wants=network-online.target clickhouse.service
       After=docker.service network-online.target clickhouse.service
 
       [Service]
@@ -401,8 +405,8 @@ write_files:
     content: |
       [Unit]
       Description=The event store's bus reader
-      Requires=docker.service clickhouse.service
-      Wants=network-online.target
+      Requires=docker.service
+      Wants=network-online.target clickhouse.service
       After=docker.service network-online.target clickhouse.service
 
       [Service]
@@ -417,6 +421,6 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 runcmd:
-  - dnf install -y docker diffutils e2fsprogs
+  - for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done
   - systemctl daemon-reload
   - systemctl enable --now --no-block docker.service event-store-data.service clickhouse.service event-store-access-sync.service event-store-reader.service
