@@ -186,8 +186,11 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 
 	// The reply's node belongs to the block it names (R12), and ?to= the block lists it.
 	replyRef := "dispatch://" + issue.Key + "/comment/" + reply.ID
+	// A block's text is its holder's, so the parent names the document X's text resolves
+	// against: the issue's spec, as X is a root comment that names no document of its own.
 	if node := readGraph(t, handler, url.Values{"from": {replyRef}}).Node; node.Parent == nil ||
-		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref}) {
+		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: issue.PrimaryArtifactID})}) {
 		t.Fatalf("the reply's node %#v, want its parent block b2 of comment %s", node, x.ID)
 	}
 	if edges := readGraph(t, handler, url.Values{"to": {beta.Ref}, "kind": {"replies_to"}}).Edges; len(edges) != 1 || edges[0].Node.ID != reply.ID {

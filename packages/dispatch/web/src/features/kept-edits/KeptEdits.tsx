@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
+import { exactTimeLabel } from "../../components/list/age";
 import { copyText } from "../../lib/clipboard";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -13,7 +14,6 @@ import {
   secondaryButtonCompact,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { exactTimeLabel } from "../refs/Timestamp";
 import {
   type DocumentAddressOwner,
   type DocumentAnswer,

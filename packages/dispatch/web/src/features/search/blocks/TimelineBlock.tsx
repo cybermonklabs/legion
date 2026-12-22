@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import { FixedTimestamp } from "../../../components/list/age";
 import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, textMutedOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
@@ -17,9 +18,9 @@ export function TimelineBlock({ block }: { readonly block: BlockOf<"timeline"> }
             data-testid="going-block-timeline-event"
             key={index}
           >
-            <time className={`shrink-0 tabular-nums ${textMutedOnSurface}`} dateTime={at}>
+            <FixedTimestamp at={at} className={`shrink-0 tabular-nums ${textMutedOnSurface}`}>
               {Number.isNaN(when.getTime()) ? at : when.toLocaleString()}
-            </time>
+            </FixedTimestamp>
             <span className={`shrink-0 rounded-full px-2 py-0.5 ${badgeLow.bg} ${badgeLow.text}`}>
               {cellText(row.lane)}
             </span>

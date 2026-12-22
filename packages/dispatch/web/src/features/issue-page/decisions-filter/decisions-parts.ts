@@ -247,7 +247,10 @@ export function decisionsParts({
 }: {
   /** The issue's asks, for how each closed one was closed. */
   readonly asks: readonly DecisionsAsk[] | undefined;
-  readonly changes?: ReadonlyMap<string, ChangeComment & Pick<CommentWithTrees, "body_tree">>;
+  readonly changes?: ReadonlyMap<
+    string,
+    ChangeComment & Pick<CommentWithTrees, "body_tree" | "question_document">
+  >;
   readonly decisions: IssueDecisions | undefined;
   /** The issue's key, which a change's address in the conversation is built with. */
   readonly issueKey: string;
@@ -309,7 +312,8 @@ export function decisionsParts({
         node.state === "declined" && closing !== undefined
           ? {
               by: closing.actor,
-              source: { id: askId, issue: issueKey, kind: "ask" },
+              // The ask's node names the document its read named for the ask's texts.
+              source: { document: node.source?.document, id: askId, issue: issueKey, kind: "ask" },
               ...(note === "" ? {} : { note }),
               ...(note === "" || closing.reason_tree === undefined
                 ? {}
@@ -357,7 +361,12 @@ export function decisionsParts({
               editedAt: asked.edited_at,
               id: asked.id,
               path: buildIssuePath({ id: asked.id, key: issueKey, kind: "comment" }),
-              source: { id: asked.id, issue: issueKey, kind: "comment" },
+              source: {
+                document: asked.question_document,
+                id: asked.id,
+                issue: issueKey,
+                kind: "comment",
+              },
               ...(asked.body_tree === undefined ? {} : { tree: asked.body_tree }),
             },
           }),

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence and the query; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+    "description": "Page an issue's event log. Position: seq, each event's place in its owner's log. after=\u003cseq\u003e keeps the events above it and before=\u003cseq\u003e those below it, both together a window; ids=\u003cid\u003e,\u003cid\u003e... (event ids, at most 50) keeps those events alone. sort=seq (the default, oldest first) or -seq; with no sort, a before alone reads down from it, newest first, so a before past the last seq answers the newest page. limit 1 to 200 (default 200) and offset; total the exact count of the events the filters keep. An after above the log's last seq, or an after or a before that is no integer from 0 to 2147483647 (the largest seq the store holds), is 400 POSITION_INVALID naming the parameter and seq; more than 50 ids is 400 INVALID_QUERY. The answer carries an ETag over the issue's event sequence, the query, the caller and what decides the documents the page's texts resolve against; If-None-Match answers 304. An event's actor carries proven: true when the write's credential proved it (a browser's person, a broker-issued token's session), and no proven when the request only named it. An event of a comment's, an ask's or a message's text carries question_document: the id of the document a #id in that text resolves against for the caller, or null where it resolves against none for the caller. A comment's event that quotes the question of the ask it replies to also carries ask_question_document, the ask's document for the caller. Neither member is stored or carried by the live feed. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
     "operationId": "getApiV2IssuesByKeyEvents",
     "parameters": [
       {
@@ -93,7 +93,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfEvent"
+              "$ref": "#/components/schemas/PageOfScopedEvent"
             }
           }
         }

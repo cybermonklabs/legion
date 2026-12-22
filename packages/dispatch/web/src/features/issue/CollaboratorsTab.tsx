@@ -11,6 +11,7 @@ import type {
   IssueCollaborators,
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -20,7 +21,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
 
 /** The tab's three sections, in the order the reader meets them. Each holds the server's own
  *  order, which the contract states: the registry's agents first, by role (the six in workflow

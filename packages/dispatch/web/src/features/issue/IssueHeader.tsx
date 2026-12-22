@@ -24,6 +24,9 @@ import type {
 import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, focusOnMount, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityEditor } from "../../components/list/priority";
+import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
@@ -34,15 +37,11 @@ import {
   bgTransparent,
   borderStrongHover,
   focusBorder,
-  hasFocusVisibleRing,
-  statusPill,
-  statusPillDot,
   surfaceMutedStrongBg,
   textPrimaryOnSurface,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
-  borderDefault,
   borderTransparent,
   calloutWarningBg,
   calloutWarningBorder,
@@ -69,7 +68,6 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
-import { ClaimChip } from "./ClaimChip";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
@@ -77,7 +75,6 @@ import { HeaderDetails, type HeaderDetailsRow } from "./HeaderDetails";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import { PriorityEditor } from "./PriorityControl";
 import { ProgressChips } from "./ProgressChips";
 import { IssueStatusNotes } from "./parent-status/IssueStatusNotes";
 import { useIssueStatusMove } from "./parent-status/useIssueStatusMove";
@@ -702,36 +699,30 @@ export function IssueHeader({
                 (`requestStatusSubmit`), and a pick of the status it shows writes nothing, as a
                 select set to the value it holds fires nothing. A list that stood open as the hold
                 began picks nothing. */}
-            <span
-              className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
-            >
-              <MultiSelect
-                ariaDisabled={statusHeld}
-                chevron={false}
-                emptyMessage="No status matches that."
-                label="Status"
-                marks={statusMarks(shownStatus)}
-                mode="single"
-                onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
-                onPick={(picked) => {
-                  if (!statusHeld && picked !== shownStatus) requestStatus(picked);
-                }}
-                open={statusOpen}
-                optionLabel={statusText}
-                options={selectableStatuses}
-                searchLabel="Search statuses"
-                triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
-                value={shownStatus}
-              >
-                <span className="flex items-center gap-2">
-                  <span
-                    aria-hidden="true"
-                    className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-                  />
-                  {statusText(shownStatus)}
-                </span>
-              </MultiSelect>
-            </span>
+            <StatusSelectPill status={shownStatus}>
+              {(label) => (
+                <MultiSelect
+                  ariaDisabled={statusHeld}
+                  chevron={false}
+                  emptyMessage="No status matches that."
+                  label="Status"
+                  marks={statusMarks(shownStatus)}
+                  mode="single"
+                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onPick={(picked) => {
+                    if (!statusHeld && picked !== shownStatus) requestStatus(picked);
+                  }}
+                  open={statusOpen}
+                  optionLabel={statusText}
+                  options={selectableStatuses}
+                  searchLabel="Search statuses"
+                  triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
+                  value={shownStatus}
+                >
+                  {label}
+                </MultiSelect>
+              )}
+            </StatusSelectPill>
             <PriorityEditor
               disabled={isClosed || updateIssue.isPending}
               issueKey={issue.key}

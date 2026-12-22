@@ -14,7 +14,6 @@ import { BarAction } from "./BarAction";
 import { Chip } from "./Chip";
 import { ColumnFilter } from "./ColumnFilter";
 import { ColumnsMenu } from "./ColumnsMenu";
-import { ControlRow } from "./ControlRow";
 import type { ControlSize } from "./control-names";
 import {
   DataTable,
@@ -24,6 +23,7 @@ import {
   useDataTable,
 } from "./DataTable";
 import { DisplayMenu } from "./DisplayMenu";
+import { ControlRow } from "./list/ControlRow";
 import { MoreMenu } from "./MoreMenu";
 import { Pager } from "./Pager";
 import { PanelTrigger } from "./PanelTrigger";

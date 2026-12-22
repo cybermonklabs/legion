@@ -468,7 +468,7 @@ function ApprovalBody({
         <MarkdownBody
           taskComments={WHOLE_TEXT}
           markdown={ask.question}
-          source={textSourceOf("ask", ask.id, ask.issue_key)}
+          source={textSourceOf("ask", ask.id, ask.issue_key, ask.question_document)}
           surface="approval-ask-question"
           tree={ask.question_tree}
           wholeText

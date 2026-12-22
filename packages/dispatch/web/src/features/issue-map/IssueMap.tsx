@@ -16,8 +16,12 @@ import { Link } from "react-router-dom";
 
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
+import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+import { HolderName } from "../../components/list/holder";
+import { PriorityWord } from "../../components/list/priority";
+import { StatusWord } from "../../components/list/status";
+import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
-import { MOVING_STATUSES } from "../../components/status-glyph";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -32,10 +36,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { statusText } from "../project/board-model";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
@@ -44,6 +45,7 @@ import {
   issueMapWords,
   tooLargeToReadLine,
   tooManyToDrawLine,
+  waitsOnLead,
 } from "./issue-map-words";
 
 /**
@@ -340,7 +342,7 @@ function MapCard({
   onFocusChange: (key: string | undefined) => void;
   onHoverChange: (key: string | undefined) => void;
   style?: CSSProperties;
-  words: readonly string[];
+  words: CardWords | undefined;
 }): ReactNode {
   const state = cardState(card.status);
   useRelativeTimeTick(state === "bright");
@@ -348,6 +350,8 @@ function MapCard({
   const struck = state === "done" ? "line-through" : "";
   const title = state === "bright" ? textPrimaryOnSurface : textSecondaryOnSurfaceMuted;
   const facts = state === "bright" ? textSecondaryOnSurface : textMutedOnSurfaceMuted;
+  const lines = words?.lines ?? [];
+  const outside = words?.outside ?? [];
   return (
     <Link
       className={cardClassName(state, marked)}
@@ -367,30 +371,32 @@ function MapCard({
       <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
         <span className={`font-medium ${struck}`}>{card.key}</span>
         {card.resolved_priority === null ? null : (
-          <span className={facts}>P{card.resolved_priority}</span>
+          <PriorityWord className={facts} level={card.resolved_priority} />
         )}
       </span>
       <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
       <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${facts}`}>
-        <span>{statusText(card.status)}</span>
+        <StatusWord status={card.status} wording="plain" />
         <span>
           {card.subtree_done} of {card.subtree_total} done
         </span>
         {card.claim == null ? null : (
-          <AgentName
-            actor={card.claim.actor}
-            className="min-w-0 [overflow-wrap:anywhere]"
-            kind="static"
-          />
+          <HolderName claim={card.claim} className="min-w-0 [overflow-wrap:anywhere]" />
         )}
         <Timestamp at={card.active_at} />
         {today ? <span className="font-medium">Today</span> : null}
       </span>
-      {words.length === 0 ? null : (
+      {lines.length + outside.length === 0 ? null : (
         <span className={`mt-1 block text-xs [overflow-wrap:anywhere] ${facts}`}>
-          {words.map((line) => (
+          {lines.map((line) => (
             <span className="block" key={line}>
               {line}
+            </span>
+          ))}
+          {outside.map((issue) => (
+            <span className="block" key={issue.key}>
+              {waitsOnLead(issue)}
+              <StatusWord status={issue.status} wording="plain" />
             </span>
           ))}
         </span>
@@ -437,7 +443,7 @@ function Lane({
           marked={marked.has(lane.head.key)}
           onFocusChange={onFocusChange}
           onHoverChange={onHoverChange}
-          words={words.get(lane.head.key)?.lines ?? []}
+          words={words.get(lane.head.key)}
         />
       )}
       <div className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}>
@@ -449,7 +455,7 @@ function Lane({
             style={wide ? { gridColumn: column, gridRow: row } : undefined}
             onFocusChange={onFocusChange}
             onHoverChange={onHoverChange}
-            words={words.get(card.key)?.lines ?? []}
+            words={words.get(card.key)}
           />
         ))}
       </div>

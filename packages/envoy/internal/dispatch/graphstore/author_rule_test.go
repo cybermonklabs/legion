@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -27,7 +28,9 @@ import (
 // cannot answer one pair differently. Last, it holds the write half of the rule: a node reserved
 // for its author is refused on every credential that proves nobody, the shared bearer, a token
 // naming an empty owner and a session only a body named among them, and granted on every
-// credential that proves somebody (graphstoretest.VisibilityFor, handed ProvesAuthor's answer).
+// credential that proves somebody (graphstoretest.VisibilityFor, handed ProvesAuthor's answer);
+// and ActingCredentialBytes, which an answer kept for one reader is keyed by, answers the bytes
+// ActingCredential binds exactly where the credential proves somebody.
 func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -140,8 +143,13 @@ func TestTheAuthorIsThePersonACredentialProvedAndNothingElseJoinsTwo(t *testing.
 		case writer.proves && (err != nil || visibility != VisibilityAuthor):
 			t.Errorf("a node reserved for its author, written on %s, gets %q (err %v), want %q", writer.name, visibility, err, VisibilityAuthor)
 		}
-		if bound := ActingCredential(writer.actor); (bound != nil) != writer.proves {
+		bound := ActingCredential(writer.actor)
+		if (bound != nil) != writer.proves {
 			t.Errorf("%s binds %v as the acting author, want a value exactly when it proves somebody (%t)", writer.name, bound, writer.proves)
+		}
+		if credential, proved := ActingCredentialBytes(writer.actor); proved != writer.proves || (proved && !reflect.DeepEqual(bound, credential)) {
+			t.Errorf("%s: ActingCredentialBytes answers %q, %t and ActingCredential binds %v, want the bound bytes exactly when it proves somebody (%t)",
+				writer.name, credential, proved, bound, writer.proves)
 		}
 	}
 

@@ -10,7 +10,18 @@ import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
-import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
+
+/** The record a thread's subject is the text of: the thread's root, of the kind the row names,
+ *  against the document the row's read named for this reader (`question_document`). */
+export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
+  return textSourceOf(
+    textSourceKind(thread.kind),
+    thread.thread_id,
+    thread.issue?.key,
+    thread.question_document
+  );
+}
 
 /**
  * What a thread row is about as plain text, for every name a row's controls carry - its
@@ -35,7 +46,7 @@ export function ThreadLine({
       // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
       taskComments={EMPTY_CUT}
       markdown={thread.subject}
-      source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+      source={threadSubjectSource(thread)}
       surface="inbox-thread-title"
       tree={thread.subject_tree}
     >
@@ -120,7 +131,7 @@ export function ThreadTitle({
         fullTitle
         lines={1}
         markdown={thread.subject}
-        source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
+        source={threadSubjectSource(thread)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
         wholeText={!thread.subject_piece}

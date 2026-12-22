@@ -13,6 +13,7 @@ import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -29,7 +30,6 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import type { DocumentOwner } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -191,7 +191,7 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
  */
 function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
   const view = useContext(DoneViewContext);
-  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key);
+  const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key, entry.question_document);
   const meta = `flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`;
   if (entry.kind === "reply" && entry.reply !== undefined) {
     const reply = entry.reply;

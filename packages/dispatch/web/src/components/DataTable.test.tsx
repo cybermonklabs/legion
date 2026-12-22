@@ -21,13 +21,12 @@ import {
   type ColumnFilterRenderer,
   DataTable,
   DataTableCells,
-  DataTableGroupRow,
   type DataTableNames,
   type DataTableProps,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
+import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -243,9 +242,10 @@ function Deploys({
         pager={pager ?? undefined}
         renderFilter={renderFilter}
         renderGroup={({ entry: { row }, index, measure }) => (
-          <DataTableGroupRow
+          <ListGroupRow
             columns={model.table.getVisibleLeafColumns().length}
             expanded={row.getIsExpanded()}
+            form="table"
             heading={<em>{String(row.groupingValue)}</em>}
             index={index}
             label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${String(row.groupingValue)}`}
