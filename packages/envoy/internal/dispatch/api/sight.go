@@ -621,8 +621,8 @@ func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
 // private, since no statement holds these rows to a viewer yet and a gate that refused a full
 // member here would refuse a caller production serves. What the route answers once admitted is its
 // own: a read of it that holds a row to its caller still holds it. viewerOf reads the caller's
-// viewer: requestViewer for a route of the table and the live socket, browserViewer for the
-// document socket, which admits its browser credential alone. A caller viewerOf could not read is
+// viewer: requestViewer for a route of the table and the live socket, documentSocketViewer for the
+// document socket, which reads the credential that admitted it. A caller viewerOf could not read is
 // refused with refuse and reaches nothing behind. The two sockets stand behind it (register),
 // since what they relay is held to no viewer yet.
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
@@ -642,47 +642,23 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 	}
 }
 
-// browserViewer is r carrying what the person r's browser credential signs in sees at a browser,
-// and that viewer: the sign-in cookie, or the upgrade's IAP assertion, and nothing else r carries,
-// which is the one credential the document socket admits (signInStillResolves). The document check
-// behind it reads the viewer r carries (roomReadBy, viewerAt), so an upgrade resolves its viewer
-// once. A sign-in it cannot read, or that names nobody, is a signInFailure, which the document
-// socket refuses as its service refuses a sign-in that does not resolve (refuseDocumentSocket).
-// resolved is false for a server with no Identity or no store.
-func (s *server) browserViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	if s.deps.Identity == nil || s.deps.Store == nil {
+// documentSocketViewer is r carrying what the credential that admitted a document socket sees, and
+// that viewer: the person a sign-in names, read as that person's browser, or a broker-issued
+// token's caller, as the credential rule and the token's caller put it on the request
+// (documentSocketReaderKey). The document check behind it reads the viewer r carries (roomReadBy,
+// viewerAt), so an upgrade resolves its viewer once. resolved is false for a request no credential
+// was judged for, which the check behind refuses, and for a server with no store.
+func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+	if !judged || s.deps.Store == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	login, err := s.deps.Identity.Login(r)
-	if err != nil {
-		return r, model.Viewer{}, false, signInFailure{err: err}
-	}
-	r = requestWithViewer(r, model.BrowserActor(login))
+	r = requestWithViewer(r, reader)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
 	return r, viewer, true, nil
-}
-
-// signInFailure is browserViewer's failure to read a request's sign-in.
-type signInFailure struct{ err error }
-
-func (f signInFailure) Error() string { return f.err.Error() }
-func (f signInFailure) Unwrap() error { return f.err }
-
-// refuseDocumentSocket refuses a document socket's request its gate could not read: a sign-in it
-// could not read (signInFailure) as the document service refuses a sign-in that does not resolve
-// (documentSocket.RefuseSignIn: 401, or 503 where the issuer could not be asked), and any other
-// failure as the API refuses it.
-func (s *server) refuseDocumentSocket(socket documentSocket) func(http.ResponseWriter, *http.Request, error) {
-	return func(w http.ResponseWriter, r *http.Request, err error) {
-		if failed := (signInFailure{}); errors.As(err, &failed) {
-			socket.RefuseSignIn(w, failed.err)
-			return
-		}
-		s.writeHandlerError(w, r, err)
-	}
 }
 
 // sightResolver reads the row a request's path names and whether viewer sees it: found is false
