@@ -99,6 +99,26 @@
       "test": "TestLean_held_change_keeps_request_wait"
     },
     {
+      "name": "Close.Faults.ArchitectsPark.stopped_merge_enters_verifying",
+      "module": "Cores.Close.Faults.ArchitectsPark",
+      "test": "TestLean_stopped_merge_enters_verifying"
+    },
+    {
+      "name": "Close.Faults.ArchitectsPark.stopped_merge_waits_and_rechecks",
+      "module": "Cores.Close.Faults.ArchitectsPark",
+      "test": "TestLean_stopped_merge_waits_and_rechecks"
+    },
+    {
+      "name": "Close.Faults.ArchitectsPark.stopped_merge_needs_own_merge_and_row",
+      "module": "Cores.Close.Faults.ArchitectsPark",
+      "test": "TestLean_stopped_merge_needs_own_merge_and_row"
+    },
+    {
+      "name": "Close.Faults.ArchitectsPark.parks_and_architect_done_do_not_take_stopped_merge",
+      "module": "Cores.Close.Faults.ArchitectsPark",
+      "test": "TestLean_parks_and_architect_done_do_not_take_stopped_merge"
+    },
+    {
       "name": "Close.Rules.ruled_sound",
       "module": "Cores.Close.RulesGuarantee",
       "test": "TestLean_ruled_sound"
@@ -309,6 +329,16 @@
       "test": "TestLean_outside_session_person_refutes",
       "valid": "Close.Faults.OutsideSessionPerson.control",
       "valid_test": "TestLean_outside_session_person_control"
+    },
+    {
+      "id": "unstamped-session-owner",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.OutsideSessionPerson",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.OutsideSessionPerson.unstamped_owner_refutes",
+      "test": "TestLean_unstamped_owner_refutes",
+      "valid": "Close.Faults.OutsideSessionPerson.unstamped_owner_control",
+      "valid_test": "TestLean_unstamped_owner_control"
     },
     {
       "id": "controller-park",

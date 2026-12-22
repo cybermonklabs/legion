@@ -10,6 +10,9 @@ person's move: its done is recorded as a person's close and the child leaves the
 `refutes` shows that `DoorsSound` does not hold of it: that session's done writes done while the
 child's close waits. `control`: the engine's decision of the same door on the same facts writes no
 done.
+
+The raw-event fault `trustsSessionOwner` instead mistakes an outside session's recorded
+owner for proof of a person credential. A matching login without that proof is not enough.
 -/
 
 namespace Close.Faults.OutsideSessionPerson
@@ -34,6 +37,31 @@ theorem refutes : ¬ DoorsSound decide := by
   simp [door] at this
 
 theorem control : writesDone (Doors.decide door) waits = none := by decide
+
+/-- The fault uses the session owner's login without checking the person stamp. -/
+def trustsSessionOwner : Door → Action
+  | .statusEvent event wait =>
+    if event.actor == .outsideSession && event.login != "" then
+      Doors.decide (.statusEvent { event with personCredential := true } wait)
+    else Doors.decide (.statusEvent event wait)
+  | d => Doors.decide d
+
+private def ownerDoor : Door :=
+  .statusEvent ⟨.outsideSession, "requester-owner", false, "done"⟩ (.named "requester-owner")
+
+theorem unstamped_owner_refutes : ¬ DoorsSound trustsSessionOwner := by
+  intro sound
+  have wrong := sound ownerDoor waits .personsClose (by decide +kernel)
+  have unauthorized : ownerDoor.authorizedPersonClose = false := rfl
+  rw [unauthorized] at wrong
+  simp at wrong
+
+/-- Even the named initiator's login cannot authorize this unstamped session.
+The daemon must set the status back; it does not write done. -/
+theorem unstamped_owner_control :
+    Doors.decide ownerDoor = .setBackAndJudge ∧
+    writesDone (Doors.decide ownerDoor) waits = none := by
+  decide +kernel
 
 /-- info: 'Close.Faults.OutsideSessionPerson.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
