@@ -388,6 +388,12 @@ function describe(
         ? `${head}: it was kept ${keeps} time${keeps === 1 ? "" : "s"} for an hour and no session took it`
         : `${head}: Envoy no longer held it after ${keeps} keep${keeps === 1 ? "" : "s"}`;
     }
+    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
+    // one and no line of the tab reads it. The case answers the compiler, in the words a type this
+    // build does not know reads in.
+    case "step.recorded":
+    case "plan.recorded":
+      return `recorded event ${event.type}`;
   }
 }
 
