@@ -853,7 +853,6 @@
     "WrittenArtifactVersionEventPayloadSchema"
   ],
   "deployed_sources": [
-    "envoy-client/src",
     "dispatch/web/src",
     "pi-envoy/extensions",
     "pi-envoy/src"
