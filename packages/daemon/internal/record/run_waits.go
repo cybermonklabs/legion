@@ -86,6 +86,21 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 	return run, found, nil
 }
 
+// RunOfClaimWait resolves a news report to the stored run of issue whose claim is token and whose
+// wait id is id, the whole id: the run of another claim is never the one it reads, whatever either
+// id holds. A timer names its wait by the id alone (RunOfWait).
+func (s *Postgres) RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error) {
+	if issue == "" || token == "" || id == "" {
+		return Run{}, false, errors.New("read a claim's wait: its issue, claim and id are required")
+	}
+	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+`
+		from step_starts where issue = $1 and claim = $2 and declared_wait->>'id' = $3`, issue, string(token), id))
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read wait %s of %s on %s: %w", id, token, issue, err)
+	}
+	return run, found, nil
+}
+
 // WaitingRuns reads declarations with no recorded end, including runs that have since ended.
 // The reconciler decides their current standing and records each end in the fact transaction.
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
