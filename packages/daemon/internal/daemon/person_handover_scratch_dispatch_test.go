@@ -1498,11 +1498,12 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 // or recorded from an earlier run; nothing else a person approves, and nothing a session does, is.
 // The cap is one slot, held from step 2 on by a running root whose architect registered its gate,
 // so every root the daemon queues stands in admission.waiting. Every labelled root is created by a
-// session, so its label hands nothing over (A2), and the person parks it in backlog: the parked
-// labelled unrecorded root A3 starts from.
+// session, so its label hands nothing over (A2), and the person parks it in icebox: the parked
+// labelled unrecorded root A3 starts from. (A Dispatch backlog would keep a recorded root and its
+// tree in the workflow, and Dispatch refuses the daemon's todo over backlog, so the park is icebox.)
 //
 //  1. a labelled root the person set todo takes the slot, its architect registers its gate, and
-//     the person parks it in backlog: a recorded root with a gate from its earlier run, whose tree's
+//     the person parks it in icebox: a recorded root with a gate from its earlier run, whose tree's
 //     cleanup the proof waits out;
 //  2. a second labelled root takes the slot for good, its architect registering its gate: the
 //     running root;
@@ -1536,7 +1537,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// 1. A recorded root with a registered gate from its earlier run, parked.
 	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
 	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
-	parkedRecorded := r.setStatus(recorded.Key, "backlog")
+	parkedRecorded := r.setStatus(recorded.Key, "icebox")
 	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, recorded.Key)
 	})
@@ -1549,7 +1550,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 
 	// 3. A parked labelled root: the bearer's approval, a non-primary document's, then the spec's.
 	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
+	r.setStatus(parked.Key, "icebox")
 	if status, answer, _ := r.approveDocument(parked.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
 		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
 		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED: it holds no scope and so acts as no person", parked.Key, status, answer)
@@ -1557,7 +1558,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	notes := r.uploadDocument(parked.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
 	notesReview := r.approve(notes)
 	r.applied(r.newestEvent(parked.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version }))
-	r.notQueued(parked.Key, "backlog", 0)
+	r.notQueued(parked.Key, "icebox", 0)
 	t.Logf("the shared token's approval of %s's spec was refused for the scope it does not hold, and the person's approval of its second document %s queued nothing", parked.Key, notes)
 	first := r.approve(parked.PrimaryArtifactID)
 	r.queuedByThePerson(parked.Key, "approval", 1)
@@ -1565,18 +1566,18 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 
 	// 4. A parked root nobody handed to Legion.
 	unlabelled := r.create(asPerson, "Nobody delegated this chore", nil)
-	r.setStatus(unlabelled.Key, "backlog")
+	r.setStatus(unlabelled.Key, "icebox")
 	review := r.approve(unlabelled.PrimaryArtifactID)
 	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(unlabelled.Key, "backlog", 0)
+	r.notQueued(unlabelled.Key, "icebox", 0)
 
 	// 5. A parked labelled child. The person files it: a person's label hands over a root alone
 	// (intake's LabelledTriageRoot).
 	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
-	r.setStatus(child.Key, "backlog")
+	r.setStatus(child.Key, "icebox")
 	review = r.approve(child.PrimaryArtifactID)
 	r.applied(r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(child.Key, "backlog", 0)
+	r.notQueued(child.Key, "icebox", 0)
 	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
 
 	// 6. The running root's registered gate document: its gate opens as today.
@@ -1597,7 +1598,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// carries it on to the version the reading writes. The daemon applies each carried approval
 	// writing nothing.
 	carried := r.create(asSession, "Regional wave decision pending", labelled)
-	r.setStatus(carried.Key, "backlog")
+	r.setStatus(carried.Key, "icebox")
 	blockVersion := r.editDocument(carried.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
 	askID := r.blockAsk(carried.Key, "wave")
 	approved := r.approve(carried.PrimaryArtifactID)
@@ -1606,7 +1607,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, approved.Version, blockVersion)
 	}
 	r.queuedByThePerson(carried.Key, "approval", 1)
-	reparked := r.setStatus(carried.Key, "backlog")
+	reparked := r.setStatus(carried.Key, "icebox")
 	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
 	r.answerBlock(askID, personHandoverAnswer)
 	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
@@ -1626,7 +1627,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 			carried.Key, carry.Version, latest, readingVersion)
 	}
 	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
-	r.notQueued(carried.Key, "backlog", 1)
+	r.notQueued(carried.Key, "icebox", 1)
 	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
 		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
 
@@ -1645,7 +1646,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	t.Logf("the person's approval of the recorded parked root %s at version %d queued it again with no design-approved notice", recorded.Key, review.Version)
 
 	// 9. A second approval of a later version, after the person parked the root of step 3 again.
-	again := r.setStatus(parked.Key, "backlog")
+	again := r.setStatus(parked.Key, "icebox")
 	r.applied(r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
 	revised = r.revise(parked.PrimaryArtifactID, "behind a flag", "behind a flag, gradually")
 	review = r.approve(parked.PrimaryArtifactID)
@@ -1663,7 +1664,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 	// back, the scratch Dispatch answers [], and the copy is dropped, so the root is not queued;
 	// then the person approves and the root is queued once.
 	forged := r.create(asSession, "A root whose approval is forged first", labelled)
-	parkedForged := r.setStatus(forged.Key, "backlog")
+	parkedForged := r.setStatus(forged.Key, "icebox")
 	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
 	const forgedID = "9223372036854775807"
 	person := map[string]any{"kind": "user", "id": "smoke"}
@@ -1697,7 +1698,7 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
 			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
 	}
-	r.notQueued(forged.Key, "backlog", 0)
+	r.notQueued(forged.Key, "icebox", 0)
 	r.approve(forged.PrimaryArtifactID)
 	r.queuedByThePerson(forged.Key, "approval", 1)
 	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
@@ -1793,7 +1794,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 //  1. a labelled root the person set todo takes the cap's one slot and keeps it, so a queued root
 //     stands visibly in admission.waiting;
 //  2. the person mints a personal token holding person and approve, as they do at the dashboard;
-//  3. a session's labelled root is parked in backlog, and its spec is approved with that token:
+//  3. a session's labelled root is parked in icebox (Dispatch refuses the daemon's todo over
+//     backlog), and its spec is approved with that token:
 //     Dispatch answers an approved review in the person's name, and within 60 s it shows the root
 //     todo under the daemon's own actor, admission.waiting names it, the daemon logged the one
 //     queue from source approval and left no handover row in its outbox.
@@ -1812,7 +1814,7 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 
 	// 3. The parked labelled root, approved with that token.
 	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
+	r.setStatus(parked.Key, "icebox")
 	review := r.approvedBy(parked.PrimaryArtifactID, bearing(token), "the person's token's")
 	r.queuedByThePerson(parked.Key, "approval", 1)
 	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
