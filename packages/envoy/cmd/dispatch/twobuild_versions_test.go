@@ -276,10 +276,11 @@ const owedWork = `
 // the embedding windows the block-index tick's window arm writes (refs.DocumentsOwedWindows,
 // refs.ItemsOwedWindows, as cmd/dispatch-seed's checkNoOwedWindows asks): every pass a write
 // starts has run, so a read answers what it answers from then on.
-// Advance the fixture's notice due times instead of waiting out the production quiet period. The
-// update wakes the server's normal sweep; the wait still observes the server empty the queue.
+// Wake the index pass after the fixture writes commit. Advance notice due times without waiting
+// for the production quiet period; still wait for the normal sweep to empty the queue.
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
+	wakeTwoBuildBlockIndex(t, database)
 	ctx := context.Background()
 	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [10]int
@@ -750,7 +751,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
+	env := map[string]string{blockIndexWakeSetting: "1"}
+	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
@@ -820,7 +822,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.cut, abbreviatedBody(textAtTheCut.body), readBackChainAtTheCut, abbreviatedBody(versionAtTheCut.body))
 	}
 
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, env)
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s started on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
@@ -1124,13 +1126,14 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
+	env := map[string]string{blockIndexWakeSetting: "1"}
+	builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
 	if hasTable(t, builds.database, "server_process_version_forms") {
 		previousForms = strconv.Itoa(registeredVersionForms)
 	}
-	builds.startCurrent(t, nil)
+	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
 	previousSide, currentSide := &sides[0], &sides[1]
 	previous := previousSide.process

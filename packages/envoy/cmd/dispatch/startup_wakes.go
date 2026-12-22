@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
+const blockIndexTestWakeChannel = "dispatch_test_block_index"
+
 func (startup *startupState) configureWakes() {
 	database, documentService := startup.database, startup.documentService
 	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
@@ -48,6 +50,10 @@ func (startup *startupState) configureWakes() {
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
+	var blockIndexTestWake <-chan struct{}
+	if startup.boot.BlockIndexTestWake {
+		blockIndexTestWake = listenerHub.Wake(blockIndexTestWakeChannel)
+	}
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	checkStatesWake := listenerHub.Wake(api.CheckStatesOwedChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
@@ -113,6 +119,7 @@ func (startup *startupState) configureWakes() {
 		gitHubAuthority:      gitHubAuthorityWake,
 		excerpts:             excerptsWake,
 		editNotices:          editNoticesWake,
+		blockIndexTest:       blockIndexTestWake,
 		events:               eventsWake,
 		checkStates:          checkStatesWake,
 		factsEvents:          factsEventsWake,

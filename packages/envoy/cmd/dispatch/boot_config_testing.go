@@ -109,6 +109,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	if err := testHookBool(env, "DISPATCH_TEST_SEARCH_INDEX_BACKGROUND", boot.TestHooksEnabled, &boot.SearchIndexBackground); err != nil {
 		return bootConfig{}, err
 	}
+	if err := testHookBool(env, "DISPATCH_TEST_BLOCK_INDEX_WAKE", boot.TestHooksEnabled, &boot.BlockIndexTestWake); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.HTTPDrain > httpDrainBeforeDocuments {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout)
