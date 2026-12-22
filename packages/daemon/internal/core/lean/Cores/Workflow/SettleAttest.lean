@@ -1216,7 +1216,8 @@ theorem attestedInputs_from_view {a b : State} (ha : a.attests = b.attests)
   unfold attestedInputs attestationTargets
   rw [ha, ht]
 
-theorem staleListedJoin_from_view {a b : State} (hv : a.tasks.map view = b.tasks.map view) (t : Task) :
+theorem staleListedJoin_from_view {a b : State} (hv : a.tasks.map view = b.tasks.map view)
+    (hr : a.rows = b.rows) (t : Task) :
     staleListedJoin a t = staleListedJoin b t := by
   have reads (id : String) :
       (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
@@ -1226,13 +1227,14 @@ theorem staleListedJoin_from_view {a b : State} (hv : a.tasks.map view = b.tasks
     obtain ⟨hf, hview⟩ := taskOf_view hv id
     obtain ⟨-, -, hline, hhead, -, hpass⟩ := view_eq hview
     exact ⟨hf, by unfold implements; rw [hline], hpass, hhead⟩
-  unfold staleListedJoin
+  unfold staleListedJoin completedFallbackAttester
+  rw [hr]
   simp only [fun id => (reads id).1, fun id => (reads id).2.1, fun id => (reads id).2.2.1,
     fun id => (reads id).2.2.2]
 
 theorem finishAttested_staleListedJoin (st : Stepping) (t : Task) :
     staleListedJoin (finishAttested st).s t = staleListedJoin st.s t :=
-  staleListedJoin_from_view (finishAttested_rows_view st).2 t
+  staleListedJoin_from_view (finishAttested_rows_view st).2 (finishAttested_rows_view st).1 t
 
 theorem retriesListedInput_from_view {a b : State} (ha : a.attests = b.attests)
     (he : a.evidence = b.evidence) (hr : a.runs = b.runs)
@@ -1663,10 +1665,10 @@ def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :
   let T := X.s.tasks.getD k default
   let owedT := X.s.owed.filter fun o => o.task == T.id
   let L := lastAfter X.s.lastEffect owedT
-  let p := rejoinPlace T
+  let p := rejoinPlaceIn X.s T
   let step := (stepAt T p).1
   { s := { X.s with
-      tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1,
+      tasks := X.s.tasks.set k (RejoinedIn X.s T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1,
       rows := X.s.rows.map (fun row => if row.task == T.id && row.place == p && row.role == step.role
         then rejoinedRow row else row),
       linked := if step.role == Reviewer then withoutLinkedDecisions X.s.linked else X.s.linked },
@@ -1681,18 +1683,24 @@ def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :
 /-- While a task of `x` verifies, the rejoin of a task that implements nothing, whose first attesting place is on its
 line, carried or not, is the wait for that verifying (`waitVerifying`). -/
 theorem rejoin_verifying_at (x : Stepping) (n : Nat) {c : Bool}
-    (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlace (x.s.tasks.getD n default))).2 = true)
+    (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlaceIn x.s (x.s.tasks.getD n default))).2 = true)
     (hv : aTaskVerifies x.s.tasks = true) : rejoinAttester x n c = waitVerifying x n := by
-  unfold rejoinPlace at hok
-  unfold rejoinAttester
-  dsimp only [Id.run, pure, bind]
-  rw [hok]
-  simp only [hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rcases hw : attestationWindow (x.s.tasks.getD n default) with ⟨first, last⟩
+  simp only [rejoinPlaceIn, hw] at hok
+  simp only [rejoinAttester, hw, Id.run, pure, bind, hok, hv, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+
+theorem rejoinPlaceIn_nonimplementing (s : State) (t : Task) (hi : implements t = false) :
+    rejoinPlaceIn s t = firstAttesting t := by
+  rcases hw : attestationWindow t with ⟨first, last⟩
+  have hl : last = 0 := by
+    have he := attestationWindow_last t
+    simpa only [hw, lastImplementation_of_implements hi] using he
+  simp only [rejoinPlaceIn, firstAttesting, hw, hl, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
 
 theorem rejoin_verifying (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.tasks.getD n default) = false)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true)
     (hv : aTaskVerifies x.s.tasks = true) : rejoinAttester x n c = waitVerifying x n :=
-  rejoin_verifying_at x n (by simpa [rejoinPlace, hi] using hok) hv
+  rejoin_verifying_at x n (by rwa [rejoinPlaceIn_nonimplementing _ _ hi]) hv
 
 theorem rejoinedFrom_verifying (x : Stepping) (n : Nat) {c : Bool} (hv : aTaskVerifies x.s.tasks = true) :
     rejoinedFrom x n c = waitVerifying x n := by
@@ -1700,31 +1708,40 @@ theorem rejoinedFrom_verifying (x : Stepping) (n : Nat) {c : Bool} (hv : aTaskVe
   (simp only [hv, ↓reduceIte]) <;> rfl
 
 theorem rejoin_full_at (x : Stepping) (n : Nat) {c : Bool}
-    (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlace (x.s.tasks.getD n default))).2 = true) :
+    (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlaceIn x.s (x.s.tasks.getD n default))).2 = true) :
     rejoinAttester x n c = rejoinedFrom x n c := by
-  unfold rejoinPlace at hok
-  unfold rejoinAttester rejoinedFrom Rejoined rejoinPlace
-  dsimp only [Id.run, pure, bind]
-  rw [hok]
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rcases hw : attestationWindow (x.s.tasks.getD n default) with ⟨first, last⟩
+  simp only [rejoinPlaceIn, hw] at hok
+  simp only [rejoinAttester, rejoinedFrom, RejoinedIn, rejoinPlaceIn, hw, Id.run, pure, bind,
+    hok, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   split
   · rfl
-  · simp only [emit_eq, mootOwed_eq, putTask, clearRejoinedRound_eq, List.append_assoc, List.singleton_append]
-    rfl
+  · split <;> simp only [emit_eq, mootOwed_eq, putTask, clearRejoinedRound_eq,
+      List.append_assoc, List.singleton_append] <;> rfl
 
 theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.tasks.getD n default) = false)
     (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true) :
     rejoinAttester x n c = rejoinedFrom x n c :=
-  rejoin_full_at x n (by simpa [rejoinPlace, hi] using hok)
+  rejoin_full_at x n (by rwa [rejoinPlaceIn_nonimplementing _ _ hi])
+
+theorem rejoin_exact_in (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
+    (hok : (stepAt (x.s.tasks.getD n default) (rejoinPlaceIn x.s (x.s.tasks.getD n default))).2 = true)
+    (hv : aTaskVerifies x.s.tasks = false) (c : Bool := false) :
+    (rejoinAttester x n c).s.tasks.getD n default = RejoinedIn x.s (x.s.tasks.getD n default) ∧
+    ∃ l, (rejoinAttester x n c).effects = x.effects ++ l ∧ AsksJoinIn x.s (x.s.tasks.getD n default) l := by
+  rw [rejoin_full_at x n hok]
+  unfold rejoinedFrom
+  simp only [hv, Bool.false_eq_true, ↓reduceIte, getD_set_self hn]
+  refine ⟨rfl, _, rfl, _, ?_, rfl, rfl, rfl, rfl⟩
+  exact List.mem_append_right _ (List.mem_singleton_self _)
 
 theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
     (hok : let t := x.s.tasks.getD n default
-      (stepAt t (firstAttesting t)).2 = false) :
+      (stepAt t (rejoinPlaceIn x.s t)).2 = false) :
     rejoinAttester x n c = x := by
-  unfold rejoinAttester
-  dsimp only [Id.run, pure, bind] at hok ⊢
-  rw [hok]
-  rfl
+  rcases hw : attestationWindow (x.s.tasks.getD n default) with ⟨first, last⟩
+  simp only [rejoinPlaceIn, hw] at hok
+  simp only [rejoinAttester, hw, Id.run, pure, bind, hok, Bool.not_false, ↓reduceIte]
 
 /-- While a task of `x` verifies, the rejoin moves nothing: it is `x`, or the wait for that verifying. -/
 theorem rejoin_of_verifying (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = true) (c : Bool := false) :

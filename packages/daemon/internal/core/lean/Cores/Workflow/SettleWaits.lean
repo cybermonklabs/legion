@@ -30,9 +30,22 @@ def WaitHop (effects : List Effect) (before after : Task) : Prop :=
     after = { next with wait := WaitAttestation } ∧ pre.effects <+: effects ∧
     ∃ ended ∈ effects.drop pre.effects.length, ended.kind = EffectEndStep ∧ ended.step.task = before.id
 
+/-- A merging replay can restore its saved completed place instead of taking a next-step wait. -/
+def ReplayRestoreHop (effects : List Effect) (before after : Task) : Prop :=
+  let base := { before with wait := "" }
+  before.wait = WaitAttestation ∧ merges before = true ∧
+  ∃ pre : Stepping, ∃ j < pre.s.tasks.length, ∃ resume : Int64,
+    pre.s.tasks.getD j default = base ∧
+    fallbackReplayNext pre.s base = (resume, true, clearAttestationReplay base) ∧
+    after = { clearAttestationReplay base with «at» := resume, wait := WaitAttestation } ∧
+    pre.effects <+: effects ∧
+    ∃ ended ∈ effects.drop pre.effects.length, ended.kind = EffectEndStep ∧ ended.step.task = before.id
+
 inductive WaitPath (effects : List Effect) (source : Task) : Task → Prop
   | same : WaitPath effects source source
   | next {before after : Task} : WaitPath effects source before → WaitHop effects before after →
+      WaitPath effects source after
+  | restore {before after : Task} : WaitPath effects source before → ReplayRestoreHop effects before after →
       WaitPath effects source after
 
 theorem WaitHop.mono {a b : List Effect} {u v : Task} (h : WaitHop a u v) (hab : a <+: b) :
@@ -43,17 +56,27 @@ theorem WaitHop.mono {a b : List Effect} {u v : Task} (h : WaitHop a u v) (hab :
   rw [List.drop_append_of_le_length (List.IsPrefix.length_le hp)]
   exact List.mem_append_left _ hm
 
+theorem ReplayRestoreHop.mono {a b : List Effect} {u v : Task} (h : ReplayRestoreHop a u v) (hab : a <+: b) :
+    ReplayRestoreHop b u v := by
+  obtain ⟨hw, hg, pre, j, hj, p, he, hReplay, hv, hp, endStep, hm, hk⟩ := h
+  obtain ⟨rest, rfl⟩ := hab
+  refine ⟨hw, hg, pre, j, hj, p, he, hReplay, hv, hp.trans ⟨rest, rfl⟩, endStep, ?_, hk⟩
+  rw [List.drop_append_of_le_length (List.IsPrefix.length_le hp)]
+  exact List.mem_append_left _ hm
+
 theorem WaitPath.mono {a b : List Effect} {u v : Task} (h : WaitPath a u v) (hab : a <+: b) :
     WaitPath b u v := by
   induction h with
   | same => exact .same
   | next _ hh ih => exact .next ih (hh.mono hab)
+  | restore _ hh ih => exact .restore ih (hh.mono hab)
 
 theorem WaitPath.trans {effects : List Effect} {u v w : Task} (huv : WaitPath effects u v)
     (hvw : WaitPath effects v w) : WaitPath effects u w := by
   induction hvw with
   | same => exact huv
   | next _ hh ih => exact .next ih hh
+  | restore _ hh ih => exact .restore ih hh
 
 theorem WaitPath.source {effects : List Effect} {u v : Task} (h : WaitPath effects u v)
     (hr : v.state = TaskRunning) (hw : v.wait = WaitAttestation) :
@@ -65,6 +88,16 @@ theorem WaitPath.source {effects : List Effect} {u v : Task} (h : WaitPath effec
     have hid : b.id = a.id := by rw [e]
     have hl : b.line = a.line := by rw [e]
     have hr' : b.state = TaskRunning := by rw [e] at hr; exact hr
+    obtain ⟨hs₀, hw₀, hid₀, hl₀⟩ := ih hr' hw'
+    exact ⟨hs₀, hw₀, hid₀.trans hid, hl₀.trans hl⟩
+  | @restore b a _ hh ih =>
+    obtain ⟨hw', _, _, _, _, _, _, _, e, -⟩ := hh
+    have hid : b.id = a.id := by rw [e]; exact (clearAttestationReplay_id _).symm
+    have hl : b.line = a.line := by rw [e]; exact (clearAttestationReplay_line _).symm
+    have hr' : b.state = TaskRunning := by
+      rw [e] at hr
+      change (clearAttestationReplay { b with wait := "" }).state = TaskRunning at hr
+      rwa [clearAttestationReplay_state] at hr
     obtain ⟨hs₀, hw₀, hid₀, hl₀⟩ := ih hr' hw'
     exact ⟨hs₀, hw₀, hid₀.trans hid, hl₀.trans hl⟩
 
@@ -421,7 +454,7 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     split
     · rename_i hs
       simp only [Bool.and_eq_true, beq_iff_eq] at hs
-      refine ⟨_, rfl, stale_rejoin_step hx.1 hn hs.1.1 hs.1.2 hs.2 (fun _ _ _ _ => hW.2 n), ?_⟩
+      refine ⟨_, rfl, stale_rejoin_step hx.1 hn hs.1 hs.2 (fun _ _ _ _ => hW.2 n), ?_⟩
       refine hx.2.frame (rejoin_frame x n false).1 fun _ hw => ?_
       rcases rejoin_task x n hxl false with he | ⟨he, -⟩ | ⟨-, -, -, he⟩
       · rw [he]; exact .same

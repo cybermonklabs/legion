@@ -1,4 +1,5 @@
 import Cores.Workflow.ProofsBase
+import Cores.Workflow.GateRules
 
 namespace Workflow.C5Frames
 
@@ -240,14 +241,14 @@ def StaleListedJoinSource (original : Task) : Prop :=
     let snapshot := (finishAttested pass).s
     let t := snapshot.tasks.getD i default
     t.id = original.id ∧ t.line = original.line ∧
-      (joinInputs snapshot.tasks t).2 = true ∧ t.state = TaskRunning ∧ staleListedJoin snapshot t = true
+      (joinInputs snapshot.tasks t).2 = true ∧ staleListedJoin snapshot t = true
 
 def JoinedByStaleRefusal (s : State) (e : Event) (task : String) : Prop :=
   let r := e.report
   let t := Case.task s r
   let code := (attestationOf s t (Case.row s r) (Case.entry s r) r (Case.current s r) (Case.late s r)).2.1
   e.kind = EventReport ∧ t ∈ s.tasks ∧ t.id = task ∧ staleRefusalRejoin s t code = true ∧
-    (stepAt t (firstAttesting t)).2 = true
+    (stepAt t (SettleAttest.rejoinPlaceIn s t)).2 = true
 
 /-- An attestation rejoin comes from a settle or a taken report's settle pass, or directly from an
 unspent stale refusal on the source report. Under the loaded input's distinct ids a pass uses the

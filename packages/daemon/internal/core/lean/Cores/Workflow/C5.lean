@@ -2170,48 +2170,55 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
 
 /-- The join is the witness for the starts the rejoin withdraws; its caller provides the exact cause. -/
 theorem Ok.rejoinAttester_cause {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
-    (hc : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
+    (hc : (stepAt (st.s.tasks.getD ti default)
+      (SettleAttest.rejoinPlaceIn st.s (st.s.tasks.getD ti default))).2 = true →
       C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id) :
     Ok s e A (rejoinAttester st ti c) := by
+  rcases hwin : attestationWindow (st.s.tasks.getD ti default) with ⟨first, last⟩
   unfold Workflow.rejoinAttester
-  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
+  simp only [hwin, Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
   · exact h
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
+    have hg' : (stepAt (st.s.tasks.getD ti default)
+        (SettleAttest.rejoinPlaceIn st.s (st.s.tasks.getD ti default))).2 = true := by
+      simp only [SettleAttest.rejoinPlaceIn, hwin]
       exact Bool.of_not_eq_true (fun he => hg (by simp only [he, Bool.not_false]))
     have hj := hc hg'
-    refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
-      (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
-        (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
-    case heff =>
-      simp only [emit_eq, mootOwed_eq, List.append_assoc]
-      rfl
-    case hi => simp only [emit_eq, mootOwed_eq, h.issue]
-    case ho => simp only [emit_eq, mootOwed_eq, h.owner]
-    case ha => simp only [emit_eq, mootOwed_eq, h.applied]
-    case howed =>
-      intro o hoo
-      simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
-      exact Or.inl hoo.1
-    case hp =>
-      exact paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
-        (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
-          (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial
-    case hk =>
-      intro f hf
-      simp only [List.mem_singleton] at hf
-      subst hf
-      exact ⟨show EffectJoin ≠ EffectClose by decide, show EffectJoin ≠ EffectMoot by decide⟩
-    case hw =>
-      intro o _ hmo
-      exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
-        Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
-    case hlines =>
-      simp only [emit_eq, mootOwed_eq]
-      exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
+    cases hreplay : completedFallbackAttester st.s (st.s.tasks.getD ti default) first last <;>
+      simp only [hreplay, Bool.false_eq_true, ↓reduceIte]
+    all_goals
+      refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
+        (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
+          (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
+      case heff =>
+        simp only [emit_eq, mootOwed_eq, List.append_assoc]
+        rfl
+      case hi => simp only [emit_eq, mootOwed_eq, h.issue]
+      case ho => simp only [emit_eq, mootOwed_eq, h.owner]
+      case ha => simp only [emit_eq, mootOwed_eq, h.applied]
+      case howed =>
+        intro o hoo
+        simp only [emit_eq, mootOwed_eq, List.mem_filter] at hoo
+        exact Or.inl hoo.1
+      case hp =>
+        exact paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
+          (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
+            (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial
+      case hk =>
+        intro f hf
+        simp only [List.mem_singleton] at hf
+        subst hf
+        exact ⟨show EffectJoin ≠ EffectClose by decide, show EffectJoin ≠ EffectMoot by decide⟩
+      case hw =>
+        intro o _ hmo
+        exact Or.inl ⟨rfl, Or.inl ⟨_, List.mem_singleton_self _,
+          Or.inr ⟨rfl, (beq_iff_eq.mp hmo).symm, by rw [beq_iff_eq.mp hmo]; exact hj⟩⟩⟩
+      case hlines =>
+        simp only [emit_eq, mootOwed_eq]
+        exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
 
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
@@ -2230,6 +2237,13 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
     rcases hc hd original ho hid hline with hi | hr
     · have hs : implements original = false := by unfold implements; rw [hline]; exact hi
       refine Or.inl ⟨hs, ?_⟩
+      have hz := lastImplementation_of_implements hi
+      have hplace : SettleAttest.rejoinPlaceIn st.s (st.s.tasks.getD ti default) =
+          firstAttesting (st.s.tasks.getD ti default) := by
+        rcases hwin : attestationWindow (st.s.tasks.getD ti default) with ⟨first, last⟩
+        have hl : last = 0 := by simpa only [hwin, hz] using attestationWindow_last (st.s.tasks.getD ti default)
+        simp [SettleAttest.rejoinPlaceIn, firstAttesting, hwin, hl]
+      rw [hplace] at hok
       unfold stepAt firstAttesting
       rw [hline]
       exact hok
@@ -2891,14 +2905,16 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     split
     · rename_i hstale
       simp only [Bool.and_eq_true, beq_iff_eq] at hstale
-      have hxEq : x.s.tasks.getD n default = (Workflow.finishAttested st).s.tasks.getD n default :=
-        (hxi'.2 n (Nat.le_refl n)).of_ne (by rw [hstale.1.2]; exact SettleFrame.running_ne_passed)
+      have hxRead :
+          (x.s.tasks.getD n default).id = ((Workflow.finishAttested st).s.tasks.getD n default).id ∧
+          (x.s.tasks.getD n default).line = ((Workflow.finishAttested st).s.tasks.getD n default).line := by
+        rcases hxi'.2 n (Nat.le_refl n) with he | ⟨-, he⟩ <;> rw [he] <;> exact ⟨rfl, rfl⟩
       have hC : Ok s e A (rejoinAttester x n false) := by
         apply Ok.rejoinAttester hx hev hsa hsl
         intro _ original _ hid hline
-        rw [hxEq] at hid hline
-        exact Or.inr (Or.inr ⟨st, n, hn, hid.symm, hline.symm, hstale.1.1, hstale.1.2, hstale.2⟩)
-      exact ⟨_, rfl, hC, fun _ => SettleFrame.stale_rejoin_step hxi' hn hstale.1.1 hstale.1.2 hstale.2
+        exact Or.inr (Or.inr ⟨st, n, hn, hxRead.1.symm.trans hid.symm,
+          hxRead.2.symm.trans hline.symm, hstale.1, hstale.2⟩)
+      exact ⟨_, rfl, hC, fun _ => SettleFrame.stale_rejoin_step hxi' hn hstale.1 hstale.2
         (fun _ _ _ _ => hW.2 n)⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩

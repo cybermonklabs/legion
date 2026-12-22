@@ -279,7 +279,11 @@ theorem runEntries_put_other (runs : List Run) (run : Run) (id : String) (place 
   · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hnew]
     rw [← List.filter_append, List.take_append_drop]
   · have htask := Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.mp (hf rfl).2).1
-    exact hset runs i (by simp [p, htask, hne])
+    change (runs.getD i default).task = run.task at htask
+    apply hset
+    change ((runs.getD i default).task == id && (runs.getD i default).place == place &&
+      (runs.getD i default).role == role) = false
+    simp only [htask, beq_eq_false_iff_ne.mpr hne, Bool.false_and]
 
 private def entryFrameControl : List Run :=
   [{ (default : Run) with task := "t", place := 2, role := "tester", entry := 1 }]
@@ -300,6 +304,37 @@ theorem firstAttesting_of_line {t u : Task} (h : t.line = u.line) :
     firstAttesting t = firstAttesting u := by
   unfold firstAttesting
   rw [attestationWindow_line h]
+
+abbrev WindowState := Option (Int64 × Int64) × Int64 × Int64
+
+def windowStep (last : Int64) (step : LineStep) (a : WindowState) : Id (ForInStep WindowState) :=
+  let p := a.2.1
+  let first := a.2.2
+  if step.attests then
+    if p ≥ last then pure (.done (some (p, last), p, first))
+    else pure (.yield (none, p + 1, if first == 0 then p else first))
+  else pure (.yield (none, p + 1, first))
+
+def windowResult (last : Int64) (a : WindowState) : Int64 × Int64 :=
+  a.1.getD (a.2.2, last)
+
+theorem window_eq (t : Task) :
+    attestationWindow t =
+      windowResult (lastImplementation t)
+        (Id.run (forIn t.line (none, 1, 0) (windowStep (lastImplementation t)))) := by
+  unfold attestationWindow windowStep windowResult
+  simp only [Id.run]
+  rfl
+
+theorem attestationWindow_last (t : Task) : (attestationWindow t).2 = lastImplementation t := by
+  rw [window_eq]
+  generalize lastImplementation t = last
+  refine forIn_invariant _ _ _ (fun a => (windowResult last a).2 = last) rfl ?_
+  intro step a _
+  unfold windowStep
+  split
+  · split <;> rfl
+  · rfl
 
 /-- The guard reads the target's id and implementation flag, the evidence, and the entry number at the
 current step. Moving a different task, or writing a non-entry field on a run, is not a new retry. -/
@@ -770,102 +805,6 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
   · simp only [↓reduceIte, ite_true]
     rw [rememberHeldRetroAgent_attests]
     exact h
-theorem runs_tellEnded (st : Stepping) (ended : Notice) : (tellEnded st ended).s.runs = st.s.runs := by
-  unfold tellEnded
-  split <;> rfl
-
-theorem runs_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
-    (takeMerge st t step claim ended).s.runs = st.s.runs := by
-  unfold takeMerge
-  dsimp only [Id.run, pure, bind]
-  rcases entryRun st.s.runs t.id t.«at» step.role with ⟨run, hr⟩
-  rcases taskIndex st.s.tasks t.id with ⟨i, hi⟩
-  exact runs_tellEnded _ _
-theorem runEntries_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    (id : String) (place : Int64) (role : String) :
-    runEntries id place role (holdsStart st t mb c ended).2.s.runs = runEntries id place role st.s.runs := by
-  unfold holdsStart
-  dsimp only [Id.run, pure, bind]
-  split
-  · unfold holdRetro
-    dsimp only [Id.run, pure, bind]
-    repeat' split
-    all_goals first | rfl | rw [runs_tellEnded]
-  · split
-    · unfold awaitChildren
-      dsimp only [Id.run, pure, bind]
-      split <;> first | rfl | exact runEntries_beforeWait _ _ _ _
-    · split <;> rfl
-
-theorem runs_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
-    (waitAgent st t step start since).s.runs = st.s.runs := by
-  unfold waitAgent
-  dsimp only [Id.run, pure, bind]
-  obtain ⟨_, _, _, he⟩ := mootAgentTask_eq st t.id Core.EntrySuperseded
-  rw [he]
-
-theorem runEntries_enterReady_other (st : Stepping) (t : Task) (step : LineStep) (claim reason : String)
-    (mb : Bool) (c : Handoff) (n : Notice) (fromAgent : Bool) (failed : FailedInput) {x : String} (hx : t.id ≠ x)
-    (p : Int64) (r : String) :
-    runEntries x p r (enterReady st t step claim mb c reason n fromAgent failed).s.runs =
-      runEntries x p r st.s.runs := by
-  have hmoot (q : Stepping) : (mootAgentTask q t.id Core.EntrySuperseded).s.runs = q.s.runs := by
-    obtain ⟨_, _, _, h⟩ := mootAgentTask_eq q t.id Core.EntrySuperseded
-    rw [h]
-  have hremember (q : Stepping) : (rememberRunningAgent q t step claim).s.runs = q.s.runs := by
-    obtain ⟨_, h⟩ := rememberRunningAgent_eq q t step claim
-    rw [h]
-  have hmootOwed (q : Stepping) (p : Owed → Bool) (why : Core.Withdrawal) :
-      (mootOwed q p why).s.runs = q.s.runs := by rw [mootOwed_eq]
-  unfold enterReady
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals simp only [Id.run, pure, bind, show ∀ q e, (emit q e).2.s.runs = q.s.runs from fun _ _ => rfl,
-    show ∀ q k o, (owe q k o).s.runs = q.s.runs from fun _ _ _ => rfl,
-    runs_takeMerge, runs_tellEnded, hremember, hmoot, hmootOwed]
-  all_goals first | rfl | exact runEntries_put_other _ _ _ _ _ hx
-
-theorem runEntries_enter_other (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (ended : Notice) {id : String} (hne : t.id ≠ id) (p : Int64) (r : String)
-    (hget : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id ∧
-      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at» = t.«at» ∧
-      (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).line = t.line) :
-    runEntries id p r (enter st t mb c reason ended).s.runs = runEntries id p r st.s.runs := by
-  let F := forgetRunningAgent st t.id
-  obtain ⟨_, hF⟩ := forgetRunningAgent_eq st t.id
-  have hR := runEntries_holdsStart F t mb c ended id p r
-  have hshape : EnterShape st (holdsStart F t mb c ended).2 t := by
-    unfold F
-    rw [hF]
-    exact holdsStart_shape _ _ _ _ _
-  have hindex := EnterShape.index hshape
-  have htask := WriteShape.getD hshape hget
-  unfold enter
-  dsimp only [Id.run, pure, bind]
-  generalize he : holdsStart F t mb c ended = result at hR hindex htask
-  have h : holdsStart (forgetRunningAgent st t.id) t mb c ended = result := he
-  rw [h]
-  obtain ⟨held, out⟩ := result
-  have hreads : runEntries id p r out.s.runs = runEntries id p r st.s.runs := by
-    exact hR.trans (by unfold F; rw [hF])
-  have hne' : (out.s.tasks.getD (taskIndex out.s.tasks t.id).1 default).id ≠ id := by
-    rw [hindex, htask.1]
-    exact hne
-  cases held <;> dsimp only
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    split
-    · rw [runs_tellEnded, runEntries_put_other _ _ _ _ _ hne']
-      exact hreads
-    · split
-      · rw [runs_tellEnded, runs_waitAgent]
-        repeat' split
-        all_goals rw [mootOwed_eq]
-        all_goals exact hreads
-      · exact (runEntries_enterReady_other _ _ _ _ _ _ _ _ _ _ hne' p r).trans hreads
-  · simp only [↓reduceIte]
-    obtain ⟨_, hremember⟩ := rememberHeldRetroAgent_eq out t.id
-    rw [hremember]
-    exact hreads
 
 /-! ## One pass of the loop that returns the failed inputs -/
 
@@ -1175,8 +1114,7 @@ theorem retriesListedInput_congr {a b : State} (t : Task) (role : String)
     (failedInputs a t t.«at» (entryRun a.runs t.id t.«at» role).1.entry).any (fun id => id != t.id)) =
     (!(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
       (failedInputs b t t.«at» (entryRun b.runs t.id t.«at» role).1.entry).any (fun id => id != t.id))
-  rw [hentry, failedInputs_eq_filter, failedInputs_eq_filter, hids]
-  simp only [failedEvidence, hevidence]
+  simp only [hentry, failedInputs_eq_filter, hids, failedEvidence, hevidence]
 
 theorem failedExternalFor_ne_own (st : Stepping) (ti : Nat) (id : String)
     (hm : id ∈ failedExternalFor st ti) : id ≠ (st.s.tasks.getD ti default).id := by
@@ -1302,6 +1240,12 @@ theorem clearAttestationReplay_pass (t : Task) : (clearAttestationReplay t).pass
   rcases binarySearchFunc t.joinedInputs (attestationReplayKey t.id) (fun x key => compare x.key key) with ⟨i, found⟩
   cases found <;> rfl
 
+theorem clearAttestationReplay_state (t : Task) : (clearAttestationReplay t).state = t.state := by
+  unfold clearAttestationReplay
+  dsimp only
+  rcases binarySearchFunc t.joinedInputs (attestationReplayKey t.id) (fun x key => compare x.key key) with ⟨i, found⟩
+  cases found <;> rfl
+
 /-- Replay can only keep the row or remove its replay marker. -/
 theorem fallbackReplayNext_task (s : State) (t : Task) :
     (fallbackReplayNext s t).2.2 = t ∨ (fallbackReplayNext s t).2.2 = clearAttestationReplay t := by
@@ -1312,7 +1256,8 @@ theorem fallbackReplayNext_task (s : State) (t : Task) :
   split
   · exact Or.inr rfl
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  generalize hLoop : Id.run (forIn _ _ _) = result
+  generalize hLoop : (forIn (_ : List Nat) (none : Option (Int64 × Bool × Task)) _ :
+    Id (Option (Int64 × Bool × Task))).run = result
   have h : ∀ x ∈ result, x.2.2 = t := by
     rw [← hLoop]
     refine forIn_invariant _ _ _ (fun r => ∀ x ∈ r, x.2.2 = t) (by simp) ?_

@@ -704,6 +704,7 @@ MODULES = {
         "Cores.Workflow.ProofsAttest",
     ],
     "Cores.Workflow.C5Frames": [
+        "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.C5Points": [

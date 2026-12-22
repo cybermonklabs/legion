@@ -308,8 +308,9 @@ def RejoinsStaleListed (s : State) (t : Task) : Prop :=
 
 theorem RejoinsStaleListed.of_guard {s : State} {t : Task}
     (h : ((joinInputs s.tasks t).2 && staleListedJoin s t) = true) :
-    RejoinsStaleListed s t :=
-  Bool.and_eq_true.mp h
+    RejoinsStaleListed s t := by
+  change (joinInputs s.tasks t).2 = true ∧ staleListedJoin s t = true
+  simpa only [Bool.and_eq_true] using h
 
 theorem RejoinsStaleListed.window {s : State} {t : Task} (h : RejoinsStaleListed s t) :
     (attestationWindow t).1 ≠ 0 ∧ (attestationWindow t).2 ≠ 0 := by
@@ -328,7 +329,7 @@ own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
     (¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
-      ¬ ListedRetry s t) ∧
+      ¬ ListedRetry s t ∧ staleListedJoin s t = false) ∧
     ReviewLets s t
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
@@ -391,8 +392,7 @@ def RejoinedIn (s : State) (t : Task) : Task :=
   let u := if completedFallbackAttester s t first last then
     { t with joinedInputs := putInput t.joinedInputs { key := attestationReplayKey t.id, head := toString t.«at» } }
   else t
-  { u with «at» := rejoinPlaceIn s t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1,
-    joinAttempt := t.joinAttempt + 1 }
+  { u with «at» := rejoinPlaceIn s t, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
 
 def AsksJoinIn (s : State) (t : Task) (l : List Effect) : Prop :=
   ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = t.id ∧ f.join.attempt = t.joinAttempt + 1 ∧

@@ -259,26 +259,6 @@ theorem phase_merging_merges {t : Task} (h : phaseAt t = Merging) : merges t = t
     · rw [hx] at h
       exact List.any_eq_true.mpr ⟨x, List.mem_of_getElem? hx, by simpa using h⟩
 
-private abbrev WindowState := Option (Int64 × Int64) × Int64 × Int64
-
-private def windowStep (last : Int64) (step : LineStep) (a : WindowState) : Id (ForInStep WindowState) :=
-  let p := a.2.1
-  let first := a.2.2
-  if step.attests then
-    if p ≥ last then pure (.done (some (p, last), p, first))
-    else pure (.yield (none, p + 1, if first == 0 then p else first))
-  else pure (.yield (none, p + 1, first))
-
-private def windowResult (last : Int64) (a : WindowState) : Int64 × Int64 :=
-  a.1.getD (a.2.2, last)
-
-private theorem window_eq (t : Task) :
-    attestationWindow t =
-      windowResult (lastImplementation t)
-        (Id.run (forIn t.line (none, 1, 0) (windowStep (lastImplementation t)))) := by
-  unfold attestationWindow windowStep windowResult
-  simp only [Id.run]
-  rfl
 
 private theorem window_scan {limit : Nat} (hbound : limit < 2 ^ 62) (last : Int64) :
     ∀ (line : List LineStep) (k : Nat) (first : Int64), k + line.length ≤ limit →
