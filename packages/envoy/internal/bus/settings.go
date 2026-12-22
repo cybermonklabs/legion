@@ -19,9 +19,9 @@ const (
 
 // StreamsOperatorMadeEnvVar is the setting of a program whose streams and buckets other steps
 // make: set to 1, the program's start reads every stream and bucket it needs and makes none,
-// stopping, naming the store and the step that makes it, when one is missing (StoreNotMade,
-// MissingStoreRepair), but a missing copied bucket (CopiedBuckets), which is ErrBucketMissing here
-// as everywhere, since `envoy-infra buckets create` makes it; its client runs no keeper, a
+// stopping, naming the store and the step that makes it, when one is missing (MissingStore), but
+// a missing copied bucket (CopiedBuckets), which is ErrBucketMissing here as everywhere, since
+// `envoy-infra buckets create` makes it; its client runs no keeper, a
 // bucket's age is left as its maker set it (SetKeyValueMaxAge, ClearKeyValueMaxAge), and the
 // retention switch sends no stream update (switchRetention). The topology Job makes each store
 // of its table (topology.Declared), and the hub's session listener, which runs with the setting

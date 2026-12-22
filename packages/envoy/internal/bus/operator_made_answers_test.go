@@ -47,6 +47,8 @@ func (js lookupAnswers) KeyValue(string) (nats.KeyValue, error) {
 // 10008, which a cluster gives while it has no meta leader, end the ensure of the notification
 // stream and the open of a bucket with that answer and not with ErrStreamNotMade, and neither
 // sends a create or an update. The row of 10059 is the control: both end with ErrStreamNotMade.
+// The stream's ensure reads through the client's refusal reads, as every ensure of a client's
+// stream does (ensureStreamReported).
 func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_answered_open"
@@ -82,7 +84,7 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			js := lookupAnswers{JetStreamContext: client.JS(), answer: row.answer}
-			streamErr := client.ensureStream(t.Context(), js, capsAnUnsetStream, atStart)
+			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, js), capsAnUnsetStream, atStart)
 			_, bucketErr := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 			for _, open := range []struct {
 				what string
@@ -105,9 +107,10 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 }
 
 // A client with StreamsOperatorMadeEnvVar set whose stream is deleted while it runs makes no
-// stream when it reconnects: its reconnect hook reads the stream, fails naming it with
-// ErrStreamNotMade's text, and the hub still holds no stream. The wait ends at the first failed
-// hook or at a stream the hub holds, so a reconnect that makes the stream fails the test at once.
+// stream when it reconnects: its reconnect hook reads the stream and fails naming it, its maker,
+// the session listener, and the variable's removal, since the client owns the stream, followed by
+// the server's answer; the hub still holds no stream. The wait ends at the first failed hook or at
+// a stream the hub holds, so a reconnect that makes the stream fails the test at once.
 func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -150,7 +153,8 @@ func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
 		t.Fatalf("after the reconnect %s reads %v, want it still missing", Stream, err)
 	}
 	logged := fmt.Sprint(logs.recordsWithMsg(t, failed)[0]["error"])
-	if !strings.Contains(logged, Stream) || !strings.Contains(logged, ErrStreamNotMade.Error()) {
-		t.Fatalf("the failed reconnect hook logged %q, want it to name %s and %q", logged, Stream, ErrStreamNotMade)
+	const want = "ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it, or remove ENVOY_STREAMS_OPERATOR_MADE from this process (nats: stream not found)"
+	if !strings.HasSuffix(logged, want) {
+		t.Fatalf("the failed reconnect hook logged %q, want it to end with %q", logged, want)
 	}
 }

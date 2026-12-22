@@ -165,8 +165,8 @@ func (c *creates) RequestWithContext(ctx context.Context, subject string, data [
 
 // A start with ENVOY_STREAMS_OPERATOR_MADE=1 (bus.StreamsOperatorMadeEnvVar) makes no stream: on a
 // hub that lacks ENVOY_CI_EVENTS it sends no create and ends at once with the
-// *bus.StoreNotMadeError of the stream itself, whose repair is its maker's, the topology Job that
-// applies its row, and which carries the hub's "not found" answer to the start's read of the
+// *bus.StoreNotMadeError of the stream itself, which names its maker's repair, the topology Job
+// that applies its row, followed by the hub's "not found" answer to the start's read of the
 // stream; once the stream exists it starts on it.
 func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	t.Parallel()
@@ -175,11 +175,11 @@ func TestTheCILaneStartMakesNoStreamWhenStreamsAreOperatorMade(t *testing.T) {
 	began := time.Now()
 	err := ensureCIEventsStream(context.Background(), sent, true, 2*time.Minute, logging.New("test"))
 	var notMade *bus.StoreNotMadeError
-	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName || notMade.Repair() != bus.RepairTopologyJob {
-		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream whose repair is bus.RepairTopologyJob", ciLaneStreamName, err)
+	if !errors.Is(err, bus.ErrStreamNotMade) || !errors.As(err, &notMade) || notMade.Stream != ciLaneStreamName {
+		t.Fatalf("the operator-made start on a hub with no %s = %v, want a *bus.StoreNotMadeError of the stream", ciLaneStreamName, err)
 	}
-	notFound := &reconcile.APIError{Code: 404, ErrCode: 10059, Description: "stream not found"}
-	if want := bus.StoreNotMade(ciLaneStreamName, true, notFound).Error(); err.Error() != want {
+	const want = "ENVOY_CI_EVENTS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: the topology Job makes it from its table, and a change to the Job's pod template runs the Job again (stream not found (status 404, error code 10059))"
+	if err.Error() != want {
 		t.Fatalf("the operator-made start on a hub with no %s ended with\n%s\nwant\n%s", ciLaneStreamName, err, want)
 	}
 	if got := sent.sent.Load(); got != 0 || time.Since(began) > 30*time.Second {

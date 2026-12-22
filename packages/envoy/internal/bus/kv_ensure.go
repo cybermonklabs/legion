@@ -133,7 +133,7 @@ func namedRequest(request string, err error) error {
 // it, and its writer was told it landed. The operator creates such a bucket with
 // `envoy-infra buckets create` (CreateMissingCopiedBucket). Every other bucket is created when
 // missing, but on the connection of a client with StreamsOperatorMadeEnvVar set, where a missing
-// one is StoreNotMade, naming the stream and the step that makes it.
+// one is the error naming the bucket and the step that makes it (MissingStore).
 //
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
 // conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
@@ -213,7 +213,9 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// (readsOwnRefusals), so a request the grant refuses ends its step at once naming the refusal,
 	// and with its errors named (namedJetStream), so a send nats.go refuses while it reconnects
 	// ends its step at once as ErrReconnecting.
-	js = owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads := owner.readsOwnRefusals(conn, namedJetStream(conn, js))
+	reads.createsMissing = mode != openOnly
+	js = reads
 	// lookUpBucket is the one lookup this call makes, here and again while it waits a member out,
 	// so the two are the same request, and it names its own error rather than leave each caller
 	// to name it. The name wraps the server's answer with %w (namedRequest), so awaitBucketApplied
@@ -226,18 +228,16 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
 	// A start with StreamsOperatorMadeEnvVar set makes and raises no bucket: its maker made it, at
-	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere,
-	// read first: `envoy-infra buckets create` makes it, and a listener's start waits for it again
-	// on that error alone (cmd/listener's openExisting), holding at its gates. Any other missing
-	// bucket is StoreNotMade, of a store the process makes with the variable unset where this open
-	// would create it (openOrCreate).
+	// the deployment's copies. A missing copied bucket is ErrBucketMissing there as everywhere, read
+	// first: `envoy-infra buckets create` makes it, and a listener's start waits for it again on that
+	// error alone (cmd/listener's openExisting), holding at its gates.
 	operatorMade := owner != nil && owner.operatorMade
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
 		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound) && operatorMade:
-		err = StoreNotMade(stream, mode == openOrCreate, err)
+		// The lookup's answer names the missing bucket's maker already (refusalReads).
 	case errors.Is(err, nats.ErrBucketNotFound):
 		// A create the server leaves unanswered is sent again, where an unanswered update is not
 		// (updateStream, internal/bus/stream.go). A second identical create finds the

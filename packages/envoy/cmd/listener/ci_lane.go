@@ -32,8 +32,8 @@ const ciLaneStartPause = time.Second
 //
 // With operatorMade, the start's ENVOY_STREAMS_OPERATOR_MADE (bus.StreamsOperatorMadeEnvVar), it
 // makes no stream: it reads the stream the topology Job made, and a stream the hub lacks ends the
-// start at once with the stream's *bus.StoreNotMadeError, which names that Job and carries the
-// hub's answer to the read that found the stream missing (operatorMadeStreams).
+// start at once with the stream's *bus.StoreNotMadeError (bus.MissingStore), which names that Job
+// and carries the hub's answer to the read that found the stream missing (operatorMadeStreams).
 //
 // A failure that is no refusal (ciLaneStartRefused) is tried again until guard, the hang guard the
 // bucket opens take too: the hub answers so while the stream has no leader, as during a hub
@@ -113,8 +113,8 @@ const (
 
 // operatorMadeStreams is the requester of a start that makes no stream
 // (bus.StreamsOperatorMadeEnvVar): it sends every request but a stream create, which it refuses
-// before sending it with the stream's *bus.StoreNotMadeError, a store this start makes with the
-// variable unset. Its consumer creates still go out.
+// before sending it with the stream's *bus.StoreNotMadeError (bus.MissingStore), a store this start
+// makes with the variable unset. Its consumer creates still go out.
 //
 // readAnswers holds, by stream, the hub's last error answer to a read of the stream: CreateOnly
 // sends a stream's create only right after a read whose answer found the stream missing, so the
@@ -126,7 +126,7 @@ type operatorMadeStreams struct {
 
 func (o *operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
-		return nil, bus.StoreNotMade(stream, true, o.readAnswers[stream])
+		return nil, bus.MissingStore(stream, true, true, o.readAnswers[stream])
 	}
 	msg, err := o.Requester.RequestWithContext(ctx, subject, data)
 	if stream, ok := strings.CutPrefix(subject, streamInfoPrefix); ok && err == nil {

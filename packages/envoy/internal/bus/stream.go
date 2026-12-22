@@ -1578,9 +1578,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	return update.sent.Subjects, nil
 }
 
-// ErrStreamNotMade is a stream or a bucket a start with StreamsOperatorMadeEnvVar set found
-// missing: such a start makes no store, since another step makes each one. Every such error is a
-// *StoreNotMadeError, which names the store and that step.
+// ErrStreamNotMade is a stream or a bucket a process with StreamsOperatorMadeEnvVar set found
+// missing: such a process makes no store, since another step makes each one. Every such error is a
+// *StoreNotMadeError, which names the store and that step (MissingStore).
 var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store")
 
 // Repair is the step a message names for a missing store: the one that makes it
@@ -1626,19 +1626,33 @@ func MissingStoreRepair(stream string) Repair {
 	return RepairSessionListener
 }
 
-// StoreNotMadeError is a store a process with StreamsOperatorMadeEnvVar set found missing: Stream
-// is its name, KV_<bucket> for a bucket, and ProcessMakesIt whether the process makes it with the
-// variable unset. It reads as ErrStreamNotMade and as the server's answer.
+// StoreNotMadeError is a store of a row or of the session listener's start that a process with
+// StreamsOperatorMadeEnvVar set found missing (MissingStore): Stream is its name, KV_<bucket> for a
+// bucket, and ProcessMakesIt whether the process makes it with the variable unset. It reads as
+// ErrStreamNotMade and as the server's answer.
 type StoreNotMadeError struct {
 	Stream         string
 	ProcessMakesIt bool
 	answer         error
 }
 
-// StoreNotMade is the error of a process with StreamsOperatorMadeEnvVar set that found stream
-// missing; answer is the server's, nil where the process sent nothing.
-func StoreNotMade(stream string, processMakesIt bool, answer error) *StoreNotMadeError {
-	return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
+// MissingStore is the error of a process that found stream missing, KV_<bucket> for a bucket, and
+// the one place a missing store's message is made: operatorMade is whether the process has
+// StreamsOperatorMadeEnvVar set, processMakesIt whether it makes the store with the variable unset,
+// and answer the server's answer to the read that found it missing, nil where the process sent
+// none. The message names the repair of the store's maker (MissingStoreRepair) and is followed by
+// the answer, which the error reads as too. A copied bucket is ErrBucketMissing named for its
+// stream, with the variable set or not, since no process makes one. With the variable set any
+// other store is a *StoreNotMadeError. With it unset the message names no variable.
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	switch repair := MissingStoreRepair(stream); {
+	case repair == RepairBucketsCreate:
+		return &missingStoreError{text: stream + ": " + ErrBucketMissing.Error(), reads: withAnswer([]error{ErrBucketMissing}, answer)}
+	case operatorMade:
+		return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
+	default:
+		return &missingStoreError{text: followedByAnswer(fmt.Sprintf("%s is missing: %v", stream, repair), answer), reads: withAnswer(nil, answer)}
+	}
 }
 
 // Repair is the repair the error names, MissingStoreRepair of its stream.
@@ -1653,27 +1667,47 @@ func (e *StoreNotMadeError) Error() string {
 	if repair == RepairSessionListener && e.ProcessMakesIt {
 		message += ", or remove " + StreamsOperatorMadeEnvVar + " from this process"
 	}
-	if e.answer != nil {
-		message += " (" + e.answer.Error() + ")"
-	}
-	return message
+	return followedByAnswer(message, e.answer)
 }
 
 func (e *StoreNotMadeError) Unwrap() []error {
-	if e.answer == nil {
-		return []error{ErrStreamNotMade}
+	return withAnswer([]error{ErrStreamNotMade}, e.answer)
+}
+
+// missingStoreError is an error of MissingStore that is no *StoreNotMadeError: its message, which
+// reads as each error of reads.
+type missingStoreError struct {
+	text  string
+	reads []error
+}
+
+func (e *missingStoreError) Error() string { return e.text }
+
+func (e *missingStoreError) Unwrap() []error { return e.reads }
+
+func followedByAnswer(message string, answer error) string {
+	if answer == nil {
+		return message
 	}
-	return []error{ErrStreamNotMade, e.answer}
+	return message + " (" + answer.Error() + ")"
+}
+
+func withAnswer(errs []error, answer error) []error {
+	if answer == nil {
+		return errs
+	}
+	return append(errs, answer)
 }
 
 // readOperatorMadeStream is ensureStreamWithConfig for a client with StreamsOperatorMadeEnvVar
 // set: it reads the stream, sent again while the server leaves the read unanswered (readAgain),
-// and returns the subjects it carries, and a stream it finds missing is a *StoreNotMadeError of a
-// store the process makes with the variable unset, since only an owning client ensures it. It
-// writes nothing: no create, no reconcile, no role-lane migration. The stream's configuration is
-// its maker's, so cfg and defaultsAnUnsetCap, which decide what a reconcile writes, are not read.
-// A start (atStart) that finds the stream with no leader, as a raise its maker just made leaves
-// it, waits for one, as ensureStreamWithConfig does, since a write sent now draws no answer.
+// and returns the subjects it carries. A stream it finds missing ends it with js's answer, which
+// names the stream's maker, since the client's ensure reads through its own refusal reads
+// (ensureStreamReported, refusalReads). It writes nothing: no create, no reconcile, no role-lane
+// migration. The stream's configuration is its maker's, so cfg and defaultsAnUnsetCap, which
+// decide what a reconcile writes, are not read. A start (atStart) that finds the stream with no
+// leader, as a raise its maker just made leaves it, waits for one, as ensureStreamWithConfig does,
+// since a write sent now draws no answer.
 func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, _ *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
@@ -1681,8 +1715,6 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	read := Stream + " STREAM.INFO"
 	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	switch {
-	case errors.Is(err, nats.ErrStreamNotFound):
-		return nil, StoreNotMade(Stream, true, err)
 	case unanswered(err) || ctx.Err() != nil:
 		return nil, namedRequest(read, err)
 	case err != nil:

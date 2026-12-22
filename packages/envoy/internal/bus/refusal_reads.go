@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/nats-io/nats.go"
 )
@@ -73,12 +75,16 @@ func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) ref
 // owns its connection, found once when it is built; nil when no client owns it. conn is that
 // connection, whose server's version decides which subject a consumer's create is sent to
 // (consumerCreateSubject). Publish leaves sendStored to read its own refusals; the embedded
-// namedRequests takes its watch.
+// namedRequests takes its watch. Where owner has StreamsOperatorMadeEnvVar set, a stream read or a
+// bucket lookup the server answers "not found" returns the error that names the store's maker
+// (missing), so every open through it names that maker. createsMissing is whether the open it
+// serves creates a bucket it finds missing where the variable is unset (openKeyValue).
 type refusalReads struct {
 	nats.JetStreamContext
-	owner     *Client
-	conn      *nats.Conn
-	unwatched bool
+	owner          *Client
+	conn           *nats.Conn
+	unwatched      bool
+	createsMissing bool
 }
 
 // refusalCall watches the whole refusal-reading call, including any pre-send version read. Its
@@ -97,11 +103,26 @@ func refusedVia[T any](r refusalReads, subjects []string, send func() (T, error)
 }
 
 func (r refusalReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
+	info, err := refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
 		return refusedVia(r, []string{jsAPI("STREAM.INFO", stream)}, func() (*nats.StreamInfo, error) {
 			return r.JetStreamContext.StreamInfo(stream, opts...)
 		})
 	})
+	return info, r.missing(stream, err)
+}
+
+// missing is err, r's answer to a read of stream (KV_<bucket> for a bucket), as MissingStore names
+// it where the answer is that the stream is not there and r's owner has StreamsOperatorMadeEnvVar
+// set; an answer a refusalReads under r named already is left as it is. The owner makes the store
+// with the variable unset where it owns the notification stream (ConnectOwningStream) or keeps the
+// bucket (WithKeptBuckets), or where the open r serves creates it (createsMissing).
+func (r refusalReads) missing(stream string, err error) error {
+	if r.owner == nil || !r.owner.operatorMade || !BucketMissing(err) || errors.Is(err, ErrStreamNotMade) || errors.Is(err, ErrBucketMissing) {
+		return err
+	}
+	bucket, isBucket := strings.CutPrefix(stream, "KV_")
+	makes := r.createsMissing || stream == Stream && r.owner.streamConfig != nil || isBucket && slices.Contains(r.owner.keptBuckets, bucket)
+	return MissingStore(stream, true, makes, err)
 }
 
 func (r refusalReads) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -340,11 +361,12 @@ func consumerActionAnswer(data []byte) (*nats.ConsumerInfo, error) {
 // KeyValue is the lookup of a bucket: one read of its stream (nats.go@v1.55.0 kv.go:397-418,
 // js.go:193-199).
 func (r refusalReads) KeyValue(bucket string) (nats.KeyValue, error) {
-	return refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
+	kv, err := refusalCall(r, context.Background(), func(r refusalReads) (nats.KeyValue, error) {
 		return refusedVia(r, []string{bucketOpenSubject(bucket)}, func() (nats.KeyValue, error) {
 			return r.JetStreamContext.KeyValue(bucket)
 		})
 	})
+	return kv, r.missing("KV_"+bucket, err)
 }
 
 // AccountInfo is one request, the account's JetStream info (nats.go@v1.55.0 jsm.go:400-430): the

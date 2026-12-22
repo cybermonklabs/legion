@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -158,8 +159,8 @@ func TestStreamPresenceFollowsEachRead(t *testing.T) {
 		message       string
 	}{
 		{name: "unknown to present", initial: streamUnknown, want: streamPresent, found: true},
-		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: fmt.Errorf("%s is missing: %v (%w)", bus.Stream, bus.RepairSessionListener, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
-		{name: "present to missing with the variable", initial: streamPresent, want: streamMissing, operatorMade: true, logged: bus.StoreNotMade(bus.Stream, false, natsgo.ErrStreamNotFound), level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing", initial: streamPresent, want: streamMissing, logged: errors.New("ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"), level: slog.LevelError, message: "the NATS stream is missing"},
+		{name: "present to missing with the variable", initial: streamPresent, want: streamMissing, operatorMade: true, logged: errors.New("ENVOY_NOTIFICATIONS is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"), level: slog.LevelError, message: "the NATS stream is missing"},
 		{name: "still missing", initial: streamMissing, want: streamMissing},
 		{name: "missing to present", initial: streamMissing, want: streamPresent, found: true, level: slog.LevelInfo, message: "the NATS stream is back"},
 		{name: "present to unknown", initial: streamPresent, want: streamUnknown, err: bus.ErrPublishDenied, level: slog.LevelWarn, message: "could not read the NATS stream"},

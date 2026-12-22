@@ -74,7 +74,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			p.WaitExit(t, "the stream check")
 			out := p.Output.String()
-			want := fmt.Sprintf("%s is missing: %v (%v)", bus.Stream, bus.RepairSessionListener, natsgo.ErrStreamNotFound)
+			const want = "ENVOY_NOTIFICATIONS is missing: restart the hub's session listener (envoy-nats-listener), whose start makes it (nats: stream not found)"
 			naming := p.logLines("level=ERROR", bus.Stream)
 			if p.Cmd.ProcessState.ExitCode() != 1 || len(naming) != 1 {
 				t.Errorf("exit code %d and %d ERROR lines naming %s, want exit 1 and one line, the refused start:\n%s", p.Cmd.ProcessState.ExitCode(), len(naming), bus.Stream, out)
