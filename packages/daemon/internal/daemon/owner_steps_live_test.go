@@ -425,77 +425,116 @@ func (p *liveProof) check(name string, body func()) {
 		}
 	}()
 	body()
+	if p.t.Failed() {
+		p.t.FailNow()
+	}
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// planWritten is the owner's session, the architect's claim of the walk's issue, writing plan.md on
-// the issue with one block `:::plan_task{#a steps="<steps>"}` through the real `dispatch artifact`
-// command, which prints the document's reference `dispatch://<KEY>/artifact/plan-md`, and the
-// daemon's own client reading it back at version 1 with its blocks. The document's id, which
-// register_plan takes, is the one the issue's own read of its documents names for that slug
-// (GET /api/v1/issues/{key}/summary). It answers that id.
-func (l *ownerStepsLive) planWritten(steps []string) string {
-	t := l.t
+// issueDocument is one document of an issue's own read of its documents
+// (GET /api/v1/issues/{key}/summary).
+type issueDocument struct {
+	ID            string `json:"id"`
+	Slug          string `json:"slug"`
+	LatestVersion int    `json:"latest_version"`
+}
+
+// architectWritesPlan runs the owner's session, the architect's claim of the walk's issue, through
+// the real `dispatch artifact --issue <KEY> --name plan.md --content <content>` of the CLI checkout
+// root, with cliHome as the command's home. It answers what the command printed, its exit code,
+// and the documents the issue's own read lists after it.
+func (r *ownerStepsRig) architectWritesPlan(root, cliHome, content string) (string, int, []issueDocument) {
+	t := r.t
 	t.Helper()
-	owner := l.worker(claim.RoleArchitect)
-	shell := cliShell{t: t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
-	out, code := shell.bun(nil, dispatchCLI(l.reads.root), "artifact", "--issue", l.key, "--name", "plan.md", "--content", planOf(steps...))
-	printed := string(out.stdout) + string(out.stderr)
-	if code != 0 {
-		t.Fatalf("`dispatch artifact --issue %s --name plan.md` as the owner's session %s exited %d: %s", l.key, owner.session, code, printed)
-	}
-	if ref := "dispatch://" + l.key + "/artifact/plan-md"; !strings.Contains(printed, ref) {
-		t.Fatalf("`dispatch artifact --issue %s --name plan.md` printed %q, want the reference %s", l.key, printed, ref)
-	}
+	owner := r.worker(claim.RoleArchitect)
+	shell := cliShell{t: t, dir: cliHome, session: owner.session, base: r.dispatch.base, token: r.dispatch.token}
+	out, code := shell.bun(nil, dispatchCLI(root), "artifact", "--issue", r.key, "--name", "plan.md", "--content", content)
 	var summary struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
+		Documents []issueDocument `json:"documents"`
 	}
-	if err := l.personRead("/api/v1/issues/"+l.key+"/summary", &summary); err != nil {
-		t.Fatalf("read the documents of %s: %v", l.key, err)
+	if err := r.personRead("/api/v1/issues/"+r.key+"/summary", &summary); err != nil {
+		t.Fatalf("read the documents of %s: %v", r.key, err)
+	}
+	return string(out.stdout) + string(out.stderr), code, summary.Documents
+}
+
+// planWrittenAt fails the test unless an architectWritesPlan wrote plan.md: the command exited 0
+// and printed the document's reference `dispatch://<KEY>/artifact/plan-md`, the issue lists one
+// document of that slug, and the daemon's own client reads it back at version 1 as one plan_task
+// block task holding attributes. It answers the document's id, which register_plan takes.
+func (r *ownerStepsRig) planWrittenAt(printed string, code int, documents []issueDocument, task string, attributes map[string]string) string {
+	t := r.t
+	t.Helper()
+	if ref := "dispatch://" + r.key + "/artifact/plan-md"; code != 0 || !strings.Contains(printed, ref) {
+		t.Fatalf("`dispatch artifact --issue %s --name plan.md` exited %d and printed %q, want 0 and the reference %s", r.key, code, printed, ref)
 	}
 	id := ""
-	for _, document := range summary.Documents {
+	for _, document := range documents {
 		if document.Slug == "plan-md" {
+			if id != "" || document.LatestVersion != 1 {
+				t.Fatalf("the documents of %s are %+v, want one plan-md at version 1", r.key, documents)
+			}
 			id = document.ID
 		}
 	}
 	if id == "" {
-		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
+		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", r.key, documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 as the daemon: %v", id, err)
 	}
-	want := strings.Join(steps, " ")
-	if len(read.Blocks) != 1 || read.Blocks[0].Type != "plan_task" || read.Blocks[0].ID != "a" || read.Blocks[0].Attributes["steps"] != want || read.IssueKey != l.key {
-		t.Fatalf("%s at version 1 reads %+v, want one plan_task block a with steps %q on %s", id, read, want, l.key)
+	if read.ArtifactID != id || read.IssueKey != r.key || read.Version != 1 || len(read.Blocks) != 1 ||
+		read.Blocks[0].Type != "plan_task" || read.Blocks[0].ID != task {
+		t.Fatalf("%s at version 1 reads %+v, want one plan_task block %s on %s", id, read, task, r.key)
 	}
-	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 reads one plan_task block a, steps %q", owner.session, id, l.key, want)
+	for name, want := range attributes {
+		if got := read.Blocks[0].Attributes[name]; got != want {
+			t.Fatalf("%s at version 1 gives block %s %s %q, want %q", id, task, name, got, want)
+		}
+	}
 	return id
 }
 
-// planRegistered is the owner giving version 1 of plan, before the gate opens, with
-// POST /legion/v1/plans/register under the architect's claim grant: 200, the plan at version 1 with
-// one task a naming steps.
+// planTaken is register_plan of plan at version 1 under the architect's claim grant: 200, the plan
+// at version 1 with one task naming steps, which the daemon's plan rows record. It answers the
+// answer's body.
+func (r *ownerStepsRig) planTaken(plan, task string, steps []string) string {
+	t := r.t
+	t.Helper()
+	status, body := r.registerPlan(plan, 1)
+	if status != http.StatusOK {
+		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
+	}
+	var taken api.PlanRegisterResponse
+	decodeInto(t, "the answer of register_plan", body, &taken)
+	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != task ||
+		!slices.Equal(taken.Plan.Tasks[0].Steps, steps) || r.planRows() == 0 {
+		t.Fatalf("register_plan answered %s, want version 1 with one task %s naming %v, recorded", body, task, steps)
+	}
+	return strings.TrimSpace(body)
+}
+
+// planWritten is the owner's session writing plan.md on the issue with one block
+// `:::plan_task{#a steps="<steps>"}` (architectWritesPlan, planWrittenAt). It answers the
+// document's id.
+func (l *ownerStepsLive) planWritten(steps []string) string {
+	l.t.Helper()
+	want := strings.Join(steps, " ")
+	printed, code, documents := l.architectWritesPlan(l.reads.root, l.reads.cliHome, planOf(steps...))
+	id := l.planWrittenAt(printed, code, documents, "a", map[string]string{"steps": want})
+	l.note("the owner's session %s wrote plan.md (%s) on %s with `dispatch artifact`; version 1 reads one plan_task block a, steps %q", l.worker(claim.RoleArchitect).session, id, l.key, want)
+	return id
+}
+
+// planRegistered is the owner giving version 1 of plan, before the gate opens (planTaken).
 func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	t := l.t
 	t.Helper()
 	if got := string(l.d.state().Issues[l.key].Phase); got != string(phase.Admitted) {
 		t.Fatalf("%s stands in %s when its owner gives its plan, want admitted, before its gate opens", l.key, got)
 	}
-	status, body := l.registerPlan(plan, 1)
-	var taken api.PlanRegisterResponse
-	if status != http.StatusOK {
-		t.Fatalf("register_plan of %s version 1 = %d %s, want 200", plan, status, body)
-	}
-	decodeInto(t, "the answer of register_plan", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" || !slices.Equal(taken.Plan.Tasks[0].Steps, steps) {
-		t.Fatalf("register_plan answered %s, want version 1 with one task a naming %v", body, steps)
-	}
-	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
+	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", l.planTaken(plan, "a", steps))
 }
 
 // ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of

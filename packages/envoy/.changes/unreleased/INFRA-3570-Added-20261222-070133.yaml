@@ -6,7 +6,8 @@ body: |-
   `attests`, `workspace` and the issue-tree form of `needs` stay staged at 24.
   Serve this release only once every Legion daemon that reads plans from this Dispatch reads a
   task's `pull_request`: an older daemon would run the task as new work, with an implementer, a
-  branch and a pull request of its own.
+  branch and a pull request of its own. Once it serves, roll no such daemon back below that release
+  while a plan holds a `pull_request`.
   Serve it, and roll it back, only beside a Dispatch of schema 20 or later: a build below 20
   answers `409 DOC_NEWER_CONTENT` for a plan that holds a `pull_request`, and admits no page while
   it lives beside a process of 23.

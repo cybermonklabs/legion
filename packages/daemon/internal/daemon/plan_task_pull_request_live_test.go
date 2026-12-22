@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,9 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
@@ -69,16 +66,11 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 			r.check(run.name+"/architect-cli-write", func() {
 				artifact = writePullRequestPlan(r, checkout, logs, control)
 			})
-			r.check(run.name+"/plan-taken", func() {
-				registerPullRequestPlan(r, artifact, control)
-			})
 			if !control {
-				r.check(run.name+"/runs-on-the-pr", func() {
-					r.reviewAndMergePullRequest()
-					if t.Failed() {
-						t.FailNow()
-					}
+				r.check(run.name+"/plan-taken", func() {
+					t.Logf("register_plan = 200 %s", r.planTaken(artifact, "t", []string{"reviewer", "acceptance:owner"}))
 				})
+				r.check(run.name+"/runs-on-the-pr", r.reviewAndMergePullRequest)
 			}
 			completed = true
 		})
@@ -91,95 +83,37 @@ func TestPlanTaskPullRequestLive(t *testing.T) {
 	}
 }
 
+// writePullRequestPlan is the architect's write of reviewPullRequestPlan through the real CLI
+// (architectWritesPlan), kept in logs/architect-cli-write.txt. The control's build refuses the
+// attribute: the command fails with its write refusal, and the issue lists its spec, no plan.md,
+// and the daemon holds no plan rows. The head's build takes it (planWrittenAt), and the id of
+// plan.md is the answer.
 func writePullRequestPlan(r *importedRig, checkout, logs string, control bool) string {
 	t := r.t
 	t.Helper()
-	owner := r.worker(claim.RoleArchitect)
-	shell := cliShell{t: t, dir: t.TempDir(), session: owner.session, base: r.dispatch.base, token: r.dispatch.token}
-	out, code := shell.bun(nil, dispatchCLI(checkout), "artifact", "--issue", r.key, "--name", "plan.md", "--content", r.reviewPullRequestPlan())
-	if err := os.WriteFile(filepath.Join(logs, "architect-cli-write.txt"),
-		fmt.Appendf(nil, "exit %d\nstdout:\n%s\nstderr:\n%s", code, out.stdout, out.stderr), 0o600); err != nil {
+	printed, code, documents := r.architectWritesPlan(checkout, t.TempDir(), r.reviewPullRequestPlan())
+	if err := os.WriteFile(filepath.Join(logs, "architect-cli-write.txt"), fmt.Appendf(nil, "exit %d\n%s", code, printed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	printed := string(out.stdout) + string(out.stderr)
-	t.Logf("dispatch artifact --issue %s --name plan.md as architect %s exited %d:\n%s", r.key, owner.session, code, printed)
-
-	var summary struct {
-		Key       string `json:"key"`
-		Documents []struct {
-			ID            string `json:"id"`
-			Slug          string `json:"slug"`
-			LatestVersion int    `json:"latest_version"`
-		} `json:"documents"`
+	t.Logf("dispatch artifact --issue %s --name plan.md as architect %s exited %d:\n%s", r.key, r.worker(claim.RoleArchitect).session, code, printed)
+	if !slices.ContainsFunc(documents, func(document issueDocument) bool { return document.ID == r.specs[r.key] }) {
+		t.Fatalf("Dispatch did not list %s's spec among its documents: %+v", r.key, documents)
 	}
-	if err := r.personRead("/api/v1/issues/"+r.key+"/summary", &summary); err != nil {
-		t.Fatalf("read the documents of %s: %v", r.key, err)
+	if !control {
+		id := r.planWrittenAt(printed, code, documents, "t", map[string]string{"pull_request": r.pullRequest(), "steps": "reviewer acceptance:owner"})
+		t.Logf("plan.md version 1 holds task t with pull_request %s and steps reviewer acceptance:owner", r.pullRequest())
+		return id
 	}
-	var listedSpec bool
-	var id string
-	for _, doc := range summary.Documents {
-		listedSpec = listedSpec || doc.ID == r.specs[r.key]
-		if doc.Slug == "plan-md" {
-			if control || doc.ID == "" || doc.LatestVersion != 1 || id != "" {
-				t.Fatalf("unexpected plan.md in the documents of %s: %+v", r.key, summary.Documents)
-			}
-			id = doc.ID
-		}
+	const refusal = `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`
+	if code == 0 || !strings.Contains(printed, refusal) {
+		t.Fatalf("expected a nonzero CLI exit with %q, got %d: %s", refusal, code, printed)
 	}
-	if summary.Key != r.key || !listedSpec {
-		t.Fatalf("Dispatch did not list %s and its known primary document: %+v", r.key, summary)
+	if slices.ContainsFunc(documents, func(document issueDocument) bool { return document.Slug == "plan-md" }) {
+		t.Fatalf("the refused write left a plan.md among the documents of %s: %+v", r.key, documents)
 	}
-	if control {
-		const refusal = `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`
-		if code == 0 || !strings.Contains(printed, refusal) {
-			t.Fatalf("expected a nonzero CLI exit with %q, got %d: %s", refusal, code, printed)
-		}
-		t.Logf("Dispatch lists the issue's spec and no plan.md")
-		return ""
+	if rows := r.planRows(); rows != 0 {
+		t.Fatalf("the daemon holds %d plan rows of %s after the refused write, want none", rows, r.key)
 	}
-	ref := "dispatch://" + r.key + "/artifact/plan-md"
-	if code != 0 || !strings.Contains(printed, ref) || id == "" {
-		t.Fatalf("the CLI must exit 0 and print %s, and Dispatch must list a plan.md: exit %d, documents %+v", ref, code, summary.Documents)
-	}
-	read, err := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil)).PlanDocument(t.Context(), id, 1)
-	if err != nil {
-		t.Fatalf("read plan.md version 1 with ?blocks=true: %v", err)
-	}
-	if read.ArtifactID != id || read.IssueKey != r.key || read.Version != 1 || len(read.Blocks) != 1 {
-		t.Fatalf("read %+v, want plan.md version 1 with one block on %s", read, r.key)
-	}
-	block := read.Blocks[0]
-	if block.Type != "plan_task" || block.ID != "t" || block.Attributes["pull_request"] != r.pullRequest() || block.Attributes["steps"] != "reviewer acceptance:owner" {
-		t.Fatalf("read block %+v, want plan_task t with pull_request=%q and steps=%q", block, r.pullRequest(), "reviewer acceptance:owner")
-	}
-	t.Logf("plan.md version 1 read with ?blocks=true: %+v", block)
-	return id
-}
-
-func registerPullRequestPlan(r *importedRig, artifact string, control bool) {
-	t := r.t
-	t.Helper()
-	if control {
-		// Use a valid ID so the request reaches Dispatch's document lookup rather than failing input validation.
-		const missing = "197fe33d-a79f-430b-8102-c8e714e756a6"
-		status, body := r.registerPlan(missing, 1)
-		var refusal api.Failure
-		decodeInto(t, "register_plan refusal", body, &refusal)
-		if rows := r.planRows(); status != http.StatusNotFound || refusal.Code != "ARTIFACT_NOT_ON_ISSUE" || rows != 0 {
-			t.Fatalf("register_plan = %d %s, stored plan rows = %d; want 404 ARTIFACT_NOT_ON_ISSUE and no rows", status, body, rows)
-		}
-		t.Logf("register_plan = %d %s; no plan, task or step rows", status, body)
-		return
-	}
-	status, body := r.registerPlan(artifact, 1)
-	if status != http.StatusOK {
-		t.Fatalf("register_plan = %d %s, want 200", status, body)
-	}
-	var taken api.PlanRegisterResponse
-	decodeInto(t, "register_plan response", body, &taken)
-	if taken.Plan.Version != 1 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "t" ||
-		!slices.Equal(taken.Plan.Tasks[0].Steps, []string{"reviewer", "acceptance:owner"}) || r.planRows() == 0 {
-		t.Fatalf("register_plan = %s, want a recorded version 1 with task t and its two steps", body)
-	}
-	t.Logf("register_plan = %d %s", status, body)
+	t.Logf("Dispatch lists the issue's spec and no plan.md; the daemon holds no plan, task or step rows")
+	return ""
 }

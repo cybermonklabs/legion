@@ -1,7 +1,8 @@
 // Regenerate fixtures.json, splices.json, task-form-near.json, task-form-live.json,
 // task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json,
 // testdata/plan-with-pull-request.json and schema/editor-node-names.json from the browser editor.
-// The staged plan comes from testdata/plan-with-pull-request.md, outside the writable corpus.
+// The plan holding a task's pull request comes from testdata/plan-with-pull-request.md, apart from
+// the corpus.
 // task-form-live.json also takes testdata/task-form-live-main.json, which
 // `bun run gen/capture-main-live.ts --main <checkout>` writes from task-form-live.ts's MAIN.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
@@ -58,7 +59,7 @@ const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
-const stagedPlanOut = join(here, "..", "testdata", "plan-with-pull-request.json");
+const pullRequestPlanOut = join(here, "..", "testdata", "plan-with-pull-request.json");
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
 // it is given, and a window per corpus file would buy nothing. It is also the global one, because
@@ -90,12 +91,13 @@ for (const file of readdirSync(corpus)
   fixtures.push(await renderFixture(join(corpus, file), file.replace(/\.md$/, "")));
 }
 
-// A reader can load this stored document, but the writers checked over the corpus cannot create it.
-const stagedPlan = await renderFixture(
+// The plan holding a task's pull request, which TestOlderManifestsReadTypedBlockYjsFixtures reads
+// under a manifest before version 20 as an unknown element.
+const pullRequestPlan = await renderFixture(
   join(here, "..", "testdata", "plan-with-pull-request.md"),
   "plan-with-pull-request"
 );
-const nextStagedPlan = `${JSON.stringify([stagedPlan], null, 2)}\n`;
+const nextPullRequestPlan = `${JSON.stringify([pullRequestPlan], null, 2)}\n`;
 
 // Near misses may be refused by the engine, and a document Go refuses cannot join the corpus.
 // Keep each reading or refusal beside the headless writer's output without requiring a round trip.
@@ -769,7 +771,7 @@ if (check) {
   const currentSplices = readFileSync(spliceOut, "utf8");
   if (
     current !== next ||
-    readFileSync(stagedPlanOut, "utf8") !== nextStagedPlan ||
+    readFileSync(pullRequestPlanOut, "utf8") !== nextPullRequestPlan ||
     currentSplices !== nextSplices ||
     readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
@@ -793,7 +795,7 @@ if (check) {
   console.log(`task-form-paste.json up to date (${pastes.length} pastes)`);
 } else {
   writeFileSync(out, next);
-  writeFileSync(stagedPlanOut, nextStagedPlan);
+  writeFileSync(pullRequestPlanOut, nextPullRequestPlan);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(taskFormNearOut, nextTaskFormNear);
   writeFileSync(taskFormLiveOut, nextTaskFormLive);

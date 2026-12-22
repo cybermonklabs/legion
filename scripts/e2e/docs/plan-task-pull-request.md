@@ -33,13 +33,13 @@ The architect writes `plan.md` with task `t`, the bot's pull request, and the st
   Head serves the attribute at a version that can create it.
 
 - `architect-cli-write`: In the control, the command fails with the attribute's exact write refusal.
-  The issue summary must list the spec but no `plan.md`.
+  The issue summary must list the spec but no `plan.md`, and the daemon must hold no plan, task or plan-step rows.
   On head, the command succeeds and reading version 1 with `?blocks=true` returns task `t` with the bot's pull request and the requested steps.
 
-- `plan-taken`: In the control, an architect's `register_plan` call for a missing artifact returns `404 ARTIFACT_NOT_ON_ISSUE` and the daemon has no plan, task or plan-step rows.
-  On head, Legion records version 1 of the plan and returns task `t` with its two steps.
+- `plan-taken`: On head, Legion records version 1 of the plan and returns task `t` with its two steps.
+  The control runs no such check, since it has no plan to register.
 
-- `runs-on-the-pr`: The control does not reach this check.
+- `runs-on-the-pr`: On head only.
   On head, the reviewer gets the bot's head in a checkout of `deps/x` and attests it.
   The owner accepts and the merger merges that pull request.
   No implementer starts and no additional branch or pull request appears.

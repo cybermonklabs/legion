@@ -45,7 +45,7 @@ func TestReadMatchesProseMirrorJSON(t *testing.T) {
 // release before the one that took an ask's answer out of the markdown, check's ci_repo at 13,
 // plan_task's size, which version 16 reads beside skills and docs, at 15, and plan_task's issue,
 // which version 17 reads, at 16. The test also checks plan_task's pull_request, which version 20
-// reads, at 19; and the staged fixture, which a build of 19 refuses.
+// reads, at 19; and the fixture of a plan holding one, which a build of 19 does not know.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version.
 	fixtures := loadFixtures(t)
@@ -99,7 +99,7 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 			}
 		})
 	}
-	t.Run("staged pull_request", func(t *testing.T) {
+	t.Run("pull_request fixture before its reader", func(t *testing.T) {
 		attribute := Element{Kind: AttributeElement, Block: "plan_task", Name: "pull_request"}
 		versions, declared := attribute.Versions()
 		if !declared {
@@ -113,7 +113,7 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 		t.Cleanup(restore)
 		for _, fx := range loadFixtureFile(t, "plan-with-pull-request.json") {
 			if _, err := readFixtureUpdate(t, fx); !errors.Is(err, ErrUnknownElement) || !strings.Contains(err.Error(), "pull_request") {
-				t.Errorf("version %d reading staged fixture %s: %v, want ErrUnknownElement naming pull_request", version, fx.Name, err)
+				t.Errorf("version %d reading fixture %s: %v, want ErrUnknownElement naming pull_request", version, fx.Name, err)
 			}
 		}
 	})

@@ -6,7 +6,8 @@
  * live editor and reads its document the same way. A fixture that reads otherwise is a defect
  * of the live parse, never of the table, so no fixture is left out and no reading is regenerated.
  * The second row loads testdata/plan-with-pull-request.json through Yjs and checks the engine's
- * reading. `setMarkdown` refuses to create that staged value.
+ * reading. This manifest's `setMarkdown` creates that value, and the manifest of the version before
+ * it refuses to.
  *
  * A load is not an edit: prosemirror-tables' `fixTables`, which gives a table with a header row
  * alone a cell for each column of its empty body row, waits for the table's first edit after
@@ -140,8 +141,8 @@ test("live editor setMarkdown matches every pmdoc fixture table reading", async 
   ).toEqual([]);
 });
 
-test("the live editor reads a stored staged pull request but cannot create it", async () => {
-  const [staged]: Fixture[] = JSON.parse(
+test("the live editor reads a stored pull request, creates one, and the version before cannot", async () => {
+  const [stored]: Fixture[] = JSON.parse(
     readFileSync(
       new URL(
         "../../envoy/internal/dispatch/pmdoc/testdata/plan-with-pull-request.json",
@@ -150,26 +151,39 @@ test("the live editor reads a stored staged pull request but cannot create it", 
       "utf8"
     )
   );
-  if (staged === undefined) throw new Error("no stored plan task fixture");
-  const stored = new Y.Doc();
-  Y.applyUpdate(stored, Buffer.from(staged.yjs_update_v1_b64, "base64"));
-  try {
-    await withMarksEditor(
-      stored,
-      ({ handle, view }) => {
-        const task = view.state.doc.child(1);
-        expect(task.type.name).toBe("plan_task");
-        expect(task.attrs.pull_request).toBe("acme/widgets#41");
-        const live = readDocument(view.state.doc, window.document);
-        expect(live, firstDifference(live, staged.reading)).toEqual(staged.reading);
-        expect(() => handle.setMarkdown(staged.markdown.replace("#imported", "#new-task"))).toThrow(
-          'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
-        );
-      },
-      { blockSchema: serverBlockSchema }
-    );
-  } finally {
-    stored.destroy();
+  if (stored === undefined) throw new Error("no stored plan task fixture");
+  const pasted = stored.markdown.replace("#imported", "#new-task");
+  for (const [blockSchema, creates] of [
+    [serverBlockSchema, true],
+    [{ ...serverBlockSchema, version: serverBlockSchema.version - 1 }, false],
+  ] as const) {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Buffer.from(stored.yjs_update_v1_b64, "base64"));
+    try {
+      await withMarksEditor(
+        doc,
+        ({ handle, view }) => {
+          const task = view.state.doc.child(1);
+          expect(task.type.name).toBe("plan_task");
+          expect(task.attrs.pull_request).toBe("acme/widgets#41");
+          const live = readDocument(view.state.doc, window.document);
+          expect(live, firstDifference(live, stored.reading)).toEqual(stored.reading);
+          if (creates) {
+            handle.setMarkdown(pasted);
+            expect(handle.getMarkdown()).toContain(
+              ':::plan_task{#new-task pull_request="acme/widgets#41"}'
+            );
+          } else {
+            expect(() => handle.setMarkdown(pasted)).toThrow(
+              'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+            );
+          }
+        },
+        { blockSchema }
+      );
+    } finally {
+      doc.destroy();
+    }
   }
 });
 

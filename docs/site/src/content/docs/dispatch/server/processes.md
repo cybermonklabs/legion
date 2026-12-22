@@ -528,7 +528,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 22.
+    This build serves manifest version 23.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -551,6 +551,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Version 20 also reads `attests`, references to `plan_task` blocks in the same plan.
     Versions 20 to 22 preserve both attributes on an edit and refuse to introduce them; version 23 refuses to introduce `attests`, whose creation is staged for version 24, provisionally, until the daemon release that reads it.
     This build serves only once every Legion daemon that reads plans from this Dispatch runs a release that reads a task's `pull_request` (cybermonklabs/legion#11898) or a later one: an older daemon reads no `pull_request`, so it would run the task as new work, with an implementer, a branch and a pull request of its own, beside the pull request the plan names.
+    For the same reason, once this build serves, no such daemon rolls back below that release while a plan holds a `pull_request`.
 
   - Where a task works.
     Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.

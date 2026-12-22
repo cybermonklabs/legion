@@ -541,8 +541,8 @@ filegroup(
 # The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
 # `e2e/artifacts.e2e.ts` reads the corpus; web/src/__tests__/pmdoc-fixtures.ts reads the fixture
 # table and the task form's near-set, live-policy and paste tables. e2e/task-form.e2e.ts reads
-# plan-with-pull-request.md to seed the staged document. The stored-text and span-escape tests
-# read the rest.
+# plan-with-pull-request.md to seed a plan holding a task's pull request. The stored-text and
+# span-escape tests read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",
