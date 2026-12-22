@@ -256,9 +256,12 @@ merge and the first of its stale places is its review step's. -/
 def reviewRerun (t : Task) : Bool :=
   standing t == Merging && t.reruns.head? == some (rolePlace t Reviewer)
 
-/-- The round of `t` stands: at its review step, or since S3 at its review step's rerun at its merge. -/
+/-- A serial review stands at its step or at that step's rerun. A joined lead does not stand alone. -/
 def roundStands (t : Task) : Bool :=
-  standing t == Reviewing || reviewRerun t
+  let rerun := reviewRerun t
+  let place := if rerun then t.reruns.headD 0 else t.«at»
+  let (next, found) := stepAt t (place + 1)
+  (rerun || standing t == Reviewing) && (!found || !next.together)
 
 /-- The task `t` is held from its round's place: `TaskHeld` where, running there, its round would stand
 (`roundStands`). The engine counts a hold from reviewing as standing there (`TaskScope.reviewRoundStands` reads
@@ -300,10 +303,12 @@ def openMergeForHead (pr : PullRequest) : Bool :=
 def reviewedConflictingHead (row : Row) (pr : PullRequest) : Bool :=
   pr.state == PullRequestOpen && conflictRound pr && row.record != "" && row.commit == pr.head && row.decision.state == ""
 
-def reviewerClaim (s : State) (t : Task) : String :=
-  let place := rolePlace t Reviewer
+def reviewerClaimAt (s : State) (t : Task) (place : Int64) : String :=
   let (run, ran) := entryRun s.runs t.id place Reviewer
   if ran then run.claim else (stepAt t place).1.claim
+
+def reviewerClaim (s : State) (t : Task) : String :=
+  reviewerClaimAt s t (rolePlace t Reviewer)
 
 def isLegionRole (role : String) : Bool :=
   role == Architect || role == Planner || role == Implementer || role == Tester || role == Reviewer || role == Merger
@@ -432,6 +437,17 @@ def withoutDeferred (row : Row) : Row := Id.run do
     d := { (default : ReviewDecision) with stuck := d.stuck }
   return { row with decision := d }
 
+/-- The decision of a round member: the task's own review row or a linked pull request it reviews. -/
+def roundDecision (t : Task) (row : Row) (pr : PullRequest) (own : Bool) : ReviewDecision × Bool :=
+  if own then (row.decision, pr.state != "")
+  else (pr.decision, worksLinks t && pr.state == PullRequestOpen && mergesInRound pr false)
+
+/-- An open member's standing approval asks for a new read unless a confirmed conflict decides it. -/
+def approvalReads (t : Task) (row : Row) (pr : PullRequest) (own : Bool) : Bool :=
+  let (d, member) := roundDecision t row pr own
+  member && pr.state == PullRequestOpen && d.state == DecisionApproved &&
+    approvalStands pr own d.head && !conflictRound pr
+
 /-- The round of `t` waits on GitHub (N1, LEGION 2026-12-17 23:05Z; INFRA-3570 spec v109, R27, "The wait on GitHub"): a
 report at a conflicting head defers its notice to GitHub's merge state (the core's rule 17), or an approval of a pull
 request of the round waits on its merge state. The round's pull requests are `reviewRound`'s: the task's own and each
@@ -450,35 +466,47 @@ def toldFindings (d : ReviewDecision) (head : String) : List StuckTold :=
   else if d.told.length == 0 && d.toldState != "" then [{ state := d.toldState, hold := "" }]
   else d.told
 
-def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
-  let mut st := st
-  let mut row := row
-  let mut d := row.decision
-  if r.other > 0 then
-    d := (st.s.linked.getD (r.other - 1) default).decision
-  let mut finding : StuckTold := { state := r.state, hold := "" }
-  if r.hold != "" then
-    finding := { state := "", hold := r.hold }
+/-- Remember a new merge-state finding without choosing how to tell it. -/
+def markStuckMergeState (st : Stepping) (row : Row) (r : Round) : Stepping × Bool :=
+  let d := if r.other > 0 then (st.s.linked.getD (r.other - 1) default).decision else row.decision
+  let finding : StuckTold := if r.hold == "" then ⟨r.state, ""⟩ else ⟨"", r.hold⟩
   let findings := toldFindings d r.head
-  if findings.contains finding then
-    return st
+  if findings.contains finding then (st, false)
+  else
+    let d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
+    if r.other > 0 then
+      let linked := st.s.linked
+      let pr := { linked.getD (r.other - 1) default with decision := d }
+      ({ st with s.linked := linked.set (r.other - 1) pr }, true)
+    else
+      ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
+
+/-- Recording a merge-state finding writes only the selected review decision. -/
+theorem markStuckMergeState_frame (st : Stepping) (row : Row) (r : Round) :
+    { (markStuckMergeState st row r).1 with s.rows := st.s.rows, s.linked := st.s.linked } = st := by
+  let finding : StuckTold := if r.hold == "" then ⟨r.state, ""⟩ else ⟨"", r.hold⟩
+  by_cases other : r.other > 0
+  · by_cases seen : (toldFindings (st.s.linked.getD (r.other - 1) default).decision r.head).contains finding = true
+    all_goals
+      dsimp only [finding] at seen
+      simp only [markStuckMergeState, other, seen, ↓reduceIte] <;> rfl
+  · by_cases seen : (toldFindings row.decision r.head).contains finding = true
+    all_goals
+      dsimp only [finding] at seen
+      simp only [markStuckMergeState, other, seen, ↓reduceIte] <;> rfl
+
+def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping := Id.run do
+  let (marked, fresh) := markStuckMergeState st row r
+  if !fresh then return marked
+  let mut st := marked
   let reviewer := reviewerClaim st.s t
   if reviewer != "" && isIssueKey st.s.issue then
     st := (emit st { (default : Effect) with
       kind := EffectRoleMessage
       message := { «to» := reviewer, role := Reviewer, body := stuckRoleMessageWords r.reason } }).2
-  d := { d with toldHead := r.head, toldState := r.state, told := findings ++ [finding] }
-  if r.other > 0 then
-    let linked := st.s.linked
-    st := { st with s.linked := linked.set (r.other - 1) { linked.getD (r.other - 1) default with decision := d } }
-  else
-    row := { row with decision := d }
-    st := { st with s.rows := putRow st.s.rows row }
-  st := (emit st { (default : Effect) with
-    kind := EffectNotice
-    notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason } }).2
-  return st
+  let notice : Notice := { (default : Notice) with
+    to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_, why := r.reason }
+  return (emit st { (default : Effect) with kind := EffectNotice, notice }).2
 
 /-! ## What a round attests -/
 

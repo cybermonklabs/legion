@@ -14,12 +14,13 @@ open Daemon Daemon.Faults.WorkflowStart
 def toldInStep (fs : List WorkflowEffect) : Bool :=
   fs.any fun f => f.part == partTable && f.table.kind == "owner_notice"
 
-/-- The entry of a work point event the step answered without telling its owner. -/
+/-- The normal entry of a work point event the step answered without telling its owner. -/
 def tellCase (s : WorkflowState) (e : WorkflowEvent) (fs : List WorkflowEffect) : Option Entry :=
   match find? e.table.ref s.table.entries with
   | some x =>
     if e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointWork ∧
-        x.workPoint ≤ e.table.at_ ∧ x.workDue = false ∧ x.ownerTold = false ∧ toldInStep fs = false then
+        ¬ WorkOnlyKind e.table.ref.kind ∧ x.deliveryPoint ≤ e.table.at_ ∧
+        x.workDue = false ∧ x.ownerTold = false ∧ toldInStep fs = false then
       some x
     else none
   | none => none

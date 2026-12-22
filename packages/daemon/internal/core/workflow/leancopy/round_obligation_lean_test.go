@@ -349,6 +349,51 @@ func TestLean_Witnesses_MergeStateAnswer_change_asks_no_read(t *testing.T) {
 	mergeStateAnswer.Check(t, "Workflow.Witnesses.MergeStateAnswer.change_asks_no_read")
 }
 
+var technicalRead = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.TechnicalRead",
+	"Workflow.Witnesses.TechnicalRead.reopens_from_before_row",
+	"Workflow.Witnesses.TechnicalRead.synchronizes_from_before_row",
+	"Workflow.Witnesses.TechnicalRead.settled_head_not_yet_recorded",
+	"Workflow.Witnesses.TechnicalRead.joined_review_lead_does_not_stand",
+	"Workflow.Witnesses.TechnicalRead.merge_wait_marks_follow_the_deciding_head",
+	"Workflow.Witnesses.TechnicalRead.after_write_snapshot_plant",
+	"Workflow.Witnesses.TechnicalRead.missing_join_flag_plant",
+	"Workflow.Witnesses.TechnicalRead.cause_empty_reconciliation_plant",
+	"Workflow.Witnesses.TechnicalRead.read_before_open_plant",
+	"Workflow.Witnesses.TechnicalRead.report_tail_is_not_plain_settle",
+	"Workflow.Witnesses.TechnicalRead.ordinary_round_close_is_last_plant",
+	"Workflow.Witnesses.TechnicalRead.passed_review_read_plant")
+
+var technicalDispatch = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.TechnicalDispatch",
+	"Workflow.Witnesses.TechnicalDispatch.checks_do_not_run_the_implementing_gate",
+	"Workflow.Witnesses.TechnicalDispatch.technical_observation_keeps_approval",
+	"Workflow.Witnesses.TechnicalDispatch.ordinary_implementation_report_runs_gate",
+	"Workflow.Witnesses.TechnicalDispatch.deferred_report_needs_suffix",
+	"Workflow.Witnesses.TechnicalDispatch.technical_observation_does_not_end_or_record_a_hold",
+	"Workflow.Witnesses.TechnicalDispatch.repeated_receipt_does_not_run_report_suffix",
+	"Workflow.Witnesses.TechnicalDispatch.start_work_point_withdraws_orphan",
+	"Workflow.Witnesses.TechnicalDispatch.agent_available_withdraws_orphan")
+
+func TestLean_TechnicalDispatch(t *testing.T) {
+	for _, name := range technicalDispatch.Names {
+		t.Run(name, func(t *testing.T) { technicalDispatch.Check(t, name) })
+	}
+}
+
+var exactReportReductions = leanlink.NewTheorems("../../lean", "Cores.Workflow.Step",
+	"Workflow.report_finish_without_suffix", "Workflow.report_early_without_suffix")
+
+func TestLean_ReportTailReductions(t *testing.T) {
+	for _, name := range exactReportReductions.Names {
+		t.Run(name, func(t *testing.T) { exactReportReductions.Check(t, name) })
+	}
+}
+
+func TestLean_TechnicalReadWorkflow(t *testing.T) {
+	for _, name := range technicalRead.Names {
+		t.Run(name, func(t *testing.T) { technicalRead.Check(t, name) })
+	}
+}
+
 var readOnAnswer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReadOnAnswer",
 	"Workflow.Faults.ReadOnAnswer.copy_asks_none",
 	"Workflow.Faults.ReadOnAnswer.fires",

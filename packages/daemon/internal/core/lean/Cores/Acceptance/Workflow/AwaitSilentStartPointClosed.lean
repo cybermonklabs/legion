@@ -71,12 +71,14 @@ theorem refutes : ¬ StartPointRule silentPoint := by
         (some C5Witness.startPoint.point)).effects :=
     startPass_keeps _ _ _ _ hP _ (by show _ ∈ effs; rw [he]; simp)
   have hk := startPasses_first C5Witness.freed.agentWaiters.length _ rfl hc
-  have h3 : (startPasses C5Witness.freed.generation (some C5Witness.startPoint.point)
-      (C5Witness.freed.agentWaiters.length + 1)
-      { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }).effects = [] :=
-    (congrArg Prod.snd h2).symm
-  rw [h3] at hk
-  exact absurd hk (List.not_mem_nil)
+  let ordinary := startPasses C5Witness.freed.generation (some C5Witness.startPoint.point)
+    (C5Witness.freed.agentWaiters.length + 1)
+    { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }
+  obtain ⟨suffix, heffects⟩ := PullRequestRules.technicalAfter_effects_prefix
+    C5Witness.freed C5Witness.startPoint (ordinary.s, ordinary.effects)
+  have inWhole := List.mem_append_left suffix hk
+  rw [← heffects, ← h2] at inWhole
+  exact List.not_mem_nil inWhole
 
 /-! ## The axioms check -/
 

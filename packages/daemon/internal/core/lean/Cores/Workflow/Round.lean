@@ -54,8 +54,9 @@ earlier). -/
 def EarlierRunReview (s : State) (e : Event) : Prop :=
   e.kind = EventPullRequest ∧ e.pullRequest.cause = CauseReview ∧
   (e.pullRequest.review.state = DecisionApproved ∨ e.pullRequest.review.state = DecisionChangesRequested) ∧
-  let t := s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default
-  let run := entryRun s.runs t.id (rolePlace t Reviewer) Reviewer
+  let base := (resetReplacementForEvent s e.«at» e.pullRequest).s
+  let t := base.tasks.getD (taskIndex base.tasks e.pullRequest.task).1 default
+  let run := entryRun base.runs t.id (rolePlace t Reviewer) Reviewer
   (e.pullRequest.review.byApp = true ∧ t.wait ≠ WaitAgent ∧ e.pullRequest.review.entry ≠ 0 ∧ run.2 = true ∧
       e.pullRequest.review.entry ≠ run.1.entry ∨
     e.pullRequest.review.byApp = false ∧ e.pullRequest.review.submitted ≠ 0 ∧ run.1.raisedAt ≠ 0 ∧
@@ -110,13 +111,14 @@ theorem roundEvent_earlier (s : State) (at_ : Core.Time) (p : PullRequestEvent) 
         (rolePlace (s.tasks.getD (taskIndex s.tasks p.task).1 default) Reviewer) Reviewer) p.review) :
     roundEvent s at_ p = roundEvent s at_ { p with review := { p.review with state := "commented" } } := by
   have hrv := reviewOn_earlier { s := s, effects := [], «at» := at_ } (taskIndex s.tasks p.task).1 p.review hs hE
+  have hm : (p.cause == CauseMergeState) = false := by rw [hc]; decide
   generalize hti : taskIndex s.tasks p.task = q at hrv
   obtain ⟨ti, found⟩ := q
   dsimp only at hrv
   unfold roundEvent
   cases found
   · simp only [hti, Bool.not_false, ↓reduceIte]
-  · simp only [hti, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
+  · simp only [hti, hm, hc, hrv, reviewOn_comment, roundOnly_review, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
       bne_self_eq_false, Bool.and_false, Bool.false_and, beq_self_eq_true]
 
 /-- G1: a review given for an earlier run of the review step decides nothing (INFRA-3570 spec v109, R27, "A review of
@@ -124,9 +126,22 @@ an earlier run"). -/
 theorem step_earlier_run_decides_nothing : StepEarlierRunDecidesNothing step := by
   intro s e h
   obtain ⟨hk, hc, hs, hE⟩ := h
-  have hc' : e.pullRequest.cause ≠ "" := by rw [hc]; decide
-  rw [pull_request_round_event s e hk hc', pull_request_round_event s (commentOf e) hk hc']
-  exact roundEvent_earlier s e.«at» e.pullRequest hc hs hE
+  have ht : PullRequestRules.technicalOnly e.pullRequest.cause = false := by rw [hc]; decide
+  let pre := resetReplacementForEvent s e.«at» e.pullRequest
+  have hg : PullRequestRules.gateRead pre.s e.pullRequest = false := by
+    simp (config := { decide := true }) [PullRequestRules.gateRead, hc, CauseReview, CauseSynchronizedDraftObserved,
+      CauseSynchronized]
+  rw [pull_request_round_event s e hk ht hg, pull_request_round_event s (commentOf e) hk ht hg]
+  let suffix (out : State × List Effect) :=
+    PullRequestRules.technicalAfter s e
+      (PullRequestRules.readAsked e.«at» e.pullRequest (prependResetEffects pre.effects out))
+  -- The reset, follow-up read and reconciliation do not read the review's decision.
+  have hsame (out : State × List Effect) :
+      suffix out = PullRequestRules.technicalAfter s (commentOf e)
+        (PullRequestRules.readAsked e.«at» (commentOf e).pullRequest (prependResetEffects pre.effects out)) := by
+    rcases out with ⟨next, effects⟩
+    rfl
+  exact (congrArg suffix (roundEvent_earlier pre.s e.«at» e.pullRequest hc hs hE)).trans (hsame _)
 
 /-! ## G2: the approval is yes or no (INFRA-3570 spec v117, R13 and design rows 12 and 13) -/
 

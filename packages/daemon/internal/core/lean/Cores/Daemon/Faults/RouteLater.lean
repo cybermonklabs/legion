@@ -65,7 +65,10 @@ theorem later_route_breaks_workflow_obligation_created : ¬ WorkflowCreated late
   | cons x rest =>
     have hfind : find? x.id (laterRoute defaultLimits opening passed).1.table.entries = some x := by
       rw [hent]; simp [find?]
-    obtain ⟨f, hf, hp, hk, -, hpt, -⟩ := (hmade inv_empty x.id x hfind
+    have hnormal : ¬ WorkOnlyKind ((laterRoute defaultLimits opening passed).1.table.entries.headD default).id.kind :=
+      by decide
+    rw [hent] at hnormal
+    obtain ⟨f, hf, hp, hk, -, hpt, -⟩ := (hmade inv_empty x.id x hnormal hfind
       (by simp [opening, Table.empty, find?])).2 _
       (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))
     have hnone : (laterRoute defaultLimits opening passed).2.all (fun f => !isOutageAsk f) = true := by

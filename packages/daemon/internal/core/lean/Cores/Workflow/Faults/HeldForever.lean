@@ -70,14 +70,23 @@ instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
 theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
   decide +kernel
 
+private theorem technicalAfter_heldAt (e : Event) (out : State × List Effect) :
+    PullRequestRules.technicalAfter (heldAt e) (NewPullRequest 300 e.pullRequest) out = out := by
+  rcases out with ⟨next, effects⟩
+  -- The held fixture has no deferred reviewer row or saved technical read.
+  unfold PullRequestRules.technicalAfter
+  split <;> rfl
+
 /-- A plant at an event of time 300 whose facts hold does not end the hold. -/
 theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne, -⟩ := hf
   have hcr : e.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm
-  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hW] at h1
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hJ hl hm
+  rw [RoundRules.ite_t hS, RoundRules.ite_f hW, PullRequestRules.readAsked_gate hc, technicalAfter_heldAt,
+    ← he, forever_at] at h1
   exact hne h1
 
 /-- A plant at an event of time 300 whose facts hold is not the rule's answer. -/
@@ -89,8 +98,9 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   have hs : step (heldAt e) (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused (heldAt e) 300 e.pullRequest 0 ((heldAt e).tasks.getD 0 default)
         (PullRequestRules.implementerRow (heldAt e) ((heldAt e).tasks.getD 0 default)) := by
-    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
-      RoundRules.ite_t hS, RoundRules.ite_f hW]
+    rw [hold_ends_rule (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+        (PullRequestRules.technicalOnly_empty hc) hn hJ hl hm,
+      RoundRules.ite_t hS, RoundRules.ite_f hW, PullRequestRules.readAsked_gate hc, technicalAfter_heldAt]
   have h1 := h (heldAt e) e hk hc
   rw [← pull_request_event_rule (heldAt e) e hk hc, forever_at, he] at h1
   exact hne (h1.trans hs)
@@ -101,7 +111,8 @@ theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequ
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, -, hS, hW, -, hno⟩ := hf
   have hcr : e.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hS hW
+  have h1 := h (heldAt e) 300 e.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hJ hl hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 

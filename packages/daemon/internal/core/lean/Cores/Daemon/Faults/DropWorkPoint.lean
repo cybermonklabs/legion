@@ -16,7 +16,7 @@ theorem drop_work_point_breaks_effects_emitted : ¬ EffectsEmitted stepDropWorkP
   have := hwork defaultLimits
     (stateAt stepDropWorkPoint defaultLimits [openEvent 1000 (deliver task)] 1)
     (pointEvent 121000 task pointWork) (newEntry defaultLimits 1000 121000 (deliver task))
-    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   revert this
   decide
 

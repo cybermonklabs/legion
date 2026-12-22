@@ -35,11 +35,21 @@ PullRequest is closed without merging, or merged at another head (`SettledAt`), 
 ends the hold as the refusal the completion would have had (16:29Z and 17:48Z, `refused`), or as work on main where
 T's work is on main (20:12Z, `onMainApplied`).
 
-`PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event,
-with the whole output of each case, the state and every effect (`PullRequestRules.outcome`).
-`pull_request_event_rule` proves that the copy's `step` meets it, and `rule_determines` proves that two step
-functions that meet it agree at every pull request event. `PullRequestOwn` states the derived gate alone over every
-state (`OwnOnly`) with the table of cases the Go note lists.
+`PullRequestEventRule stepFn` states this rule over a step function, at every state and every pull request event of
+the implementing gate's own (no `cause`), with the whole output of each case, the state and every effect
+(`PullRequestRules.outcome`), the normal projection, word for word as before INFRA-3570's S3b; then S3b's technical
+suffix, exactly (`technicalAfter`): the step reconciles the technical reads the fact found (Go `Step`,
+`reconcileTechnicalReads`, `core/workflow/techread.go` at ee3ef0f9), so even a fact of no other effect can drop a stale
+deferral from a reviewer's row and moot its `technical_read` episode. A fact with no cause asks no read of GitHub's
+merge state (`readMergeState_gate`). `pull_request_event_rule` proves that the copy's `step` meets it, and
+`rule_determines` proves that two step functions that meet it agree at every pull request event. `PullRequestOwn`
+states the derived gate alone over every state (`OwnOnly`) with the table of cases the Go note lists.
+
+S3b's dispatch of a pull request fact (`routed`, Go `pullRequestStep`): an observation only a technical read reads
+(`technicalOnly`: CI settlement, review requests, a draft observation) changes nothing of its own; the gate's own event,
+a draft observation of a synchronize, and a synchronize at the head the record held before the fact (`gateRead`) are
+the implementing gate's (`pullRequestEvent`); every other fact is the round's (`roundEvent`). After it comes the read of
+GitHub's merge state the fact owes (`readAsked`), then the technical suffix. `step_pull_request` proves that order.
 
 The rule uses terms that doc.go defines in other lines, read from doc.go in `CaseRules`: phase(T) is
 `CaseRules.phaseOf` (doc.go:409-411), rolePlace(T, role) is `CaseRules.rolePlaceOf` (doc.go:414-415), entry, the run of a
@@ -254,17 +264,57 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
         else (recorded s p, [])
       else (recorded s p, [])
 
+/-! ## S3b: the dispatch of a pull request fact, the read it owes and the technical suffix
+
+INFRA-3570's S3b (Go `pullRequestStep`, `ReadPullRequestMergeState` and `Step`'s `reconcileTechnicalReads`,
+`core/workflow/merge_read.go` and `techread.go` at ee3ef0f9), copied in `Step.lean`. These name its parts so that each
+rule states the normal projection, a fact's own output, apart from the technical parts that follow it. -/
+
+/-- An observation only a technical read reads (Go `pullRequestStep`): a CI settlement, a change of the review
+requests, a draft observation. It changes nothing of its own. -/
+def technicalOnly (cause : String) : Bool :=
+  cause == CauseChecks || cause == CauseReviewRequests || cause == CauseDraftObserved || cause == CauseSinksHoldEnded
+
+/-- A fact the implementing gate takes (Go `pullRequestStep`): its own event (no cause), a draft observation of a
+synchronize, and a synchronize at the head the record held before the fact (`changedReadHead`). -/
+def gateRead (s : State) (p : PullRequestEvent) : Bool :=
+  p.cause == "" || p.cause == CauseSynchronizedDraftObserved || p.cause == CauseSynchronized && !changedReadHead s p
+
+/-- The dispatch of a pull request fact `p` at `at` in `s` (Go `pullRequestStep`): nothing of its own for a technical
+observation (`technicalOnly`), the implementing gate's (`pullRequestEvent`) for what `gateRead` names, else the
+round's (`roundEvent`). -/
+def routed (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if technicalOnly p.cause then (s, [])
+  else if gateRead s p then pullRequestEvent s «at» p
+  else roundEvent s «at» p
+
+/-- The read of GitHub's merge state a pull request fact `p` owes (Go `ReadPullRequestMergeState`), after its own output:
+read_merge_state of `p`'s pull request where `readPullRequestMergeState` holds in the state that output leaves; else the
+output as it is. -/
+def readAsked («at» : Core.Time) (p : PullRequestEvent) : State × List Effect → State × List Effect
+  | (s, effects) =>
+    if !readPullRequestMergeState s p then (s, effects)
+    else
+      let st := askReadMergeState { s, effects, «at» } p.pullRequest
+      (st.s, st.effects)
+
+/-- S3b (Go `roundEvent`, `answerTechnicalRead`): at a read of GitHub's merge state (`merge_state`) of a task `s`
+holds, the read answers each deferred technical read of that task it decides (GitHub would merge, or it confirms the
+conflict once the head's checks concluded), closing it `answered`; else the stepping from `s`, with no effects. -/
+def answeredBy (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stepping :=
+  if (taskIndex s.tasks p.task).2 && p.cause == CauseMergeState then
+    answerTechnicalRead { s, effects := [], «at» } (s.tasks.getD (taskIndex s.tasks p.task).1 default).id p.pullRequest
+  else { s, effects := [], «at» }
+
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e` of the implementing
-gate's own (`cause` ""), the output is the whole output the rule gives `e`'s pull request event at `e`'s time
-(`PullRequestRules.outcome`). S3 widens the event to "a pull request of task T changed as the round reads it"
-(`plan-one-decider-runner.md`, 1.4 row 3; LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606):
-an event with a cause is the round's (`roundEvent`, `pull_request_round_event`), whose guarantees `Round.lean` states. -/
+/-- A cause-free pull request event resets any replacement first, runs the implementing gate on
+that state, and then reconciles the technical reads from the state the event found. -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → e.pullRequest.cause = "" →
-    stepFn s e = outcome s e.«at» e.pullRequest
+    let pre := resetReplacementForEvent s e.«at» e.pullRequest
+    stepFn s e = technicalAfter s e (prependResetEffects pre.effects (outcome pre.s e.«at» e.pullRequest))
 
 /-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
@@ -332,7 +382,7 @@ theorem rowAt_eq (rows : List Row) (task : String) (place : Int64) (role : Strin
 /-- `moveOn` ends a run whose result is unnamed as passed. -/
 theorem moveOn_passed (st : Stepping) (ti : Nat) (c : Handoff) (e : Notice) (w : StepRecord) (hw : w.result = "") :
     moveOn st ti c e { w with result := ResultPassed } = moveOn st ti c e w := by
-  unfold moveOn
+  unfold moveOn moveOnWithApproval
   simp [hw, ResultPassed]
 
 /-- `applyOnMain` ends a run whose result is unnamed as passed, as `moveOn` does. -/
@@ -535,21 +585,179 @@ theorem pullRequestEvent_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
               simp only [ht', Bool.false_eq_true, ↓reduceIte]
               rfl
 
+/-! ### S3b's parts, as the copy computes them -/
+
+/-- The copy resets a replacement, dispatches the event, and then asks the read it owes. -/
+theorem pullRequestStep_eq (s : State) (t : Core.Time) (p : PullRequestEvent) :
+    let pre := resetReplacementForEvent s t p
+    pullRequestStep s t p = readAsked t p (prependResetEffects pre.effects (routed pre.s t p)) := by
+  change pullRequestStep s t p =
+    readAsked t p (prependResetEffects (resetReplacementForEvent s t p).effects
+      (pullRequestRouted (resetReplacementForEvent s t p).s t p))
+  unfold pullRequestStep
+  cases pullRequestRouted (resetReplacementForEvent s t p).s t p
+  rfl
+
+/-- A fact with no cause owes no read of GitHub's merge state: `readPullRequestMergeState` names a cause for every read
+it owes. -/
+theorem readMergeState_gate (s : State) (p : PullRequestEvent) (hc : p.cause = "") :
+    readPullRequestMergeState s p = false := by
+  unfold readPullRequestMergeState
+  cases hr : readPullRequest s p.pullRequest with
+  | none => rfl
+  | some v =>
+    obtain ⟨pr, own⟩ := v
+    simp (config := { decide := true }) [hc, CauseBasePushed, CauseOpened, CauseSynchronized, CauseSynchronizedDraft,
+      CauseSynchronizedDraftObserved, CauseChecks, CausePush, CauseReview, CauseDraft, CauseDraftObserved,
+      CauseReviewRequests]
+
+theorem technicalOnly_empty {p : PullRequestEvent} (hc : p.cause = "") : technicalOnly p.cause = false := by
+  rw [hc]; decide
+
+theorem gateRead_empty (s : State) {p : PullRequestEvent} (hc : p.cause = "") : gateRead s p = true := by
+  unfold gateRead
+  rw [hc]
+  simp
+
+theorem routed_technical {s : State} {t : Core.Time} {p : PullRequestEvent} (h : technicalOnly p.cause = true) :
+    routed s t p = (s, []) := by
+  unfold routed
+  rw [if_pos h]
+
+theorem routed_gate {s : State} {t : Core.Time} {p : PullRequestEvent} (ht : technicalOnly p.cause = false)
+    (hg : gateRead s p = true) : routed s t p = pullRequestEvent s t p := by
+  unfold routed
+  rw [if_neg (show ¬ (technicalOnly p.cause = true) by rw [ht]; decide), if_pos hg]
+
+theorem routed_round {s : State} {t : Core.Time} {p : PullRequestEvent} (ht : technicalOnly p.cause = false)
+    (hg : gateRead s p = false) : routed s t p = roundEvent s t p := by
+  unfold routed
+  rw [if_neg (show ¬ (technicalOnly p.cause = true) by rw [ht]; decide),
+    if_neg (show ¬ (gateRead s p = true) by rw [hg]; decide)]
+
+/-- A fact with no cause asks nothing after its own output. -/
+theorem readAsked_gate {t : Core.Time} {p : PullRequestEvent} (hc : p.cause = "") (out : State × List Effect) :
+    readAsked t p out = out := by
+  obtain ⟨s', fx⟩ := out
+  simp only [readAsked, readMergeState_gate s' p hc, Bool.not_false, eq_self_iff_true, ↓reduceIte]
+
+/-- The copy's `step` at a fact it reconciles after (Go `Step`: a pull request, settle, settle-start or await fact, an
+agent-available fact of the state's generation, a start's work point): the fact's own step (`stepEvent`), then the
+technical suffix from the state the fact found (`technicalAfter`). -/
+theorem step_reconciled (s : State) (e : Event)
+    (hw : (e.kind == EventWorkPoint && e.point.kind == ObligationTechnicalRead) = false)
+    (hr : ([EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
+      e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
+      e.kind == EventWorkPoint && e.point.kind == "start") = true) :
+    step s e = technicalAfter s e (stepEvent s e) := by
+  simp only [step, hw, hr, Bool.false_eq_true, ↓reduceIte]
+
+/-- At a pull request fact the copy resets any replacement, dispatches the fact, asks any read,
+and finally reconciles technical reads from the state the fact found. -/
+theorem step_pull_request (s : State) (e : Event) (hk : e.kind = EventPullRequest) :
+    let pre := resetReplacementForEvent s e.«at» e.pullRequest
+    step s e = technicalAfter s e
+      (readAsked e.«at» e.pullRequest (prependResetEffects pre.effects (routed pre.s e.«at» e.pullRequest))) := by
+  dsimp only
+  have hw : (e.kind == EventWorkPoint && e.point.kind == ObligationTechnicalRead) = false := by
+    rw [hk, show (EventPullRequest == EventWorkPoint) = false from by decide, Bool.false_and]
+  have hs : stepEvent s e = pullRequestStep s e.«at» e.pullRequest := by
+    have a1 : (e.kind == EventReport) = false := by rw [hk]; decide
+    have a2 : (e.kind == EventDelivered) = false := by rw [hk]; decide
+    have a3 : (e.kind == EventPullRequest) = true := by rw [hk]; decide
+    unfold stepEvent
+    simp only [a1, a2, a3, Bool.false_eq_true, ↓reduceIte]
+  have hr : ([EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
+      e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
+      e.kind == EventWorkPoint && e.point.kind == "start") = true := by
+    rw [hk, show [EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains EventPullRequest = true
+      from by decide, Bool.true_or, Bool.true_or]
+  rw [← pullRequestStep_eq, ← hs]
+  exact step_reconciled s e hw hr
+
+/-- The copy's implementing gate changes nothing at a pull request that is not the task's own. -/
+theorem pullRequestEvent_foreign {s : State} {t : Core.Time} {p : PullRequestEvent}
+    (hb : s.ownsPullRequest p.pullRequest = false) : pullRequestEvent s t p = (s, []) := by
+  rw [pullRequestEvent_eq]
+  have hn : ¬ Own s p := fun h => absurd (hb.symm.trans ((own_iff s p).1 h)) (by decide)
+  unfold outcome
+  simp only [hn, not_false_eq_true, ↓reduceIte]
+
+/-- What `answerTechnicalRead` keeps: every task, the pull request, the linked pull requests and the time. -/
+def Keeps (a b : Stepping) : Prop :=
+  b.s.tasks = a.s.tasks ∧ b.s.pullRequest = a.s.pullRequest ∧ b.s.linked = a.s.linked ∧ b.«at» = a.«at»
+
+theorem Keeps.refl (a : Stepping) : Keeps a a := ⟨rfl, rfl, rfl, rfl⟩
+
+theorem Keeps.trans {a b c : Stepping} (h1 : Keeps a b) (h2 : Keeps b c) : Keeps a c :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.trans h1.2.2.2⟩
+
+theorem closeTechnicalRead_keeps (st : Stepping) (row : Row) : Keeps st (closeTechnicalRead st row) := by
+  unfold Keeps closeTechnicalRead
+  dsimp only
+  cases h : ((technicalReadRef st.s.issue row).episode == 0) <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem answerTechnicalRead_keeps (st : Stepping) (task : String) (pr : PullRequest) :
+    Keeps st (answerTechnicalRead st task pr) := by
+  unfold answerTechnicalRead
+  split
+  · exact Keeps.refl st
+  · suffices h : ∀ (rows : List Row) (x : Stepping), Keeps x (rows.foldl (fun st row =>
+        if row.task == task && row.role == Reviewer && row.decision.deferred != default &&
+          deferredFor row pr then closeTechnicalRead st row else st) x) from h st.s.rows st
+    intro rows
+    induction rows with
+    | nil => intro x; exact Keeps.refl x
+    | cons row rows ih =>
+      intro x
+      rw [List.foldl_cons]
+      refine Keeps.trans ?_ (ih _)
+      split
+      · exact closeTechnicalRead_keeps x row
+      · exact Keeps.refl x
+
+theorem answeredBy_keeps (s : State) (t : Core.Time) (p : PullRequestEvent) :
+    Keeps { s, effects := [], «at» := t } (answeredBy s t p) := by
+  unfold answeredBy
+  split
+  · exact answerTechnicalRead_keeps _ _ _
+  · exact Keeps.refl _
+
+theorem answeredBy_tasks (s : State) (t : Core.Time) (p : PullRequestEvent) :
+    (answeredBy s t p).s.tasks = s.tasks := (answeredBy_keeps s t p).1
+
+theorem answeredBy_pullRequest (s : State) (t : Core.Time) (p : PullRequestEvent) :
+    (answeredBy s t p).s.pullRequest = s.pullRequest := (answeredBy_keeps s t p).2.1
+
+/-- Off a read of GitHub's merge state nothing is answered. -/
+theorem answeredBy_other {s : State} {t : Core.Time} {p : PullRequestEvent} (hm : p.cause ≠ CauseMergeState) :
+    answeredBy s t p = { s, effects := [], «at» := t } := by
+  have h : (p.cause == CauseMergeState) = false := by simpa using hm
+  unfold answeredBy
+  rw [h, Bool.and_false]
+  rfl
+
 end PullRequestRules
 
-/-- The copy's `step` meets doc.go:667-674. -/
+/-- The copy's `step` meets doc.go:667-674, with S3b's technical suffix. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
   intro s e hk hc
-  have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
-    unfold step pullRequestStep
-    simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
-  rw [h, PullRequestRules.pullRequestEvent_eq]
+  dsimp only
+  rw [PullRequestRules.step_pull_request s e hk,
+    PullRequestRules.routed_gate (PullRequestRules.technicalOnly_empty hc)
+      (PullRequestRules.gateRead_empty _ hc),
+    PullRequestRules.readAsked_gate hc, PullRequestRules.pullRequestEvent_eq]
 
-/-- S3: the copy's `step` at a widened pull request event (a `cause`) is the round's `roundEvent`. -/
+/-- The round's route runs after any replacement reset and before the read and reconciliation. -/
 theorem pull_request_round_event (s : State) (e : Event) (hk : e.kind = EventPullRequest)
-    (hc : e.pullRequest.cause ≠ "") : step s e = roundEvent s e.«at» e.pullRequest := by
-  unfold step pullRequestStep
-  simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
+    (ht : PullRequestRules.technicalOnly e.pullRequest.cause = false)
+    (hg : PullRequestRules.gateRead (resetReplacementForEvent s e.«at» e.pullRequest).s e.pullRequest = false) :
+    let pre := resetReplacementForEvent s e.«at» e.pullRequest
+    step s e = PullRequestRules.technicalAfter s e
+      (PullRequestRules.readAsked e.«at» e.pullRequest
+        (prependResetEffects pre.effects (roundEvent pre.s e.«at» e.pullRequest))) := by
+  dsimp only
+  rw [PullRequestRules.step_pull_request s e hk, PullRequestRules.routed_round ht hg]
 
 /-- The widened event `p` is a fact only the review round reads (`roundOnly`) of the task it names, whose round neither
 stands nor is held from its place: `roundEvent`'s first guard, which returns the state with no effects (Go
@@ -563,18 +771,23 @@ theorem roundOnly_review : roundOnly CauseReview = false := by decide
 
 theorem roundOnly_gate : roundOnly "" = false := by decide
 
-/-- `roundEvent` changes nothing at a fact only the review round reads where the task's round neither stands nor is
-held. -/
+/-- `roundEvent` at a fact only the review round reads where the task's round neither stands nor is held: only the
+read's answer of a deferred technical read (`answeredBy`, S3b), so nothing at all off a read of GitHub's merge state.
+Restated for S3b (old form: `roundEvent s t p = (s, [])`). -/
 theorem roundEvent_skips {s : State} {t : Core.Time} {p : PullRequestEvent} (hk : roundSkips s p = true) :
-    roundEvent s t p = (s, []) := by
+    roundEvent s t p = ((PullRequestRules.answeredBy s t p).s, (PullRequestRules.answeredBy s t p).effects) := by
   unfold roundSkips at hk
-  unfold roundEvent
+  unfold roundEvent PullRequestRules.answeredBy
   cases hx : taskIndex s.tasks p.task with
   | mk ti found =>
     simp only [hx] at hk
     cases found
-    · simp only [Bool.not_false, ↓reduceIte, Id.run_pure]
-    · simp only [hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure]
+    · simp only [Bool.not_false, Bool.false_and, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure]
+    · have skip : ((p.cause == CauseReview || roundOnly p.cause) &&
+          !roundStands (s.tasks.getD ti default) && !roundHeld (s.tasks.getD ti default)) = true := by
+        simp only [Bool.and_eq_true] at hk ⊢
+        exact ⟨⟨Bool.or_eq_true.mpr (.inr hk.1.1), hk.1.2⟩, hk.2⟩
+      simp only [skip, Bool.not_true, Bool.true_and, Bool.false_eq_true, eq_self_iff_true, ↓reduceIte, Id.run_pure]
 
 /-! ## Coverage: each case of the rule occurs on the copy -/
 
@@ -803,6 +1016,27 @@ theorem covers_closed_after_hold :
     ((step held (closedEvent "h9")).2.getD 2 default).step.result = ResultFailed ∧
     step { held with lingers := true } (closedEvent "h9") =
       (recorded { held with lingers := true } (closedEvent "h9").pullRequest, []) := by
+  decide +kernel
+
+/-- A state whose table holds a `technical_read` episode (7) that no row holds, task `gone`'s; the state holds its own
+pull request `acme/widgets#42` open at `h2`. -/
+def orphaned : State :=
+  { (default : State) with
+    issue := "LEG-7",
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, repo := "acme/widgets", number := 42,
+                                                  head := "h2" },
+    technicalReads := [⟨ObligationTechnicalRead, "LEG-7/gone/1/technical-read", 7⟩] }
+
+/-- The implementing gate's own event (no cause) of `orphaned`'s pull request, naming a task the state does not hold. -/
+def plainFact : Event :=
+  NewPullRequest 200 { (default : PullRequestEvent) with task := "gone", pullRequest := orphaned.pullRequest }
+
+/-- S3b's technical suffix at a fact with no cause: the rule's normal output records the pull request and moves
+nothing, and the suffix moots the episode no row holds and forgets it. -/
+theorem covers_reconciles :
+    outcome orphaned 200 plainFact.pullRequest = (recorded orphaned plainFact.pullRequest, []) ∧
+    (step orphaned plainFact).2.map (fun f => (f.kind, f.moot.episode)) = [(EffectMoot, 7)] ∧
+    (step orphaned plainFact).1.technicalReads = [] := by
   decide +kernel
 
 end PullRequestRules

@@ -55,29 +55,34 @@ theorem facts :
         (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
   decide +kernel
 
+private theorem onMainApplied_no_technical_follow_up :
+    let normal := PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
+      (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default))
+    PullRequestRules.technicalAfter onMainHeld event (PullRequestRules.readAsked 300 event.pullRequest normal) =
+      normal := by decide +kernel
+
 /-- The guarded plant does not end the hold. -/
 theorem refutes_ends : ¬ HoldEndsRule guarded := by
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have h1 := h onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm
+  have h1 := h onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hJ hl hm
   rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_t hS,
     RoundRules.ite_t hW] at h1
-  exact hne h1
+  exact hne (h1.trans onMainApplied_no_technical_follow_up)
 
 /-- The guarded plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   intro h
   obtain ⟨hc, ho, hn, hJ, hl, hm, hS, hW, hne⟩ := facts
   have hcr : event.pullRequest.cause ≠ CauseReview := by rw [hc]; decide
-  have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
-      PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
-        (PullRequestRules.implementerRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
-    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate) hn hJ hl hm,
-      RoundRules.ite_t hS, RoundRules.ite_t hW]
+  have hs := hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hcr (by rw [hc]; exact roundOnly_gate)
+    (PullRequestRules.technicalOnly_empty hc) hn hJ hl hm
+  rw [RoundRules.ite_t hS, RoundRules.ite_t hW] at hs
   have h1 := h onMainHeld event rfl hc
   rw [← pull_request_event_rule onMainHeld event rfl hc, guarded_at] at h1
-  exact hne (h1.trans hs)
+  exact hne ((h1.trans hs).trans onMainApplied_no_technical_follow_up)
 
 /-- The controls: at `onMainHeld` and `event` the copy moves `a` on to place 3 with its passed head `h7`, and the plant
 leaves `a` at place 2; at the merged head `h2` the plant is the copy, which moves `a` on. -/

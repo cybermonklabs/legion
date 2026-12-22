@@ -3,6 +3,12 @@
 [The Lean copy](Step.lean) is an exact copy of [the Go workflow core](../../../workflow/step.go): the pure step that applies a phase worker's report, and the events around it, to its issue.
 It takes the issue's `State` and one `Event` (a report, the delivery of an owed task, a work point the composed step reached, a pull request event, a settle or an agent's start) and returns the next `State` and the `Effect`s, in the order Go emits them.
 Go runs in production; the test binary of `internal/core/workflow/leancopy`, which imports the core and little else, links the copy and compares the two after each event (`TestStepAgreesWithLean`).
+For merge-state observations, the loader reads `PullRequestBefore` from the locked row before the fact writes it, in the same transaction. The event's head compared with that snapshot determines whether the head changed; the snapshot's state distinguishes an opening from an observation of a pull request already open. `TestPullRequestReadsUseTheBeforeWriteSnapshot` detects a snapshot taken after the write on a changed-head observation and checks that a same-head redelivery asks for no read. `LineStep.together` is the stored join-with-previous flag, so a serial review at the lead of a join does not stand on its own. `TestGitHubMergeStateDoesNotReportAJoinedReviewStep` exercises that route.
+
+A pull request event first resets a replaced merge binding, then takes the implementing or review route if applicable, and finally asks for any merge-state read the resulting state owes. Ending a hold for unrecorded needs skips the reset and both routes: the settling event handles the reset, and the release asks for a read only if the held pull request has no merge-state answer. Another pull request on the same branch is not a round member unless it is a link the round reviews.
+
+A held-start work point or an agent-available fact of the current generation first applies the ordinary held-start rules. It then withdraws technical-read episodes left without a review row. This follow-up keeps the task and agent queue unchanged and appends its effects after the ordinary effects.
+
 Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../../entries/step-workflow.json).
 
 ## Modules
@@ -18,6 +24,7 @@ A function that moves a task calls into every group, so [Step.lean](Step.lean), 
 | `attest.go`, `words_attest.go` (attestation of inputs, the merge-forward fence) | [Attest.lean](Attest.lean); `returnAttested` and `settleAttestations` in [Step.lean](Step.lean) |
 | `review.go`, `words_review.go` (review rounds, linked pull requests, stuck) | [Review.lean](Review.lean); `settleRound` in [Step.lean](Step.lean) |
 | `techread.go` (the technical review read) | [Techread.lean](Techread.lean) |
+| `merge_read.go` (deciding when to read GitHub's merge state) | [Step.lean](Step.lean) |
 | `merger.go` (the merger's completion and its receipt) | [Merger.lean](Merger.lean) |
 | `held.go`, `words_held.go` (the held implementation's resume) | [Held.lean](Held.lean); `pullRequestEvent` in [Step.lean](Step.lean) |
 | `tree.go`, `words_tree.go` (children holds, the owner's retro) | [Tree.lean](Tree.lean); the three constants `standing` reads in [Stepping.lean](Stepping.lean) |

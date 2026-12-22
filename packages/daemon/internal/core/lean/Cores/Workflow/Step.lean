@@ -600,6 +600,32 @@ def rerunPassed (st : Stepping) (ti : Nat) (place : Int64) (worked : StepRecord)
     return takeMerge st t step (claimOf st.s t t.«at») default
   return tellMerger (oweRerun st ti st.s.pullRequest.resetWhy) ti
 
+def markStuckRound (st : Stepping) (row : Row) (r : Round) (answered : Bool) : Stepping × Bool :=
+  let word := stuckWord r
+  let row := rowAt st.s.rows row.task row.place row.role
+  let d := if r.other > 0 then (st.s.linked.getD (r.other - 1) default).decision else row.decision
+  if d.stuck.contains word then (st, answered)
+  else
+    let d := { d with stuck := d.stuck ++ [word] }
+    if r.other > 0 then
+      let linked := st.s.linked
+      let pr := { linked.getD (r.other - 1) default with decision := d }
+      ({ st with s.linked := linked.set (r.other - 1) pr }, true)
+    else ({ st with s.rows := putRow st.s.rows { row with decision := d } }, true)
+
+/-- Recording a stuck round writes only the selected review decision. -/
+theorem markStuckRound_frame (st : Stepping) (row : Row) (r : Round) (answered : Bool) :
+    { (markStuckRound st row r answered).1 with s.rows := st.s.rows, s.linked := st.s.linked } = st := by
+  by_cases other : r.other > 0
+  · by_cases seen : (st.s.linked.getD (r.other - 1) default).decision.stuck.contains (stuckWord r) = true <;>
+      simp only [markStuckRound, other, seen, ↓reduceIte] <;> rfl
+  · by_cases seen : (rowAt st.s.rows row.task row.place row.role).decision.stuck.contains (stuckWord r) = true <;>
+      simp only [markStuckRound, other, seen, ↓reduceIte] <;> rfl
+
+def stuckReviewerTopic (s : State) (t : Task) (place : Int64) : String :=
+  let reviewer := reviewerClaimAt s t place
+  if reviewer != "" && isIssueKey s.issue then roleTopicPrefix ++ reviewer else ""
+
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
 forward waits; else the owner hears the review is stuck, once for each head and cause, by a mark on the decision it is
 stuck on (N2; INFRA-3570 spec v109, R27, "A stuck round"), with the summary of the fact that caused it (`by_`). The
@@ -620,27 +646,20 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String)
       st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     if reviewedConflictingHead row stuck && owedMergeForward st.s stuck Reviewing then
       return st
-  let word := stuckWord r
-  let row := rowAt st.s.rows row.task row.place row.role
-  let d := if r.other > 0 then (st.s.linked.getD (r.other - 1) default).decision else row.decision
-  if !answered && d.stuck.contains word then
-    return st
-  let d := if d.stuck.contains word then d else { d with stuck := d.stuck ++ [word] }
-  if r.other > 0 then
-    let linked := st.s.linked
-    st := { st with s.linked := linked.set (r.other - 1) { linked.getD (r.other - 1) default with decision := d } }
-  else
-    st := { st with s.rows := putRow st.s.rows { row with decision := d } }
-  let mut topic := ""
-  let reviewer := reviewerClaim st.s t
-  if reviewer != "" && isIssueKey st.s.issue then
-    topic := roleTopicPrefix ++ reviewer
+  let (st', tells) := markStuckRound st row r answered
+  st := st'
+  if !tells then return st
+  let topic := stuckReviewerTopic st.s t row.place
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
       to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := by_,
       why := r.reason, topic } }).2
   return st
+
+/-- A stuck round is told on its merge state or on its other causes. -/
+def tellStuck (st : Stepping) (t : Task) (row : Row) (r : Round) (by_ : String) : Stepping :=
+  if r.cause == .stuckMergeState then tellStuckMergeState st t row r by_ else stuckRound st t row r by_
 
 /-- The round's answer that moves no task: at the reviewer's completion it opens the round (`openRound`, LEGION
 2026-12-17 23:07Z); a round settled at another fact (S3's widened pull_request event) opens nothing, the completion's
@@ -970,6 +989,17 @@ def CauseMergeState : String := "merge_state"
 def CauseMergeStateUnread : String := "merge_state_unread"
 def CauseDraft : String := "draft"
 def CausePush : String := "push"
+def CauseOpened : String := "opened"
+def CauseSynchronized : String := "synchronize"
+def CauseSynchronizedDraft : String := "synchronize_draft"
+def CauseSynchronizedDraftObserved : String := "synchronize_draft_observed"
+def CauseChecks : String := "checks"
+def CauseReviewRequests : String := "review_requests"
+def CauseDraftObserved : String := "draft_observed"
+def CauseBasePushed : String := "base_pushed"
+def CauseLinkedDraft : String := "linked_draft"
+def CauseLinkHead : String := "link_head"
+def CauseSinksHoldEnded : String := "sinks_hold_ended"
 
 /-- The summary of the fact `by_` in a round's notice: the engine's words for a read of GitHub's merge state
 (`byMergeState`), a failed read of it (`byMergeStateUnread`), a change of the draft flag alone (`byDraft`) and a push to
@@ -978,8 +1008,8 @@ a deferred technical read (Go `summaryOf`, `core/workflow/approval.go:652-664` a
 def summaryOf (by_ : String) : String :=
   if by_ == CauseMergeState then byMergeState
   else if by_ == CauseMergeStateUnread then byMergeStateUnread
-  else if by_ == CauseDraft then byDraft
-  else if by_ == CausePush then byPush
+  else if by_ == CauseDraft || by_ == CauseLinkedDraft || by_ == CauseSynchronizedDraft then byDraft
+  else if by_ == CausePush || by_ == CauseOpened || by_ == CauseSynchronized || by_ == CauseLinkHead then byPush
   else by_
 
 /-- The cause names a change only the review round reads: GitHub's merge-state answer, a failed read of it, a change of
@@ -988,12 +1018,12 @@ event of these: its round read them where it stood, and the implementing gate's 
 reopened, synchronize, merge and close (Go `roundOnly`, `core/workflow/approval.go:666-673` at 1d26d7c0). -/
 def roundOnly (cause : String) : Bool :=
   cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
+    || cause == CauseSynchronizedDraft || cause == CauseLinkedDraft
 
 /-- Ten seconds between GitHub's clock and the daemon's (INFRA-3570 spec v109, R27, "A review of an earlier run"; the
 engine's `answerSkew`), in runner milliseconds. -/
 def answerSkew : Int64 := 10000
 
-def HeadChecksConcluded : String := "concluded"
 
 /-- Go's `rerunDelivered` (`core/workflow/approval.go:340-357` at CoreDeletions-2's c4ff4dda): the start of `t`'s step at
 `place` was delivered: the run of that step's role there of the highest entry stands, `s` owes no start of that step at
@@ -1078,6 +1108,12 @@ def resetOn (st : Stepping) (ti : Nat) (x : OwnEvent) : Stepping :=
 def takenBack (d : ReviewDecision) : ReviewDecision :=
   { (default : ReviewDecision) with toldHead := d.toldHead, toldState := d.toldState, told := d.told, stuck := d.stuck }
 
+def withToldOf (d kept : ReviewDecision) : ReviewDecision :=
+  let d := { d with stuck := kept.stuck }
+  if d.head == kept.toldHead then
+    { d with toldHead := kept.toldHead, toldState := kept.toldState, told := kept.told }
+  else d
+
 /-- The index in `linked` of the pull request `repo`#`number`. -/
 def linkedIndex (linked : List PullRequest) (repo : String) (number : Int64) : Nat × Bool :=
   match linked.findIdx? (fun pr => pr.repo == repo && pr.number == number) with
@@ -1122,8 +1158,7 @@ def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (ow
   if own || shares st.s.pullRequest true then
     let place := rolePlace t Reviewer
     let row := rowAt st.s.rows t.id place Reviewer
-    let mut row := { row with decision := { d with toldHead := row.decision.toldHead, toldState := row.decision.toldState,
-                                                   told := row.decision.told, stuck := row.decision.stuck } }
+    let mut row := { row with decision := withToldOf d row.decision }
     -- Only the entry that stands with its task given moves the commit (`Run.given`, the loader's
     -- `Given: run.Entry.Task != ""`, `corerun/workflowcore/load.go:666` on `origin/infra-3570/s3-review-round` at
     -- 8ebab77c; `reviewHistory` reads `given` for the same purpose). The store's generation clear empties the entry's
@@ -1139,10 +1174,7 @@ def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (ow
   let mut i := 0
   for other in st.s.linked do
     if linked && i == li || shares other (mergesInRound other false) then
-      let od := other.decision
-      st := { st with s.linked := st.s.linked.set i { other with decision := { d with toldHead := od.toldHead,
-                                                                                      toldState := od.toldState,
-                                                                                      told := od.told, stuck := od.stuck } } }
+      st := { st with s.linked := st.s.linked.set i { other with decision := withToldOf d other.decision } }
     i := i + 1
   return st
 
@@ -1216,6 +1248,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       return st
   else if !rv.canWrite then return st
   let st := consume st
+  if t.wait == WaitVerifying then return st
   -- After the round, a request for changes resets the approval (R13 v117). At the merge it returns the task as R24
   -- says (A5(d); Q2: "that return leaves the merge, and the open retro keeps running"); before the merge its review step
   -- runs again at the merge (`resetApproval`); any other review decides nothing (N8). On work already on main it
@@ -1295,31 +1328,12 @@ report it takes (`Daemon.answerRound`: the episode the core's step cleared), so 
 def clearRound (st : Stepping) (ti : Nat) : Stepping :=
   { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with round := 0 } }
 
-/-- After a pull-request event, the round of the task at `ti` settles where it stands (INFRA-3570 spec v109, R27; the
-engine's re-ask of the round at each fact), with `by_` the fact's summary, and then its obligation ends where the round
-may no longer hold one (`endRound`: a round that waits on GitHub holds none). A read of GitHub's merge state ends a
-deferred technical read first where the read itself answers it (R27, "A report at a conflicting head": "A read that
-GitHub would merge from, or one that confirms the conflict once the head's checks concluded, ends that wait"), so the
-round tells its undecided notice once: the read answers `MERGEABLE`, or it answers `CONFLICTING` at the head the record
-holds conflicting (`conflictRound`) with the head's checks concluded. At a read of the merge state the event's pull
-request is the read's (`changeOn` put it in place), so its `mergeability` is this read's answer; the conflict the record
-already held is not enough, since a read that answers `UNKNOWN` keeps that mark and confirms nothing (the engine's
-`decide`, `workflow/review.go:310-329, 424`).
-
-The core asks no read of the merge state here, at any fact (CoreDeletions-2's 4acf7572; Go `approval.go:676-701` at
-ee7c1f79): the engine's `askMergeState` asks each read a fact owes until S3b moves the read request to the core
-(`read_merge_state`), and two askers would read GitHub twice. -/
+/-- Settle the review after a pull request fact, and end any round obligation it releases. -/
 def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let mut st := st
-  if roundStands t && !st.s.lingers then
+  if roundStands t && !st.s.lingers && t.wait != WaitVerifying then
     let place := rolePlace t Reviewer
-    let row := rowAt st.s.rows t.id place Reviewer
-    let pr := st.s.pullRequest
-    if by_ == CauseMergeState && deferredFor row pr &&
-        (pr.mergeability == MergeabilityMergeable ||
-          conflictRound pr && pr.mergeability == MergeabilityConflicting && pr.headChecks == HeadChecksConcluded) then
-      st := { st with s.rows := putRow st.s.rows (withoutDeferred row) }
     let row := rowAt st.s.rows t.id place Reviewer
     let (word, writer) := handoffOf Reviewing
     let word := if writer != row.role then "" else word
@@ -1330,18 +1344,22 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return endRound st ti
 
-/-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:714-749` at 1d26d7c0). A change
-only the review round reads (`roundOnly`) changes nothing where the round neither stands nor is held from its place. At
-implementing, any other change of the task's own pull request is the implementing gate's, as before
-(`pullRequestEvent`). Elsewhere the review event, the comparison's answer or the change applies, then the round settles
-(`roundAfter`), except for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the
-round's own record and moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except
-to close it). -/
+/-- Handling a pull request observation for its task.
+A merge-state answer can close a deferred technical read before checking whether the round stands.
+A review, or a change only the round reads (`roundOnly`), changes nothing else where the round
+neither stands nor is held from its place.
+At implementing, any other change of the task's own pull request is the implementing gate's, as before
+(`pullRequestEvent`). Elsewhere the review event or the change applies, then the round settles (`roundAfter`), except
+for a passed task whose work is on main: as S1's `pullRequestEvent` does, the event writes the round's own record and
+moves nothing, so the pass is kept (LEGION 2026-12-17 22:52Z: no step changes such a task except to close it). -/
 def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if roundOnly p.cause && !roundStands t && !roundHeld t then return (s, [])
+  let st : Stepping := { s, effects := [], «at» }
+  let st := if p.cause == CauseMergeState then answerTechnicalRead st t.id p.pullRequest else st
+  if (p.cause == CauseReview || roundOnly p.cause) && !roundStands t && !roundHeld t then
+    return (st.s, st.effects)
   if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
@@ -1351,15 +1369,307 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let answered := p.cause == CauseReview && p.review.byApp && !s.pullRequest.commentReviews &&
     p.review.claim == reviewerClaim s t && p.review.claim != "" && row.completed != 0 &&
     p.review.submitted > row.completed + answerSkew
-  let st : Stepping := { s, effects := [], «at» }
   let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
   let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
   let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   return (st.s, st.effects)
 
-/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
+def changedReadHead (s : State) (p : PullRequestEvent) : Bool :=
+  p.pullRequest.head != "" && p.pullRequest.head != s.pullRequestBefore.head
+
+def readPullRequest (s : State) (observed : PullRequest) : Option (PullRequest × Bool) :=
+  if s.ownsPullRequest observed then some (s.pullRequest, true)
+  else
+    let (i, linked) := linkedIndex s.linked observed.repo observed.number
+    if linked then some (s.linked.getD i default, false)
+    else if s.pullRequestReadTarget.number != 0 &&
+      s.pullRequestReadTarget == ⟨observed.repo, observed.number⟩ then some (observed, true)
+    else none
+
+def mergeComesNext (at_ lastStep : Phase) : Bool :=
+  at_ == Retro || at_ == Merging || at_ == Accepting && lastStep == Accepting
+
+def conflictDecidedByBaseRules (at_ lastStep : Phase) : Bool :=
+  at_ != Testing && at_ != Reviewing && !mergeComesNext at_ lastStep
+
+def settlementRefreshesConflict (s : State) (t : Task) (row : Row) (pr : PullRequest) : Bool :=
+  if !conflictRound pr && !(pr.conflictRead != "" && pr.conflictRead == pr.head) then false else
+  let current := standing t
+  let at_ := if t.state == TaskHeldForChildren then Retro
+    else if current == Held && (stepAt t t.«at»).2 then (stepAt t t.«at»).1.phase else current
+  if owedMergeForward s pr at_ then false else
+  let lastStep := if at_ == Accepting then
+    ((t.line.reverse.find? fun step => step.phase != Retro && step.phase != Merging).map (·.phase)).getD ""
+    else ""
+  conflictDecidedByBaseRules at_ lastStep ||
+    current == Reviewing && reviewedConflictingHead row { pr with conflictingHead := pr.head }
+
+def readPullRequestMergeState (s : State) (p : PullRequestEvent) : Bool := Id.run do
+  let some (pr, own) := readPullRequest s p.pullRequest | return false
+  if pr.state != PullRequestOpen || s.outOfWorkflow then return false
+  let mut pr := pr
+  let mut settled := false
+  if p.cause == CauseBasePushed then return true
+  else if p.cause == CauseSinksHoldEnded then return pr.mergeState == ""
+  else if p.cause == CauseOpened then return s.pullRequestBefore.state != PullRequestOpen || changedReadHead s p
+  else if p.cause == CauseSynchronized then return changedReadHead s p
+  else if p.cause == CauseSynchronizedDraft || p.cause == CauseSynchronizedDraftObserved then
+    if changedReadHead s p then return true
+  else if p.cause == CauseChecks then
+    settled := p.pullRequest.head != ""
+    if settled && changedReadHead s p then return true
+    if !settled then pr := { pr with head := s.pullRequestBefore.head }
+  else if ![CausePush, CauseReview, CauseDraft, CauseDraftObserved, CauseReviewRequests].contains p.cause then
+    return false
+  let (t, found) := taskOf s.tasks p.task
+  if !found then return false
+  let inRound := t.state == TaskRunning && roundStands t
+  let row := if inRound then rowAt s.rows t.id (rolePlace t Reviewer) Reviewer else default
+  if settled && settlementRefreshesConflict s t row pr then return true
+  if !own && (!worksLinks t || !mergesInRound pr false) then return false
+  let member := !own || s.ownsPullRequest p.pullRequest
+  return technicalReadOwedFor s t row pr || inRound && member && approvalReads t row pr own
+
+def askReadMergeState (st : Stepping) (pr : PullRequest) : Stepping :=
+  (emit st { (default : Effect) with kind := EffectReadMergeState, read := ⟨pr.repo, pr.number⟩ }).2
+
+def readAfterReviewReport (st : Stepping) (task : String) : Stepping :=
+  let (t, found) := taskOf st.s.tasks task
+  let pr := st.s.pullRequest
+  if !found || t.state != TaskRunning || !roundStands t || st.s.outOfWorkflow || pr.state != PullRequestOpen then st else
+  let row := rowAt st.s.rows t.id (rolePlace t Reviewer) Reviewer
+  if approvalReads t row pr true then askReadMergeState st pr else st
+
+def finishTechnicalReadReconciliation (st : Stepping) (ref : WorkPoint) : Stepping :=
+  if st.effects.any (fun f => f.kind == EffectClose && f.close.kind == ref.kind &&
+    f.close.subject == ref.subject && f.close.episode == ref.episode) then st
+  else mootTechnicalRead st ref
+
+def reconcileTechnicalReadRow (issue : String) (isObserved : Bool) (pr : PullRequest)
+    (st : Stepping) (old : Row) : Stepping :=
+  let deferred := old.decision.deferred
+  if deferred.episode == 0 then st else
+  let ref := technicalReadRef issue old
+  let row := rowAt st.s.rows old.task old.place Reviewer
+  if row.decision.deferred.episode == ref.episode then
+    let wanted := (technicalReadTask st.s row).2
+    let moved := isObserved && pr.state != "" && pr.repo == deferred.repo &&
+      pr.number == deferred.number && !deferredFor row pr
+    if wanted && !moved && deferred.record == row.record && deferred.version == row.version then st
+    else finishTechnicalReadReconciliation { st with s.rows := putRow st.s.rows (withoutDeferred row) } ref
+  else finishTechnicalReadReconciliation st ref
+
+def reconcileTechnicalReadOrphan (before : State) (st : Stepping) (ref : WorkPoint) : Stepping :=
+  if (technicalReadRow before ref).isNone then mootTechnicalRead st ref else st
+
+def reconcileTechnicalReads (st : Stepping) (before : State) (e : Event) : Stepping :=
+  let p := e.pullRequest.pullRequest
+  let pr := if e.pullRequest.cause == CauseChecks then
+    { p with head := before.pullRequestBefore.head, state := before.pullRequestBefore.state } else p
+  let st := before.rows.foldl (reconcileTechnicalReadRow before.issue (e.kind == EventPullRequest) pr) st
+  before.technicalReads.foldl (reconcileTechnicalReadOrphan before) st
+
+/-- The fields outside the row writes, work-only queue and effect numbering of reconciliation. -/
+def technicalReadFrame (s : State) : State :=
+  { s with rows := [], technicalReads := [], lastEffect := 0 }
+
+private theorem foldl_keeps_technical_read_frame {α : Type} (take : Stepping → α → Stepping)
+    (keeps : ∀ st x, technicalReadFrame (take st x).s = technicalReadFrame st.s) :
+    ∀ (xs : List α) (st : Stepping), technicalReadFrame (xs.foldl take st).s = technicalReadFrame st.s
+  | [], _ => rfl
+  | x :: xs, st => (foldl_keeps_technical_read_frame take keeps xs (take st x)).trans (keeps st x)
+
+private theorem finish_technical_reconciliation_keeps_frame (st : Stepping) (ref : WorkPoint) :
+    technicalReadFrame (finishTechnicalReadReconciliation st ref).s = technicalReadFrame st.s := by
+  unfold finishTechnicalReadReconciliation
+  split <;> rfl
+
+private theorem reconcile_technical_read_row_keeps_frame (issue : String) (observed : Bool)
+    (pr : PullRequest) (st : Stepping) (old : Row) :
+    technicalReadFrame (reconcileTechnicalReadRow issue observed pr st old).s = technicalReadFrame st.s := by
+  unfold reconcileTechnicalReadRow
+  dsimp only
+  split
+  · rfl
+  · split
+    · split
+      · rfl
+      · exact finish_technical_reconciliation_keeps_frame _ _
+    · exact finish_technical_reconciliation_keeps_frame _ _
+
+/-- Reconciling deferred reads changes only their rows, queue and effect sequence. -/
+theorem reconcile_technical_reads_frame (st : Stepping) (before : State) (e : Event) :
+    technicalReadFrame (reconcileTechnicalReads st before e).s = technicalReadFrame st.s := by
+  unfold reconcileTechnicalReads
+  dsimp only
+  rw [foldl_keeps_technical_read_frame (reconcileTechnicalReadOrphan before)
+    (fun st ref => by
+      unfold reconcileTechnicalReadOrphan
+      split <;> rfl)]
+  exact foldl_keeps_technical_read_frame _ (reconcile_technical_read_row_keeps_frame _ _ _) _ _
+
+theorem reconcile_technical_reads_keeps_pullRequest (st : Stepping) (before : State) (e : Event) :
+    (reconcileTechnicalReads st before e).s.pullRequest = st.s.pullRequest := by
+  have h := congrArg State.pullRequest (reconcile_technical_reads_frame st before e)
+  exact h
+
+/-- An effect withdraws exactly the kind, subject and episode of a selected technical wait. -/
+def TechnicalReadMootOf (f : Effect) (ref : WorkPoint) : Prop :=
+  f.kind = EffectMoot ∧ f.moot.kind = ref.kind ∧ f.moot.subject = ref.subject ∧
+    f.moot.episode = ref.episode ∧ f.moot.by_ = Core.NoLongerWanted
+
+private theorem technical_read_moot_suffix (st : Stepping) (ref : WorkPoint) :
+    ∃ suffix, (mootTechnicalRead st ref).effects = st.effects ++ suffix ∧
+      ∀ f ∈ suffix, TechnicalReadMootOf f ref := by
+  refine ⟨[_], rfl, ?_⟩
+  intro f hf
+  rw [List.mem_singleton.mp hf]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+private theorem finish_technical_read_suffix (st : Stepping) (ref : WorkPoint) :
+    ∃ suffix, (finishTechnicalReadReconciliation st ref).effects = st.effects ++ suffix ∧
+      ∀ f ∈ suffix, TechnicalReadMootOf f ref := by
+  unfold finishTechnicalReadReconciliation
+  split
+  · exact ⟨[], by simp, by simp⟩
+  · exact technical_read_moot_suffix st ref
+
+private theorem reconcile_technical_read_row_suffix (st : Stepping) (issue : String)
+    (isObserved : Bool) (pr : PullRequest) (old : Row) :
+    ∃ suffix, (reconcileTechnicalReadRow issue isObserved pr st old).effects = st.effects ++ suffix ∧
+      ∀ f ∈ suffix, TechnicalReadMootOf f (technicalReadRef issue old) := by
+  unfold reconcileTechnicalReadRow
+  dsimp only
+  split
+  · exact ⟨[], by simp, by simp⟩
+  · split
+    · split
+      · exact ⟨[], by simp, by simp⟩
+      · exact finish_technical_read_suffix _ _
+    · exact finish_technical_read_suffix _ _
+
+private theorem foldl_effect_suffix {α : Type} (take : Stepping → α → Stepping) (keeps : Effect → Prop) :
+    ∀ (xs : List α) (st : Stepping),
+      (∀ x ∈ xs, ∀ s, ∃ suffix, (take s x).effects = s.effects ++ suffix ∧ ∀ f ∈ suffix, keeps f) →
+      ∃ suffix, (xs.foldl take st).effects = st.effects ++ suffix ∧ ∀ f ∈ suffix, keeps f
+  | [], _, _ => ⟨[], by simp, by simp⟩
+  | x :: xs, st, h => by
+    obtain ⟨first, hf, hfirst⟩ := h x List.mem_cons_self st
+    obtain ⟨rest, hr, hrest⟩ := foldl_effect_suffix take keeps xs (take st x)
+      (fun y hy => h y (List.mem_cons_of_mem x hy))
+    refine ⟨first ++ rest, ?_, ?_⟩
+    · rw [List.foldl_cons, hr, hf, List.append_assoc]
+    · intro f hm
+      exact (List.mem_append.mp hm).elim (hfirst f) (hrest f)
+
+/-- Reconciliation appends only withdrawals of a deferred row's episode or a supplied table
+episode. The latter come from the loader; the statement also covers arbitrary values of the pure
+state, without assuming the loader filtered those values by kind. -/
+theorem reconcile_technical_reads_suffix (st : Stepping) (before : State) (e : Event) :
+    ∃ suffix, (reconcileTechnicalReads st before e).effects = st.effects ++ suffix ∧
+      ∀ f ∈ suffix, (∃ old ∈ before.rows, TechnicalReadMootOf f (technicalReadRef before.issue old)) ∨
+        ∃ ref ∈ before.technicalReads, TechnicalReadMootOf f ref := by
+  unfold reconcileTechnicalReads
+  dsimp only
+  let keeps := fun f => (∃ old ∈ before.rows, TechnicalReadMootOf f (technicalReadRef before.issue old)) ∨
+    ∃ ref ∈ before.technicalReads, TechnicalReadMootOf f ref
+  have rows : ∀ pr, ∃ suffix,
+      (before.rows.foldl (reconcileTechnicalReadRow before.issue (e.kind == EventPullRequest) pr) st).effects =
+        st.effects ++ suffix ∧ ∀ f ∈ suffix, keeps f := by
+    intro pr
+    apply foldl_effect_suffix
+    intro old hm s
+    obtain ⟨suffix, eq, h⟩ := reconcile_technical_read_row_suffix s before.issue (e.kind == EventPullRequest) pr old
+    exact ⟨suffix, eq, fun f hf => .inl ⟨old, hm, h f hf⟩⟩
+  obtain ⟨first, hf, hfirst⟩ := rows _
+  have table : ∀ s, ∃ suffix, (before.technicalReads.foldl (reconcileTechnicalReadOrphan before) s).effects =
+      s.effects ++ suffix ∧ ∀ f ∈ suffix, keeps f := by
+    intro s
+    apply foldl_effect_suffix
+    intro ref hm acc
+    unfold reconcileTechnicalReadOrphan
+    split
+    · obtain ⟨suffix, eq, h⟩ := technical_read_moot_suffix acc ref
+      exact ⟨suffix, eq, fun f hf => .inr ⟨ref, hm, h f hf⟩⟩
+    · exact ⟨[], by simp, by simp⟩
+  obtain ⟨rest, hr, hrest⟩ := table _
+  refine ⟨first ++ rest, ?_, fun f hm => (List.mem_append.mp hm).elim (hfirst f) (hrest f)⟩
+  rw [hr, hf, List.append_assoc]
+
+
+/-- The composed loader copies only table entries of the work-only kind into `TechnicalReads`.
+Otherwise reconciliation can mistake an ordinary step entry for an orphan and moot it.
+`TestTheComposedLoaderReadsOnlyTheIssuesTechnicalReadEntries` passes with the filter
+(`daemon-go-twz2m`) and fails on the ordinary entries when only the kind guard is removed
+(`daemon-go-7v6w4`), with the issue-subject check left in place. -/
+def LoadedTechnicalReads (before : State) : Prop :=
+  ∀ ref ∈ before.technicalReads, ref.kind = ObligationTechnicalRead
+
+theorem reconcile_loaded_technical_reads_work_only (st : Stepping) (before : State) (e : Event)
+    (loaded : LoadedTechnicalReads before) :
+    ∃ suffix, (reconcileTechnicalReads st before e).effects = st.effects ++ suffix ∧
+      ∀ f ∈ suffix, f.kind = EffectMoot ∧ f.moot.kind = ObligationTechnicalRead ∧
+        f.moot.by_ = Core.NoLongerWanted := by
+  obtain ⟨suffix, eq, events⟩ := reconcile_technical_reads_suffix st before e
+  refine ⟨suffix, eq, fun f hf => ?_⟩
+  rcases events f hf with ⟨old, _, h⟩ | ⟨ref, href, h⟩
+  · exact ⟨h.1, h.2.1, h.2.2.2.2⟩
+  · exact ⟨h.1, h.2.1.trans (loaded ref href), h.2.2.2.2⟩
+
+def resetReplacementForEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stepping :=
+  let pre : Stepping := { s, effects := [], «at» }
+  let (ti, found) := taskIndex s.tasks p.task
+  if found && p.cause != CauseSinksHoldEnded then resetForReplacement pre ti else pre
+
+theorem resetReplacementForEvent_off_merge {s : State} {t : Core.Time} {p : PullRequestEvent} {ti : Nat}
+    (hi : taskIndex s.tasks p.task = (ti, true)) (hm : standing (s.tasks.getD ti default) ≠ Merging) :
+    resetReplacementForEvent s t p = { s, effects := [], «at» := t } := by
+  have hs : (standing (s.tasks.getD ti default) == Merging) = false := by simpa using hm
+  unfold resetReplacementForEvent
+  rw [hi]
+  split
+  · apply resetForReplacement_of_not
+    simp only [replacedAtMerge, hs, Bool.false_and]
+  · rfl
+
+def prependResetEffects (effects : List Effect) (out : State × List Effect) : State × List Effect :=
+  (out.1, effects ++ out.2)
+
+def pullRequestRouted (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if p.cause == CauseChecks || p.cause == CauseReviewRequests || p.cause == CauseDraftObserved ||
+      p.cause == CauseSinksHoldEnded then (s, [])
+  else if p.cause == "" || p.cause == CauseSynchronizedDraftObserved ||
+      p.cause == CauseSynchronized && !changedReadHead s p then pullRequestEvent s «at» p
+  else roundEvent s «at» p
+
 def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
-  if p.cause == "" then pullRequestEvent s «at» p else roundEvent s «at» p
+  let pre := resetReplacementForEvent s «at» p
+  let (s, effects) := prependResetEffects pre.effects (pullRequestRouted pre.s «at» p)
+  if !readPullRequestMergeState s p then (s, effects)
+  else
+    let st := askReadMergeState { s, effects, «at» } p.pullRequest
+    (st.s, st.effects)
+
+def reportTechnical (st : Stepping) (deferred : Bool) (row : Row) (pr : PullRequest)
+    (role task : String) : Stepping :=
+  if deferred then
+    let kept := rowAt st.s.rows row.task row.place row.role
+    let st :=
+      if (technicalReadTask st.s kept).2 && deferredFor kept pr then
+        let (opened, waiting) := openTechnicalRead st kept
+        { opened with s.rows := putRow opened.s.rows waiting }
+      else if kept.decision.deferred != default then
+        { st with s.rows := putRow st.s.rows (withoutDeferred kept) }
+      else st
+    askReadMergeState st pr
+  else if role == Reviewer then readAfterReviewReport st task
+  else st
+
+def closeAnswered (st : Stepping) (issue task : String) (answered : Int64) : Stepping :=
+  if answered == 0 then st else
+    let close : Core.Close :=
+      { kind := ObligationRound, subject := roundSubject issue task, episode := answered, outcome := Core.Answered }
+    (emit st { (default : Effect) with kind := EffectClose, close }).2
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends
 that entry again (LEGION, 2026-12-16 16:31Z, on INFRA-6532's finding that the re-owe reached a task waiting for its
@@ -1500,13 +1810,15 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with completed := «at», failedTasks := r.failedTasks }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
-  if deferred then
-    row := { row with decision.deferred := deferredStuck s.pullRequest row }
-  st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
   st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
     o.entry == entry.entry) Core.Advanced
+  let deferred := current && r.role == Reviewer && technicalReadOwed s t row
+  if deferred then
+    row := { row with decision.deferred := deferredStuck s.pullRequest row }
+  else if row.decision.deferred.episode != 0 then
+    row := withoutDeferred row
+  st := { st with s.rows := putRow st.s.rows row }
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
@@ -1537,6 +1849,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let phase := if rerun then (stepAt t place).1.phase else stands
   let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
+  let priorRound := if phase == Reviewing then clearRound st ti else (0, st)
   -- A step that runs again in place at the merge records its pass and moves nothing, at every phase (LEGION
   -- 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the task as R24 says"): its pass is
   -- `rerunPassed`, never `moveOn`, so the task does not leave its merge while a rerun is owed (16:27Z).
@@ -1566,8 +1879,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
   else if phase == Reviewing then
-    st := clearRound st ti
-    st := settleRound st ti row byCompletion «at» carried ended worked
+    st := settleRound priorRound.2 ti row byCompletion «at» carried ended worked
     st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
@@ -1575,17 +1887,31 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       step := { (default : StepRecord) with
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
-  -- The deferred technical read is the one read of GitHub's merge state the core asks (4acf7572; Go `step.go:295-299` at
-  -- ee7c1f79); every other read stays the engine's (`askMergeState`) until S3b moves the read request.
-  if deferred then
-    st := (emit st { (default : Effect) with
-      kind := EffectReadMergeState
-      read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  return finishStep st deferred row pr r.role t.id priorRound.1
 where
   settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestations st
+    let st := reconcileTechnicalReads (settleAttestations st) s default
     (st.s, st.effects)
+  finishStep (st : Stepping) (deferred : Bool) (row : Row) (pr : PullRequest)
+      (role task : String) (answered : Int64) : State × List Effect :=
+    let st := reportTechnical { settleAttestations st with «at» } deferred row pr role task
+    let st := closeAnswered (reconcileTechnicalReads st s default) s.issue task answered
+    (st.s, st.effects)
+
+/-- A tail with no technical action, reconciliation change or prior episode has the old result. -/
+theorem report_finish_without_suffix (s : State) (t : Core.Time) (st : Stepping) (deferred : Bool) (row : Row)
+    (role task : String)
+    (noRead : reportTechnical { settleAttestations st with «at» := t } deferred row s.pullRequest role task =
+      settleAttestations st)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.finishStep s t st deferred row s.pullRequest role task 0 =
+      ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.finishStep, closeAnswered, noRead, noReconcile]
+
+theorem report_early_without_suffix (s : State) (st : Stepping)
+    (noReconcile : reconcileTechnicalReads (settleAttestations st) s default = settleAttestations st) :
+    report.settleStep s st = ((settleAttestations st).s, (settleAttestations st).effects) := by
+  simp [report.settleStep, noReconcile]
 
 /-- One pass of the held starts from the stepping `st` (Go's start loop of `agentAvailable`, `agent_wait.go:245-285` on
 S3's line `infra-3570/s3-review-round`): each held start of the generation that may start (`agentWaitReady`), in queue
@@ -1909,8 +2235,73 @@ def settleStart (s : State) (at_ : Core.Time) (starting : StartPlace) : State ×
   let st := endOverRuns { s, effects := [], «at» := at_ } (some starting)
   (st.s, st.effects)
 
-/-- Go's `Step`. -/
-def step (s : State) (e : Event) : State × List Effect :=
+private def tellExpiredTechnicalRound (st : Stepping) (t : Task) (row : Row) (r : Round) : Stepping :=
+  if r.outcome != .roundStuck then st else
+  let marked := if r.cause == .stuckMergeState then markStuckMergeState st row r
+                else markStuckRound st row r false
+  if !marked.2 then marked.1 else
+  let notice : Notice := { (default : Notice) with
+    to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := row.place, role := Reviewer,
+    phase := Reviewing, summary := "the wait for a merge-state answer expired",
+    why := r.reason, topic := stuckReviewerTopic st.s t row.place }
+  (emit marked.1 { (default : Effect) with kind := EffectNotice, notice }).2
+
+private def tellExpiredTechnicalRead (st : Stepping) (t : Task) (row : Row) : Stepping :=
+  tellExpiredTechnicalRound st t row (reviewRound st.s t row st.«at»)
+
+def technicalReadPoint (s : State) («at» : Core.Time) (ref : WorkPoint) : State × List Effect :=
+  let start : Stepping := { s, effects := [], «at» }
+  match technicalReadRow s ref with
+  | none =>
+    if s.technicalReads.contains ref then
+      let next := mootTechnicalRead start ref
+      (next.s, next.effects)
+    else (s, [])
+  | some pending =>
+    let (t, wanted) := technicalReadTask s pending
+    let pr := s.technicalReadPull
+    let matching := wanted && deferredFor pending pr
+    let tells := matching && !owedMergeForward s pr Reviewing
+    if (matching && (t.state == TaskHeld || t.«at» != pending.place)) || (tells && s.lingers) then
+      (s, [])
+    else
+      let row := withoutDeferred pending
+      let st := mootTechnicalRead { start with s.rows := putRow s.rows row } ref
+      let st := if tells then tellExpiredTechnicalRead st t row else st
+      (st.s, st.effects)
+
+private theorem tellExpiredTechnicalRound_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) (r : Round) :
+    (tellExpiredTechnicalRound st t row r).s.pullRequest = st.s.pullRequest := by
+  have keptMerge := congrArg (fun x : Stepping => x.s.pullRequest) (markStuckMergeState_frame st row r)
+  have keptRound := congrArg (fun x : Stepping => x.s.pullRequest) (markStuckRound_frame st row r false)
+  unfold tellExpiredTechnicalRound
+  dsimp only
+  split
+  · rfl
+  · split
+    · split <;> exact keptMerge
+    · split <;> exact keptRound
+
+private theorem tellExpiredTechnicalRead_keeps_pullRequest (st : Stepping) (t : Task) (row : Row) :
+    (tellExpiredTechnicalRead st t row).s.pullRequest = st.s.pullRequest :=
+  tellExpiredTechnicalRound_keeps_pullRequest st t row _
+
+/-- Expiring the technical read preserves the implementing pull request, including its approval. -/
+theorem technical_read_point_keeps_pullRequest (s : State) («at» : Core.Time) (ref : WorkPoint) :
+    (technicalReadPoint s «at» ref).1.pullRequest = s.pullRequest := by
+  unfold technicalReadPoint
+  dsimp only
+  split
+  · split <;> rfl
+  · try dsimp only
+    split
+    · rfl
+    · try dsimp only
+      split
+      · exact tellExpiredTechnicalRead_keeps_pullRequest _ _ _
+      · rfl
+
+def stepEvent (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
     let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
@@ -1922,5 +2313,62 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
+
+namespace PullRequestRules
+
+/-- S3b's technical suffix of a fact `e` from the state `before`, after the fact's output (Go `Step`): where that output
+ends in a refusal, nothing follows; else `reconcileTechnicalReads`: each reviewer's row `before` holds with a deferred
+episode that the fact left unwanted (`technicalReadTask`), moved off its pull request and head (`deferredFor`), or whose
+handoff record or version changed, loses its deferral (`withoutDeferred`), and its `technical_read` episode is mooted
+`NoLongerWanted` unless the fact closed it; each technical read `before` names that no row holds is mooted. -/
+def technicalAfter (before : State) (e : Event) : State × List Effect → State × List Effect
+  | (next, effects) =>
+    if effects.getLast?.any (fun f => f.kind == EffectRefuse) then (next, effects)
+    else
+      let st := reconcileTechnicalReads { s := next, effects, «at» := e.«at» } before e
+      (st.s, st.effects)
+
+/-- The technical suffix does not change the dispatcher step's task or agent queue. -/
+theorem technicalAfter_state_frame (s : State) (e : Event) (out : State × List Effect) :
+    technicalReadFrame (technicalAfter s e out).1 = technicalReadFrame out.1 := by
+  rcases out with ⟨next, effects⟩
+  by_cases refuses : effects.getLast?.any (fun f => f.kind == EffectRefuse) = true
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+    exact reconcile_technical_reads_frame _ _ _
+
+/-- The ordinary dispatch effects are an unchanged prefix of the whole answer. -/
+theorem technicalAfter_effects_prefix (s : State) (e : Event) (out : State × List Effect) :
+    ∃ suffix, (technicalAfter s e out).2 = out.2 ++ suffix := by
+  rcases out with ⟨next, effects⟩
+  by_cases refuses : effects.getLast?.any (fun f => f.kind == EffectRefuse) = true
+  · simp [technicalAfter, refuses]
+  · simp only [technicalAfter, refuses, ↓reduceIte]
+    obtain ⟨suffix, eq, _⟩ := reconcile_technical_reads_suffix { s := next, effects, «at» := e.«at» } s e
+    exact ⟨suffix, eq⟩
+
+end PullRequestRules
+
+/-- Go's `Step`. Only the named work point can expire its episode. -/
+def step (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventWorkPoint && e.point.kind == ObligationTechnicalRead then
+    technicalReadPoint s e.«at» e.point
+  else
+    let out := stepEvent s e
+    let reconcile := [EventPullRequest, EventSettle, EventSettleStart, EventAwaitAgent].contains e.kind ||
+      e.kind == EventAgentAvailable && e.agentGeneration == s.generation ||
+      e.kind == EventWorkPoint && e.point.kind == "start"
+    if reconcile then PullRequestRules.technicalAfter s e out else out
+
+/-- The report owns reconciliation because its prior ordinary round must close last. -/
+theorem step_report_eq_report (s : State) (e : Event) (he : e.kind = EventReport) :
+    step s e = report s e.«at» e.report := by
+  simp [step, stepEvent, he, EventReport, EventWorkPoint, EventPullRequest, EventSettle,
+    EventSettleStart, EventAwaitAgent, EventAgentAvailable]
+
+theorem step_technical_point_eq (s : State) (e : Event)
+    (kind : e.kind = EventWorkPoint) (point : e.point.kind = ObligationTechnicalRead) :
+    step s e = technicalReadPoint s e.«at» e.point := by
+  simp [step, kind, point]
 
 end Workflow

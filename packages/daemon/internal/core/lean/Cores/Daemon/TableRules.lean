@@ -22,12 +22,12 @@ open Core
   busy with another task: the held start", with the start limit, owed by the issue's architect
   (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2). When the worker is free the task
   starts at its place, which opens the `step` row.
-- `round` (workflow `doc.go`, round; the composed route's `roundOpen`, LEGION 2026-12-19 07:21:25Z): R7's row "A
-  reviewer's completion leaves a review round that answers nothing: no task moves, the task runs, waits for nothing and
-  is owed to no one", with the start limit ("s + 1 minute, the start limit"), owed by the issue's architect. The route
-  opens it on the core's round effect, not on an Open. A round that waits on GitHub's merge state opens none (the
-  owner's ask d5dc55fd, INFRA-6532 2026-12-19: no program wait on GitHub's merge state, and R7's row "a review round
-  waits on GitHub's merge state" is gone).
+- `round`: R7's unanswered review round, owed by the issue's architect under the start limit.
+  The workflow opens it through the same Open as an owed step or held start.
+
+`step`, `start` and `round` are the normal obligations. `technical_read` is the only work-only
+obligation. It delays an undecided notice for a bounded merge-state read, without reinstating
+an escalated GitHub wait: it has no deadline, owner check, alert point or outage point.
 
 The workflow core opens no other kind (`doc.go:304-309`; C5's `Workflow.expects`), and since INFRA-3570 spec v117 R13
 (the owner's answer to D7) no comparison of a forward merge either: with no stopped task
@@ -36,9 +36,14 @@ bounds (`core.go:21-26`) nor the table's `Limits.Work` name a notice bound, and 
 withdrawal (`table.go:27-29`). The sessions and delivery cores, which opened the `wait` and `deliver` kinds, are
 deleted (LEGION's 2243e32a), and `core.ValidOutcome` takes no Close of either since 71c705ae (`core.go:49-62`). -/
 def OpenedKind (k : String) : Prop :=
-  k = "step" ∨ k = "start" ∨ k = "round"
+  k = "step" ∨ k = "start" ∨ k = "round" ∨ k = "technical_read"
 
 instance (k : String) : Decidable (OpenedKind k) := by unfold OpenedKind; infer_instance
+
+def WorkOnlyKind (k : String) : Prop :=
+  k = "technical_read"
+
+instance (k : String) : Decidable (WorkOnlyKind k) := by unfold WorkOnlyKind; infer_instance
 
 /-- The work outcomes that end an obligation of each opened kind (R7, "Discharge": "The obligation
 closes at one of its work outcomes"):
@@ -49,10 +54,10 @@ closes at one of its work outcomes"):
   `step.go:209-211`, test `step_attest_test.go:582`).
 - `start`: R7's outcome "the worker is free and the task starts at its place": `started`, the held
   start's agent became free and its entry was raised (`doc.go:310-312`).
-- `round`: `answered`, the reviewer's next report of the task, which the composed route takes where the core's step
-  clears the episode the task held (LEGION 2026-12-19 07:21:25Z: "closes it on the next report of that task by that
-  role"). R7's other ends of the row, a decision at the head and the wait on GitHub's merge state, are moot closes:
-  the core's round moot by `NoLongerWanted`.
+- `round`: `answered`, the reviewer's next report. A decision at the head can instead withdraw it
+  with `NoLongerWanted`.
+- `technical_read`: `answered`, a merge-state observation that resolves the deferred finding.
+  If the read becomes unwanted or expires, the workflow withdraws it with `NoLongerWanted`.
 
 Any other kind has no work outcome here. No core opens a `notice` at this head, and no event of this
 slice carries a notice or does the work it asks for, so a notice the table holds ends only by a
@@ -60,7 +65,8 @@ withdrawal (`table.go:27-29`; `core.ValidOutcome` refuses every Close of it, `co
 def R7Outcome (k : String) (o : Outcome) : Prop :=
   (k = "step" ∧ (o = "delivered" ∨ o = "advanced")) ∨
   (k = "start" ∧ o = "started") ∨
-  (k = "round" ∧ o = "answered")
+  (k = "round" ∧ o = "answered") ∨
+  (k = "technical_read" ∧ o = "answered")
 
 instance (k : String) (o : Outcome) : Decidable (R7Outcome k o) := by unfold R7Outcome; infer_instance
 
@@ -100,7 +106,9 @@ theorem validOutcome_iff_r7 (k : String) (o : Outcome) :
     · subst ht; simp [Delivered, Advanced]
     · by_cases hr : k = "round"
       · subst hr; simp [Answered]
-      · simp [hs, ht, hr]
+      · by_cases hw : k = "technical_read"
+        · subst hw; simp [TechnicalReadBound, Answered]
+        · simp [hs, ht, hr, hw, TechnicalReadBound]
 
 /-- The copy's `withdrawing` accepts exactly the leaf's withdrawals. -/
 theorem withdrawing_iff_leaf (w : Withdrawal) : withdrawing w = true ↔ LeafWithdrawal w := by

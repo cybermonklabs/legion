@@ -12,13 +12,18 @@ held PullRequest; head, base, branch and state take no part. The event carries t
 request (workflowcore's `Events.PullRequest`), so it and `State.PullRequest` name the repository as the record does.
 
 `OwnOnly stepFn`: a pull request event of a pull request that is not the task's own changes nothing, the state and the
-effects alike, but what the decided rules of S3 make of it, each named: on S1's own domain, the implementing gate's own
-event (no `cause`), it changes nothing, as S1 stated; a change of a linked pull request (a `cause` other than `review`)
-writes only `Linked` (`linkedAfter`, N5), then the round settles (`roundAfter`, INFRA-3570 spec v109, R27: "a pull
-request of task T changed as the round reads it"), and changes nothing at all while the task stands at implementing; a
-review is the round's review cause (`roundEvent`'s `reviewOn`, LEGION's Q5), whose guarantees `Round.lean` states. Since
-INFRA-3570 spec v117, R13, with the owner's answer to D7, no read of new commits answers: the forward cause is gone with
-the comparison. `own_only` proves that the copy meets it, at every state and every pull request event;
+effects alike, but what the decided rules of S3 make of it, each named, and then what S3b adds, each named: on S1's
+own domain, the implementing gate's own event (no `cause`), its own output is nothing, as S1 stated; a change of a
+linked pull request (a `cause` other than `review`) writes only `Linked` (`linkedAfter`, N5), then the round settles
+(`roundAfter`, INFRA-3570 spec v109, R27: "a pull request of task T changed as the round reads it"), and changes
+nothing at all while the task stands at implementing; a review is the round's review cause (`roundEvent`'s `reviewOn`,
+LEGION's Q5), whose guarantees `Round.lean` states. Since INFRA-3570 spec v117, R13, with the owner's answer to D7, no
+read of new commits answers: the forward cause is gone with the comparison. S3b (Go ee3ef0f9) adds, after that normal
+output, the read of GitHub's merge state the fact owes (`readAsked`) and the technical suffix (`technicalAfter`, the
+reconciliation of the technical reads); it sends an observation only a technical read reads (`technicalOnly`) and one
+the implementing gate takes (`gateRead`) to no output of its own; and at a read of GitHub's merge state the read first
+answers the deferred technical reads it decides (`answeredBy`), so S3's rule runs from the stepping that answer leaves
+(`changedAfterRead`). `own_only` proves that the copy meets it, at every state and every pull request event;
 `changes_only_own` is its contrapositive on S1's domain. `Faults.PullRequestTrustsOwn` plants today's trust of the flag
 and is refuted by it.
 
@@ -50,27 +55,58 @@ def settled (st : Stepping) (ti : Nat) (by_ : String) : State × List Effect :=
   let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   (st.s, st.effects)
 
+/-- S3's rule of a change of a pull request that is not the task's own, at a read of GitHub's merge state (S3b, Go
+`roundEvent`): the read's answer of the deferred technical reads it decides comes first (`answeredBy`), then S3's rule
+from the stepping that answer leaves: nothing where the task is not found or stands at implementing, the answer alone
+where the round skips the fact (`roundSkips`), else the one write `Linked` (`linkedAfter`, N5) and the round settles
+(`settled`). -/
+def changedAfterRead (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if !(taskIndex s.tasks p.task).2 then (s, [])
+  else if roundSkips s p then ((answeredBy s «at» p).s, (answeredBy s «at» p).effects)
+  else if standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing then (s, [])
+  else settled { answeredBy s «at» p with s.linked := linkedAfter (answeredBy s «at» p).s.linked p.pullRequest }
+    (taskIndex s.tasks p.task).1 p.cause
+
 /-- A pull request event of a pull request that is not the task's own (`¬ PullRequestRules.Own`) changes nothing but
-what S3's decided rules make of it:
-- S1's rule on its own domain, the implementing gate's own event (`cause = ""`): nothing changes (S1, unchanged);
-- a change of another pull request (a `cause` other than `review`): nothing changes where the task is not found, where
-  the change is one only the round reads and the task's round neither stands nor is held (`roundSkips`, Go 8b3e3a2f), or
-  where the task stands at implementing (S1's gate); else the state's one write is `Linked` (`linkedAfter`, N5), and
-  then the round settles (`settled`, R27), except for a passed task whose work is on main (S1's guard);
-- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides).
+what S3's decided rules make of it, then S3b's read and technical suffix (`readAsked`, `technicalAfter`):
+- S1's rule on its own domain, the implementing gate's own event (`cause = ""`): its own output is nothing (S1,
+  unchanged); it owes no read (`readMergeState_gate`), so only the technical suffix follows;
+- S3b's observations of no output of their own (`technicalOnly`: CI settlement, review requests, a draft observation)
+  and the implementing gate's (`gateRead`: a draft observation of a synchronize, a synchronize at the head the record
+  held before the fact): nothing, then the read and the suffix;
+- a change of another pull request (a `cause` other than `review` and `merge_state`, word for word S3's rule): nothing
+  changes where the task is not found, where the change is one only the round reads and the task's round neither
+  stands nor is held (`roundSkips`, Go 8b3e3a2f), or where the task stands at implementing (S1's gate); else the state's
+  one write is `Linked` (`linkedAfter`, N5), and then the round settles (`settled`, R27), except for a passed task whose
+  work is on main (S1's guard); then the read and the suffix;
+- a read of GitHub's merge state (`merge_state`): the same rule from the stepping the read's answer of a deferred
+  technical read leaves (`changedAfterRead`, S3b), then the read and the suffix;
+- a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides), then the
+  read and the suffix.
 Restated from S3's, whose forward cause (`cause = forward`, the comparison's answer) is gone with the comparison
-(INFRA-3570 spec v117, R13; the owner's answer to D7): every word but `review` is now a change, a stronger statement.
-Restated for Go 8b3e3a2f (old form: the change clause's condition without `roundSkips`). -/
+(INFRA-3570 spec v117, R13; the owner's answer to D7). Restated for Go 8b3e3a2f (old form: the change clause's
+condition without `roundSkips`). Restated for S3b (old form: `(cause = "" → stepFn s e = (s, [])) ∧ (cause ≠ "" →
+cause ≠ review → stepFn s e = <the change clause's output>) ∧ (cause = review → stepFn s e = roundEvent s e.at p)`): the
+old outputs are the normal projections here, the dispatch, read, answer and suffix S3b's. -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
-    (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
-    (e.pullRequest.cause ≠ "" → e.pullRequest.cause ≠ CauseReview →
-      stepFn s e =
-        if !(taskIndex s.tasks e.pullRequest.task).2 || roundSkips s e.pullRequest ||
-            standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Implementing then (s, [])
-        else settled { s := { s with linked := linkedAfter s.linked e.pullRequest.pullRequest }, effects := [],
-                       «at» := e.«at» } (taskIndex s.tasks e.pullRequest.task).1 e.pullRequest.cause) ∧
-    (e.pullRequest.cause = CauseReview → stepFn s e = roundEvent s e.«at» e.pullRequest)
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest →
+    let pre := resetReplacementForEvent s e.«at» e.pullRequest
+    let p := e.pullRequest
+    let base := pre.s
+    let finish := fun out => technicalAfter s e (readAsked e.«at» p (prependResetEffects pre.effects out))
+    ¬ Own base p →
+    (p.cause = "" → stepFn s e = technicalAfter s e (base, pre.effects)) ∧
+    (p.cause ≠ "" → (technicalOnly p.cause || gateRead base p) = true →
+      stepFn s e = finish (base, [])) ∧
+    (p.cause ≠ CauseReview → p.cause ≠ CauseMergeState →
+      (technicalOnly p.cause || gateRead base p) = false →
+      stepFn s e = finish
+        (if !(taskIndex base.tasks p.task).2 || roundSkips base p ||
+            standing (base.tasks.getD (taskIndex base.tasks p.task).1 default) == Implementing then (base, [])
+        else settled { s := { base with linked := linkedAfter base.linked p.pullRequest }, effects := [],
+                       «at» := e.«at» } (taskIndex base.tasks p.task).1 p.cause)) ∧
+    (p.cause = CauseMergeState → stepFn s e = finish (changedAfterRead base e.«at» p)) ∧
+    (p.cause = CauseReview → stepFn s e = finish (roundEvent base e.«at» p))
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
@@ -81,46 +117,100 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
   cases linkedIndex st.s.linked p.pullRequest.repo p.pullRequest.number with
   | mk li found => cases found <;> rfl
 
+/-- The copy's round at a pull request that is not the task's own, of any cause but a review: `changedAfterRead`. -/
+theorem roundEvent_foreign (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hb : s.ownsPullRequest p.pullRequest = false) (hr : p.cause ≠ CauseReview) :
+    roundEvent s t p = changedAfterRead s t p := by
+  have hrb : (p.cause == CauseReview) = false := by simpa using hr
+  have hev : pullRequestEvent s t p = (s, []) := pullRequestEvent_foreign hb
+  have hown : (answeredBy s t p).s.ownsPullRequest p.pullRequest = false := by
+    unfold State.ownsPullRequest at hb ⊢
+    rw [answeredBy_pullRequest]
+    exact hb
+  unfold roundEvent changedAfterRead roundSkips
+  cases ht : taskIndex s.tasks p.task with
+  | mk ti found =>
+    cases found
+    · rfl
+    · have hA : (if (p.cause == CauseMergeState) = true then
+          answerTechnicalRead { s, effects := [], «at» := t } (s.tasks.getD ti default).id p.pullRequest
+          else { s, effects := [], «at» := t }) = answeredBy s t p := by
+        unfold answeredBy
+        rw [ht]
+        simp only [Bool.true_and]
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      simp only [hA]
+      by_cases hg : (roundOnly p.cause && !roundStands (s.tasks.getD ti default) &&
+          !roundHeld (s.tasks.getD ti default)) = true
+      · simp only [hg, eq_self_iff_true, ↓reduceIte, Id.run_pure]
+      · have hg' : (roundOnly p.cause && !roundStands (s.tasks.getD ti default) &&
+            !roundHeld (s.tasks.getD ti default)) = false := by simpa using hg
+        simp only [hg', Bool.false_eq_true, ↓reduceIte]
+        by_cases hi : (standing (s.tasks.getD ti default) == Implementing) = true
+        · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, eq_self_iff_true, ↓reduceIte, Id.run_pure, hev]
+        · have hi' : (standing (s.tasks.getD ti default) == Implementing) = false := by simpa using hi
+          simp only [hi', Bool.false_and, Bool.false_eq_true, ↓reduceIte, hrb, Id.run_pure]
+          rw [changeOn_foreign _ _ _ hown]
+          unfold settled
+          simp only [answeredBy_tasks]
+
+/-- Off a read of GitHub's merge state, `changedAfterRead` is S3's rule of a change word for word. -/
+theorem changedAfterRead_other {s : State} {t : Core.Time} {p : PullRequestEvent} (hm : p.cause ≠ CauseMergeState) :
+    changedAfterRead s t p =
+      if !(taskIndex s.tasks p.task).2 || roundSkips s p ||
+          standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing then (s, [])
+      else settled { s := { s with linked := linkedAfter s.linked p.pullRequest }, effects := [], «at» := t }
+        (taskIndex s.tasks p.task).1 p.cause := by
+  unfold changedAfterRead
+  rw [answeredBy_other hm]
+  cases (taskIndex s.tasks p.task).2 <;> cases roundSkips s p <;>
+    cases (standing (s.tasks.getD (taskIndex s.tasks p.task).1 default) == Implementing) <;> rfl
+
 /-- The copy meets `OwnOnly`. -/
 theorem own_only : OwnOnly step := fun s e hk hn => by
-  have hb : State.ownsPullRequest s e.pullRequest.pullRequest = false := by
+  let base := (resetReplacementForEvent s e.«at» e.pullRequest).s
+  have hb : State.ownsPullRequest base e.pullRequest.pullRequest = false := by
     simpa [PullRequestRules.own_iff] using hn
-  refine ⟨fun hc => ?_, fun hc hr => ?_, fun hrv => ?_⟩
-  · rw [pull_request_event_rule s e hk hc]
-    unfold outcome
-    simp only [hn, not_false_eq_true, ↓reduceIte]
-  · rw [pull_request_round_event s e hk hc]
-    unfold roundEvent settled roundSkips
-    have hrb : (e.pullRequest.cause == CauseReview) = false := by simpa using hr
-    simp only [hrb, Bool.false_eq_true, ↓reduceIte]
-    cases ht : (taskIndex s.tasks e.pullRequest.task) with
-    | mk ti found =>
-      cases found
-      · rfl
-      · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
-        by_cases hg : (roundOnly e.pullRequest.cause && !roundStands (s.tasks.getD ti default) &&
-            !roundHeld (s.tasks.getD ti default)) = true
-        · simp only [hg, Bool.true_or, ↓reduceIte, Id.run_pure]
-        · have hg' : (roundOnly e.pullRequest.cause && !roundStands (s.tasks.getD ti default) &&
-              !roundHeld (s.tasks.getD ti default)) = false := by simpa using hg
-          simp only [hg', Bool.false_or, Bool.false_eq_true, ↓reduceIte]
-          by_cases hi : (standing (s.tasks.getD ti default) == Implementing) = true
-          · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, ↓reduceIte, Id.run_pure]
-            try rw [PullRequestRules.pullRequestEvent_eq]
-            try unfold outcome
-            try simp only [hn, not_false_eq_true, ↓reduceIte]
-          · simp only [hi, bne, hrb, Bool.not_false, Bool.and_true, Bool.false_eq_true,
-              ↓reduceIte, Id.run_pure]
-            rw [changeOn_foreign _ _ _ hb]
-  · have hc : e.pullRequest.cause ≠ "" := by
-      rw [hrv]; decide
-    exact pull_request_round_event s e hk hc
+  have hev : pullRequestEvent base e.«at» e.pullRequest = (base, []) := pullRequestEvent_foreign hb
+  refine ⟨fun hc => ?_, fun hc hg => ?_, fun hr hm hg => ?_, fun hm => ?_, fun hrv => ?_⟩
+  · rw [step_pull_request s e hk, routed_gate (technicalOnly_empty hc) (gateRead_empty base hc), hev,
+      readAsked_gate hc]
+    simp [prependResetEffects]
+  · rw [step_pull_request s e hk]
+    by_cases htc : technicalOnly e.pullRequest.cause = true
+    · rw [routed_technical htc]
+    · have htc' : technicalOnly e.pullRequest.cause = false := by simpa using htc
+      have hgr : gateRead base e.pullRequest = true := by simpa [htc'] using hg
+      rw [routed_gate htc' hgr, hev]
+  · have htc : technicalOnly e.pullRequest.cause = false := by
+      by_cases h : technicalOnly e.pullRequest.cause = true
+      · simp [h] at hg
+      · simpa using h
+    have hgr : gateRead base e.pullRequest = false := by simpa [htc] using hg
+    rw [step_pull_request s e hk, routed_round htc hgr, roundEvent_foreign base e.«at» e.pullRequest hb hr,
+      changedAfterRead_other hm]
+  · have hr : e.pullRequest.cause ≠ CauseReview := by rw [hm]; decide
+    have htc : technicalOnly e.pullRequest.cause = false := by rw [hm]; decide
+    have hgr : gateRead base e.pullRequest = false := by
+      unfold gateRead
+      rw [hm]
+      simp [CauseMergeState, CauseSynchronizedDraftObserved, CauseSynchronized]
+    rw [step_pull_request s e hk, routed_round htc hgr, roundEvent_foreign base e.«at» e.pullRequest hb hr]
+  · have htc : technicalOnly e.pullRequest.cause = false := by rw [hrv]; decide
+    have hgr : gateRead base e.pullRequest = false := by
+      unfold gateRead
+      rw [hrv]
+      simp [CauseReview, CauseSynchronizedDraftObserved, CauseSynchronized]
+    rw [step_pull_request s e hk, routed_round htc hgr]
 
-/-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
-the task's own pull request. -/
+/-- A cause-free event that does anything beyond replacement reset and reconciliation is of the
+task's own pull request. -/
 theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc0 : e.pullRequest.cause = "")
-    (hc : step s e ≠ (s, [])) : Own s e.pullRequest :=
-  if h : Own s e.pullRequest then h else absurd ((own_only s e hk h).1 hc0) hc
+    (hc : let pre := resetReplacementForEvent s e.«at» e.pullRequest
+          step s e ≠ technicalAfter s e (pre.s, pre.effects)) :
+    Own (resetReplacementForEvent s e.«at» e.pullRequest).s e.pullRequest :=
+  if h : Own (resetReplacementForEvent s e.«at» e.pullRequest).s e.pullRequest then h
+  else absurd ((own_only s e hk h).1 hc0) hc
 
 /-! ## The table: the Go note's cases -/
 

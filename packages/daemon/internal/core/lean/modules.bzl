@@ -379,6 +379,7 @@ MODULES = {
     ],
     "Cores.Daemon.TableProofs": [
         "Cores.Daemon.TableSpec",
+        "Cores.Daemon.TableTechnicalRead",
     ],
     "Cores.Daemon.TableRules": [
         "Cores.Daemon.Table",
@@ -386,12 +387,18 @@ MODULES = {
     "Cores.Daemon.TableSpec": [
         "Cores.Daemon.TableRules",
     ],
+    "Cores.Daemon.TableTechnicalRead": [
+        "Cores.Daemon.Table",
+    ],
     "Cores.Daemon.TableWire": [
         "Cores.Codec",
         "Cores.Daemon.Table",
     ],
     "Cores.Daemon.TableWitnesses": [
         "Cores.Daemon.TableSpec",
+    ],
+    "Cores.Daemon.TechnicalReadRouteWitness": [
+        "Cores.Daemon.Workflow",
     ],
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
@@ -758,6 +765,7 @@ MODULES = {
     ],
     "Cores.Workflow.C5Points": [
         "Cores.Workflow.Proofs",
+        "Cores.Workflow.Witnesses.TechnicalDispatch",
     ],
     "Cores.Workflow.C5Queue": [
         "Cores.Workflow.Stepping",
@@ -1662,6 +1670,7 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.PullRequestRules",
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.ProofsAttest": [
@@ -1983,6 +1992,12 @@ MODULES = {
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
+    "Cores.Workflow.Witnesses.TechnicalDispatch": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.TechnicalRead": [
+        "Cores.Workflow.Proofs",
+    ],
     "Cores.Workflow.Witnesses.UnreadReturn": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
@@ -2058,8 +2073,10 @@ ENTRIES = {
             "Cores.Daemon.Faults.WorkflowStartBound",
             "Cores.Daemon.TableProofs",
             "Cores.Daemon.TableRules",
+            "Cores.Daemon.TableTechnicalRead",
             "Cores.Daemon.TableWire",
             "Cores.Daemon.TableWitnesses",
+            "Cores.Daemon.TechnicalReadRouteWitness",
             "Cores.Daemon.WorkflowFrame",
             "Cores.Daemon.WorkflowOnce",
             "Cores.Daemon.WorkflowProofs",
@@ -2268,6 +2285,8 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.RoundMembers",
+            "Cores.Workflow.Witnesses.TechnicalDispatch",
+            "Cores.Workflow.Witnesses.TechnicalRead",
             "Cores.Workflow.Witnesses.UntimedReview",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],

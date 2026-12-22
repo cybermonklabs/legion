@@ -82,14 +82,15 @@ instance : Wire Push where
 
 instance : Wire DeferredStuck where
   put x rest := Wire.put x.repo <| Wire.put x.number <| Wire.put x.head <| Wire.put x.record <|
-    Wire.put x.version rest
+    Wire.put x.version <| Wire.put x.episode rest
   get bs := do
     let (repo, bs) ← Wire.get (α := String) bs
     let (number, bs) ← Wire.get (α := Int64) bs
     let (head, bs) ← Wire.get (α := String) bs
     let (record, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
-    pure (⟨repo, number, head, record, version⟩, bs)
+    let (episode, bs) ← Wire.get (α := Int64) bs
+    pure (⟨repo, number, head, record, version, episode⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StuckTold where
@@ -216,7 +217,8 @@ instance : Wire Input where
 
 instance : Wire LineStep where
   put x rest := Wire.put x.phase <| Wire.put x.role <| Wire.put x.claim <| Wire.put x.implements <|
-    Wire.put x.attests <| Wire.put x.type <| Wire.put x.owner <| Wire.put x.agent <| Wire.put x.claimAgent rest
+    Wire.put x.attests <| Wire.put x.type <| Wire.put x.owner <| Wire.put x.agent <| Wire.put x.claimAgent <|
+    Wire.put x.together rest
   get bs := do
     let (phase, bs) ← Wire.get (α := Phase) bs
     let (role, bs) ← Wire.get (α := String) bs
@@ -227,7 +229,8 @@ instance : Wire LineStep where
     let (owner, bs) ← Wire.get (α := Bool) bs
     let (agent, bs) ← Wire.get (α := String) bs
     let (claimAgent, bs) ← Wire.get (α := String) bs
-    pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent⟩, bs)
+    let (together, bs) ← Wire.get (α := Bool) bs
+    pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent, together⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Task where
@@ -473,6 +476,31 @@ instance : Wire OpenRun where
     pure (⟨generation, task, place, role, claim, entry, retroOpen⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire WorkPoint where
+  put x rest := Wire.put x.kind <| Wire.put x.subject <| Wire.put x.episode rest
+  get bs := do
+    let (kind, bs) ← Wire.get (α := String) bs
+    let (subject, bs) ← Wire.get (α := String) bs
+    let (episode, bs) ← Wire.get (α := Int64) bs
+    pure (⟨kind, subject, episode⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire PullRequestSnapshot where
+  put x rest := Wire.put x.head <| Wire.put x.state rest
+  get bs := do
+    let (head, bs) ← Wire.get (α := String) bs
+    let (state, bs) ← Wire.get (α := String) bs
+    pure (⟨head, state⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire PullRequestKey where
+  put x rest := Wire.put x.repo <| Wire.put x.number rest
+  get bs := do
+    let (repo, bs) ← Wire.get (α := String) bs
+    let (number, bs) ← Wire.get (α := Int64) bs
+    pure (⟨repo, number⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
     Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
@@ -483,7 +511,9 @@ instance : Wire State where
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
-    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand rest
+    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <|
+    Wire.put x.pullRequestBefore <| Wire.put x.pullRequestReadTarget <|
+    Wire.put x.technicalReads <| Wire.put x.technicalReadPull rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -521,11 +551,15 @@ instance : Wire State where
     let (openRuns, bs) ← Wire.get (α := List OpenRun) bs
     let (treeWaits, bs) ← Wire.get (α := Bool) bs
     let (mergeCannotLand, bs) ← Wire.get (α := Bool) bs
+    let (pullRequestBefore, bs) ← Wire.get (α := PullRequestSnapshot) bs
+    let (pullRequestReadTarget, bs) ← Wire.get (α := PullRequestKey) bs
+    let (technicalReads, bs) ← Wire.get (α := List WorkPoint) bs
+    let (technicalReadPull, bs) ← Wire.get (α := PullRequest) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand⟩, bs)
+      mergeCannotLand, pullRequestBefore, pullRequestReadTarget, technicalReads, technicalReadPull⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -577,14 +611,6 @@ instance : Wire Report where
       mustRate, ownClaim, read⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-instance : Wire WorkPoint where
-  put x rest := Wire.put x.kind <| Wire.put x.subject <| Wire.put x.episode rest
-  get bs := do
-    let (kind, bs) ← Wire.get (α := String) bs
-    let (subject, bs) ← Wire.get (α := String) bs
-    let (episode, bs) ← Wire.get (α := Int64) bs
-    pure (⟨kind, subject, episode⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Review where
   put x rest := Wire.put x.repo <| Wire.put x.number <| Wire.put x.id <| Wire.put x.state <| Wire.put x.head <|
@@ -655,14 +681,6 @@ instance : Wire StepRecord where
     let (reason, bs) ← Wire.get (α := String) bs
     let (generation, bs) ← Wire.get (α := Int64) bs
     pure (⟨task, place, role, claim, entry, result, returnedTo, record, commit, rating, reason, generation⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
-
-instance : Wire PullRequestKey where
-  put x rest := Wire.put x.repo <| Wire.put x.number rest
-  get bs := do
-    let (repo, bs) ← Wire.get (α := String) bs
-    let (number, bs) ← Wire.get (α := Int64) bs
-    pure (⟨repo, number⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 
@@ -923,7 +941,7 @@ instance : Mark Push where
 
 instance : Mark DeferredStuck where
   mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number, Mark.mark (p + 3) x.head,
-    Mark.mark (p + 4) x.record, Mark.mark (p + 5) x.version⟩
+    Mark.mark (p + 4) x.record, Mark.mark (p + 5) x.version, Mark.mark (p + 6) x.episode⟩
 
 instance : Mark StuckTold where
   mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.hold⟩
@@ -968,7 +986,8 @@ instance : Mark Input where
 instance : Mark LineStep where
   mark p x := ⟨Mark.mark (p + 1) x.phase, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.claim,
     Mark.mark (p + 4) x.implements, Mark.mark (p + 5) x.attests, Mark.mark (p + 6) x.type,
-    Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent⟩
+    Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent,
+    Mark.mark (p + 10) x.together⟩
 
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
@@ -1044,6 +1063,12 @@ instance : Mark AgentWaitIdentity where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.since,
     Mark.mark (p + 3) x.agent, Mark.mark (p + 4) x.claimAgent⟩
 
+instance : Mark WorkPoint where
+  mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
+
+instance : Mark PullRequestKey where
+  mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number⟩
+
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.tree, Mark.mark (p + 3) x.generation,
     Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.mergerOwed,
@@ -1058,7 +1083,10 @@ instance : Mark State where
     Mark.mark (p + 28) x.linked, Mark.mark (p + 29) x.closeHeld,
     Mark.mark (p + 30) x.entries, Mark.mark (p + 31) x.agentWaiters,
     Mark.mark (p + 32) x.runningAgentsKnown, Mark.mark (p + 33) x.runningAgents,
-    Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand⟩
+    Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand,
+    ⟨Mark.mark (p + 37) x.pullRequestBefore.head, Mark.mark (p + 38) x.pullRequestBefore.state⟩,
+    Mark.mark (p + 39) x.pullRequestReadTarget, Mark.mark (p + 40) x.technicalReads,
+    Mark.mark (p + 41) x.technicalReadPull⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -1074,8 +1102,6 @@ instance : Mark Report where
     Mark.mark (p + 18) x.gitHubUnread, Mark.mark (p + 19) x.rating, Mark.mark (p + 20) x.reason,
     Mark.mark (p + 21) x.mustRate, Mark.mark (p + 22) x.ownClaim, Mark.mark (p + 23) x.read⟩
 
-instance : Mark WorkPoint where
-  mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
 
 instance : Mark Review where
   mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number, Mark.mark (p + 3) x.id,
@@ -1097,9 +1123,6 @@ instance : Mark StepRecord where
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.result,
     Mark.mark (p + 7) x.returnedTo, Mark.mark (p + 8) x.record, Mark.mark (p + 9) x.commit,
     Mark.mark (p + 10) x.rating, Mark.mark (p + 11) x.reason, Mark.mark (p + 12) x.generation⟩
-
-instance : Mark PullRequestKey where
-  mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number⟩
 
 
 instance : Mark Tell where

@@ -1088,6 +1088,13 @@ theorem passes_none_ready (g : Int64) :
 
 /-! ## The guarantee -/
 
+/-- Technical reconciliation does not read or write any of the fields used by start readiness. -/
+theorem technicalAfter_keeps_start_ready (s : State) (e : Event) (out : State × List Effect) (j : Nat) :
+    StartReady (PullRequestRules.technicalAfter s e out).1 j ↔ StartReady out.1 j := by
+  change StartReady (technicalReadFrame (PullRequestRules.technicalAfter s e out).1) j ↔
+    StartReady (technicalReadFrame out.1) j
+  rw [PullRequestRules.technicalAfter_state_frame]
+
 /-- **An agent-available fact leaves no held start that may start.** Of the state's generation, over an issue that does
 not linger and a state that keeps the loader's contracts: no held start waits for an agent that no running step
 holds while no earlier held start of the generation waits for it. -/
@@ -1096,6 +1103,7 @@ theorem agent_available_none_ready (s : State) («at» : Core.Time) (hl : s.ling
   have hp := (agent_available s (NewAgentAvailable «at» s.generation) rfl rfl).2 hl
   obtain ⟨hW, hO⟩ := hC
   rw [hp]
+  simp only [technicalAfter_keeps_start_ready]
   refine passes_none_ready _ _ _ rfl (Nat.lt_succ_self _) ⟨hW, fun w hw => hO w (List.mem_filter.1 hw).1, ?_⟩
   intro w hw _
   have hk := (List.mem_filter.1 hw).2
@@ -1121,7 +1129,14 @@ theorem close_starts_earliest (s : State) («at» : Core.Time) (mid : State → 
   have hc := startPass_starts_first (reconciled (handed s «at» mid hs).1 «at»)
     (NewAgentAvailable «at» (handed s «at» mid hs).1.generation).agentGeneration rfl j (ready_lt hj)
     (fun k hk => hfirst k hk) hj
-  exact startPasses_first _ _ rfl hc
+  let state := (handed s «at» mid hs).1
+  let event := NewAgentAvailable «at» state.generation
+  let before := reconciled state «at»
+  let ordinary := startPasses event.agentGeneration none (before.s.agentWaiters.length + 1) before
+  obtain ⟨suffix, hfx⟩ :=
+    PullRequestRules.technicalAfter_effects_prefix state event (ordinary.s, ordinary.effects)
+  rw [hfx]
+  exact List.mem_append_left suffix (startPasses_first _ _ rfl hc)
 
 /-! ## G1On10082's case, closed in this order -/
 

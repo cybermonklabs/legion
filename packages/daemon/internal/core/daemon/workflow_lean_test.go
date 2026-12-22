@@ -939,6 +939,35 @@ func wfRequireLean(tb testing.TB) {
 	}
 }
 
+func TestHeldTechnicalReadRetryAgreesWithLean(t *testing.T) {
+	t.Parallel()
+	wfRequireLean(t)
+	const opened, due, retry = 200, 1_800_200, 1_860_200
+	id := daemon.ID{Kind: string(core.TechnicalReadBound), Subject: "LEG-7/a/2/technical-read", Episode: 1}
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Repo: "acme/widgets", Number: 42, Head: "h2"}
+	start := daemon.WorkflowState{Issues: []workflow.State{{
+		Issue: "LEG-7", LastEffect: 1, PullRequest: pr, TechnicalReadPull: pr,
+		Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskHeld, Line: []workflow.LineStep{
+			{Phase: workflow.Testing, Role: workflow.Tester}, {Phase: workflow.Reviewing, Role: workflow.Reviewer},
+		}}},
+		Rows: []workflow.Row{{Task: "a", Place: 2, Role: workflow.Reviewer, Record: "review", Version: 1, Completed: opened,
+			Decision: workflow.ReviewDecision{Deferred: workflow.DeferredStuck{
+				Repo: pr.Repo, Number: pr.Number, Head: pr.Head, Record: "review", Version: 1, Episode: 1,
+			}}}},
+	}}}
+	events := []daemon.WorkflowEvent{
+		daemon.WorkflowTableEvent(daemon.OpenEvent(opened, core.Open{
+			Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, WorkLimit: core.TechnicalReadBound,
+		})),
+		daemon.WorkflowTableEvent(daemon.PointEvent(due, id, daemon.PointWork)),
+		daemon.WorkflowTableEvent(daemon.PointEvent(retry, id, daemon.PointWork)),
+	}
+	d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, daemon.DefaultLimits(), start, events, nil)
+	if err != nil || d != nil {
+		t.Fatalf("held technical read retry: %v %v", d, err)
+	}
+}
+
 // The routed step (workflow.go) and its Lean copy (Cores/Daemon/Workflow.lean) agree on the whole
 // next state and every effect after each event of the fixed cases and the fixed seeds, and together
 // they reach every route of wfRules.

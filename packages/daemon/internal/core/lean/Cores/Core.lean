@@ -19,6 +19,7 @@ abbrev Bound := String
 
 def StartBound : Bound := "start"
 def DeliverBound : Bound := "deliver"
+def TechnicalReadBound : Bound := "technical_read"
 
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is
@@ -48,7 +49,7 @@ no Close outcome. -/
 def validOutcome (kind : String) (outcome : Outcome) : Bool :=
   if kind == "start" then outcome == Started
   else if kind == "step" then outcome == Delivered || outcome == Advanced
-  else if kind == "round" then outcome == Answered
+  else if kind == "round" || kind == TechnicalReadBound then outcome == Answered
   else false
 
 /-- `core.Close`: ends the obligation (kind, subject, episode) at its work outcome. -/

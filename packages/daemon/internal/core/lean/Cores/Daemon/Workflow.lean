@@ -74,15 +74,12 @@ task of `t`'s id, or that task holds another episode or none. -/
 def cleared (next : Workflow.State) (t : Workflow.Task) : Bool :=
   t.round != 0 && (next.tasks.find? (·.id == t.id)).all (·.round != t.round)
 
-/-- `coreEffect`. Each Open, Close and Moot goes to the table, a Moot of kind `round` (the core's end of a round
-obligation: `Workflow.endRound`, `Workflow.rejoinAttester`) among them; a round effect goes to the table as the Open of
-its round obligation (`roundOpen`, the issue's owner `owner`). Every other effect is an effect of the step. -/
-def coreEffect (l : Limits) (issue owner : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+/-- The table takes the core's generic obligation effects, in the order emitted. -/
+def coreEffect (l : Limits) (issue _owner : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
-  else if f.kind = Workflow.EffectRound then give l st (openEvent at_ (roundOpen issue owner f))
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
 
 /-- `answerRound`: at a report the route takes, the table closes `answered` the round obligation of task `t` (of the
@@ -97,17 +94,15 @@ def answerRound (l : Limits) (issue : String) (at_ : Time) (next : Workflow.Stat
 def issueIndex (issues : List Workflow.State) (issue : String) : Nat × Bool :=
   Workflow.binarySearchFunc issues issue fun s issue => compare s.issue issue
 
-/-- `core`. The core's effects go to `coreEffect` in order; then, at a report, each task of the issue state before the
-step goes to `answerRound`. -/
+/-- Apply the issue's step, then route its effects in their original order. -/
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st
   else
     let si := st.s.issues.getD i default
     let r := Workflow.step si e
-    let st := r.2.foldl (coreEffect l issue si.owner e.«at»)
+    r.2.foldl (coreEffect l issue si.owner e.«at»)
       { st with s := { st.s with issues := st.s.issues.set i r.1 } }
-    if e.kind = Workflow.EventReport then si.tasks.foldl (answerRound l issue e.«at» r.1) st else st
 
 /-- Go's `strings.Cut(s, "/")`: the text before the first `/`, and whether there is one. -/
 def cut (s : String) : String × Bool :=
@@ -116,18 +111,19 @@ def cut (s : String) : String × Bool :=
 /-- `workPoint`. -/
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
   let st :=
-    if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
+    if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" ∨ ref.kind = Workflow.ObligationTechnicalRead then
       let (issue, cut) := cut ref.subject
       if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
     else st
-  give l st (ownerCheckEvent at_ ref)
+  if ref.kind = Workflow.ObligationTechnicalRead then give l st (retryWorkEvent at_ ref)
+  else give l st (ownerCheckEvent at_ ref)
 
 theorem workPoint_start_order (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID)
     (issue : String) (hk : ref.kind = "start") (hc : cut ref.subject = (issue, true)) :
     workPoint l st at_ ref =
       give l (core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode))
         (ownerCheckEvent at_ ref) := by
-  simp [workPoint, hk, hc, Workflow.ObligationStep]
+  simp [workPoint, hk, hc, Workflow.ObligationStep, Workflow.ObligationTechnicalRead, Core.TechnicalReadBound]
 
 /-- info: 'Daemon.workPoint_start_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workPoint_start_order

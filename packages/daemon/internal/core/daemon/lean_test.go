@@ -56,6 +56,36 @@ func TestStepAgreesWithLean(t *testing.T) {
 	})
 }
 
+func TestTechnicalReadRetryAgreesWithLean(t *testing.T) {
+	if !leanlink.Available {
+		t.Skip("built without the tags leancopy and cgo, so no Lean copy is linked")
+	}
+	const opened, due, retry = 200, 1_800_200, 1_860_200
+	id := daemon.ID{Kind: string(core.TechnicalReadBound), Subject: "LEG-7/a/2/technical-read", Episode: 1}
+	events := []daemon.TableEvent{
+		daemon.OpenEvent(opened, core.Open{Kind: id.Kind, Subject: id.Subject, Episode: id.Episode,
+			WorkLimit: core.TechnicalReadBound}),
+		daemon.PointEvent(due, id, daemon.PointWork),
+		{Kind: "retry_work", At: due, Ref: id},
+		daemon.PointEvent(retry-1, id, daemon.PointWork),
+		daemon.PointEvent(retry, id, daemon.PointWork),
+	}
+	l := daemon.DefaultLimits()
+	var start daemon.Table
+	withoutRetry := func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
+		if e.Kind == "retry_work" {
+			return tab, nil
+		}
+		return daemon.StepTable(l, tab, e)
+	}
+	if i, diff := firstDifference(t, l, start, events, withoutRetry); i != 2 {
+		t.Fatalf("comparison with retry disabled first differed at %d, want 2 (retry_work): %s", i, diff)
+	}
+	if i, diff := firstDifference(t, l, start, events, daemon.StepTable); i >= 0 {
+		t.Fatalf("technical read retry differs at %s", diff)
+	}
+}
+
 // The deep run's target: the comparison over sequences that new seeds draw.
 func FuzzStepAgreesWithLean(f *testing.F) {
 	f.Add(uint64(0x6532))
