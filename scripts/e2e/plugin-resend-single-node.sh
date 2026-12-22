@@ -82,9 +82,13 @@ fail() {
 
 # No process of the run reads an Envoy, a Dispatch or a GitHub credential of the caller's: every
 # such name is unset in each process the run starts (scrubbed).
+# The caller's own NATS and Oh My Pi settings are unset too: a pane inherits the daemon's environment,
+# and a caller's NATS_AUTH=broker beside the run's broker identity has each pane's plugin refuse its
+# claim boot ("NATS_AUTH is broker, but AGENT_SECRETS_MACHINE_IDENTITY names no identity this
+# machine proves") and exit; a caller's OMP_SESSION_ID would name another session.
 scrubbed=(env)
-while IFS= read -r name; do scrubbed+=(-u "$name"); done < <(compgen -e | grep -E '^(ENVOY|DISPATCH|AGENT_SECRETS)_' || true)
-scrubbed+=(-u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_TOKEN -u GITHUB_TOKEN -u GH_PUBLIC_REPO_PAT -u ANTHROPIC_API_KEY)
+while IFS= read -r name; do scrubbed+=(-u "$name"); done < <(compgen -e | grep -E '^(ENVOY|DISPATCH|AGENT_SECRETS|NATS|OMP)_' || true)
+scrubbed+=(-u GH_TOKEN -u GITHUB_TOKEN -u GH_PUBLIC_REPO_PAT -u ANTHROPIC_API_KEY)
 
 random_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
