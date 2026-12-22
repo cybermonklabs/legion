@@ -13,7 +13,7 @@ import (
 // point: the longest period of the periodic work the serving processes run under production's
 // settings, Dispatch's CI reconcile (cireconcile.Interval) and the listeners' session consumer
 // sweep and role claim reap, each 5 minutes, and a margin for the pass to answer. The added
-// settings bring that work sooner; without them only this wait brings a pass (Decision 12).
+// settings bring that work sooner; without them only this wait brings a pass.
 const productionInterval = 5*time.Minute + 10*time.Second
 
 // The reach-back Job's only added settings are the rig's connection settings, which the run
@@ -70,10 +70,10 @@ func addedSettingsRecord(t *testing.T, name string) {
 }
 
 // addedPair runs the process twice in build b, one run after the other on the test's one cluster,
-// each started once on a fresh account the applied hub's makers fill (Decision 12): first with its
-// added settings, then under its production settings with only the rig's connection settings
-// added, held one production interval after its serving point. It fails t on what fails every run
-// and on a write from either, and answers the two results.
+// each started once on a fresh account the applied hub's makers fill: first with its added
+// settings, then under its production settings with only the rig's connection settings added,
+// held one production interval after its serving point. It fails t on what fails every run and on
+// a write from either, and answers the two results.
 func addedPair(t *testing.T, name string, b build) (with, without *result) {
 	t.Helper()
 	list := register(t)
