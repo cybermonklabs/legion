@@ -153,7 +153,8 @@ theorem applyBackward_ends (s : State) (t : Core.Time) (ti : Nat) (target : Int6
   split
   · exact ends_in prepared ti target b.reason ended ending.2 task.id hid hne
   · rw [emit_eq]
-    exact ends_in_append prepared ti target b.reason ended ending.2 [effect] task.id hid hne
+    exact ends_in_append prepared ti target b.reason ended ending.2
+      [{ effect with id := moved.s.lastEffect + 1 }] task.id hid hne
 
 /-! ## G1: no S6 event changes a task whose work is on main -/
 
