@@ -115,7 +115,7 @@ type scriptMember struct {
 // groupCause runs leg-failed-targets.sh over a group of members on the fixture's base, the group's
 // tree checked out as the leg checks it out, its compile of packages/envoy/internal/bus failed in the
 // verdict as Bazel reports it, and reads the file the leg would upload as the merge bot does. A leg
-// that uploads no file is a failed job with no file (FailedJob's nil TargetsFile). It returns the
+// that uploads no file is a failed job with no file (FailedJob's empty Evidence). It returns the
 // cause and the script's stderr, and checks what the script leaves behind.
 func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) {
 	t.Helper()
@@ -212,7 +212,7 @@ func groupCause(t *testing.T, members ...scriptMember) (mergebot.Cause, string) 
 			t.Fatal(err)
 		}
 	}
-	return mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: file}}, changes), stderr.String()
+	return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(file)}}, changes), stderr.String()
 }
 
 // The use is in the base, so the one member that removes the symbol's definition is the one whose
