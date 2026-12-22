@@ -391,26 +391,18 @@ def addFixChecks (st : Stepping) (ti : Nat) (f : CIFix) (t : Task) (failed : Lis
       "For a failure outside the change, push nothing. Record that failure before a rerun. Rerun the job at most once at this head." ++
       ciReportText next.stepReport }
 
-/-- `ci_fix.go:153-223`. `resume` takes a last pass whose CI gate has already cleared. -/
-def settleTaskCI (resume : Stepping → Nat → Handoff → Stepping) (st : Stepping) (ti : Nat) (task : Task) :
-    Stepping := Id.run do
-  let head := ciHead task
-  let failed := ciFailures st.s task
+/-- `ci_fix.go:167-173,192-199`: tell the worker each ended failure once for this entry and head. -/
+def tellCIStepFailures (st : Stepping) (t : Task) (head : String) (place entry : Int64) (failed : List String) :
+    Stepping :=
+  failed.foldl (fun st check =>
+    let mark := ciMark st.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)
+    if st.s.told.contains mark then st else
+      ciTell { st with s.told := putTold st.s.told mark } place t (ciBrief t head [check])) st
+
+/-- `ci_fix.go:177-223`: settle a task with no current repair. `resume` applies an already cleared pass. -/
+def settleTaskCIWithoutFix (resume : Stepping → Nat → Handoff → Stepping) (st : Stepping) (ti : Nat)
+    (t : Task) (head : String) (failed : List String) : Stepping := Id.run do
   let mut st := st
-  let mut t := task
-  if let some f := t.ciFix then
-    if f.endHead != "" then return st
-    if f.entry == 0 && f.head != head then
-      t := { t with ciFix := none }
-      st := { st with s.tasks := putTask st.s.tasks ti t }
-    else if f.head == head then
-      return addFixChecks st ti f t failed
-    else
-      for check in failed do
-        let mark := ciMark st.s t ToldCIStep head (appendInt f.entry 0 ++ ":" ++ check)
-        if !(st.s.told.contains mark) then
-          st := ciTell { st with s.told := putTold st.s.told mark } f.place t (ciBrief t head [check])
-      return st
   if failed.isEmpty then
     if t.wait == WaitCI && !ciBlocked st.s t then return resume st ti (lastReport st.s t)
     return st
@@ -422,11 +414,7 @@ def settleTaskCI (resume : Stepping → Nat → Handoff → Stepping) (st : Step
     return failed.foldl (fun st check => ciOwner st t head check) st
   if step.implements && !finished then
     let entry := (entryRun st.s.runs t.id t.«at» step.role).1.entry
-    for check in failed do
-      let mark := ciMark st.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)
-      if !(st.s.told.contains mark) then
-        st := ciTell { st with s.told := putTold st.s.told mark } t.«at» t (ciBrief t head [check])
-    return st
+    return tellCIStepFailures st t head t.«at» entry failed
   if first == 0 then return ciAttester st ti t head failed finished
   if finished || (t.«at» > first && isStepPlace t t.«at») then
     let mut fresh := []
@@ -444,6 +432,21 @@ def settleTaskCI (resume : Stepping → Nat → Handoff → Stepping) (st : Step
       st := ciTell st t.«at» t (ciBrief t head fresh ++
         " The implementer is taking the fix. Continue at the commit your step names; leave these failures to the fix and do not push to the task branch.")
   return st
+
+/-- `ci_fix.go:153-176`: keep the current repair, or clear an unstarted repair for an old head. -/
+def settleTaskCI (resume : Stepping → Nat → Handoff → Stepping) (st : Stepping) (ti : Nat) (task : Task) :
+    Stepping :=
+  let head := ciHead task
+  let failed := ciFailures st.s task
+  match task.ciFix with
+  | none => settleTaskCIWithoutFix resume st ti task head failed
+  | some f =>
+    if f.endHead != "" then st
+    else if f.entry == 0 && f.head != head then
+      let t := { task with ciFix := none }
+      settleTaskCIWithoutFix resume { st with s.tasks := putTask st.s.tasks ti t } ti t head failed
+    else if f.head == head then addFixChecks st ti f task failed
+    else tellCIStepFailures st task head f.place f.entry failed
 
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
