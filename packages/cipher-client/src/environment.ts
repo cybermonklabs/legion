@@ -4,7 +4,7 @@
 // set of values and the Go client (`packages/envoy/internal/cipherclient/environment.go`) and this
 // one are told the same things the same way.
 
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
@@ -39,7 +39,7 @@ import {
   signInSessionName,
 } from "./signins";
 import type { TokenSource } from "./source";
-import { BrokerTokenClient } from "./token-client";
+import { BrokerTokenClient, sleep } from "./token-client";
 import { SCOPE_READ } from "./wire";
 
 /** Names the secrets broker, as it does for every other form of `agent-secrets`. */
@@ -55,11 +55,15 @@ export const MACHINE_TOKEN_FILE_VAR = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
 export { MACHINE_AUDIENCE_VAR };
 /** The directory a session's agent-secrets identity lives in: in a pod, the role's own, where
  *  `agent-secrets keygen` wrote {@link ROLE_KEY_FILE} before the role's first hello (Go's
- *  `KeyDirVar`). {@link brokerTokenClient} reads it beside {@link IDENTITY_VAR}. */
+ *  `KeyDirVar`); in an agent box, the box's, holding the key its person's launcher enrolled.
+ *  {@link brokerTokenClient} reads it beside {@link IDENTITY_VAR}. */
 export const KEY_DIR_VAR = "AGENT_SECRETS_KEY_DIR";
 /** The key in {@link KEY_DIR_VAR}'s directory: the PKCS#8 P-256 PEM `agent-secrets keygen`
  *  writes (Go's `RoleKeyFile`). */
 export const ROLE_KEY_FILE = "key.pem";
+/** How long a box's client waits while its launcher is still setting it up, as a Go duration
+ *  (Go's `AGENT_SECRETS_ENROLL_WAIT`, `packages/envoy/cmd/cipher/identity.go`). */
+export const ENROLL_WAIT_VAR = "AGENT_SECRETS_ENROLL_WAIT";
 /** The session a trade writes under for a caller that acts as no session of its own, which a
  *  daemon, a command and a helper are ({@link tradeSession}). */
 export const SESSION_VAR = "AGENT_SECRETS_SESSION";
@@ -112,6 +116,7 @@ export const BROKER_VARIABLES = [
   IDENTITY_VAR,
   MACHINE_TOKEN_FILE_VAR,
   KEY_DIR_VAR,
+  ENROLL_WAIT_VAR,
   MACHINE_AUDIENCE_VAR,
   // metadata-identity.ts reads it from the process's own environment to pick the metadata server.
   METADATA_HOST_VAR,
@@ -264,26 +269,165 @@ export function tradeProjects(env: BrokerEnvironment): string[] {
 const ROLE_KEY_NAMED = `this role's agent-secrets key in the directory ${KEY_DIR_VAR} names`;
 
 /**
- * The key a machine trade proves (Go's `MachineKey`). A role in a pod, where {@link IDENTITY_VAR}
- * is {@link IDENTITY_KUBERNETES} and {@link KEY_DIR_VAR} names the role's own agent-secrets
- * directory, proves the key in that directory's {@link ROLE_KEY_FILE}, because the broker refuses
- * a pod session's exchange whose DPoP key is not the one its registration names, which is that
- * key. A file there that cannot be read, or is no P-256 key, throws naming the directory by
- * {@link KEY_DIR_VAR} and a read's failure by its code ({@link readErrorCode}), with no cause,
- * since the runtime's error repeats the path: a fresh key in its place would be refused at the
- * broker in words that name neither the file nor the key. Every other machine proves a key of
- * this process's own, made here.
+ * The key a machine trade proves: for the two identities a session's agent-secrets directory
+ * belongs to, the key in the {@link ROLE_KEY_FILE} of the directory {@link KEY_DIR_VAR} names,
+ * which the broker knows that session by; for every other identity, and where the variable names
+ * no directory, a key this process makes.
+ *
+ * - A role in a pod ({@link IDENTITY_KUBERNETES}): the broker refuses a pod session's exchange
+ *   whose DPoP key is not the one its registration names, which is that key, so the file must be
+ *   there (Go's `MachineKey` reads it the same way).
+ * - An agent box, which trades its machine's identity ({@link IDENTITY_METADATA}) with the
+ *   directory of its session's key, which the person's launcher enrolled under the session's name.
+ *   The broker admits a machine's trade under that name, which it holds for the person, only when
+ *   the trade proves the key of the person's own live enrollment of it (`ExchangeClaim.Key`,
+ *   `packages/envoy/internal/cipher/oauthstore/session_bindings.go`). A host session names no
+ *   directory, so it makes its own key as before. A directory that holds no such file (a box its
+ *   launcher enrolled no key for) proves a key this process makes, but while the launcher is
+ *   still setting the box up ({@link launcherKey}), it waits for the key the launcher copies in.
+ *
+ * Any other failure to read the file, the missing file of a pod included, or a file that holds no
+ * P-256 key, throws naming the directory by {@link KEY_DIR_VAR} and a read's failure by its code
+ * ({@link readErrorCode}), with no cause, since the runtime's error repeats the path: a fresh key in
+ * its place would be refused at the broker in words that name neither the file nor the key.
  */
 async function machineKey(env: BrokerEnvironment): Promise<DpopKey> {
   const dir = value(env, KEY_DIR_VAR);
-  if (value(env, IDENTITY_VAR) !== IDENTITY_KUBERNETES || dir === "") return await newDpopKey();
-  let pem: string;
-  try {
-    pem = await readFile(join(dir, ROLE_KEY_FILE), "utf8");
-  } catch (error) {
-    throw new Error(`read ${ROLE_KEY_NAMED}: ${readErrorCode(error)}`);
+  const identity = value(env, IDENTITY_VAR);
+  if (dir === "" || (identity !== IDENTITY_KUBERNETES && identity !== IDENTITY_METADATA)) {
+    return await newDpopKey();
   }
-  return await importDpopKey(pem, ROLE_KEY_NAMED);
+  const pem =
+    identity === IDENTITY_METADATA
+      ? await launcherKey(dir, enrollWaitMs(env))
+      : await readKeyFile(dir).then((read) => read ?? missingKey());
+  return pem === undefined ? await newDpopKey() : await importDpopKey(pem, ROLE_KEY_NAMED);
+}
+
+/** {@link ENROLL_WAIT_VAR} in milliseconds, else {@link ENROLL_WAIT_MS}. A value that is no Go
+ *  duration of zero or more throws naming the variable and its rule, never the value, as Go's
+ *  `enrollWait` does. */
+function enrollWaitMs(env: BrokerEnvironment): number {
+  const raw = value(env, ENROLL_WAIT_VAR);
+  if (raw === "") return ENROLL_WAIT_MS;
+  const ms = goDurationMs(raw);
+  if (ms === undefined || ms < 0) {
+    throw new Error(`${ENROLL_WAIT_VAR} is not a Go duration of zero or more, such as 20s`);
+  }
+  return ms;
+}
+
+/** Milliseconds per unit of a Go duration (time.ParseDuration). */
+const GO_DURATION_UNIT_MS: Readonly<Record<string, number>> = {
+  ns: 1e-6,
+  us: 1e-3,
+  µs: 1e-3,
+  μs: 1e-3,
+  ms: 1,
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+};
+
+/** `text` read as time.ParseDuration reads it, in milliseconds, or undefined where it reads none:
+ *  an optional sign, then one or more decimal numbers each with a unit, or a bare "0". */
+function goDurationMs(text: string): number | undefined {
+  const sign = text.startsWith("-") ? -1 : 1;
+  const rest = text.replace(/^[+-]/, "");
+  if (rest === "0") return 0;
+  if (rest === "") return undefined;
+  const part = /(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h)/y;
+  let total = 0;
+  while (part.lastIndex < rest.length) {
+    const match = part.exec(rest);
+    if (match === null) return undefined;
+    total += Number(match[1]) * (GO_DURATION_UNIT_MS[match[2] ?? ""] ?? Number.NaN);
+  }
+  return Number.isFinite(total) ? sign * total : undefined;
+}
+
+/** The marker a box's launcher keeps in the key dir while it sets the box up, and the file it
+ *  writes last, the enrollment's id (Go's `pendingMarker` and `enrollmentFile`,
+ *  `packages/envoy/cmd/cipher/identity.go`). */
+const PENDING_MARKER = "enrollment.pending";
+const ENROLLMENT_FILE = "enrollment";
+/** How long a marker is trusted by its mtime, how long a client waits on a fresh one where
+ *  {@link ENROLL_WAIT_VAR} is unset (Go's `pendingMarkerLife` and `defaultEnrollWait`), and how
+ *  often it looks again meanwhile. */
+const PENDING_MARKER_LIFE_MS = 160_000;
+const ENROLL_WAIT_MS = 20_000;
+const ENROLL_POLL_MS = 100;
+
+/**
+ * A box's key, the text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where the box holds
+ * none and its launcher is not setting it up. The launcher starts the box before it copies the
+ * session's key in and enrols it, and marks that window with a fresh {@link PENDING_MARKER}: it
+ * copies the key first and writes {@link ENROLLMENT_FILE} once the broker has made the
+ * enrollment, which binds the session's name to its person. While the marker is fresh and either
+ * file is missing, this waits, for `waitMs` at most ({@link ENROLL_WAIT_VAR}), as Go's
+ * `awaitEnrollment` does: a trade made with the key before the enrollment exists would claim the
+ * still unheld name for the machine's fleet, and the launcher's enrollment would then be refused
+ * it. A wait that runs out with the marker still fresh throws, naming what is missing and the
+ * directory by {@link KEY_DIR_VAR}, never its path, so the caller keeps no client that would trade
+ * too early or with a key of its own; its next call asks again. A marker gone or stale ends the
+ * wait with one last read of the key. A box enrolled again keeps its earlier enrollment file, so
+ * it does not wait, as in Go.
+ */
+async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
+    if (missing === "") return await readKeyFile(dir);
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+      );
+    }
+    // A wait the trade awaits to go on, so its timer holds the process open (sleep's holdsProcess).
+    await sleep(ENROLL_POLL_MS, undefined, true);
+  }
+}
+
+/** The files of {@link ROLE_KEY_FILE} and {@link ENROLLMENT_FILE} that `dir` does not hold yet,
+ *  as "key.pem and enrollment", "key.pem" or "enrollment", and "" when it holds both (Go's
+ *  `missingSessionFiles`). */
+async function missingSessionFiles(dir: string): Promise<string> {
+  const missing: string[] = [];
+  for (const name of [ROLE_KEY_FILE, ENROLLMENT_FILE]) {
+    try {
+      await stat(join(dir, name));
+    } catch {
+      missing.push(name);
+    }
+  }
+  return missing.join(" and ");
+}
+
+/** Whether `dir` holds a {@link PENDING_MARKER} younger than {@link PENDING_MARKER_LIFE_MS}. */
+async function freshMarker(dir: string): Promise<boolean> {
+  try {
+    return Date.now() - (await stat(join(dir, PENDING_MARKER))).mtimeMs < PENDING_MARKER_LIFE_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** The text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where there is none; any other
+ *  failure to read it throws naming the directory by {@link KEY_DIR_VAR} and the failure by its
+ *  code. */
+async function readKeyFile(dir: string): Promise<string | undefined> {
+  try {
+    return await readFile(join(dir, ROLE_KEY_FILE), "utf8");
+  } catch (error) {
+    const code = readErrorCode(error);
+    if (code === "ENOENT") return undefined;
+    throw new Error(`read ${ROLE_KEY_NAMED}: ${code}`);
+  }
+}
+
+/** A pod role's missing key, which its registration names, refused as any unreadable one is. */
+function missingKey(): never {
+  throw new Error(`read ${ROLE_KEY_NAMED}: ENOENT`);
 }
 
 /** A client {@link brokerTokenClient} made, and the sign-in it trades. */
@@ -319,8 +463,9 @@ export interface ReadTrade {
  * actor; and the proof is signed with the sign-in's box key, because the broker binds the sign-in
  * to that key's thumbprint and a trade with any other key would be a new sign-in, which a revoke
  * of this one does not reach. It trades under `own`, else under {@link signInSessionName}, and
- * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and the broker holds a
- * name for one identity, so it would refuse the person. Go's own person trades ask under
+ * never under `AGENT_SECRETS_SESSION`: the machine trades under that name, and while the broker
+ * admits a person signed in on the machine under a name the machine holds, a person's trade there
+ * first would hold the name for that person and refuse the machine its own. Go's own person trades ask under
  * `SessionFor` alone; this client asks under the caller's own session where it has one, since
  * the Envoy listener holds a session's writes to the session its token names
  * (`packages/envoy/cmd/listener/brokerauth.go`, `sessionNotBound`). It leaves
@@ -346,15 +491,15 @@ export interface ReadTrade {
  * or does not answer in time, is thrown, naming the check.
  *
  * With no sign-in, it is the machine's own client. Its key is {@link machineKey}'s: a pod role's
- * own agent-secrets key, or one this process makes here, once per client; either way only its
- * public half ever leaves the process. The session is {@link tradeSession}'s. It declines the
- * launcher credential its identity holds (`launcherCredential`): every caller of this factory
- * wants a Dispatch access token and nothing else, and none of them reads `credentialId`. A key is
- * this process's and this session's, so asking would write a `launcher_credentials` row and an
- * audit row for every `dispatch` call, every Claude Code hook run, every `envoy-send` and every
- * session of a long-lived Oh My Pi or Claude Code process, each of them on the operator's
- * machine-logins list for its hour and removed by nothing. The machine's own launcher credential
- * is `agent-secrets`' and the helper's, which ask for it.
+ * or an agent box's own agent-secrets key, or one this process makes here, once per client;
+ * either way only its public half ever leaves the process. The session is {@link tradeSession}'s.
+ * It declines the launcher credential its identity holds (`launcherCredential`): every caller of
+ * this factory wants a Dispatch access token and nothing else, and none of them reads
+ * `credentialId`. A key is this process's and this session's, so asking would write a
+ * `launcher_credentials` row and an audit row for every `dispatch` call, every Claude Code hook
+ * run, every `envoy-send` and every session of a long-lived Oh My Pi or Claude Code process, each
+ * of them on the operator's machine-logins list for its hour and removed by nothing. The
+ * machine's own launcher credential is `agent-secrets`' and the helper's, which ask for it.
  *
  * A device login ({@link IDENTITY_DEVICE_LOGIN}) is none of those: it is a person's own
  * credential on their own machine, approved by them in Dispatch, so no sign-in is chosen beside
@@ -377,8 +522,8 @@ export interface ReadTrade {
  * to that key, which signs every proof presented beside it, and the proof key signs the trade
  * alone. Neither sends `launcher_credential`, which the broker reads as declined for a read
  * trade. The machine's own client proves a key that holds no launcher credential, one this
- * process made or a pod role's agent-secrets key, which the broker enrolls as a session key and
- * mints no launcher credential on, and needs no holder key.
+ * process made or a pod role's or an agent box's agent-secrets key, which the broker enrolls as a
+ * session key and mints no launcher credential on, and needs no holder key.
  */
 export async function brokerTokenClient(
   env: BrokerEnvironment,

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags leancopy
+
 go_library(
     name = "leancopy",
     srcs = [
@@ -28,7 +30,6 @@ go_test(
     srcs = [
         "acceptance_lean_test.go",
         "alert_lean_test.go",
-        "codec_test.go",
         "lean_test.go",
         "table_rules_lean_test.go",
         "workflow_lean_test.go",
@@ -37,10 +38,5 @@ go_test(
     ],
     embed = [":leancopy"],
     visibility = ["//packages/daemon/internal/core/lean:__pkg__"],
-    deps = [
-        "//packages/daemon/internal/core",
-        "//packages/daemon/internal/core/daemon",
-        "//packages/daemon/internal/core/leancodec",
-        "//packages/daemon/internal/core/leanlink",
-    ],
+    deps = ["//packages/daemon/internal/core/leanlink"],
 )

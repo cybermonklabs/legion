@@ -4,7 +4,8 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] [--times <file>]
+       --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
@@ -45,6 +46,23 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      test of the browser class tagged requires-docker, ci-step or not, since only a test-arm64 or
      test-x86_64 leg starts the test Docker and checks its contract: a test-browser leg runs in a
      container image with no dockerd, and its job has no canary step.
+     Each class runs on one architecture, arm64 on arm64 and x86_64 and browser on x86_64, on
+     GitHub's runners and on an operator's executors alike (bazel/remote/README.md). A test's
+     property set is the test.-prefixed keys of its exec_properties without the prefix, with its
+     class's architecture as `arch`. bazel/remote/property-sets.json, a sorted JSON array of
+     such objects, lists each (architecture, set) pair, and an operator serves each pair it lists
+     with one executor pool. A test the route selects, a ci-step one included, and a test a pull
+     request leaves out for the group to run, whose pair the list does not hold, refuses the
+     selection. On the group route, which reads all of //..., every test of //... is held to the
+     list, and a listed pair that no test of //... asks for refuses it too.
+     A test whose exec_properties hold a key without the test. prefix, which every action of the
+     target would take, its builds included, or test.arch or test.OSFamily, which its platform
+     sets, refuses the selection on every route.
+     So does a test that Bazel runs on the machine that runs it, never on an executor, whatever
+     --noremote_local_fallback says: one tagged local, no-remote, no-remote-exec or exclusive
+     (exclusive-if-local is the tag of a test that runs alone), or whose rule sets local = True.
+     Every test the route reads is held to this, a test the route then leaves out included, and
+     the refusal names each.
   3. What the route leaves out or keeps: every route leaves out tests tagged ci-shared-image, the
      image targets the image leg's preparation builds (step 4); pull_request leaves out each
      reached test whose effective timeout is long or eternal, and each tagged external: its
@@ -62,18 +80,26 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      keeps only the named job's class. A ci-step test is kept or left out by the same rules, by its
      own tags and attributes.
   4. The legs of each class and its partition across them, which decide only where a test runs,
-     never whether. The table's uncached_seconds estimates each test; a test without a row uses
+     never whether. The table's uncached_seconds estimates each test: .github/ci/test-times.json,
+     with each row of --times, the live test times (live-times.sh fetch), that a later run measured
+     or that the checked-in table lacks; a test without a row uses
      the nearest-rank 90th percentile of the job's selected measurements (or of all rows, or 60
      seconds if there are none), and a notice names it. For packing, an unreached test costs a
-     cache check, an external or reached exclusive test its full estimate, and other reached tests
-     a quarter of it. A change to a CI runtime-option writer or identity producer prices every
-     selected test as reached, since it can re-key tests beyond bazel-diff's answer. With unknown
-     reach, measured execution probabilities weight these estimates; fresh and daily-pair runs
-     count the full uncached work. Each class takes enough legs for its
+     cache check, an external test its full estimate, and a reached test its estimate times the
+     share of the 4-CPU machine it holds: the larger of the CPUs it reserves (one, or a cpu: or
+     resources:cpu: tag's) out of four and the memory it reserves (its size's, or a
+     resources:memory: tag's) out of the leg's memory budget, at most the whole machine, which an
+     exclusive-if-local test holds. A change to a CI runtime-option writer or identity producer
+     prices every selected test as reached, since it can re-key tests beyond bazel-diff's answer.
+     With unknown reach, measured execution probabilities weight these estimates; fresh and
+     daily-pair runs count the full uncached work. Each class takes enough legs for its
      expected work and spreads serial work, within JOBS' caps. It also spreads uncached work to
      fit the existing family and hosted-runner time limits where possible. A test larger than
-     that budget goes first on a leg alone; otherwise LPT places exclusive work first, then other
-     external work, then the rest. The listener image's readers
+     that budget goes first on a leg alone; otherwise LPT places exclusive-if-local work first, then
+     other serial work (external, or holding the whole machine), then the rest, and keeps two
+     reached tests whose resources:memory reservations together exceed the leg's memory budget
+     (.bazelrc's build:ci --local_resources=memory) on different legs, adding a leg where that is
+     needed and the job's cap allows. The listener image's readers
      all go to one more leg, test-x86_64's last, whose preparation builds the image once for them
      (ci-leg.sh prepare), and the class's other tests go to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
@@ -162,6 +188,7 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -189,12 +216,38 @@ BUILD_MAX_LEGS = 6
 # Median remote-cache hit's timingBreakdown in 2,968 results from group runs 50522714514 and
 # 50504433478 and full run 50520323471: 0.65, 0.74 and 0.65 seconds respectively.
 CACHE_SECONDS = 0.7
-# The hosted test runners have four CPUs. A test with the exclusive or external tag keeps its
-# whole cost; ordinary running work shares the runner. INFRA-6469 measured one-PR and window
-# execution rates for slow tests and exclusive browser shards; the event is a proxy for each.
+# The hosted test runners have four CPUs, and a leg's Bazel hands its local actions all four (no rc
+# line sets --local_resources=cpu). A running test holds a share of its leg's machine
+# (machine_share): the larger of the CPUs it reserves out of these four and the memory it reserves
+# out of the leg's memory budget (BAZELRC below), at most the whole machine, so a leg's packed work
+# is never less than the CPU-seconds or the memory its tests reserve over that time allow. An
+# exclusive-if-local test holds the whole machine, since Bazel runs it alone; an external test also
+# counts whole, which spreads the work no cache answers (#10986). Group run 50688967040's packing
+# counted each test that was neither exclusive nor external at a quarter of its run, whatever it
+# reserved: //packages/pi-legion:bun_test (cpu:4, 726.8 s uncached) had a run cost of 181.7 s.
+# INFRA-6469 measured one-PR and window execution rates for slow tests and exclusive browser shards;
+# the event is a proxy for each.
 TEST_PARALLELISM = 4
 RUN_CHANCE = {"merge_group": (0.19, 1 / 3), "window": (0.54, 0.87)}
-EXCLUSIVE_TAG = "exclusive"
+EXCLUSIVE_TAG = "exclusive-if-local"
+# The tags through which a test reserves CPUs from Bazel's local resources, in place of its one CPU
+# (Bazel 8.9.0's TestTargetProperties: a test may carry one of them).
+CPU_TAG_PREFIXES = ("cpu:", "resources:cpu:")
+# The MB Bazel 8.9.0 reserves for a test of each size whose tags reserve no memory
+# (TestTargetProperties' SMALL_RESOURCES to ENORMOUS_RESOURCES); a test that sets no size is medium.
+SIZE_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
+# The memory a test leg's Bazel hands its local actions at once: `--local_resources=memory=<MB>` (or
+# the deprecated `--local_ram_resources=<MB>`) as `bazel test --config=ci` reads it from .bazelrc
+# and the files it imports. Two tests whose resources:memory reservations together exceed it cannot
+# run at once on a leg, so on one leg they run one after the other: in the merged tree of
+# INFRA-6469, go_vet_linux (7,100 MB, 572 s) and dispatch_checkout_builds_test (5,800 MB, 307 s)
+# shared a leg, and it was the longest. The packing keeps such tests on different legs.
+BAZELRC = Path(".bazelrc")
+# The rc lines `bazel test --config=ci` applies, in Bazel's order: the lines of no config, then the
+# expansion of --config=ci; within each, common (or always), then build, then test lines, each in
+# the order the files hold them. The last value set wins.
+RC_ORDER = [(config, commands) for config in ("", "ci") for commands in (("always", "common"), ("build",), ("test",))]
+MEMORY_TAG = "resources:memory:"
 # The variables through which a test reads the listener image, which the image leg alone builds.
 IMAGE_VARIABLES = ("ENVOY_SMOKE_IMAGE", "ENVOY_SMOKE_HELD_PORT_IMAGE")
 # The image leg: where a selection holds a reader of the listener image, test-x86_64's last leg
@@ -274,6 +327,18 @@ LEG_TAIL_MINUTES = 5
 # How many wrappers deep a test's data is followed for bun_checkout and playwright (a filegroup's
 # srcs count as its data: query_xml).
 DATA_DEPTH = 4
+# The (architecture, set) pairs an operator's executor pools serve (bazel/remote/README.md).
+PROPERTY_SETS = Path("bazel/remote/property-sets.json")
+# The prefix of a test's exec_properties that the test action alone takes, which names a set.
+TEST_PROPERTY = "test."
+# The architecture each class runs on.
+CLASS_ARCH = {"arm64": "arm64", "x86_64": "x86_64", "browser": "x86_64"}
+# The properties each execution platform of bazel/remote/BUILD.bazel sets, which no test sets.
+PLATFORM_PROPERTIES = ("OSFamily", "arch")
+# The tags with which Bazel runs a test on the machine that runs Bazel and never sends it to an
+# executor, which --noremote_local_fallback does not change: exclusive adds no-remote-exec, and
+# exclusive-if-local is the tag of a test that runs alone. A rule's local = True is the local tag.
+CLIENT_TAGS = ("exclusive", "local", "no-remote", "no-remote-exec")
 
 
 class Refusal(Exception):
@@ -375,13 +440,14 @@ def query_failure(result, expression, what="bazel query"):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit, and
-    size and timeout, each None where the rule sets none (--noxml:default_values prints no attribute
-    its BUILD file leaves at its default, so an absent one is the default).
-    A filegroup's data holds its srcs too: they reach a test's runfiles as its data does, and
-    //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone. Another rule's
-    srcs are its own sources (a test's script, a binary's code), which data_reach does not follow.
-    A failed query, a partial result among them, refuses (QueryFailed, query_failure)."""
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit,
+    exec_properties, local, and size and timeout, each None (local False) where the rule sets none
+    (--noxml:default_values prints no attribute its BUILD file leaves at its default, so an absent
+    one is the default). A filegroup's data holds its srcs too: they reach a test's runfiles as its
+    data does, and //packages/dispatch:e2e_harness_data holds PLAYWRIGHT_DATA in its srcs alone.
+    Another rule's srcs are its own sources (a test's script, a binary's code), which data_reach
+    does not follow. A failed query, a partial result among them, refuses (QueryFailed,
+    query_failure)."""
     result = run_query(expression)
     if result.returncode != 0:
         raise query_failure(result, expression)
@@ -397,8 +463,17 @@ def query_xml(expression):
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
         strings = {item.get("name"): item.get("value") for item in element.findall("string")}
+        # A string_dict prints as <dict name=...><pair><string value=key/><string value=value/></pair>.
+        exec_properties = {}
+        for item in element.findall("dict"):
+            if item.get("name") == "exec_properties":
+                for pair in item.findall("pair"):
+                    key, value = (string.get("value") for string in pair.findall("string"))
+                    exec_properties[key] = value
+        local = any(item.get("name") == "local" and item.get("value") == "true" for item in element.findall("boolean"))
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit, "size": strings.get("size"),
+                                      "env_inherit": env_inherit, "exec_properties": exec_properties,
+                                      "local": local, "size": strings.get("size"),
                                       "timeout": strings.get("timeout")}
     return rules
 
@@ -596,8 +671,11 @@ def bazelrc_options_changed(base):
 
 def runtime_key_options_changed(base, paths):
     """Whether changed CI execution inputs can alter a leg's runtime Bazel options."""
+    # The producers of the runtime identities. The lines of the browser script that decide their
+    # values (its bazel build and bazel cquery) hold no marker the scan below reads, so any edit of a
+    # producer counts, as for the Go sources.
     identity_sources = ("tools/bazelci/cmd/runtime-inputs/", "tools/bazelci/runtimeinputs/",
-                        "tools/bazelci/inputidentity/")
+                        "tools/bazelci/inputidentity/", ".github/scripts/dispatch-browser-runtime-inputs.sh")
     if any(path.startswith(identity_sources) and not path.endswith("_test.go") for path in paths):
         return True
     if not paths:
@@ -608,7 +686,7 @@ def runtime_key_options_changed(base, paths):
         raise Refusal(f"git diff {base} HEAD for CI runtime options failed, so whether test cache keys change is "
                       f"unknown: {one_line(result.stderr)}")
     marker = re.compile(r"test:ci\s+--|--(?:test_env|action_env)(?:=|\s)|runtime\.bazelrc|"
-                        r"runtime-inputs|browser_identities|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
+                        r"runtime-inputs|BROWSER_IMAGE|BROWSER_CONTAINER_OPTIONS|"
                         r"\$\{?rc(?:_lines)?\b|\blines\+=")
     in_hunk = False
     for line in result.stdout.splitlines():
@@ -627,6 +705,52 @@ def class_of(tags):
     if "browser" in tags:
         return "browser"
     return "x86_64" if "x86_64" in tags else "arm64"
+
+
+def set_text(pair):
+    """A pair: a JSON object, keys sorted."""
+    return json.dumps(dict(pair), sort_keys=True)
+
+
+def property_set(label, rule, klass):
+    """The (architecture, set) pair a test asks for, as sorted (key, value) items: the test.-prefixed
+    keys of its exec_properties without the prefix, and its class's architecture as arch. A key
+    without the prefix, or one its platform sets, refuses."""
+    properties = {}
+    for key, value in rule.get("exec_properties", {}).items():
+        if not key.startswith(TEST_PROPERTY):
+            raise Refusal(f"{label} sets the execution property {key!r} without the {TEST_PROPERTY} prefix, which "
+                          f"every action of the target would take, its builds included: write "
+                          f"{TEST_PROPERTY}{key}")
+        name = key[len(TEST_PROPERTY):]
+        if name in PLATFORM_PROPERTIES:
+            raise Refusal(f"{label} sets {key!r}, a property its platform sets (bazel/remote/BUILD.bazel): take it "
+                          f"off; its class gives its architecture")
+        properties[name] = value
+    return tuple(sorted({**properties, "arch": CLASS_ARCH[klass]}.items()))
+
+
+def read_property_sets(path=PROPERTY_SETS):
+    """The pairs the list holds, each as property_set gives a test's. The list is a JSON array of
+    objects of strings, each with the arch of a class and no test.-prefixed key, sorted by their
+    sorted items, each pair once."""
+    try:
+        listed = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise Refusal(f"cannot read the property sets from {path}: {error}") from error
+    if not isinstance(listed, list) or not all(
+            isinstance(entry, dict) and all(isinstance(value, str) for value in entry.values()) for entry in listed):
+        raise Refusal(f"{path}: want a JSON array of objects whose values are strings")
+    arches = sorted(set(CLASS_ARCH.values()))
+    for entry in listed:
+        if entry.get("arch") not in arches or any(key.startswith(TEST_PROPERTY) for key in entry):
+            raise Refusal(f"{path}: {json.dumps(entry, sort_keys=True)} is no set of an architecture: each names its "
+                          f"arch ({' or '.join(arches)}) and its properties without the {TEST_PROPERTY} prefix")
+    pairs = [tuple(sorted(entry.items())) for entry in listed]
+    if pairs != sorted(set(pairs)):
+        raise Refusal(f"{path}: want each pair once, sorted by its sorted keys and values, as "
+                      f"{json.dumps([dict(pair) for pair in sorted(set(pairs))])}")
+    return set(pairs)
 
 
 def class_job(klass):
@@ -664,6 +788,160 @@ def read_table(path=TIMES):
     if not isinstance(table, dict) or not isinstance(table.get("targets"), dict):
         raise Refusal(f"{path} holds no `targets` object")
     return table
+
+
+def newest_run(row):
+    """The newest CI run (by id, which GitHub hands out in order) a table row was measured in, or 0."""
+    runs = (row or {}).get("uncached_runs")
+    if not isinstance(runs, list):
+        return 0
+    return max((int(run) for run in runs if str(run).isascii() and str(run).isdigit()), default=0)
+
+
+def with_live_rows(table, path):
+    """The checked-in table, with each row of the live table at path (live-times.sh fetch: the
+    checked-in rows with every group run since folded in) that a later run measured, or that the
+    checked-in table lacks. Limits and the rest stay the checked-in table's. A live table that
+    cannot be read leaves the checked-in one and a warning: the times only move tests between
+    legs. Returns the table and the number of live rows it took."""
+    try:
+        rows = json.loads(Path(path).read_text())["targets"]
+        if not isinstance(rows, dict):
+            raise TypeError("its `targets` is no object")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"::warning::the live test times at {path} cannot be read ({one_line(str(error))}); the legs are "
+              f"packed by {TIMES} alone", file=sys.stderr)
+        return table, 0
+    merged = dict((table or {}).get("targets") or {})
+    taken = 0
+    for label, row in rows.items():
+        if (isinstance(row, dict) and is_seconds(row.get("uncached_seconds"))
+                and math.isfinite(row["uncached_seconds"]) and row["uncached_seconds"] >= 0
+                and newest_run(row) > newest_run(merged.get(label))):
+            merged[label] = row
+            taken += 1
+    return {**(table or {}), "targets": merged}, taken
+
+
+def rc_lines(path, workspace):
+    """The lines of an rc file, each import's (or try-import's) lines standing where its line does,
+    as Bazel reads them. A missing import is refused, as Bazel refuses it; a missing try-import is
+    skipped."""
+    lines = []
+    for line in path.read_text().splitlines():
+        try:
+            words = shlex.split(line, comments=True)
+        except ValueError:
+            words = None
+        if words and words[0] in ("import", "try-import") and len(words) > 1:
+            imported = Path(words[1].replace("%workspace%", str(workspace)))
+            if imported.exists():
+                lines.extend(rc_lines(imported, workspace))
+            elif words[0] == "import":
+                raise Refusal(f"{path}: {line!r} imports {imported}, which does not exist")
+            continue
+        lines.append(line)
+    return lines
+
+
+def memory_settings(line):
+    """The memory values the options of one rc line set, in order: each `--local_resources=memory=V`
+    or `--local_resources memory=V`, and each `--local_ram_resources=V` or `--local_ram_resources V`,
+    anywhere on the line. A line that names local_resources and memory, or local_ram_resources, in no
+    form this reads, is refused: Bazel may read a budget from it that this would miss."""
+    try:
+        words = shlex.split(line, comments=True)
+    except ValueError:
+        words = None
+    values = []
+    for index, word in enumerate(words or []):
+        following = words[index + 1] if index + 1 < len(words) else ""
+        if word.startswith("--local_resources="):
+            given = word[len("--local_resources="):]
+        elif word == "--local_resources":
+            given = following
+        elif word.startswith("--local_ram_resources="):
+            given = "memory=" + word[len("--local_ram_resources="):]
+        elif word == "--local_ram_resources":
+            given = "memory=" + following
+        else:
+            continue
+        if given.startswith("memory="):
+            values.append(given[len("memory="):])
+    text = line if words is None else " ".join(words)
+    names_memory = ("local_resources" in text and "memory" in text) or "local_ram_resources" in text
+    if names_memory and not values:
+        raise Refusal(f"the rc line {line!r} names the local memory resource in no form this reads, so the "
+                      f"memory budget of a test leg is unknown: write it as --local_resources=memory=<MB>")
+    for value in values:
+        if not value.isdigit():
+            raise Refusal(f"the rc line {line!r} sets the local memory resource to {value!r}, no whole number of "
+                          f"MB, so which reached tests can share a test leg is unknown: write the MB")
+    return [int(value) for value in values]
+
+
+def leg_memory_budget(path=BAZELRC, workspace=None):
+    """The MB of memory a leg's Bazel hands its local actions at once under `bazel test --config=ci`:
+    the last memory value of .bazelrc and the files it imports, in RC_ORDER, or None where they set
+    none (Bazel's default then depends on the machine, so no pair is known to clash). Every line is
+    checked, so a malformed one is refused whichever config it names."""
+    if not path.exists():
+        return None
+    lines = rc_lines(path, workspace or path.resolve().parent)
+    settings = [(line, memory_settings(line)) for line in lines]
+    budget = None
+    for config, commands in RC_ORDER:
+        for line, values in settings:
+            try:
+                words = shlex.split(line, comments=True)
+            except ValueError:
+                continue
+            if values and words and words[0].partition(":")[::2] in [(command, config) for command in commands]:
+                budget = values[-1]
+    return budget
+
+
+def reserved(label, tags, prefixes, unit):
+    """The amount label reserves through a tag of one of prefixes, or None where none does."""
+    for tag in tags:
+        prefix = next((prefix for prefix in prefixes if tag.startswith(prefix)), None)
+        if prefix is not None:
+            try:
+                return float(tag[len(prefix):])
+            except ValueError:
+                raise Refusal(f"{label} carries {tag}, whose value is no number of {unit}") from None
+    return None
+
+
+def memory_reservations(labels, tests):
+    """The MB each label reserves through a resources:memory tag; labels with none are left out."""
+    reservations = {label: reserved(label, tests[label]["tags"], (MEMORY_TAG,), "MB") for label in labels}
+    return {label: mb for label, mb in reservations.items() if mb is not None}
+
+
+def machine_share(label, rule, memory_limit):
+    """The share of a leg's machine a test holds while it runs: the larger of the CPUs it reserves
+    out of TEST_PARALLELISM and the MB it reserves out of memory_limit, the leg's budget, at most 1,
+    the whole machine. An exclusive test holds the whole machine. A test reserves one CPU and its
+    size's memory (SIZE_MEMORY_MB) unless a tag reserves another amount (CPU_TAG_PREFIXES,
+    MEMORY_TAG). Where .bazelrc names no budget, Bazel's own depends on the machine, and memory
+    counts nothing."""
+    tags = rule["tags"]
+    if EXCLUSIVE_TAG in tags:
+        return 1
+    cpus = reserved(label, tags, CPU_TAG_PREFIXES, "CPUs")
+    share = (1 if cpus is None else cpus) / TEST_PARALLELISM
+    if memory_limit:
+        memory = reserved(label, tags, (MEMORY_TAG,), "MB")
+        share = max(share, (SIZE_MEMORY_MB[rule.get("size") or "medium"] if memory is None else memory) / memory_limit)
+    return min(1, share)
+
+
+def memory_clash(label, part, memory, limit):
+    """Whether label's memory reservation and that of a test already in part exceed limit together,
+    so Bazel would run the two one after the other on a leg."""
+    return (limit is not None and label in memory
+            and any(item in memory and memory[item] + memory[label] > limit for item in part))
 
 
 def nearest_rank_p90(values):
@@ -709,15 +987,19 @@ def estimates(labels, table, job):
     return times
 
 
-def expected_costs(times, tests, reached, fresh):
-    """Expected work for packing; `reached=None` means the change's reach is unknown."""
+def expected_costs(times, tests, reached, fresh, memory_limit):
+    """Expected work for packing; `reached=None` means the change's reach is unknown. A test's run
+    costs its estimate times the share of the machine it holds (machine_share), or its whole
+    estimate where it is tagged external. Returns each test's cost; the serial work, each test that
+    may run and holds the whole machine (exclusive, external, or reserving all of a resource), by
+    its cost; and the tests that may run, every one but a sure cache hit."""
     event = os.environ.get("GITHUB_EVENT_NAME")
     other, browser = RUN_CHANCE["merge_group" if event == "merge_group" else "window"]
-    costs, serial = {}, {}
+    costs, serial, running = {}, {}, set()
     for label, seconds in times.items():
         tags = tests[label]["tags"]
-        is_serial = EXCLUSIVE_TAG in tags or EXTERNAL_TAG in tags
-        run_cost = seconds if is_serial else seconds / TEST_PARALLELISM
+        share = 1 if EXTERNAL_TAG in tags else machine_share(label, tests[label], memory_limit)
+        run_cost = seconds * share
         if fresh or EXTERNAL_TAG in tags or (reached is not None and label in reached):
             cost = run_cost
         elif reached is not None:
@@ -726,13 +1008,16 @@ def expected_costs(times, tests, reached, fresh):
             probability = browser if "browser" in tags and EXCLUSIVE_TAG in tags else other
             cost = probability * run_cost + (1 - probability) * CACHE_SECONDS
         costs[label] = cost
-        if is_serial and (fresh or EXTERNAL_TAG in tags or reached is None or label in reached):
-            serial[label] = cost
-    return costs, serial
+        if fresh or EXTERNAL_TAG in tags or reached is None or label in reached:
+            running.add(label)
+            if share >= 1:
+                serial[label] = cost
+    return costs, serial, running
 
 
-def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """At most `most` legs; give expensive serial work room before packing it."""
+def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """At most `most` legs; give expensive serial work room before packing it, and a leg more where
+    the packing would leave two tests whose memory reservations clash on one leg."""
     if not times:
         return 0
     share = max(LEG_SECONDS, max(times.values()))
@@ -751,19 +1036,30 @@ def leg_count(times, most, serial=None, exclusive=None, cold=None, cold_limit=No
             if all(len(part) <= 1 or math.fsum(cold[label] for label in part) <= cold_limit for part in parts):
                 break
             count += 1
+    if memory and memory_limit is not None:
+        while count < min(most, len(times)):
+            parts, _ = pack(times, count, serial, exclusive, cold, cold_limit, memory, memory_limit)
+            if not any(memory_clash(label, part[:index], memory, memory_limit)
+                       for part in parts for index, label in enumerate(part)):
+                break
+            count += 1
     return count
 
 
-def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None):
-    """LPT packing: exclusive, then other serial, then parallel work."""
+def pack(times, legs, serial=None, exclusive=None, cold=None, cold_limit=None, memory=None, memory_limit=None):
+    """LPT packing: exclusive, then other serial, then parallel work. A test whose memory reservation
+    clashes with one already on a leg (memory_clash) goes to a leg without such a test where one
+    exists."""
     parts, loads, cold_loads = [[] for _ in range(legs)], [0] * legs, [0] * legs
-    serial, exclusive = serial or {}, exclusive or set()
+    serial, exclusive, memory = serial or {}, exclusive or set(), memory or {}
     for label in sorted(times, key=lambda label: (not (cold is not None and cold[label] > cold_limit),
                                                    label not in exclusive, label not in serial, -times[label], label)):
         candidates = [leg for leg in range(legs) if cold is None or not parts[leg]
                       or math.fsum([cold[label], *(cold[item] for item in parts[leg])]) <= cold_limit]
-        leg = min(candidates, key=lambda leg: (loads[leg], bool(parts[leg]), leg)) if candidates else min(
-            range(legs), key=lambda leg: (cold_loads[leg], loads[leg], leg))
+        leg = min(candidates, key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), loads[leg],
+                                               bool(parts[leg]), leg)) if candidates else min(
+            range(legs), key=lambda leg: (memory_clash(label, parts[leg], memory, memory_limit), cold_loads[leg],
+                                          loads[leg], leg))
         parts[leg].append(label)
         loads[leg] += times[label]
         if cold is not None:
@@ -858,6 +1154,7 @@ def select(args):
     for name, value in (("CI_DAILY_PAIR", daily_pair), ("CI_LEG_FRESH", fresh)):
         if value not in ("", "true", "false"):
             raise Refusal(f"{name} is {value!r}; want true, false or empty")
+    listed = read_property_sets()
     changed, impacted = set(), None
     options_changed = runtime_keys_changed = False
     if args.route == "pull_request":
@@ -906,7 +1203,8 @@ def select(args):
         raise Refusal(f"UNKNOWN: the change touches {len(names)} file(s) ({', '.join(names[:10])}"
                       f"{f' and {len(names) - 10} more' if len(names) > 10 else ''}) and the impacted targets in "
                       f"{args.impacted} hold no test, so which tests it reaches is unknown, not none")
-    table = read_table()
+    checked_in = read_table()
+    table, live = with_live_rows(checked_in, args.times) if args.times else (checked_in, 0)
 
     chosen = {job: [] for job in JOBS}
     stepped = {job: [] for job in JOBS}
@@ -914,10 +1212,21 @@ def select(args):
     expected = []
     pr_left_out = {}
     rules = {**tests, **steps}
+    # Each (architecture, set) pair by the tests that ask for it: of every test read, and of the
+    # tests the route keeps, with those a pull request leaves to the group, which the group runs.
+    asked_all, asked = {}, {}
+    # Each test Bazel would run on the machine that runs it, by what keeps it there: of every test
+    # read, so a pull request that reaches such a test refuses before the group reads it.
+    client = {}
     for label in sorted(rules):
         tags = rules[label]["tags"]
         klass = class_of(tags)
         job = class_job(klass)
+        asks = property_set(label, rules[label], klass)
+        asked_all.setdefault(asks, []).append(label)
+        on_client = [f"the {tag} tag" for tag in CLIENT_TAGS if tag in tags] + (["local = True"] if rules[label]["local"] else [])
+        if on_client:
+            client[label] = on_client
         prepared = sorted(tag for tag in tags if tag.startswith(LEG_PREPARE_PREFIX))
         if prepared and job not in LEG_PREPARE_JOBS:
             raise Refusal(f"{label} carries {', '.join(prepared)} and runs in the {klass} class, but only a "
@@ -932,6 +1241,7 @@ def select(args):
                           f"{DOCKER_TAG} tag")
         if left_out(tags, args.route, args.job, os.environ.get("GITHUB_EVENT_NAME")):
             continue
+        asked.setdefault(asks, []).append(label)
         if args.route == "pull_request":
             reason = pull_request_left_out(rules[label])
             if reason:
@@ -956,11 +1266,33 @@ def select(args):
         if klass == "browser":
             expected.append(browser_identity(label, tags))
 
+    if client:
+        raise Refusal("; ".join(f"{label} sets {' and '.join(reasons)}" for label, reasons in sorted(client.items())[:10])
+                      + (f" and {len(client) - 10} more" if len(client) > 10 else "")
+                      + ", with which Bazel runs a test on the machine that runs Bazel and never on an executor, so "
+                        "a runner would run it on its own host: tag a test that must run alone exclusive-if-local "
+                        "with cpu:16 (bazel/remote/README.md), and take the other tags off")
     if pr_left_out:
         print(f"select: the pull_request route leaves out {len(pr_left_out)} reached test(s) that its legs do not "
               f"run (a long or eternal timeout, the external tag, or the listener image), which the merge group or "
               f"the train runs: "
               f"{', '.join(f'{label} ({reason})' for label, reason in sorted(pr_left_out.items()))}", file=sys.stderr)
+
+    # The group route reads all of //..., so there the list is held to every test of //... and
+    # every test to the list: an operator serves each pair it lists, and no other.
+    held = asked_all if args.route == "group" else asked
+    unlisted = sorted((label, asks) for asks, labels in held.items() if asks not in listed for label in labels)
+    if unlisted:
+        raise Refusal("; ".join(f"{label} asks for {set_text(asks)}, which {PROPERTY_SETS} does not list"
+                                for label, asks in unlisted[:10])
+                      + (f" and {len(unlisted) - 10} more" if len(unlisted) > 10 else "")
+                      + ", so no executor pool of an operator serves it: list the pair, or take the property off "
+                        "the test")
+    unused = sorted(listed - set(asked_all)) if args.route == "group" else []
+    if unused:
+        raise Refusal("; ".join(f"{PROPERTY_SETS} lists {set_text(asks)}, which no test of //... asks for"
+                                for asks in unused)
+                      + ", so an operator would keep a pool that no test uses: take it off the list")
 
     selected = [label for labels in chosen.values() for label in labels]
     # What the pull request's `build` job builds, over its legs; no other route's run has that job,
@@ -970,13 +1302,14 @@ def select(args):
     pair = daily_pair == "true"
 
     out = Path(args.out)
+    memory_limit = leg_memory_budget()
     (out / "parts").mkdir(parents=True, exist_ok=True)
     legs, timeouts, ordinary, daily_steps = {}, {}, {}, {}
     for job, (_, most) in JOBS.items():
         limit, setup = limit_minutes(table, job, False)
         pair_limit = limit_minutes(table, job, True)[0] if pair else None
         times = estimates(chosen[job], table, job)
-        costs, serial = expected_costs(times, tests, reached_tests, pair or fresh == "true")
+        costs, serial, running = expected_costs(times, tests, reached_tests, pair or fresh == "true", memory_limit)
         image = sorted(label for label in readers if label in times)
         others = {label: cost for label, cost in costs.items() if label not in image}
         other_serial = {label: cost for label, cost in serial.items() if label not in image}
@@ -984,8 +1317,13 @@ def select(args):
         cold = {label: times[label] for label in others}
         budget = cold_budget_seconds(limit, setup, pair)
         capacity = budget
-        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity)
-        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity)
+        # A test that runs alone (exclusive) or is a sure cache hit holds no memory beside another
+        # test.
+        memory = memory_reservations([label for label in others if label in running and label not in exclusive],
+                                     tests)
+        count = leg_count(others, most - 1 if image else most, other_serial, exclusive, cold, capacity, memory,
+                          memory_limit)
+        parts, expected_loads = pack(others, count, other_serial, exclusive, cold, capacity, memory, memory_limit)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
@@ -1110,7 +1448,11 @@ def select(args):
         sizes = ", ".join(f"leg {leg}: {len(entry['labels'])}" for leg, entry in legs[job].items())
         print(f"{job}: {len(chosen[job])} tests over {len(legs[job])} leg(s) of at most {JOBS[job][1]} ({sizes})",
               file=sys.stderr)
-    source = str(TIMES) if table is not None else f"default estimates (no {TIMES})"
+    source = str(TIMES) if checked_in is not None else f"no {TIMES}"
+    if live:
+        source += f", with {live} later row(s) of the live test times ({args.times})"
+    elif table is None:
+        source = f"default estimates (no {TIMES})"
     print(f"partition: packed by expected work using {source}", file=sys.stderr)
     if args.route == "pull_request":
         sizes = ", ".join(f"leg {number}: {len(part)}" for number, part in enumerate(build, start=1))
@@ -1132,6 +1474,8 @@ def main(argv):
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")
     chooser.add_argument("--out", required=True)
+    chooser.add_argument("--times", help="the live test times (live-times.sh fetch), whose later rows replace the "
+                                         "checked-in table's")
     chooser.set_defaults(run=select)
     args = parser.parse_args(argv)
     try:

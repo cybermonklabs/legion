@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -353,14 +354,14 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // close-wait.md its slug, a read of a plan document at a version finds none, since no executor of
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
-// read of an issue's children no child. It also takes every role-holder publication and every
-// write of a step record's commits and keeps none, lists no parked labelled issue, so a person's
-// approval prepared over it queues nothing, reads each page of an event log as holding no event,
-// so the boot's catch-up of check states over it applies nothing, and refuses every outage write
-// (errNoOutageRoute). Every fake of the client that no test drives through a message's document,
-// close-wait.md, the results read, the children's read, an ask's read, a role-holder publication,
-// a person's handover by approval, a record's commits, the catch-up of check states or an outage
-// write embeds it.
+// read of an issue's children no child. It also takes every role-holder publication, every write
+// of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
+// so a person's approval prepared over it queues nothing, reads each page of an event log as
+// holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
+// every outage write (errNoOutageRoute). Every fake of the client that no test drives through a
+// message's document, close-wait.md, the results read, the children's read, an ask's read, a
+// role-holder publication, a person's handover by approval, a record's commits, the catch-up of
+// check states or an outage write embeds it.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -392,9 +393,6 @@ func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, erro
 	return nil, nil
 }
 func (noArtifacts) Reviews(context.Context, string) ([]dispatch.Review, error) { return nil, nil }
-func (noArtifacts) DocumentVersion(context.Context, string, int) (string, error) {
-	return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
-}
 func (noArtifacts) UploadArtifact(_ context.Context, _, name, _ string) (string, error) {
 	return name, nil
 }
@@ -411,6 +409,9 @@ func (noArtifacts) UploadArtifactOver(_ context.Context, _, name, _, _ string) (
 func (noArtifacts) PlanDocument(context.Context, string, int) (dispatch.DocumentVersion, error) {
 	return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
 }
+func (noArtifacts) VersionBlocks(context.Context, string, int) ([]dispatch.DocumentBlock, error) {
+	return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+}
 func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
@@ -422,6 +423,9 @@ func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatc
 	return dispatch.EventPage{Last: after}, nil
 }
 func (noArtifacts) PutStepCommits(context.Context, string, string, dispatch.StepWrite, dispatch.StepCommits) error {
+	return nil
+}
+func (noArtifacts) PutAttestation(context.Context, string, dispatch.AttestationKey, dispatch.AttestationWrite) error {
 	return nil
 }
 
@@ -881,7 +885,7 @@ func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1426,7 +1430,7 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID = 57
+	row.ID, row.CreatedAt = 57, time.Date(2026, 12, 19, 8, 0, 0, 123456000, time.UTC)
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
@@ -1438,8 +1442,8 @@ func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) 
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got := publisher.keys(); fmt.Sprint(got) != "[legion-outbox:57]" {
-		t.Fatalf("controller notice keys = %v, want the row's own key", got)
+	if got, want := publisher.keys(), []string{record.OutboxPublishKey(57, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice payload = %+v, want the notice %+v", got, want)
@@ -2017,14 +2021,15 @@ func outboxRowOf(t *testing.T, pool *store.Pool, id int64) (record.OutboxRow, bo
 
 // publishKey is the dedupe key the publish of outbox row id goes out under: an update ask's
 // claim-qualified key (record.UpdateAskKey), a copied notice's original row key
-// (record.Notice.Published), or the row's own key (record.OutboxKey) for every other row.
+// (record.Notice.PublishKey), or the row's own key (record.OutboxPublishKey) for every other row.
 func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var keyed int64
 	var kind record.OutboxKind
 	var payload []byte
-	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id)
-		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed); err != nil {
+	var createdAt time.Time
+	if err := pool.QueryRow(context.Background(), `select kind, payload, coalesce(case when kind = 'notice' then (payload->>'resend_of')::bigint end, id), created_at
+		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
 	if kind == record.OutboxKindUpdateAsk {
@@ -2035,9 +2040,9 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) string {
 		if ask.Claim == "" {
 			t.Fatalf("the update ask of outbox row %d names no claim", id)
 		}
-		return record.UpdateAskKey(ask.Claim, id)
+		return record.UpdateAskKey(ask.Claim, id, createdAt)
 	}
-	return record.OutboxKey(keyed)
+	return record.OutboxPublishKey(keyed, createdAt)
 }
 
 // queuedRows is every outbox row but the state lane's, as "<id> <kind> on <issue> due <next_at>",
@@ -2201,7 +2206,13 @@ func queuePauseHeldRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox
 // moment that test's first drain runs at, the row's id and the tester's topic.
 func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
-	runner, sup, pool, _ := mergeForwardRunner(t, listener.publisher, nil)
+	return queueConflictNoticeOn(t, listener.publisher)
+}
+
+// queueConflictNoticeOn is queueConflictNotice with the runner publishing to publisher.
+func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+	t.Helper()
+	runner, sup, pool, _ := mergeForwardRunner(t, publisher, nil)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	tester := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleTester)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
@@ -2230,7 +2241,7 @@ func queueUpdateAsk(t *testing.T, listener *listenerStandIn) (*outbox, int64, st
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, State: supervise.StateQueued, UpdateRound: askedRound}, ""); err != nil {
 		t.Fatalf("create the tester's claim: %v", err)
 	}
@@ -2380,9 +2391,11 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCloseRead:        false,
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
+		record.OutboxKindStackedCarryRead: false,
 		// Records write the history of work to Dispatch, not to a role.
-		record.OutboxKindStepRecord: false,
-		record.OutboxKindPlanRecord: false,
+		record.OutboxKindStepRecord:        false,
+		record.OutboxKindPlanRecord:        false,
+		record.OutboxKindAttestationRecord: false,
 		// State events publish on the project's state topic, never a role's.
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,
@@ -2452,7 +2465,7 @@ func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 // delivered.
 func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
 		Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the %s's claim: %v", role, err)
@@ -2526,7 +2539,7 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 			case tc.released:
 				releasedClaim(t, sup, claim.RoleImplementer)
 			case tc.ready:
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 					Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 					t.Fatalf("create the working implementer: %v", err)
 				}
@@ -2587,7 +2600,7 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 			runner, sup, pool := hookRunner(t, publisher)
 			if tc.released {
 				releasedClaim(t, sup, claim.RoleImplementer)
-			} else if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+			} else if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 				Role: claim.RoleImplementer, State: tc.state}, ""); err != nil {
 				t.Fatalf("create the implementer's claim: %v", err)
 			}
@@ -2632,7 +2645,7 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	publisher := &outboxPublisher{}
 	runner, sup, pool := hookRunner(t, publisher)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
 	}
@@ -2691,7 +2704,7 @@ func TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst(t *testing.T) {
 	publisher := &outboxPublisher{}
 	runner, sup, _ := hookRunner(t, publisher)
 	token := mustClaimToken(t, "LEGION-999", claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-999", Issue: "LEGION-999",
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-999", Issue: "LEGION-999",
 		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
 		Session: "ses-implementer", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
 		t.Fatalf("create the released implementer: %v", err)
@@ -3079,7 +3092,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -3119,7 +3132,7 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -3172,7 +3185,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3254,7 +3267,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 			}
 			held := tc.claim
 			held.Token, held.Project, held.Tree, held.Issue, held.Role = token, "legion", issue.Tree, issue.Key, claim.RoleImplementer
-			if _, _, err := sup.Create(ctx, held, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, ctx, held, ""); err != nil {
 				t.Fatal(err)
 			}
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
@@ -3300,7 +3313,7 @@ func TestAResumeStartMeetingATaskADeathTookBackDeliversNothingMore(t *testing.T)
 			if tc.state == supervise.StateFailed {
 				held.Budgets = supervise.Budgets{Deaths: 3}
 			}
-			machine, _, err := sup.Create(ctx, held, "")
+			machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -3333,7 +3346,7 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		State: supervise.StateWorking, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:30", Task: "Run the retro.", Generation: 1, Phase: phase.Retro, ConfirmedAt: time.Now().Add(-time.Minute)}}, "")
 	if err != nil {
@@ -3419,7 +3432,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3513,7 +3526,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3583,7 +3596,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	// The held implementer: its launch budget spent, its session kept, and the task it was started
 	// with still pending.
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
 		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
@@ -3940,7 +3953,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("claim token: %v", err)
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")})
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RolePlanner, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -4490,7 +4503,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return openTreeTx(context.Background(), tx, project, tree)
+		return openTreeTx(ctx, tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
 	}
@@ -4503,6 +4516,9 @@ func openTreeTx(ctx context.Context, tx pgx.Tx, project, tree string) error {
 	if err != nil {
 		return fmt.Errorf("project token of %s: %w", project, err)
 	}
+	if err := testpg.TakeExclusive(ctx, tx); err != nil {
+		return err
+	}
 	_, err = record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 	return err
 }
@@ -4513,7 +4529,7 @@ func openTreeTx(ctx context.Context, tx pgx.Tx, project, tree string) error {
 func outboxTreeStore(t *testing.T, pool *store.Pool, roots ...string) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -4904,7 +4920,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 // workspaces; admission re-admits the root, and the architect's start must provision the workspace
 // again and relaunch the kept session. Before, the start met a retired claim and finished having
 // done nothing: the tree held a slot, in_progress, with no architect.
-func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
+func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -4915,12 +4931,14 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, root.Key)
+	sup.store, sup.deps.Store = trees, trees
 	provisioned, removed := 0, 0
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
@@ -4960,6 +4978,10 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
 		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
+	machine.Wait()
+	if _, held := sup.Machine(token); held {
+		t.Fatalf("the retired architect %s still has a machine", token)
+	}
 
 	// The root closed with no merge in its record: a person's confirmation that its work never
 	// merged (D17) is what lets the todo take today's re-admission.
@@ -4976,7 +4998,11 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 			t.Fatalf("run the re-admission effects: %v", err)
 		}
 	}
-	got := machine.Claim()
+	restarted, held := sup.Machine(token)
+	if !held || restarted == machine {
+		t.Fatalf("re-admission did not rebuild the evicted architect %s", token)
+	}
+	got := restarted.Claim()
 	if got.State != supervise.StateLaunching || provisioned != 2 {
 		t.Fatalf("re-admitted architect is %s after %d provisions, want launching on a provisioned workspace", got.State, provisioned)
 	}
@@ -4984,6 +5010,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != "/tmp/architect.jsonl" {
 		t.Fatalf("resume calls = %+v, want the kept session relaunched once", resumes)
 	}
+	t.Run("mid-phase member roles", checkReopenedMembers)
 }
 
 // A tree's workspace removal serves the generation whose linger expired. One still waiting out its
@@ -5551,7 +5578,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 // a claim through the store itself rather than through its machines (supervisor.Step).
 func openOutboxStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open a store on the test database: %v", err)
 	}

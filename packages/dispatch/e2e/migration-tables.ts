@@ -90,7 +90,7 @@ function identifier(token: string | undefined): string | undefined {
   return token !== undefined && unquotedIdentifier.test(token) ? token.toLowerCase() : undefined;
 }
 
-export function createdTablesInSql(sql: string): Set<string> {
+function createdTablesInSql(sql: string): Set<string> {
   const source = stripSqlCommentsAndLiterals(sql);
   const tokens = source.match(sqlTokens) ?? [];
   const tables = new Set<string>();

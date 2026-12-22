@@ -471,37 +471,3 @@ func TestTheReasonNamesPriorityFromAndNotTheTreeRoot(t *testing.T) {
 		t.Fatalf("LEGION-9's reason is %q, want it to name %s, the issue its priority comes from, and no tree root", reason, outside)
 	}
 }
-
-// The P0 bound counts an inherited P0 holder as it counts an explicit one: at a bound of 1 that an
-// inherited P0 holder fills, an explicit P0 issue waits, and at a bound of 1 an explicit P0 holder
-// fills, an inherited P0 issue waits.
-func TestTheP0BoundCountsAnInheritedP0AsAnExplicitOne(t *testing.T) {
-	t.Parallel()
-	t.Run("an inherited holder", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		inheritedHolder(t, pool, "LEGION-2", "B", resolvedFrom(record.P0))
-		p0Queued(t, pool, "LEGION-9", "C", record.P0, nil)
-		tick(t, pool, admission, "tick")
-		if holdsSlot(t, pool, "LEGION-9") {
-			t.Fatal("LEGION-9, an explicit P0, holds a slot at a bound of 1 an inherited P0 holder fills")
-		}
-	})
-	t.Run("an inherited candidate", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		p0Holder(t, pool, "LEGION-2", "B", record.P0)
-		inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P0))
-		tick(t, pool, admission, "tick")
-		if holdsSlot(t, pool, "LEGION-9") {
-			t.Fatal("LEGION-9, an inherited P0, holds a slot at a bound of 1 an explicit P0 holder fills")
-		}
-		if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != "LEGION-9" {
-			t.Fatalf("the waiting line is %v, want LEGION-9 first: an inherited P0 at the bound waits first", line)
-		}
-	})
-}

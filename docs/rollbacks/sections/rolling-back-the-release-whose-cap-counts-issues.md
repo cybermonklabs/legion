@@ -10,7 +10,7 @@ Its cap also counts the child slots this migration wrote, so it admits nothing u
 No column has to be undone by hand: the earlier release ignores the two new columns and reads the `slots` and `tree_lifecycles` rows it knows.
 The outbox is the one thing that does, and it is undone the same way whether or not a dump is restored, since a dump taken before the upgrade carries no row of this release's shape while one taken after it carries them all ("The outbox rows the earlier release refuses" below).
 
-With no dump, block A of the way back in the header of `20261103183833_issue_slots.up.sql` puts the slots back in the shape the earlier release reads: run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+With no dump, block A of the way back in the header of `20261103183833_issue_slots.up.sql` puts the slots back in the shape the earlier release reads: run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Read the count block A's insert wrote against the deployment's `admissionCap` before starting the earlier image: it writes a row per running root whatever the cap, as this release's own migration does, and the earlier release's cap loop drains the surplus as trees finish rather than refusing to boot.
 Set `admissionCap` back to the value it had before the upgrade in the same change that pins the earlier image, since this release's value counts issues and the earlier one's counts trees.
@@ -43,6 +43,6 @@ A deleted `waiting-for-slot` notice is told to nobody either, and the whole of i
 The mark beside the root's answer (`awaiting_slot_notice_at`) is left where it stands, which is safe on either release and is `store/migrations/20261108055000_awaiting_slot_notice.up.sql`'s own subject.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../../kubernetes.md#daemon-launched-controller), step 3), and `issues`, `slots` and `tree_lifecycles` are one table each for all of them: this migration's inserts act on every project's rows, not only on the project of the daemon that ran it.
+Several projects' daemons can share one database ([Daemon-launched controller](../../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `issues`, `slots` and `tree_lifecycles` are one table each for all of them: this migration's inserts act on every project's rows, not only on the project of the daemon that ran it.
 So a daemon left on the earlier release counts the new child slots of its own project against its cap and admits nothing until they drain.
 Upgrade, and roll back, every daemon of one database in the same change.

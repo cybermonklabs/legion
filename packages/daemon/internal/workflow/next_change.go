@@ -444,8 +444,10 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 // changeOpenedNoPullRequest says whether the issue's open change has opened no pull request of
 // its own: the record holds none, or the one it holds is the merged pull request the change
 // follows (followedMerge). The change's start deletes every row that is not open
-// (record.Store.ClearChangeGeneration), so any other row the record holds after it is one the
-// change's branch opened, in whatever state. The merge snapshot (Issue.Merge) cannot say which
+// (record.Store.ClearChangeGeneration) but a row whose end was written while its issue worked
+// elsewhere (record's notOpen), which is no row of the issue's own repository, so any other row of
+// the merging task the record holds after it is one the change's branch opened, in whatever state.
+// The merge snapshot (Issue.Merge) cannot say which
 // merge the change follows: a person can merge the change's own pull request before the issue
 // reaches merging, and that merge moves the snapshot to it while the change stays open until
 // merging takes the merge (changeMerged). The row read is the pull request of the task that merges,
@@ -466,8 +468,9 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // same number (Issue.NextChangeFollowsRepo and NextChangeFollows). A pull request is named by both,
 // and the merge a change follows can be a linked pull request's in another repository whose number
 // the change's own pull request carries too. The change's start deletes that merge's row with every
-// row that is not open (record.Store.ClearChangeGeneration), and its opened and its merge delivered
-// again write it back, so such a row is no pull request of the change. It is the one rule of an open
+// row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
+// its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
+// it back, so such a row is no pull request of the change. It is the one rule of an open
 // change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
 // owning architect's done (stoppedMergeVerifies).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
@@ -867,14 +870,16 @@ func (e *Engine) joinReasons(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where that merge
 // names none, and the final head that merge recorded, empty where it names only the pull request,
 // which the start's caller then reads from GitHub (the daemon's supervise). It is nil where the
-// issue stands on no next change (record.OnNextChange), and where it knows no base, since the
-// shim fetches both before it moves the working copy (workspace.StartAtBranch). It is nil as well
-// where the start merge names no merge (record.Merge.Merged), the run the change left having
-// merged nothing in the issue's own repository: nothing on the branch merged, so there is no head
-// to move the working copy past, and the change's roles start as any start does, on the branch the
-// branch row makes at the default branch where GitHub holds none and leaves where it stands
-// otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker reads
-// it until the start at the branch has run in the issue's generation (started).
+// issue stands on no next change (record.OnNextChange), and where it knows no base, since
+// `legion working-copy` fetches both before it moves the working copy (workspace.StartAtBranch).
+// It is nil as well where the start merge names no merge (record.Merge.Merged), the run the change
+// left having merged nothing in the issue's own repository: nothing on the branch merged, so there
+// is no head to move the working copy past, and the change's roles start as any start does, on the
+// branch the branch row makes at the default branch where GitHub holds none and leaves where it
+// stands otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker
+// on the issue's own branch reads it while the issue stands on the next change (startAtOf): its
+// worker starts the working copy at the branch itself, and a working copy already there moves
+// nothing.
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() {
 		return nil

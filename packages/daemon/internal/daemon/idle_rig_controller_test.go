@@ -46,14 +46,15 @@ import (
 // session's consumer reads that topic from the stream's end.
 
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
-// session is live for ten seconds after its last registration and gone ten seconds after that,
+// session is live for ten seconds after its last registration and gone two seconds after that,
 // and both reapers run every second, so a session that stops registering has its role claim freed
-// about 21 s later. The rig's implementer is the issue's pod, which registers again every
+// about 13 s later. The rig's implementer is the issue's pod, which registers again every
 // idleRigRegistrationRefresh (ExitsAsReleasedInProduction), inside the live window, so only the
-// controller stand-in goes away.
+// controller stand-in goes away. The cases wait for that claim to be freed, so the horizon sits
+// just past the live window.
 var idleRigControllerListenerEnv = []string{
 	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=20s",
+	"ENVOY_SESSION_GONE_HORIZON=12s",
 	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
 	"ENVOY_SESSION_REAP_INTERVAL=1s",
 }

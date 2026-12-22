@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+    The state lane publishes each opening and closing of a design gate. A write of a gate that
+    moves one step's answer, open or closed as the daemon holds the tree's work on it, queues a
+    state change of `designGate` naming the step (`step`), from the answer before the write to the
+    one after it, in the write's own transaction: null to closed at a registration, closed to open
+    at an approval of the latest version or at Dispatch's verdict that the approval stands, open to
+    closed at a newer version, and each step to null at the clear of a generation. A boot that
+    puts the gates in version mode after an earlier release's boot publishes each step that moved,
+    right after its boot event, in the transaction that moved it. A write that leaves the answer
+    as it was queues none. A rollback to a release before this one first deletes the queued state
+    changes that name `designGate`
+    (docs/rollbacks/sections/rolling-back-the-release-that-publishes-each-design-gates-opening-and-closing.md).
+time: 2026-12-17T07:39:27Z
+custom:
+    Issue: LINUX-2194

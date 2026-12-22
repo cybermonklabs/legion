@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -12,7 +12,7 @@ import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pressNow } from "../../lib/first-load";
-import { AddressRedirect, usePageAddress } from "../../lib/page-address";
+import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
   textMutedOnCanvas,
@@ -28,7 +28,9 @@ import {
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
+import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -98,6 +100,20 @@ export function ProjectPage(): ReactNode {
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
+  // The Architecture view draws Markdown on its first screen where the address names a component,
+  // or one of its lists other than `no-work`, which draws none unless a component is named too
+  // (`ArchitecturePage`). Its engine load starts here rather than in that page, which mounts only
+  // once the sources read above answers: here it starts with this page's first reads, from the
+  // project's own chunk, so neither the bare project page nor any other page's first load
+  // carries it.
+  const params = useAddressParams();
+  const view = params.get("view");
+  const architectureMarkdown =
+    route?.kind === "architecture" &&
+    (!!params.get(ARCHITECTURE_COMPONENT_PARAM) || (!!view && view !== "no-work"));
+  useEffect(() => {
+    if (architectureMarkdown) void warmMarkdownRenderer().catch(() => undefined);
+  }, [architectureMarkdown]);
   useKeymapScope("project");
   useKeymap("project", [
     {

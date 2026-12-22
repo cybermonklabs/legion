@@ -307,7 +307,7 @@ theorem passRecorded_at (st : Stepping) (j : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- `passAttested` keeps the place of the task it passes. -/
@@ -665,6 +665,13 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
     rw [hws]
     exact h1
 
+/-- The hold of a task for a verifying writes its wait, which is no wait for attestation. -/
+theorem waits_waitVerifying {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks) :
+    Waits s r (waitVerifying st ti).s.tasks := by
+  rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e]
+  · exact h
+  · exact h.set (WaitOK.of_wait (by show WaitVerifying ≠ WaitAttestation; decide))
+
 theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (returnAttested st ti c).2.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
@@ -683,14 +690,18 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
-  rw [returnInputTrace_loop]
-  refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ fun _ _ p hp => waits_returnInputStep hp
-  unfold failedTells
-  refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) (waits_waitAttestation h hs).1 fun _ _ p hp => ?_
-  show Waits s r (tellInputHead p _ _ _ _).s.tasks
-  rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
-  exact hp
+  have htells : Waits s r (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks := by
+    unfold failedTells
+    refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) (waits_waitAttestation h hs).1 fun _ _ p hp => ?_
+    show Waits s r (tellInputHead p _ _ _ _).s.tasks
+    rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
+    exact hp
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold writing one task's wait
+  · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
+    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _ htells
+  · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_keep (fun q : Stepping => Waits s r q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
 
 set_option backward.split false in
 theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
@@ -820,16 +831,22 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
     (entry := (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry) himp
-  rw [returnAttested_input_trace st ti c ha himp hins hf']
-  rw [returnInputTrace_loop]
-  refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) ?_ fun a ha' q hq =>
-    (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
-  unfold failedTells
-  refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
-    (SettleFrame.frame_waitAttestation st ti).1.2.2.1 fun _ _ q hq => ?_
-  show ids (tellInputHead q _ _ _ _).s.tasks = _
-  rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
-  exact hq
+  have htells : ids (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks =
+      ids st.s.tasks := by
+    unfold failedTells
+    refine forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
+      (SettleFrame.frame_waitAttestation st ti).1.2.2.1 fun _ _ q hq => ?_
+    show ids (tellInputHead q _ _ _ _).s.tasks = _
+    rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
+    exact hq
+  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  -- while a task verifies the failed inputs are held, each hold keeping every task's id
+  · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
+    exact holdInputs_inv (fun q : Stepping => ids q.s.tasks = ids st.s.tasks)
+      (fun x ti' hx => (waitVerifying_tasks x ti').2.1.trans hx) _ _ htells
+  · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
+    exact forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) htells fun a ha' q hq =>
+      (ids_returnInputStep q _ _ _ a (by rw [hq]; exact hfound a ha') (by rw [hq]; exact hN)).trans hq
 
 theorem found_at {l : List Task} {i : Nat} (hi : i < l.length) : (taskIndex l (l.getD i default).id).2 = true := by
   have hm : l.getD i default ∈ l := by

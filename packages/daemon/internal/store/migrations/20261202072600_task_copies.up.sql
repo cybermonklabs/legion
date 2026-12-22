@@ -64,7 +64,7 @@
 -- version removed before the rollback. While every plan holds one task, no task takes a branch of
 -- its own and the issue's branch is every task's, so the way back costs nothing then.
 -- Run it in its place among the ways back the store's recorded application order determines
--- ("The ways back a rollback runs" in docs/kubernetes.md), only where recorded and absent from
+-- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
 -- the destination release.
 --
 -- begin;

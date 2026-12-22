@@ -9,10 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // projectRecords scopes the shared daemon database to the daemon's configured project without
@@ -55,8 +53,9 @@ import (
 // DropOutboxRows deletes by id, which only its caller's own write or read hands it. The state
 // rows that internal/record and internal/store queue inside their own writes (package
 // stateevent's comment names them) are not among those writes: each is keyed by the bare
-// Dispatch project key of what its write names. The boot row goes in through Enqueue
-// (workflowRuntime.queueStateBoot), and its key is the project's own. The rest act on a row by its
+// Dispatch project key of what its write names. The boot row, with the design-gate changes of the
+// boot's reset, goes in through Enqueue (workflowRuntime.queueStateBoot), and their key is the
+// project's own. The rest act on a row by its
 // id under a lease this daemon holds of a row its own scope gave it (ClaimRow, RenewOutboxLease,
 // FinishOutbox, FinishLeasedOutbox, RetryOutbox), and need no rule here.
 //
@@ -64,8 +63,9 @@ import (
 // NameUndeliveredHookPrompt where it opens a message, and ExpediteOutbox — wakes the row's lane
 // (outbox.wake) once the transaction has committed, through the transaction's commit hooks
 // (pg.OnCommit), so no lane runs a row it cannot yet read, and no lane polls for one. A state
-// row the store queues itself — the write of an issue, a slot or the admission block that moved
-// what Dispatch observes — wakes the project's state lane the same way, through the call the store
+// row the store queues itself — the write of an issue, a slot, a design gate or the admission
+// block that moved what the state lane carries (record.Postgres.PublishState lists them) — wakes
+// the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
@@ -525,19 +525,4 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.logger().Error("outbox row written outside a commit scope; its lane is woken at once",
 		"kind", row.Kind, "issue", row.Issue, "file", file, "line", line)
 	s.wake(row.Issue, row.Kind)
-}
-
-// serializedTx runs write in one Transact under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
-// or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
-// transaction's context, where its commit hooks register (pg.OnCommit). A lock not taken is the
-// error what names, wrapping the lock's own.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return write(ctx, tx)
-	})
 }

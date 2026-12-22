@@ -3,6 +3,7 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
+load("//bazel:shellcheck.bzl", "shellcheck_results")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -157,6 +158,20 @@ _WALK_CHECKS = {
         },
         "src": "check-action-pins.sh",
     },
+    # "Check every build tag a Go file needs is declared for its package": every Go file, whose
+    # //go:build line it reads, and every BUILD file, whose build_tags and exclude directives it
+    # reads (check-go-build-tags.sh, its os.walk).
+    "check_go_build_tags": {
+        "data": [],
+        "files": {
+            "name_suffixes": [".go"],
+            "names": [
+                "BUILD",
+                "BUILD.bazel",
+            ],
+        },
+        "src": "check-go-build-tags.sh",
+    },
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -283,6 +298,16 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the build tag check. Each case runs the check over a scratch tree of its own.
+    harness_test(
+        name = "check_go_build_tags_test",
+        src = "check-go-build-tags.test.sh",
+        data = [
+            "check-go-build-tags.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
     # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
     # install's inputs, and runs its Biome.
@@ -307,6 +332,17 @@ def tree_checks_targets():
         data = [
             "check-daemon-api-contract.sh",
             "fetch-main-history.sh",
+            "test-lib.sh",
+        ],
+    )
+
+    # Job test-arm64: the whole-tree ShellCheck's reading of its results (fixture results; no
+    # ShellCheck runs).
+    harness_test(
+        name = "shellcheck_tree_test",
+        src = "shellcheck-tree.test.sh",
+        data = [
+            "shellcheck-tree.sh",
             "test-lib.sh",
         ],
     )
@@ -446,12 +482,17 @@ def tree_checks_targets():
     # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
     # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
+    # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
+    # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        tags = [
+            "no-sandbox",
+            "resources:memory:3500",
+        ],
     )
 
     # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
@@ -461,9 +502,8 @@ def tree_checks_targets():
     # that the checkout holds the commit; git fetches the base's list as it reads it
     # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
     # writes a canary test file there for each configuration that runs the plugin, which it
-    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
-    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
-    # four.
+    # removes before it ends. cpu:4: its command spent 141 CPU-seconds over the 809 test files in
+    # scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's four.
     harness_test(
         name = "check_biome_sleeps",
         size = "medium",
@@ -505,8 +545,11 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
     # how): bun install --lockfile-only with the pinned Bun, in the target's own copy of the
-    # install's inputs, with no node_modules, which it writes none of. It may ask the package
-    # registry to resolve what the lockfile does not hold: requires-network.
+    # install's inputs, with no node_modules, which it writes none of, and an empty cache of its own
+    # (bazel/bun/runner.sh). In the sandbox, with no network: a lockfile that holds what every
+    # manifest names resolves from the lockfile alone, and a manifest change it does not hold either
+    # rewrites it (a difference) or names a package bun cannot resolve with no registry (bun fails),
+    # and the check fails on both.
     bun_script_test(
         name = "check_bun_lock",
         command = [
@@ -519,17 +562,14 @@ def tree_checks_targets():
         ],
         directory = "",
         install = False,
-        tags = ["requires-network"],
     )
 
-    # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry
-    # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
-    # every shell file the change adds or edits with ShellCheck at error severity", each a target of
-    # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
+    # Job test-arm64: "Check the daemon API contract: no numbered entry is added or renumbered, an
+    # entry and its fixture stay, and no file commits a number". It compares the change with its
+    # base, LEGION_BASE_SHA, which with-legion-base.sh hands it once it has checked that the
+    # checkout holds the commit; git fetches a file of the base that the blobless checkout lacks as
+    # it reads it (requires-network). With no LEGION_BASE_SHA it fails, naming it, but where the run
+    # carries the no-base fact CI_COMPARISON_KIND=none it runs its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
         src = "with-legion-base.sh",
@@ -552,30 +592,46 @@ def tree_checks_targets():
         ],
     )
 
-    # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
-    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
-    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
-    # most one running one-CPU action and starts no other until it ends. Four at once over the
-    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
+    # Job test-arm64: "ShellCheck at error severity over every shell file". Each file that
+    # shellcheck_tree_files keeps is one action of :shellcheck_tree_results (bazel/shellcheck.bzl),
+    # in the sandbox, with the ShellCheck .github/ci-tools.yaml pins, and cached on that file alone:
+    # an edit runs ShellCheck on the files it changes. The test then reads the result of each file
+    # git classes as shell under .gitattributes (shellcheck-tree.sh), and fails on a shell-class
+    # file the selectors below missed, so they are a net wider than the class: the shell lines of
+    # .gitattributes, each spelled as a selector.
+    tree_files(
+        name = "shellcheck_tree_files",
+        srcs = ["//:tree"],
+        directories = ["packages/daemon/docker"],
+        name_suffixes = [
+            ".bash",
+            ".sh",
+        ],
+        parent_names = ["bin"],
+        paths = [
+            ".github/scripts/ci-log-command",
+            "docs/site/media/broker/agent/bashrc",
+            "packages/envoy/scripts/airlock/credential-helper",
+            "packages/envoy/scripts/scrub-github-fixture",
+            "packages/envoy/scripts/with-envoy-secrets",
+        ],
+    )
+    shellcheck_results(
+        name = "shellcheck_tree_results",
+        srcs = [":shellcheck_tree_files"],
+        tree = "//:tree",
+    )
     harness_test(
-        name = "shellcheck_changed",
-        timeout = "long",
-        src = "with-legion-base.sh",
+        name = "shellcheck_tree",
+        src = "shellcheck-tree.sh",
         args = [
-            "BASE",
-            ".github/scripts/shellcheck-changed.sh",
+            ".github/scripts/shellcheck_tree_results",
+            ".github/scripts/shellcheck_tree_results.paths",
+            ".gitattributes",
         ],
-        checkout = True,
         data = [
-            "shellcheck-changed.sh",
-            "//:tree",
-        ],
-        env_inherit = ["LEGION_BASE_SHA"],
-        tags = [
-            "cpu:4",
-            "no-sandbox",
-            "requires-network",
+            ":shellcheck_tree_results",
+            "//:.gitattributes",
         ],
     )
 
@@ -586,6 +642,8 @@ def tree_checks_targets():
     # DISPATCH_MODULES_BASE once it has checked that the checkout holds the commit, whatever the
     # event; with the no-base fact CI_COMPARISON_KIND=none it chooses check. Its data are the files
     # the check reads, so a change to any of them reaches it.
+    # resources:memory: its processes held 1,118 MB at once (run 50592398535's test-arm64 (5), its
+    # leg's `ci-leg: machine` line at 06:51:24Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
@@ -609,8 +667,8 @@ def tree_checks_targets():
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
-            # denied import or a raw NATS handle would be written, and the list of the packages
-            # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
+            # denied import or a raw NATS handle would be written, and the markers of the packages
+            # golangci-lint loads, in internal/dispatch/tables/lint-packages.
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
@@ -626,5 +684,6 @@ def tree_checks_targets():
         tags = [
             "no-sandbox",
             "requires-network",
+            "resources:memory:1300",
         ],
     )

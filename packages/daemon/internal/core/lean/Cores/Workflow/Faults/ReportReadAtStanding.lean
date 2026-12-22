@@ -11,7 +11,8 @@ the tester's pass of entry 1 is of its run of step 3, and the task stands at ste
 one entry behind step 4's run, at the head the pull request stands at, and rule 8 takes it as step 4's.
 
 `controls`: the pass of entry 2, of the run of step 4, is read at 4 by both; the copy's step refuses the pass of entry 1
-HANDOFF_NOT_CURRENT_PHASE with `leftStepWords`, and takes the pass of entry 2, moving the task to step 5.
+`HANDOFF_NOT_CURRENT_STEP` (rule 9a: its phase is the task's, its place is not the task's), its key unspent and the state
+as it was but for the effect allocator, and takes the pass of entry 2, moving the task to step 5.
 -/
 
 namespace Workflow.Faults.ReportReadAtStanding
@@ -61,7 +62,9 @@ theorem controls :
     reportPlaceOf twoTesterSteps task stepThree = 3 ∧ atStanding twoTesterSteps task stepThree = 4 ∧
     reportPlaceOf twoTesterSteps task stepFour = 4 ∧ atStanding twoTesterSteps task stepFour = 4 ∧
     (step twoTesterSteps (NewReport 300 stepThree)).2.map (fun e => (e.kind, e.refuse.code, e.refuse.words)) =
-      [(EffectRefuse, "HANDOFF_NOT_CURRENT_PHASE", leftStepWords Tester 3 "a" "LEG-7" 4)] ∧
+      [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords Tester "a" "LEG-7" 4 Testing)] ∧
+    (step twoTesterSteps (NewReport 300 stepThree)).1 =
+      { twoTesterSteps with lastEffect := twoTesterSteps.lastEffect + 1 } ∧
     ((step twoTesterSteps (NewReport 300 stepFour)).1.tasks.getD 0 default).«at» = 5 := by
   decide +kernel
 

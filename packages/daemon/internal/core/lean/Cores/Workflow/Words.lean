@@ -37,6 +37,17 @@ of its own run (`reportPlace`), a step its task left. -/
 def leftStepWords (role : String) (place : Int64) (task issue : String) («at» : Int64) : String :=
   s!"the {role}'s completion is of step {place} of task {task} of {issue}, and the task stands at step {«at»}; this completion changed nothing"
 
+/-- Go's `NotCurrentStepInstruction`: what a `HANDOFF_NOT_CURRENT_STEP` refusal tells the worker. -/
+def notCurrentStepInstruction : String := "end this turn without completing; the daemon sends you any next task itself"
+
+/-- Go's `notCurrentStepWords`: the place the task stands at, `at`, of phase `stands`, is its retro or its merge by that
+name, as `returnRefusal` names them, and any other place its step. -/
+def notCurrentStepWords (role task issue : String) («at» : Int64) (stands : Phase) : String :=
+  let of := if task == "" then issue else s!"task {task} of {issue}"
+  let place := if stands == Retro then "the retro" else if stands == Merging then "the merge" else s!"step {«at»}"
+  s!"the {role}'s completion is not of the run of {place} of {of}, where the task stands; this completion changed nothing: " ++
+    notCurrentStepInstruction
+
 def unraisedEntryWords (issue role : String) (p : Phase) (current serving : Int64) : String :=
   s!"this completion is of entry {serving} of phase {p} of {issue}, and the {role}'s phases row is on entry {current}: the daemon raises that entry in the transaction that composes the entry's task, so no task it hands out carries an entry above it. Nothing was recorded; end this turn without completing and tell the architect"
 

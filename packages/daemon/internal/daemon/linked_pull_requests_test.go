@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -56,13 +58,15 @@ type linkedPull struct {
 }
 
 // linkedGitHub is GitHub's REST and GraphQL APIs over the pull requests it holds, found by
-// repository, compared without case, and number.
+// repository, compared without case, and number. While failPulls is set, it answers each read of
+// one pull request with a 502, as GitHub does while it cannot serve the read.
 type linkedGitHub struct {
-	t     *testing.T
-	url   string
-	mu    sync.Mutex
-	pulls []linkedPull
-	seen  []string
+	t         *testing.T
+	url       string
+	mu        sync.Mutex
+	pulls     []linkedPull
+	seen      []string
+	failPulls bool
 }
 
 func newLinkedGitHub(t *testing.T, pulls ...linkedPull) *linkedGitHub {
@@ -183,8 +187,14 @@ func (g *linkedGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if _, after, found := strings.Cut(strings.TrimPrefix(rest, "pulls/"), "/"); found {
 			tail = after
 		}
+		g.mu.Lock()
+		failing := g.failPulls && tail == "" && r.Method == http.MethodGet
+		g.mu.Unlock()
 		pull := g.find(repo, number)
 		switch {
+		case failing:
+			w.WriteHeader(http.StatusBadGateway)
+			reply(map[string]any{"message": "Server Error"})
 		case pull == nil:
 			http.NotFound(w, r)
 		case tail == "":
@@ -295,7 +305,7 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...
 	w := &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
 		tokens: roleTokens{}, apps: &workflowTokenRecorder{}, installs: &workflowTokenRecorder{},
-		dispatch:        dispatch.New(rig.dispatch.url, dispatch.BearerTransport("test", rig.dispatch.transport)),
+		dispatch:        dispatch.New(rig.dispatch.url, api.DaemonAPIVersion(), dispatch.BearerTransport("test", rig.dispatch.transport)),
 		repositories:    repos,
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, githubAPI: github.url,
 		mergeStates: newMergeStateSet(), mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](),
@@ -992,7 +1002,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1031,7 +1041,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()
@@ -1128,7 +1138,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -1154,7 +1164,7 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 			var answered sync.Once
 			answer := func() { answered.Do(func() { close(late.answer) }) }
 
-			if err := rig.w.recordBoot(ctx, st); err != nil {
+			if err := rig.w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 				t.Fatalf("record the boot: %v", err)
 			}
 			boot := rig.w.takeBoot()
@@ -1242,6 +1252,9 @@ func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {
 		t.Fatal(err)
 	}
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -1617,5 +1630,206 @@ func TestLinkedWebhookRecoveryKeepsEarlierRunMergeExcluded(t *testing.T) {
 	}
 	if reads := rig.webhookReads(t); len(reads) != 0 {
 		t.Errorf("earlier-run reads after recovery = %+v, want the exclusion completed, not retried", reads)
+	}
+}
+
+// linkedGadgets is the repository of acme/gadgets#5, the pull request CAPTURE-1 links in the tests
+// of a link read that keeps failing (seedGadgetLink).
+const linkedGadgets = "acme/gadgets"
+
+// gadgetPull is the request of GitHub that each run of the read of CAPTURE-1's link to
+// acme/gadgets#5 makes.
+const gadgetPull = "GET /repos/acme/gadgets/pulls/5"
+
+// seedGadgetLink records CAPTURE-1 at phase at and status status, its run begun and its tree's
+// lifecycle open as seedWebhookIssue records them, with a link to acme/gadgets#5, which the record
+// holds no row of, and one read of that link due now. It answers the read's row.
+func (r *linkedRig) seedGadgetLink(t *testing.T, at phase.Phase, status string) record.OutboxRow {
+	t.Helper()
+	seedTickIssue(t, r.pool, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE",
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "root",
+		Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 7})
+	project, err := claim.ProjectToken("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := r.w.records.OpenTreeLifecycle(ctx, tx, project, "CAPTURE-1", treelifecycle.AuthorityWorkflow); err != nil {
+			return err
+		}
+		return r.w.records.MarkRunStarted(ctx, tx, "CAPTURE-1", 1, "CAPTURE-1", r.clock.Now(), true)
+	}); err != nil {
+		t.Fatalf("record the run of CAPTURE-1 and its lifecycle: %v", err)
+	}
+	seedLinks(t, r.pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: linkedGadgets, Number: 5}})
+	enqueueOutbox(t, r.pool, r.w.records,
+		mustOutboxRow(t, "CAPTURE-1", record.PullRequestLinkRead{Repo: linkedGadgets, Number: 5}, r.clock.Now()))
+	reads := r.webhookReads(t)
+	if len(reads) != 1 {
+		t.Fatalf("the seeded reads of CAPTURE-1's links = %+v, want the one read of acme/gadgets#5", reads)
+	}
+	return reads[0]
+}
+
+// A read of a linked pull request that keeps failing waits twice as long after each failure, from
+// one second up to an hour (workflow.ReadAgainMost), and never stops; an event that asks for the
+// read again queues a fresh read, due at once, beside the one that waits. CAPTURE-1, implementing,
+// links acme/gadgets#5, which the record holds no row of, and GitHub answers each read of that pull
+// request with a 502. The read runs 14 times, each when its row comes due: GitHub is asked once at
+// each run, and after each failure the row is due 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 and
+// 2048 s later, then an hour later twice. Then GitHub answers, and its merge of #5
+// (readUnrecordedLink) queues a second read, due now with no failed attempt, which the next drain
+// runs while the first still waits: the record holds #5 merged.
+//
+// The faults it catches: a link read that keeps the outbox's backoff, which stops climbing at 64 s
+// and so reads GitHub about once a minute for as long as GitHub cannot serve the read; and an
+// event's read folded into the read that waits, which then waits out that read's hour.
+func TestAFailingLinkReadBacksOffToAnHourAndAnEventReadsAtOnce(t *testing.T) {
+	t.Parallel()
+	github := newLinkedGitHub(t)
+	github.mu.Lock()
+	github.failPulls = true
+	github.mu.Unlock()
+	rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+	failing := rig.seedGadgetLink(t, phase.Implementing, "in_progress")
+	runner := rig.outbox()
+	delays := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second,
+		64 * time.Second, 128 * time.Second, 256 * time.Second, 512 * time.Second, 1024 * time.Second, 2048 * time.Second, time.Hour, time.Hour}
+	for i, want := range delays {
+		attempt := i + 1
+		reads := rig.webhookReads(t)
+		if len(reads) != 1 || reads[0].ID != failing.ID {
+			t.Fatalf("before attempt %d the reads of CAPTURE-1's links = %+v, want read %d alone", attempt, reads, failing.ID)
+		}
+		rig.clock.advance(reads[0].NextAt.Sub(rig.clock.Now()))
+		ran := rig.clock.Now()
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatalf("attempt %d of the failing read: %v", attempt, err)
+		}
+		if asked := github.askedAbout(gadgetPull); len(asked) != attempt {
+			t.Fatalf("after attempt %d GitHub was asked %q, want one read of acme/gadgets#5 at each attempt", attempt, asked)
+		}
+		reads = rig.webhookReads(t)
+		if len(reads) != 1 || reads[0].ID != failing.ID || reads[0].Attempts != attempt {
+			t.Fatalf("after attempt %d the reads = %+v, want read %d alone, with %d failed attempts", attempt, reads, failing.ID, attempt)
+		}
+		if got := reads[0].NextAt.Sub(ran); got != want {
+			t.Fatalf("after failed attempt %d the read is due %s later, want %s: a failed link read waits twice as long after each failure, from a second up to an hour",
+				attempt, got, want)
+		}
+	}
+
+	mergedAt := rig.clock.Now()
+	github.mu.Lock()
+	github.failPulls = false
+	github.pulls = []linkedPull{{repo: linkedGadgets, number: 5, branch: "fix/gadget", base: "main", head: "gadget-head", state: "closed", merged: true,
+		mergedAt: mergedAt, updatedAt: mergedAt}}
+	github.mu.Unlock()
+	merge := intake.PullRequestMerged{Repo: linkedGadgets, Number: 5, MergeSHA: "merge-gadget-head", HeadSHA: "gadget-head", Base: "main", MergedAt: mergedAt}
+	if _, err := intake.ApplyFact(t.Context(), rig.pool, "github", "merged-gadget-"+randomSuffix(t), merge, rig.w.handlers...); err != nil {
+		t.Fatalf("apply GitHub's merge of acme/gadgets#5: %v", err)
+	}
+	reads := rig.webhookReads(t)
+	if len(reads) != 2 || reads[0].ID != failing.ID || reads[0].Attempts != len(delays) {
+		t.Fatalf("after the merge the reads of CAPTURE-1's links = %+v, want read %d still waiting its hour and a fresh read beside it", reads, failing.ID)
+	}
+	if fresh := reads[1]; fresh.Attempts != 0 || !fresh.NextAt.Equal(mergedAt) {
+		t.Fatalf("the read the merge queued = %+v, want it due now (%s) with no failed attempt", fresh, mergedAt)
+	}
+
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("run the read the merge queued: %v", err)
+	}
+	if asked := github.askedAbout(gadgetPull); len(asked) != len(delays)+1 {
+		t.Errorf("GitHub was asked %q, want one read of acme/gadgets#5 more, the merge's, while the backed-off read waits", asked)
+	}
+	if after := rig.webhookReads(t); len(after) != 1 || after[0].ID != failing.ID {
+		t.Errorf("after the merge's read the reads of CAPTURE-1's links = %+v, want only read %d, still waiting its hour", after, failing.ID)
+	}
+	if pr := linkedRow(t, rig.pool, linkedGadgets, 5); pr == nil || pr.Issue != "CAPTURE-1" || pr.State != record.PullRequestMerged {
+		t.Errorf("acme/gadgets#5 = %+v, want CAPTURE-1's pull request recorded merged by the merge's read", pr)
+	}
+}
+
+// A read of a linked pull request whose issue is out of the workflow ends at its 24th failed
+// attempt, with one ERROR line that names its issue, its kind, the bound and its last error, since
+// nothing waits on it: a re-admission and a next change read the issue's links again. In the
+// workflow the read keeps retrying, since a link whose pull request the record holds no row of
+// holds the issue's close. CAPTURE-1 links acme/gadgets#5, which GitHub answers with a 502 at every
+// read, and the read runs 24 times, each when its row comes due:
+//
+//   - a: CAPTURE-1 at done in backlog. The row stands after each of the first 23 failed attempts and
+//     is gone after the 24th, GitHub was asked 24 times, and one end line names CAPTURE-1, the link
+//     read's kind, the bound `24 failed attempts` and GitHub's 502;
+//   - b: CAPTURE-1 implementing. The row stands with 24 failed attempts, and no end line is logged.
+//
+// The faults it catches: a read of an issue out of the workflow that never ends, which reads GitHub
+// every hour for an issue nobody works; and an end that ignores the issue's state, which leaves a
+// running issue's close held by a link nothing reads again.
+func TestALeftoverLinkReadEndsAfterItsTwentyFourthFailedAttempt(t *testing.T) {
+	t.Parallel()
+	const ends = "outbox row ends: its issue is out of the workflow and its read kept failing past its bound"
+	const bound = 24
+	for _, tc := range []struct {
+		name   string
+		at     phase.Phase
+		status string
+		left   bool
+	}{
+		{name: "a at done in backlog", at: phase.Done, status: "backlog", left: true},
+		{name: "b implementing", at: phase.Implementing, status: "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			github := newLinkedGitHub(t)
+			github.mu.Lock()
+			github.failPulls = true
+			github.mu.Unlock()
+			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
+			failing := rig.seedGadgetLink(t, tc.at, tc.status)
+			runner := rig.outbox()
+			for attempt := 1; attempt <= bound; attempt++ {
+				reads := rig.webhookReads(t)
+				if len(reads) != 1 || reads[0].ID != failing.ID || reads[0].Attempts != attempt-1 {
+					t.Fatalf("before attempt %d the reads of CAPTURE-1's links = %+v, want read %d standing with %d failed attempts", attempt, reads, failing.ID, attempt-1)
+				}
+				rig.clock.advance(reads[0].NextAt.Sub(rig.clock.Now()))
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatalf("attempt %d of the failing read: %v", attempt, err)
+				}
+			}
+			if asked := github.askedAbout(gadgetPull); len(asked) != bound {
+				t.Errorf("GitHub was asked %q, want one read of acme/gadgets#5 at each of the %d attempts", asked, bound)
+			}
+			reads := rig.webhookReads(t)
+			lines := loggedMessages(t, rig.logs.String(), ends)
+			if !tc.left {
+				if len(reads) != 1 || reads[0].ID != failing.ID || reads[0].Attempts != bound {
+					t.Errorf("the reads of CAPTURE-1's links = %+v, want read %d standing with %d failed attempts: its issue is in the workflow", reads, failing.ID, bound)
+				}
+				if len(lines) != 0 {
+					t.Errorf("the outbox logged %v, want no end of a read whose issue is in the workflow", lines)
+				}
+				return
+			}
+			if len(reads) != 0 {
+				t.Errorf("after its %dth failed attempt the reads of CAPTURE-1's links = %+v, want read %d ended: its issue is out of the workflow", bound, reads, failing.ID)
+			}
+			if len(lines) != 1 {
+				t.Fatalf("the outbox logged %d lines %q, want one: %v", len(lines), ends, lines)
+			}
+			line := lines[0]
+			if line["level"] != "ERROR" || line["row"] != float64(failing.ID) || line["issue"] != "CAPTURE-1" ||
+				line["kind"] != string(record.OutboxKindPullRequestLinkRead) || line["bound"] != "24 failed attempts" {
+				t.Errorf("the end line = %v, want an ERROR naming row %d, CAPTURE-1, %s and the bound 24 failed attempts",
+					line, failing.ID, record.OutboxKindPullRequestLinkRead)
+			}
+			if text, _ := line["error"].(string); !strings.Contains(text, "502") {
+				t.Errorf("the end line's error = %q, want GitHub's 502 that failed the read", text)
+			}
+		})
 	}
 }

@@ -36,9 +36,10 @@ func returnedToStepThree() State {
 // A report is judged at the step of its own run, the run of its claim and role at its entry: entry
 // numbers count per issue and role, so the entry a tester's claim still serves can be its run of the
 // other testing step of the same task, whose task of the step the task stands at has not reached it.
-// Such a report is of a step the task left, whatever its commit, and is refused, spent: it changed
-// nothing. Read against the run of the step the task stands at instead (rolePlace), the report is one
-// entry behind that run, at the head the pull request stands at, and rule 8 takes it as that step's.
+// Such a report is of a step the task left in the phase the task stands in, so rule 9a refuses it 409
+// HANDOFF_NOT_CURRENT_STEP, unspent: it changed nothing. Read against the run of the step the task
+// stands at instead (rolePlace), the report is one entry behind that run, at the head the pull request
+// stands at, and rule 8 takes it as that step's.
 func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -48,17 +49,19 @@ func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 		words string
 	}{
 		{"of the earlier step", twoTesterSteps(), testerReport(func(r *Report) { r.Key = "tester-step-3-again" }),
-			"the tester's completion is of step 3 of task a of LEG-7, and the task stands at step 4; this completion changed nothing"},
+			"the tester's completion is not of the run of step 4 of task a of LEG-7, where the task stands; this completion changed nothing: " +
+				"end this turn without completing; the daemon sends you any next task itself"},
 		{"of the later step the work returned from", returnedToStepThree(), testerReport(func(r *Report) { r.Key = "tester-step-4-again"; r.Entry = 2 }),
-			"the tester's completion is of step 4 of task a of LEG-7, and the task stands at step 3; this completion changed nothing"},
+			"the tester's completion is not of the run of step 3 of task a of LEG-7, where the task stands; this completion changed nothing: " +
+				"end this turn without completing; the daemon sends you any next task itself"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got, effects := Step(tc.start, NewReport(300, tc.r))
-			if want := []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", tc.words)}; !reflect.DeepEqual(effects, want) {
+			if want := []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_STEP", tc.words)}; !reflect.DeepEqual(effects, want) {
 				t.Errorf("the report emitted\n%s\nwant\n%s", encoded(effects), encoded(want))
 			}
-			if want := spent(tc.start, 1, tc.r); !reflect.DeepEqual(got, want) {
+			if want := refused(tc.start, 1); !reflect.DeepEqual(got, want) {
 				t.Errorf("after the report the state is\n%s\nwant\n%s", encoded(got), encoded(want))
 			}
 		})
