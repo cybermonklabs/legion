@@ -8,8 +8,9 @@
 // keeps its calls, and that a trade still under way holds back every attempt of a call but its
 // last (`transport.ts`, `attemptOnce`).
 
-import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, mock, setSystemTime, test } from "bun:test";
 import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -410,45 +411,39 @@ test("a conditional role claim whose trade outlasts a round's share sends nothin
 });
 
 test("a conditional role claim against a broker that never answers holds its rounds while more than 12 s is left, then claims without the credential", async () => {
-  // The claim's 30 s budget is read on `performance.now`, which the row moves 5 s ahead at each
-  // held round, so the rounds reach the last-word round in a few real seconds. Each round's share
-  // is ended as it arms, once the one trade is out (its first round's credential still being made
-  // would end with no trade under way, which is no trade still unanswered).
-  const share = holdDeadlines(shareOf(LISTENER_CALL_TIMEOUT_MS));
-  const realNow = performance.now.bind(performance);
-  let skew = 0;
-  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skew);
+  // Move the transport's timers and clock together. `turnsUntil` keeps the test guard in real time.
+  jest.useFakeTimers();
   try {
-    let trades = 0;
+    let trading = false;
     const broker = brokerAt(() => {
-      trades += 1;
+      trading = true;
       return new Promise<Response>(() => {});
     });
-    const claimed: (string | null)[] = [];
-    const leftAtArm: number[] = [];
-    let started = 0;
+    const { claimed, fetch } = claimListener();
+    const credential = brokerCredential(
+      podEnvironment(broker, "http://dispatch.test"),
+      POD_SESSION
+    );
+    const leftAtStart: number[] = [];
+    const deadline = performance.now() + 30_000;
     const client = createEnvoyClient({
       baseUrl: "http://listener.test",
-      fetch: async (_url, init) => {
-        if (init?.signal?.aborted) throw init.signal.reason;
-        claimed.push(new Headers(init?.headers).get("Authorization"));
-        return Response.json({
-          session_id: POD_SESSION,
-          machine_id: "host",
-          dir: "/work",
-          topics: [],
-        });
+      fetch,
+      credential: {
+        ...credential,
+        headers: (...args) => {
+          leftAtStart.push(deadline - performance.now());
+          return credential.headers(...args);
+        },
       },
-      credential: brokerCredential(podEnvironment(broker, "http://dispatch.test"), POD_SESSION),
     });
-    started = performance.now();
     const claim = client.setRole({
       sessionID: POD_SESSION,
       role: "implementer",
       retryUnansweredConditionally: true,
     });
     let over = false;
-    claim.then(
+    void claim.then(
       () => {
         over = true;
       },
@@ -456,28 +451,32 @@ test("a conditional role claim against a broker that never answers holds its rou
         over = true;
       }
     );
-    let ended = 0;
-    for (;;) {
-      await until(
-        "the next round's share armed with the trade under way, or the claim sent or over",
-        () => (trades > 0 && share.held.length > ended) || claimed.length > 0 || over
-      );
-      if (claimed.length > 0 || over) break;
-      leftAtArm.push(30_000 - (performance.now() - started));
-      skew += 5_000;
-      ended = share.held.length;
-      share.end();
+    await turnsUntil("the broker taking the trade", () => trading);
+    const shareMs = shareOf(LISTENER_CALL_TIMEOUT_MS);
+    while ((leftAtStart.at(-1) ?? 0) > 12_000) {
+      const round = leftAtStart.length;
+      jest.advanceTimersByTime(shareMs);
+      await turn();
+      expect(claimed, "a round with more than 12 s left sent a claim").toEqual([]);
+      await turnsUntil("the next round to start", () => leftAtStart.length > round, {
+        each: () => jest.advanceTimersToNextTimer(),
+      });
     }
-    const result = await settled("the claim on its last-word round", claim);
+    expect(leftAtStart.length - 1, "the claim's rounds were not held back").toBeGreaterThan(1);
+    expect(
+      leftAtStart.at(-1),
+      "the bare round started with more than 12 s left"
+    ).toBeLessThanOrEqual(12_000);
+    jest.advanceTimersByTime(shareMs - 1);
+    await turn();
+    expect(claimed, "the last round sent before the trade's share ended").toEqual([]);
+    jest.advanceTimersByTime(1);
+    await turn();
     expect(claimed).toEqual([null]);
-    expect(leftAtArm.at(-1), "the bare round started with more than 12 s left").toBeLessThanOrEqual(
-      12_000
-    );
-    expect(leftAtArm.at(-2), "a round with 12 s or less left was held").toBeGreaterThan(12_000);
-    expect(ended, "the claim's rounds were not held back").toBeGreaterThan(1);
-    expect(result.claimed).toBe(true);
+    await turnsUntil("the claim on its last-word round", () => over);
+    expect((await claim).claimed).toBe(true);
   } finally {
-    clock.mockRestore();
+    jest.useRealTimers();
   }
 });
 
