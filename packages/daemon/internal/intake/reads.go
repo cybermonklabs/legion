@@ -7,7 +7,7 @@ import (
 )
 
 // Reader is a handler that reads what a fact needs before the fact's transaction. Such a read may
-// wait. Inside the transaction it would hold the fact lock (SerializeFacts), the pool's turn and a
+// wait. Inside the transaction it would hold the project barrier, the pool's fact gate and a
 // connection while it waits.
 //
 // ApplyFact calls ReadFact once per fact, before it takes the pool's turn, on the fact as the store

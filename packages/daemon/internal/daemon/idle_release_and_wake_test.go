@@ -546,9 +546,9 @@ type idleRigWake struct {
 // idleRigWakes is the five wakes with the task each gives, written once: the pass that drives
 // them waits for each of these tasks and the subtest that counts them reads the same words, so
 // neither can assert on a wording the other does not wait for. The role token and the session id
-// are the released process's, and a relaunched process registers the same of both (the session
-// is derived from the pod and the role, idleRigRoleProcess.register), so this reads the same
-// before a wake and after it.
+// are the released process's, and a relaunched process registers the same of both (a resumed
+// session keeps the id of the session file its launch resumes, newIdleRigRoleProcess), so this
+// reads the same before a wake and after it.
 func idleRigWakes(rig *idleWakeRig) []idleRigWake {
 	checks, role, agent := rig.issue(idleRigChecks), rig.issue(idleRigRoleWake), rig.issue(idleRigAgentWake)
 	return []idleRigWake{
@@ -864,7 +864,8 @@ func idleRigSendDuringTheStop(t *testing.T, rig *idleWakeRig, issue idleRigIssue
 // allowance, which the rig cannot shorten. The row keeps the registration's directory and time.
 func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	t.Helper()
-	ctx := r.listener.ctx
+	ctx, cancel := replyContext(t)
+	defer cancel()
 	session := r.session(issue)
 	bucket, err := r.js.KeyValue(ctx, "envoy_interests")
 	if err != nil {
@@ -892,7 +893,9 @@ func (r *idleWakeRig) stopTopicInterest(t *testing.T, issue idleRigIssue) {
 	// A listener of the release before this one refuses the stopped row (500, "is unreadable"),
 	// so that answer also lets the negative control reach the wake assertion.
 	idleRigEventually(t, "the listener reading the stopped interest row of "+session, func() bool {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
+		replies, cancelReplies := replyContext(t)
+		defer cancelReplies()
+		req, err := http.NewRequestWithContext(replies, http.MethodGet, r.listener.url+"/v1/interests/"+session, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

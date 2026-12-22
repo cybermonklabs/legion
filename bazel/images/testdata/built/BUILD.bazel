@@ -1,0 +1,31 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:defs.bzl", "built_image_loader")
+load(":contract.bzl", "loader_contract")
+
+all_files()
+
+oci_image(
+    name = "probe_image",
+    base = "@ci_busybox",
+    cmd = ["/bin/true"],
+)
+
+built_image_loader(
+    name = "probe",
+    image = ":probe_image",
+)
+
+loader_contract()
+
+# //:bazel_pins is among the targets because build_test takes no data, and every test target holds
+# the pins.
+build_test(
+    name = "loader_contract_test",
+    size = "small",
+    targets = [
+        ":probe_built_load",
+        "//:bazel_pins",
+    ],
+)
