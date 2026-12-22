@@ -215,7 +215,8 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 // submits the decision rather than reviewing afresh, as the deleted engine's retry did: the engine's
 // retry of a held stuck round (S6's RetryOrEscalate, no event of the core) through
 // workflowcore's Events.StuckReason, and the core's own restarts, a retry and the re-owe after a
-// lost worker, through restartWhy.
+// lost worker, through restartWhy, on a state that holds the restarted task's pull request and
+// links (RestartTask, which the loader reads them for).
 func StuckReason(s State, task string, at core.Time) string {
 	ti, ok := taskIndex(s.Tasks, task)
 	if !ok {

@@ -606,6 +606,22 @@ func lostRun(s State, w WorkerLost) (Run, bool) {
 	return *latest, true
 }
 
+// RestartTask is the task a restart of a step's worker, e, is of, as its judge reads it on s: a
+// retry's (retryScope) and a lost worker's (lostRun); false for any other event and for a lost
+// worker whose claim has no run. The loader reads that task's pull request and links into the state
+// it steps e on (workflowcore's Load), since the judges read them: restartWhy the round's stuck
+// reason, and the retry's childrenHold whether the pull request merged. It decides nothing.
+func RestartTask(s State, e Event) (string, bool) {
+	switch e.Kind {
+	case EventRetry:
+		return taskAtIndex(s.Tasks, retryScope(s, e.Retry)).ID, true
+	case EventWorkerLost:
+		run, ok := lostRun(s, e.WorkerLost)
+		return run.Task, ok
+	}
+	return "", false
+}
+
 // lostAtRun is the number of the points the state keeps of lost workers of p's claim at p's task,
 // place and entry, whenever each fell: the count has no time window. A worker that never reaches
 // ready fails its claim about once an hour, since supervise holds its restarted launch until the

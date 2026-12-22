@@ -56,3 +56,30 @@ func TestARestartedReviewerOfAStuckRoundIsToldWhy(t *testing.T) {
 		})
 	}
 }
+
+// A restart reads the round of the task its judge restarts, which the loader reads the pull request
+// and links of into the state (RestartTask, workflowcore's Load): the task of the lost claim's run,
+// the task a retry is of. The controls read no task: a lost claim with no run, and an event that
+// restarts nothing.
+func TestARestartNamesTheTaskItRestarts(t *testing.T) {
+	t.Parallel()
+	s := reviewing(approved("h2"), pull(nil))
+	for _, c := range []struct {
+		name  string
+		event Event
+		task  string
+		ok    bool
+	}{
+		{"the reviewer's worker lost", NewWorkerLost(300, WorkerLost{Claim: cReviewer, Role: Reviewer}), "a", true},
+		{"a retry of the reviewer's step", NewRetry(300, Retry{Role: Reviewer, Reason: "retry held phase"}), "a", true},
+		{"control: a lost claim with no run", NewWorkerLost(300, WorkerLost{Claim: "LEG-7/nobody", Role: Reviewer}), "", false},
+		{"control: a report", NewReport(300, reviewerReport()), "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			if task, ok := RestartTask(s, c.event); task != c.task || ok != c.ok {
+				t.Fatalf("RestartTask = %q, %v; want %q, %v", task, ok, c.task, c.ok)
+			}
+		})
+	}
+}
