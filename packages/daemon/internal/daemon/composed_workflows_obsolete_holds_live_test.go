@@ -574,7 +574,8 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			}
 			markdown = strings.Replace(markdown, opener, opener+" "+parent, 1)
 		}
-		given := v87PlanVersion(t, owner, f, textPlan("default", "", "Keep the planner's work.")+"\n\n"+markdown, previous.Token)
+		// textPlan ends its block with a line feed; one more gives the one blank line Dispatch stores.
+		given := v87PlanVersion(t, owner, f, textPlan("default", "", "Keep the planner's work.")+"\n"+markdown, previous.Token)
 		if given.id != f.Document || given.version != 2 {
 			t.Fatal("obsolete-holds owner did not write version 2 of the old planner document")
 		}
