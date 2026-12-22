@@ -861,6 +861,41 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	}
 }
 
+func TestAProcessCreatesTaskPullRequestsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	database := storetest.Open(t)
+	dsn := database.Pool.Config().ConnString()
+	off := startDispatchProcessWith(t, dsn, dispatchOptions{})
+	off.waitHealthy(t)
+	off.createProject(t, "ACME", "Acme")
+	key, _ := off.createIssueIn(t, "ACME", "Run an existing pull request", "Review it.")
+	path := "/api/v1/issues/" + key + "/artifacts"
+	const plan = `{"name":"plan.md","content":":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n"}`
+	const refusal = `this Dispatch build reads attribute "pull_request" of typed block "plan_task" but cannot write it yet`
+	login := asUser(dispatchTestLogin)
+	denied := off.send(t, http.MethodPost, path, plan, login)
+	var answer struct{ Error string }
+	if err := json.Unmarshal(denied.body, &answer); err != nil ||
+		denied.status != http.StatusBadRequest || !strings.Contains(answer.Error, refusal) {
+		t.Fatalf("write with no setting: got %s, want 400 with %q", denied, refusal)
+	}
+
+	on := startDispatchProcessWith(t, dsn, dispatchOptions{Env: map[string]string{"DISPATCH_CREATE_TASK_PULL_REQUEST": "on"}})
+	on.waitHealthy(t)
+	written := on.send(t, http.MethodPost, path, plan, login)
+	var created struct {
+		Artifact struct{ ID string }
+	}
+	if err := json.Unmarshal(written.body, &created); err != nil ||
+		written.status != http.StatusCreated || created.Artifact.ID == "" {
+		t.Fatalf("write with the setting on: got %s, want 201 and the document ID", written)
+	}
+	if text := off.documentText(t, created.Artifact.ID); !strings.Contains(text, `pull_request="acme/widgets#41"`) {
+		t.Fatalf("read with the setting off lost the stored pull_request: %s", text)
+	}
+}
+
 // stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store to the version
 // after this build's, as an unrelated later raise would leave it: the node's attributes and a later
 // tuple of the value, both by a writer of the test's own. A process started on the store installs
