@@ -115,6 +115,8 @@ var settingRoles = map[string]settingRole{
 
 	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 
+	"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE": givesNone("a test-only file path"),
+
 	"BROKER_PROJECT_REPOSITORIES_URL":        givesNone("a Dispatch's URL"),
 	"BROKER_PROJECT_REPOSITORIES_TOKEN_FILE": givesNone("a file path"),
 

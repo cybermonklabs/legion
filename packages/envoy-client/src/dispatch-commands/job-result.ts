@@ -273,14 +273,16 @@ export const DISPATCH_PROOF_SPEND_WAIT_MS = 2_000;
  * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
  * The reserve must be greater than the slowest answer Dispatch gives before any handler runs: its
  * check of the token waiting on the broker (`DISPATCH_TOKEN_CHECK_WAIT_MS`), then the spend of
- * the proof waiting on its proof store (`DISPATCH_PROOF_SPEND_WAIT_MS`). A last ask sent at the
- * edge of a reserve no longer than those two waits can be answered "not checked" only after the
- * bound, which then ends it as an attempt that may have reached a handler, though none ran. So it
- * is those two waits and a margin, 9 s.
+ * the proof waiting on its proof store (`DISPATCH_PROOF_SPEND_WAIT_MS`), then, where the broker's
+ * answer ran out during that spend, one more check of the token waiting on the broker (the
+ * verifier asks the broker at most once more in a request: ciphertoken's Verifier.Verify). A last
+ * ask sent at the edge of a reserve no longer than those three waits can be answered "not
+ * checked" only after the bound, which then ends it as an attempt that may have reached a
+ * handler, though none ran. So it is those three waits and a margin, 14 s.
  */
 const RESULT_BOUND: ResultBound = {
   totalMs: SPEC_CHECK_RESULT_BOUND_MS,
-  reserveMs: DISPATCH_TOKEN_CHECK_WAIT_MS + DISPATCH_PROOF_SPEND_WAIT_MS + RESERVE_MARGIN_MS,
+  reserveMs: 2 * DISPATCH_TOKEN_CHECK_WAIT_MS + DISPATCH_PROOF_SPEND_WAIT_MS + RESERVE_MARGIN_MS,
 };
 
 /**

@@ -158,14 +158,16 @@ func (s *server) callerStillResolves(r *http.Request) error {
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to
-// CredentialCheck from now when absent or zero, for instance on a direct call or a full verifier
-// cache). whileCallerResolves asks this only once the upgrade's own verification has returned,
-// so the first check's kept end is the one that verification left (seedBrokerSocketKept), and no
-// check's deadline ends the context the upgrade's verification waits on. A fresh live answer by
-// then updates the kept end and keeps the socket open; no answer by then
-// (ciphertoken.ErrBrokerUnreachable: slow or unreachable broker, or deadline elapsed even when
-// joined to another caller's singleflight) returns identity.ErrCredentialExpired, so
-// whileCallerResolves closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
+// CredentialCheck from now when absent or zero: on a direct call, or at the first check after an
+// upgrade whose answer a full verifier cache did not retain). whileCallerResolves asks this only
+// once the upgrade's own verification has returned, so the first check's kept end is the one that
+// verification left (seedBrokerSocketKept), and no check's deadline ends the context the upgrade's
+// verification waits on. A fresh live answer by then updates the kept end and keeps the socket
+// open. No usable answer by then (ciphertoken.ErrBrokerUnreachable: a slow or unreachable broker,
+// a deadline elapsed even when joined to another caller's singleflight, or a live answer the
+// verifier cannot hold for any time: no valid_for, one that ran out, or
+// ciphertoken.ErrStandingLapsed) returns identity.ErrCredentialExpired, so whileCallerResolves
+// closes the socket with errCredentialExpired (reopen). LiveKeptUntil never
 // answers ciphertoken.ErrRateLimited: a check that joined a request's flight the address bucket
 // refused asks the broker again, spending nothing, within the same deadline
 // (ciphertoken.Verifier.known), so an emptied bucket closes no sound socket. Every other error is
@@ -308,7 +310,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
+//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -335,8 +338,14 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, so the token was never
 //     judged (ciphertoken.ErrBrokerUnreachable, which every failure of the introspection wraps).
-//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
-//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     No usable answer is no answer at all; a live answer that names no valid_for (a broker
+//     built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one that ran out before
+//     the request was admitted, which Dispatch counts from its own introspection's send, the
+//     second answer it asks for when the first runs out while the proof's replay record is
+//     written included (ciphertoken.Exhausted); or a live answer with a valid_for of 0 because
+//     its person's not-held deadline has passed (ciphertoken.ErrStandingLapsed). Like
+//     OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly live
+//     token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
 //     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
 //     when it cannot read the key set of Dispatch's own account token's issuer. Without a
 //     broker-provided wait, no Retry-After is supplied.

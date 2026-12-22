@@ -3,6 +3,8 @@ package oauthstore
 import (
 	"errors"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // ErrMintedGrantNotLive is a minted kind's answer, from either read of one of its grants, for a
@@ -28,13 +30,15 @@ type MintedGrant struct {
 	Subject, Session, Principal string
 	// Scopes are the OAuth scopes the exchange granted.
 	Scopes []string
-	// Extra is the session's extra claims, which a token minted for the grant carries.
-	Extra map[string]any
+	// Claims are the session's claims, which a token minted for the grant carries. The grant's
+	// extra column holds them in their stored form (oauthwire.Claims.MarshalJSON), the form a
+	// token row's session holds them in.
+	Claims oauthwire.Claims
 	// ExpiresAt is the grant's end: the database's now() past it, the grant reads as not live.
 	ExpiresAt time.Time
 	// EntryDigest is the digest of the dpop entry and the private destination the grant was made
 	// under, 64 hex digits, which a broker compares with its own before it mints any token for the
-	// grant. It is a column of its own, never a member of Extra, since Extra reaches the minted
-	// token's introspection.
+	// grant. It is a column of its own, never a claim, since the claims reach the minted token's
+	// introspection.
 	EntryDigest string
 }

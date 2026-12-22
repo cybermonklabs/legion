@@ -156,7 +156,9 @@ func accountTokenFile(t *testing.T, token string) string {
 }
 
 // liveToken is the broker's answer for a token it issued to jkt for acting as a session,
-// expiring in life. Its client is the exchange every such token comes from, which the check
+// expiring in life and holding for the broker's whole eight seconds (Introspection.ValidFor),
+// which every answer meant to admit states: an answer that names no validity is a row of its own
+// (deadline_test.go). Its client is the exchange every such token comes from, which the check
 // holds an answer to: a token issued to any other client is no session's credential.
 func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
@@ -167,6 +169,7 @@ func liveToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		Projects:     []string{"INFRA"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -181,6 +184,7 @@ func machineLoginToken(jkt string, life time.Duration) ciphertoken.Introspection
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(life).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
@@ -211,6 +215,7 @@ func jobToken(jkt string, life time.Duration, scope string, projects ...string) 
 		ProjectScope: scope,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -228,6 +233,7 @@ func readOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -453,7 +459,8 @@ func TestLiveUntilRefusesANamedAnswerItCannotRead(t *testing.T) {
 // one project under `project` and named no `projects`. This reader no longer reads that field, so
 // such an answer would otherwise pass as a named token naming no project — the shared
 // public-session account's shape, which Dispatch holds to no project. It is refused instead, as a
-// token this reader cannot read, whatever else it says; the same answer without `project` is the
+// token this reader cannot read, whatever else it says, before its missing validity is read; the
+// same answer without `project`, in the current shape that says how long it holds, is the
 // public-session caller it says it is.
 func TestAnAnswerOfABrokerBeforeTheListIsRefused(t *testing.T) {
 	rig := newRig(t)
@@ -469,7 +476,7 @@ func TestAnAnswerOfABrokerBeforeTheListIsRefused(t *testing.T) {
 		t.Fatalf("LiveUntil of an older broker's named answer = %+v, %v; want no caller and ErrNotASession", decided, err)
 	}
 	const control = "the-same-answer-without-project"
-	rig.broker.SaysRaw(control, strings.Replace(legacy, `"project":"INFRA",`, "", 1))
+	rig.broker.SaysRaw(control, strings.Replace(legacy, `"project":"INFRA",`, `"valid_for":8,`, 1))
 	if decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, control)); err != nil || decided.ProjectScope != ciphertoken.ProjectScopeNamed || decided.Person != "sjawhar" {
 		t.Fatalf("Verify of the same answer without project = %+v, %v; want the named public-session caller", decided, err)
 	}
@@ -1010,15 +1017,16 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 }
 
 // TestOneTokenCostsOneIntrospectionInsideTheCachesLife: the cache is what keeps this check off
-// the broker's account-class bucket, so many requests bearing one live token cost one
-// introspection, and the answer is dropped at the token's own expiry rather than held for the
-// whole window.
+// the broker's introspection bucket, so many requests bearing one live token cost one
+// introspection, and the answer is dropped at its deadline, its introspection's send plus the
+// validity it names, rather than held for the token's whole life: a token live for an hour whose
+// answer holds for two seconds costs a second introspection two seconds on, and not before.
 func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	// Two seconds, inside AffirmativeCacheTTL, so the answer's own expiry is what ends it.
-	rig.broker.Says(token, liveToken(caller.jkt, 2*time.Second))
+	answer := answerFor(caller.jkt, 2)
+	rig.broker.Says(token, answer)
 
 	for request := range 8 {
 		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
@@ -1029,12 +1037,16 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 		t.Fatalf("8 requests cost %d introspections, want 1", rig.broker.Count())
 	}
 
-	rig.clock.advance(3 * time.Second)
+	rig.clock.advance(2*time.Second - time.Nanosecond)
+	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || rig.broker.Count() != 1 {
+		t.Fatalf("the request a nanosecond before the answer's deadline = %v after %d introspections, want the kept answer and 1", err, rig.broker.Count())
+	}
+	rig.clock.advance(time.Nanosecond)
 	if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
-		t.Fatalf("the request past the answer's expiry: %v", err)
+		t.Fatalf("the request at the answer's deadline: %v", err)
 	}
 	if rig.broker.Count() != 2 {
-		t.Fatalf("the request past the answer's expiry cost %d introspections in all, want 2", rig.broker.Count())
+		t.Fatalf("the request at the answer's deadline cost %d introspections in all, want 2", rig.broker.Count())
 	}
 }
 
@@ -1704,21 +1716,23 @@ func TestLiveUntilSpendsNoAddressBucket(t *testing.T) {
 }
 
 // TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd verifies that KeptUntil and LiveKeptUntil
-// report when the verifier's remembered answer ends (AffirmativeCacheTTL from the introspection,
-// or the token's own 'exp' when sooner), return the zero time once it has passed, and spend
-// nothing of the source address's rate bucket.
+// report the instant the verifier's remembered answer stops holding (the send of its
+// introspection plus the validity the broker stated), return the zero time once it has passed,
+// and spend nothing of the source address's rate bucket.
 func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	rig := newRig(t, func(o *ciphertoken.Options) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Minute, Burst: 1}
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-kept-for-the-cache-ttl"
-		shortToken = "a-token-whose-expiry-comes-first"
+		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
-	rig.broker.Says(longToken, liveToken(caller.jkt, time.Hour))
-	shortAnswer := liveToken(caller.jkt, 2*time.Second)
+	longAnswer := liveToken(caller.jkt, time.Hour)
+	rig.broker.Says(longToken, longAnswer)
+	shortAnswer := liveToken(caller.jkt, time.Hour)
+	shortAnswer.ValidFor = new(int64(3))
 	rig.broker.Says(shortToken, shortAnswer)
 
 	longReq := caller.at(resourcePath, longToken)
@@ -1728,7 +1742,12 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 	if _, err := rig.verifier.Verify(t.Context(), longReq); err != nil {
 		t.Fatalf("Verify long token: %v", err)
 	}
-	wantLong := start.Add(ciphertoken.AffirmativeCacheTTL)
+	// Read the kept end a second after the introspection's send: an instant counted from the
+	// reading, or from the answer's arrival, lands a second late.
+	moved := time.Second
+	rig.clock.advance(moved)
+	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	wantLong := start.Add(longValidity)
 	if got := rig.verifier.KeptUntil(longReq); !got.Equal(wantLong) {
 		t.Fatalf("KeptUntil after Verify = %v, want %v", got, wantLong)
 	}
@@ -1741,17 +1760,17 @@ func TestKeptUntilAndLiveKeptUntilExposeTheRememberedEnd(t *testing.T) {
 		t.Fatalf("Verify unknown token = %v, want ErrNotActive", err)
 	}
 	shortReq := caller.at(resourcePath, shortToken)
-	wantShort := time.Unix(shortAnswer.ExpiresAt, 0)
+	wantShort := start.Add(moved + time.Duration(*shortAnswer.ValidFor)*time.Second)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), shortReq); err != nil || !got.Equal(wantShort) {
-		t.Fatalf("LiveKeptUntil on short-lived token = %v, %v; want %v", got, err, wantShort)
+		t.Fatalf("LiveKeptUntil on a token whose answer holds three seconds = %v, %v; want %v", got, err, wantShort)
 	}
 	if got := rig.verifier.KeptUntil(shortReq); !got.Equal(wantShort) {
-		t.Fatalf("KeptUntil on short-lived token = %v, want %v", got, wantShort)
+		t.Fatalf("KeptUntil on a token whose answer holds three seconds = %v, want %v", got, wantShort)
 	}
 
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL)
+	rig.clock.advance(longValidity - moved)
 	if got := rig.verifier.KeptUntil(longReq); !got.IsZero() {
-		t.Fatalf("KeptUntil at cache end = %v, want zero", got)
+		t.Fatalf("KeptUntil at the answer's deadline = %v, want zero", got)
 	}
 }
 

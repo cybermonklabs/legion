@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 go_library(
     name = "ciphertoken",
@@ -23,6 +24,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
@@ -45,19 +47,26 @@ go_test(
         "brokertoken_test.go",
         "connection_test.go",
         "connection_ts_test.go",
+        "deadline_test.go",
         "delegation_test.go",
         "dpopproof_origin_test.go",
+        "export_test.go",
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",
+        "revocation_model_test.go",
     ],
     data = glob(["testdata/**"]),
+    embed = [":ciphertoken"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # The revocation model's replays run the declared Quint (bazel/tools/defs.bzl's quint tool):
+    # with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME to its pinned
+    # evaluator, and the replays fail rather than skip without them.
+    tools = ["quint"],  # keep
     deps = [
-        ":ciphertoken",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
@@ -71,8 +80,66 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/modelreplay",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",
+    ],
+)
+
+# The revocation model's replays, which tests/models/manifest.json's revocation entry names: they
+# run revocation.qnt through the pinned Quint and replay its traces against the verifier, with the
+# declared Quint as ciphertoken_test runs them. They are in the data of :formal_model_revocation,
+# which runs them through the models command (`models run revocation`).
+# keep
+go_test_part(
+    name = "ciphertoken_revocation_test",
+    of = "ciphertoken_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestAModelCountingFromTheAnswerBreaksTheBound",
+            "TestTheRevocationModelHoldsItsBound",
+        ]),
+        "-test.v",
+    ],
+    data = glob(["testdata/**"]) + ["revocation.qnt"],
+    tools = ["quint"],
+)
+
+# Job test-arm64: the revocation model's run as tests/models/matrix-leg.sh runs it: `models run
+# revocation --depth ci --enforce-limit` with the settings `models select` gives, from the root:
+# Quint's simulation of the bound and the replay of its traces against the verifier
+# (:ciphertoken_revocation_test). Its data are the replays, every file of the model's directory,
+# which is this package's and holds the code paths the manifest lists, with the package
+# ciphertokentest below it, the manifest and models under tests/models and the models command;
+# exclusive-if-local, so it runs alone, with a 25-minute deadline.
+# keep
+step_test(
+    name = "formal_model_revocation",
+    command = [
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "revocation",
+    ],
+    data = [
+        ":all_files",
+        ":ciphertoken_revocation_test",
+        "//.github/actions/install-model-tools:all_files",
+        "//:go_work",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
+        "//tests/models:matrix-leg.sh",
+        "//tests/models:tree",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
