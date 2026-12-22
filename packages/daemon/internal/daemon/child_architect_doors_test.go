@@ -192,7 +192,7 @@ func (r *childArchitectRig) drain() {
 			r.t.Fatalf("run the outbox: %v", err)
 		}
 		for _, m := range r.sup.supervised() {
-			testwait.Returns(r.t, "the decisions in flight of "+string(m.Claim().Token)+"'s machine to end", m.Wait)
+			testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 		}
 	}
 }

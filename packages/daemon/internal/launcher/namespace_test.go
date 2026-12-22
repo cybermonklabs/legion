@@ -99,10 +99,6 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		t.Fatal(err)
 	}
 	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
-	// The helper's -test.timeout ends reentrySpan from now, or helperDeadlineGap before this
-	// test's deadline where that is sooner, not reentry's reentryMargin: this test's own cleanups
-	// after a helper that gave up need that gap. The arguments are reentryUntil's, as every
-	// re-entry's are.
 	end := time.Now().Add(reentrySpan)
 	if deadline, ok := t.Deadline(); ok && deadline.Add(-helperDeadlineGap).Before(end) {
 		end = deadline.Add(-helperDeadlineGap)
@@ -111,8 +107,6 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		}
 	}
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
-	// The backstop is the test binary's deadline less 30 s and not a span, so it ends after the
-	// helper's own deadline, whichever end set that.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
 	defer cancel()
 	command := exec.CommandContext(ctx, "sudo", args...)

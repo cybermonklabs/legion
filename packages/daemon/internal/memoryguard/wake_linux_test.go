@@ -30,8 +30,6 @@ func TestTheWakeReaderEndsItsWatchOnAPanicWithThePanicAsItsError(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the reader did not return after its read panicked")
 	}
-	// The reader has returned, so its channel is closed by now or never will be: a receive that
-	// would block fails at once.
 	select {
 	case _, open := <-modified:
 		if open {

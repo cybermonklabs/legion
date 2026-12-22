@@ -443,13 +443,10 @@ func TestRequireUnderBazelFailsABazelTestWithNoServerAlone(t *testing.T) {
 			// The recorder's Fatalf ends the goroutine that calls it, as t.Fatalf does.
 			recorder := &fatalRecorder{TB: t}
 			returned := false
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
+			testwait.Returns(t, "RequireUnderBazel to return or fail", func() {
 				RequireUnderBazel(recorder)
 				returned = true
-			}()
-			testwait.Receive(t, "RequireUnderBazel to return or fail", done)
+			})
 			if tc.fails {
 				if returned || !strings.HasPrefix(recorder.message, "LEGION_TEST_PG_DSN is unset in a Bazel test") {
 					t.Fatalf("RequireUnderBazel returned %t and failed the test with %q, want it to fail the test saying LEGION_TEST_PG_DSN is unset in a Bazel test", returned, recorder.message)

@@ -572,9 +572,7 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 // context of its own, and answers op's result on a channel the case reads once. The case's end
 // cancels that context and waits for op to return. The stop ends on that cancellation; Resume,
 // under context.WithoutCancel, does not: the case's transaction, by its commit or deferred
-// rollback, releases the lock Resume waits on. A wait that its span ends is a named failure, with
-// the goroutine stacks, not a proof that no operation is left: the pool's close can still wait on
-// one.
+// rollback, releases the lock Resume waits on.
 func underWay[T any](t *testing.T, ctx context.Context, what string, op func(context.Context) T) <-chan T {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)

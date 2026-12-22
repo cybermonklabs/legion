@@ -396,9 +396,8 @@ type phaseWords struct {
 	done    chan struct{}
 }
 
-// watchPhaseWords reads d's state every 100ms until the test ends or held reads what it watched,
-// each read under a replyContext of its own that the watch's end also cancels. A read that fails,
-// as one does while d stops, is no answer and is not counted.
+// watchPhaseWords reads d's state every 100ms until the test ends or held reads what it watched. A
+// read that fails, as one does while d stops, is no answer and is not counted.
 func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	t.Helper()
 	watching, stop := context.WithCancel(context.Background())
@@ -417,8 +416,7 @@ func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	return w
 }
 
-// read is one read of d's state, with the operator's bearer, whose phase words it keeps. It waits
-// for its answer under a replyContext of its own, which the end of watching cancels.
+// read is one read of d's state, with the operator's bearer, whose phase words it keeps.
 func (w *phaseWords) read(watching context.Context, d *daemon) {
 	replies, cancel := replyContext(w.t)
 	defer cancel()

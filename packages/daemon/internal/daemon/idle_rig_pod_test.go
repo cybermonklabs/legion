@@ -339,7 +339,6 @@ func idleRigSessionFile(issue, role string) string {
 // test binary has a deadline, the script also names in idleRigDeadlineVariable the latest moment
 // the process's requests to the daemon's API end, replySpare before that deadline, since the
 // process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
-// Each request also ends at the end of its own span where that comes first (postDaemon).
 //
 // A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
 // launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so

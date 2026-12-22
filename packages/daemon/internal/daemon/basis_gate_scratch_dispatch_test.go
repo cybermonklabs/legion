@@ -1763,8 +1763,6 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	case ticks <- time.Now():
 	case <-time.After(time.Until(giveUp)):
 		return fmt.Errorf("OTHR's daemon took no controller tick before %s, when the test's own wait gives up", giveUp.Format(time.RFC3339Nano))
-	case <-ctx.Done():
-		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
 	}
 	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
 		now, err := ticked()

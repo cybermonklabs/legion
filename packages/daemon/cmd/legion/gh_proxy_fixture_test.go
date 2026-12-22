@@ -145,9 +145,7 @@ func startCaptureProxy(t *testing.T) *captureProxy {
 
 	inner := &chanListener{conns: make(chan net.Conn), done: make(chan struct{})}
 	// A request's headers have what is left of the test binary's deadline less 30 s to arrive: a gh
-	// or git a loaded machine makes slow to write them is still answered. The bound is the server's
-	// for the whole test, not a span: it is no wait of the test's, which waits on the command it
-	// runs through the proxy, and a span would cut a request of a test that runs longer than one.
+	// or git a loaded machine makes slow to write them is still answered.
 	server := &http.Server{Handler: http.HandlerFunc(p.serve), ReadHeaderTimeout: testwait.Bounded(t, 1<<60, 30*time.Second)}
 	go func() { _ = server.Serve(inner) }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

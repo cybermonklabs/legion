@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The tests of this file are this package's half of dispatch://INFRA-3144. The record of a claim
@@ -393,8 +392,7 @@ func failedController(t *testing.T, h *harness) claim.Token {
 // it abandoned. A route that left nothing behind would prove nothing of the release.
 func wantLeftBehind(t *testing.T, h *harness, token claim.Token, session string) {
 	t.Helper()
-	m, _ := h.supervisor.Machine(token)
-	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
+	settled(h, token)
 	if stored := h.stored(token); stored.Session == session || stored.Abandoned.Session != session {
 		t.Fatalf("%s records session %q and abandoned %q after the route, want %s left behind; this proves nothing",
 			token, stored.Session, stored.Abandoned.Session, session)

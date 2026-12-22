@@ -27,8 +27,6 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	// Each request the test sends Dispatch goes through scratchDispatchClient and waits for its
-	// reply under a replyContext of its own, cancelled when the test returns.
 	replies, cancelReplies := replyContext(t)
 	defer cancelReplies()
 	patch, err := json.Marshal(map[string]any{"status": "in_progress", "labels": []string{"repo:x"}})

@@ -2360,11 +2360,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 
 	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		m, ok := rig.sup.Machine(rig.tokens[role])
-		if !ok {
-			t.Fatalf("%s is not supervised", role)
-		}
-		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
+		rig.settle(role)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {

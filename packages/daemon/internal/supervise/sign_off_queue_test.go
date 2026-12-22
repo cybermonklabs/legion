@@ -444,7 +444,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 	for turn := range order {
 		h.clock.Advance(wakeInterval + wakePart)
 		for _, m := range []*Machine{tester, merger, messaged} {
-			testwait.Returns(t, "the decisions in flight of "+string(m.View().Token)+" to end", m.Wait)
+			testwait.Returns(t, "the decisions in flight of "+string(m.Published().Token)+" to end", m.Wait)
 		}
 		for i, token := range order {
 			want := 0

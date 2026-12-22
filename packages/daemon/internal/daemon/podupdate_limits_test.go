@@ -156,11 +156,7 @@ func (r *fleetRig) sweepUntilReplaced(issue string) {
 func (r *fleetRig) answer(issue string) {
 	r.t.Helper()
 	for _, role := range r.rolesOf(issue) {
-		m, ok := r.sup.Machine(r.token(issue, role))
-		if !ok {
-			r.t.Fatalf("%s's %s is not supervised", issue, role)
-		}
-		testwait.Returns(r.t, "the machine of "+issue+"'s "+string(role)+" to end its decisions in flight", m.Wait)
+		r.sent(issue, role)
 		r.signal(issue, role, "head-"+string(role))
 	}
 }

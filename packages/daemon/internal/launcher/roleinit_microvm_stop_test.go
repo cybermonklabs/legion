@@ -304,8 +304,7 @@ func running(t *testing.T, who string, process *roleProcess) *stagedGeneration {
 	return role
 }
 
-// finish waits for role-init's end and prints its status (finishGeneration). The wait for the
-// status pipe's end is testwait's, as finishGeneration's for role-init's exit is.
+// finish waits for role-init's end and prints its status (finishGeneration).
 func (r *stagedGeneration) finish() {
 	testwait.Receive(r.t, r.who+"'s role-init to report its shim's status", r.ended)
 	_ = r.process.status.Close()

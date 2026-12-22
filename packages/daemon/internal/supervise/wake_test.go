@@ -2122,7 +2122,7 @@ func (h *harness) advanceToTurn(m *Machine) {
 			return
 		}
 		h.clock.Advance(max(0, due.Sub(h.clock.Now())))
-		testwait.Returns(h.t, "the decisions in flight of "+string(m.View().Token)+"'s machine to end", m.Wait)
+		testwait.Returns(h.t, "the decisions in flight of "+string(m.Published().Token)+"'s machine to end", m.Wait)
 	}
 	h.t.Fatalf("%s's wake did not run within a hundred turns of the pacing", m.View().Token)
 }

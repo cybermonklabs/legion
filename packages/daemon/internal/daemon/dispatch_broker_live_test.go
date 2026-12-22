@@ -698,8 +698,8 @@ func (run rigRun) outcome() string {
 // as an Oh My Pi session's shell runs `dispatch` (handoff_records_live_test.go's cliOut).
 func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, bound, stdout, stderr := r.dispatchCommand(role, env, args...)
-	return r.ran(args, bound, command.Run(), stdout, stderr)
+	run := r.dispatchCommand(role, env, args...)
+	return r.ran(run, run.command.Run())
 }
 
 // commandIntrospecting runs the dispatch command as command does, and reads each broker token
@@ -712,9 +712,10 @@ func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string)
 // exits.
 func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, bound, stdout, stderr := r.dispatchCommand(role, env, args...)
+	run := r.dispatchCommand(role, env, args...)
+	command := run.command
 	if err := command.Start(); err != nil {
-		return r.ran(args, bound, err, stdout, stderr)
+		return r.ran(run, err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
@@ -740,16 +741,24 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 		case err := <-exited:
 			done = true
 			read()
-			return r.ran(args, bound, err, stdout, stderr)
+			return r.ran(run, err)
 		}
 	}
 }
 
-// dispatchCommand is the command that runs `bun packages/envoy-client/bin/dispatch.ts args...` in
-// env, from the role's home, the context that bounds it (testwait.Context: its end kills the
-// command, and a second after it the pipes a child of the command still holds are closed), and
-// the buffers its standard output and standard error go to.
-func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) (*exec.Cmd, context.Context, *bytes.Buffer, *bytes.Buffer) {
+// dispatchRun is one run of `bun packages/envoy-client/bin/dispatch.ts args...`: the command, the
+// context that bounds it (testwait.Context: its end kills the command, and a second after it the
+// pipes a child of the command still holds are closed), and the buffers its standard output and
+// standard error go to.
+type dispatchRun struct {
+	args           []string
+	command        *exec.Cmd
+	bound          context.Context
+	stdout, stderr *bytes.Buffer
+}
+
+// dispatchCommand is the dispatch command with args in env, from the role's home.
+func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) dispatchRun {
 	bound := testwait.Context(r.t)
 	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
 	command.WaitDelay = time.Second
@@ -757,23 +766,22 @@ func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ..
 	command.Env = env
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	return command, bound, &stdout, &stderr
+	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr}
 }
 
-// ran is the run of the dispatch command with args that ended with err and printed stdout and
-// stderr. A run its bound ended, and an error other than the command's own exit status, fail the
-// test.
-func (r *dispatchBrokerRig) ran(args []string, bound context.Context, err error, stdout, stderr *bytes.Buffer) rigRun {
+// ran is the dispatch run call, which ended with err. A run its bound ended, and an error other
+// than the command's own exit status, fail the test.
+func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	r.t.Helper()
-	run := rigRun{stdout: stdout.String(), stderr: stderr.String()}
-	if bound.Err() != nil {
+	run := rigRun{stdout: call.stdout.String(), stderr: call.stderr.String()}
+	if call.bound.Err() != nil {
 		r.t.Fatalf("dispatch %s under bun did not exit before testwait.Context ended (%v); it printed:\n%s\n%s",
-			strings.Join(args, " "), err, run.stdout, run.stderr)
+			strings.Join(call.args, " "), err, run.stdout, run.stderr)
 	}
 	if err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(args, " "), err)
+			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(call.args, " "), err)
 		}
 		run.code = exit.ExitCode()
 	}

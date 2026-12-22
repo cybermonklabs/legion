@@ -41,12 +41,7 @@ func (v *verdictTB) end(verdict string) {
 // within testwait's span.
 func verdictOf(t *testing.T, helper func(testing.TB)) string {
 	var tb verdictTB
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		helper(&tb)
-	}()
-	testwait.Receive(t, "the helper's verdict", done)
+	testwait.Returns(t, "the helper's verdict", func() { helper(&tb) })
 	return tb.verdict
 }
 

@@ -409,7 +409,7 @@ func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 	rig.clock.advance(50 * time.Second)
 	rig.tick()
 	for _, key := range keys {
-		testwait.Returns(t, "the architect's machine of "+key+" to end its decisions in flight", rig.machineOf(key, claim.RoleArchitect).Wait)
+		rig.sent(key, claim.RoleArchitect)
 	}
 	if open := rig.openRounds(); !slices.Equal(open, keys[:1]) {
 		t.Errorf("the rounds open after a sweep 50 seconds after the first are %v, want only %v", open, keys[:1])

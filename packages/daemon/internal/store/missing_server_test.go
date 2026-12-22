@@ -49,12 +49,7 @@ func TestTestDSNFailsInCIWhenItsPostgresIsMissing(t *testing.T) {
 			t.Setenv("LEGION_TEST_PG_DSN", "")
 			t.Setenv("GITHUB_ACTIONS", row.githubActions)
 			var tb verdictTB
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
-				testDSN(&tb)
-			}()
-			testwait.Receive(t, "testDSN's verdict", done)
+			testwait.Returns(t, "testDSN's verdict", func() { testDSN(&tb) })
 			if !strings.HasPrefix(tb.verdict, row.want) || !strings.Contains(tb.verdict, "LEGION_TEST_PG_DSN is unset") {
 				t.Errorf("testDSN with no LEGION_TEST_PG_DSN: %q, want a verdict that opens with %q and names the variable", tb.verdict, row.want)
 			}

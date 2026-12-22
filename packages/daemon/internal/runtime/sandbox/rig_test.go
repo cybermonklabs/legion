@@ -1204,10 +1204,10 @@ func (h *heldEvents) Stop() {
 // testwait.Remaining (withWaitsToTheirSpan). Its context parent is testwait.Context, which ends
 // testwait.DefaultSpan after the rig is made, or testwait's margin before the test binary's
 // deadline where that is sooner: one context for the rig's whole life, which the package's tests
-// stay well inside (the whole package ran in a minute in the whole-module runs of 2026-12-21).
-// Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is context.Background
-// with no earlier deadline, so a finite-timeout row can assert its own bound even under a short
-// -timeout. A finite BootTimeout set through withOptions keeps testwait.Context.
+// stay well inside. Where withTestBootTimeout or withMeasuredBootTimeout cleared spanWaits it is
+// context.Background with no earlier deadline, so a finite-timeout row can assert its own bound
+// even under a short -timeout. A finite BootTimeout set through withOptions keeps
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured

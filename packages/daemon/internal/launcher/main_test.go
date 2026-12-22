@@ -245,8 +245,7 @@ func reentry(t *testing.T, helper string) []string {
 
 // reentrySpan is how long a child this test re-enters runs at most (reentryEnd): its own waits
 // each end within testwait.DefaultSpan of their start, and the span is testwait.Margin longer, so a
-// wait the child begins as it starts gives up at its own span, before the child's alarm. The
-// longest passing test of the package ran 56 s in the whole-module runs of 2026-12-21.
+// wait the child begins as it starts gives up at its own span, before the child's alarm.
 const reentrySpan = testwait.DefaultSpan + testwait.Margin
 
 // reentryMargin is how much of its deadline a test keeps back from a child it re-enters: the time

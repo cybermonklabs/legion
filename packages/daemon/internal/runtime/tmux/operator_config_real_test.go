@@ -16,8 +16,6 @@ import (
 func TestRealTmuxThePrivateServerReadsNoTmuxConfigOfTheOperators(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	// Spawn's one bound is testwait's span (testwait.Context), so a Spawn that never returns ends
-	// there and fails the row by name.
 	ctx := testwait.Context(t)
 	home := filepath.Join(r.dir, "operator")
 	ran := filepath.Join(r.dir, "operator-config-ran")

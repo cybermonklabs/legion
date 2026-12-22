@@ -33,12 +33,10 @@ import (
 // own transaction holds an access exclusive lock on `claims` — a table the state projection reads
 // (source.State's ShownClaimsTx) — and a GET /legion/v1/state sent from a goroutine waits
 // for that lock inside the transaction the route holds that connection with. That request waits
-// under a replyContext of its own, which ends replySpare past testwait's default span from the
-// request, or replySpare before the test binary's deadline where that is sooner: after the wait
-// for the lock and the readiness read have ended, so an answer before the readiness read is the
-// daemon's and never the client giving up. The build of the indexes of claims
-// (store.Store.BuildClaimIndexes) dials a connection of its own under the same application name,
-// and its read of the catalog would wait on that lock too, so
+// under a replyContext of its own, which ends after the wait for the lock and the readiness read
+// have ended, so an answer before the readiness read is the daemon's and never the client giving
+// up. The build of the indexes of claims (store.Store.BuildClaimIndexes) dials a connection of its
+// own under the same application name, and its read of the catalog would wait on that lock too, so
 // the test locks `claims` only once the daemon has logged that build's end: from then on the
 // daemon's pool connection is the only backend of that name that can wait on the lock. The test
 // reads pg_locks on its own pool to see the daemon's one backend's lock request queued before it
@@ -94,9 +92,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 
 	// The daemon's one connection is made busy and held there, before the latch is released: the
 	// lock is taken first, then the state request, which the lock stops inside the route's own
-	// transaction. The begin, the lock, the state request and the commit each wait for their reply
-	// under a replyContext of their own: pgx's begin reads its context for the begin alone, so the
-	// transaction outlives it.
+	// transaction.
 	begun, cancelBegun := replyContext(t)
 	defer cancelBegun()
 	tx, err := pool.BeginTx(begun, pgx.TxOptions{})

@@ -1927,8 +1927,8 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 	// The wait begins as the window opens, and a send in flight at its end still runs out its own
 	// bound, so it spans the window and a default span after it.
 	var spans []testwait.Span
-	if span := window + testwait.DefaultSpan; span > testwait.DefaultSpan {
-		spans = append(spans, testwait.Span(span))
+	if window > 0 {
+		spans = append(spans, testwait.Span(window+testwait.DefaultSpan))
 	}
 	testwait.Returns(r.t, "the load's publishers to stop", wg.Wait, spans...)
 	if failed != "" {

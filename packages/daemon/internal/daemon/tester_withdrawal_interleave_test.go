@@ -27,7 +27,7 @@ import (
 // to its end on a goroutine of its own before Dispatch takes the version: a Dispatch slow to
 // answer, with a change of the record made by another caller while the row's upload is in flight.
 // The upload runs on t's goroutine (the test's drain runs each row there), so the wait for during
-// is t's, and ends at testwait's span.
+// is t's.
 type inFlightBoard struct {
 	*closeWaitBoard
 	t      *testing.T
@@ -37,12 +37,7 @@ type inFlightBoard struct {
 func (d *inFlightBoard) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
 	if during := d.during; during != nil {
 		d.during = nil
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			during()
-		}()
-		testwait.Receive(d.t, "the change made during the upload", done)
+		testwait.Returns(d.t, "the change made during the upload", during)
 	}
 	return d.closeWaitBoard.UploadArtifactOver(ctx, key, name, content, token)
 }

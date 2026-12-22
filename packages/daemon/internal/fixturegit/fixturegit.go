@@ -36,9 +36,10 @@ import (
 // Runner runs a fixture's git or jj commands under one environment. Env is the whole environment
 // of each child, as exec.Cmd takes it, so a fixture that hands its commands a handful of variables
 // of its own passes them as they are. There is no binary: argv[0] names it, so a fixture that runs
-// a pinned git or jj passes that path itself. Each command is bounded: it is killed at the end of
-// testwait's span from its start (testwait.Context), or when Ctx, when set, ends first, and its
-// failure then names that end's cause (context.Cause) before what was run.
+// a pinned git or jj passes that path itself. Each command is bounded: a Ctx with a deadline of its
+// own bounds it alone; otherwise it is killed at the end of testwait's span from its start
+// (testwait.Context), or when Ctx, when set, ends first. Its failure then names that end's cause
+// (context.Cause) before what was run.
 type Runner struct {
 	TB  testing.TB
 	Env []string

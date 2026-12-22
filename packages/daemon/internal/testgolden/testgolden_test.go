@@ -72,12 +72,7 @@ func (f *failures) Fatalf(format string, args ...any) {
 func checked(t *testing.T, path string, value any, rewrite string) []string {
 	t.Helper()
 	recorder := &failures{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		Check(recorder, path, value, false, rewrite)
-	}()
-	testwait.Receive(t, "Check to report", done)
+	testwait.Returns(t, "Check to report", func() { Check(recorder, path, value, false, rewrite) })
 	return recorder.reported
 }
 
@@ -121,13 +116,10 @@ func TestCheckTextPinsTheTextItIsGivenByteForByte(t *testing.T) {
 	}
 	const rewrite = "go test ./internal/example/ -update"
 	recorder := &failures{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	testwait.Returns(t, "CheckText to report", func() {
 		CheckText(recorder, path, []byte(text), false, rewrite)
 		CheckText(recorder, path, []byte(`{"kind":"tick","origin":"agent"}`+"\n"), false, rewrite)
-	}()
-	testwait.Receive(t, "CheckText to report", done)
+	})
 	if len(recorder.reported) != 1 || !strings.Contains(recorder.reported[0], path) || !strings.Contains(recorder.reported[0], "`"+rewrite+"`") {
 		t.Fatalf("CheckText reported %q, want nothing over the file that matches and one failure naming %s and the rewrite over one that differs", recorder.reported, path)
 	}

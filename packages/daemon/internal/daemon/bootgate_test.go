@@ -635,10 +635,10 @@ func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 // running) holds the probe's output pipe open past procgroup.WaitDelay, but the probe already
 // answered before that, and must neither be retried for it nor wait for it. Attempts is capped at
 // 1 so a reintroduced regression (treating the lingering child as a transient non-answer) fails
-// fast with this test's own message, instead of retrying until go test's own timeout ends the run,
-// and the child must still be running when the gate returns. The child is held, so it never ends
-// on a timer of its own: a gate that waited for it to close the pipe would not return while it is
-// held, and the row's testwait.Context fails it at the end of testwait's span.
+// fast with this test's own message, and the child must still be running when the gate returns.
+// The child is held, so it never ends on a timer of its own: a gate that waited for it to close
+// the pipe would not return while it is held, and the row's testwait.Context fails it at the end
+// of testwait's span.
 //
 // Main's form gives the attempt a 10 s budget on the gate's own clock, from before the probe
 // started, and the row keeps it: a gate that spends that long on an attempt whose Oh My Pi answered

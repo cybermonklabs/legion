@@ -80,12 +80,9 @@ func TestRegionFailsNamingWhatItCannotPlace(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := &recorder{TB: t}
-			done := make(chan struct{})
-			go func() {
-				defer close(done)
+			testwait.Returns(t, "Region to fail or return", func() {
 				regionOfExtract(r, "guide_extract.txt", row.extract, "the region", row.start, row.end)
-			}()
-			testwait.Receive(t, "Region to fail or return", done)
+			})
 			if r.fatal == "" {
 				t.Fatalf("Region from %q to %q returned a region of %q instead of failing", row.start, row.end, row.extract)
 			}

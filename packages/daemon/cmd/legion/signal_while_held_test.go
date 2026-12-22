@@ -40,8 +40,7 @@ func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, wh
 	t.Helper()
 	ghroutetest.KillRecordedHelper(t, pidFile, seconds)
 	// A later value of a variable in Env wins (exec dedups it), so these replace the deadline and
-	// the span legionCommand handed the command. The span is as long as the deadline is far: a
-	// span of testwait.DefaultSpan would end the held work's bounds as the row's own waits end.
+	// the span legionCommand handed the command.
 	command.Env = append(command.Env, testDeadlineEnv+"="+time.Now().Add(48*time.Hour).Format(time.RFC3339Nano), testSpanEnv+"="+(48*time.Hour).String())
 	// The group is the command's own, so the signal below never reaches this test binary's.
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

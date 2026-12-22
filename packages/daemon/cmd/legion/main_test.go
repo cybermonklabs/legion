@@ -515,9 +515,7 @@ func reapedPID(t *testing.T) int {
 // healthzOn serves /healthz on one address and returns the port, so a status can be told to dial
 // somewhere other than 127.0.0.1 and be wrong about it. A client's headers have what is left of
 // the test binary's deadline less 30 s to arrive: a status a loaded machine makes slow to write
-// them is still answered. The bound is the server's for the whole test, not a span: it is no wait
-// of the test's, which waits on the status it runs, and a span would cut a request of a test that
-// runs longer than one.
+// them is still answered.
 func healthzOn(t *testing.T, host string) int {
 	t.Helper()
 	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))

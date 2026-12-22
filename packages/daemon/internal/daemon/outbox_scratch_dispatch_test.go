@@ -881,12 +881,11 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 // boot reads (scratchDispatchTemplate.build). How long the server takes to stop is no subject of
 // these tests, and Dispatch's own stop may take up to its stopGrace (30 s,
 // packages/envoy/cmd/dispatch's shutdown.go), so the wait sets no span of its own: it ends on the
-// exit, or at replyContext's end, replySpare past testwait's default span from the signal (or
-// replySpare before the test binary's deadline where that comes first), where it kills the server,
-// so no Dispatch outlives its test. It reports with Errorf and never stops the goroutine it runs
-// on, since a seam's act calls it on one of the daemon's (stepRecordsRig.onSignOffStatusWrite).
-// It returns true at once when d.command is nil: before a start set it, after a start whose server
-// exited before it was ready, and after a stop.
+// exit, or at replyContext's end, where it kills the server, so no Dispatch outlives its test. It
+// reports with Errorf and never stops the goroutine it runs on, since a seam's act calls it on one
+// of the daemon's (stepRecordsRig.onSignOffStatusWrite). It returns true at once when d.command is
+// nil: before a start set it, after a start whose server exited before it was ready, and after a
+// stop.
 func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
 		return true

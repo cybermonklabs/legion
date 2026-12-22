@@ -225,7 +225,7 @@ func (r *boundRig) waitAll() {
 	r.t.Helper()
 	testwait.Returns(r.t, "the decisions in flight of "+string(r.h.token)+" to end", r.h.m.Wait)
 	for _, m := range r.machines {
-		testwait.Returns(r.t, "the decisions in flight of "+string(m.View().Token)+" to end", m.Wait)
+		testwait.Returns(r.t, "the decisions in flight of "+string(m.Published().Token)+" to end", m.Wait)
 	}
 }
 

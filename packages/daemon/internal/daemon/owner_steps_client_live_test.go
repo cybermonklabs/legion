@@ -741,9 +741,7 @@ func (l *ownerStepsClientLive) run(dir, name string, args ...string) string {
 
 // client runs owner-steps-client.ts once: call with args as c's session, the client imported from
 // tree, report the fields `complete` sends beside its summary, and the host's reminder record kept
-// in a directory of c's session alone. It answers what the script printed. The run, and with it
-// the client's requests to the daemon, ends at testwait.Context's end, so a daemon that never
-// answers fails the test by name within the span.
+// in a directory of c's session alone. It answers what the script printed.
 func (l *ownerStepsClientLive) client(tree string, c *stepClaimant, call string, args, report map[string]any) clientOutcome {
 	t := l.t
 	t.Helper()
