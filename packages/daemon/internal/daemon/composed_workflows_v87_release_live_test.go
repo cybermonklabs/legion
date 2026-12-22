@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -41,6 +42,10 @@ const (
 	v28ReleaseTag           = "legion-v28.13.1"
 	v28ReleaseArchiveSHA256 = "ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059"
 	v28ReleaseBinarySHA256  = "e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c"
+	// v28ReleaseDaemonAPIVersion is the daemon API contract the release speaks (`const
+	// DaemonAPIVersion` in packages/daemon/internal/api/version.go at its commit
+	// pausedV87Predecessor), which its boot holds the installed plugins' manifests to.
+	v28ReleaseDaemonAPIVersion = "275"
 	// v28ReleaseArchiveEnv names the release's legion-linux-amd64.tar.gz, which the script stages.
 	v28ReleaseArchiveEnv = "LEGION_E2E_COMPOSED_V28_RELEASE_ARCHIVE"
 	// v87EarlierBootWatch is how long the paused boot of the released binary is watched for a launch
@@ -71,10 +76,6 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	version := strings.TrimSpace(string(versionOut))
 	if err != nil || !strings.Contains(version, "legion v28.13.1 commit "+pausedV87Predecessor) {
 		t.Fatalf("the %s executable says %q, want legion v28.13.1 commit %s: %v", v28ReleaseTag, version, pausedV87Predecessor, err)
-	}
-	omp := os.Getenv(liveOmpPathEnv)
-	if !filepath.IsAbs(omp) {
-		t.Fatalf("the released daemon's boot checks an Oh My Pi: %s must name one by its absolute path", liveOmpPathEnv)
 	}
 	tmuxPath, err := hosttool.Path("tmux")
 	if err != nil {
@@ -123,6 +124,23 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The paused boot must start no pane, so its Oh My Pi is the archived tmux runtime's stand-in
+	// (standinOMP, behind plugin manifests of the release's contract) in front of a pane command
+	// that starts nothing: it answers the boot's model-fallback read and writes any other
+	// invocation, which is a pane's launch, to launched, which the watch reads as a launch.
+	launched := filepath.Join(work, "omp-launched")
+	pane := filepath.Join(work, "omp-pane")
+	if err := testexec.WriteFile(pane, []byte(`#!/bin/sh
+if [ "$#" -eq 4 ] && [ "$1" = config ] && [ "$2" = get ] && [ "$3" = retry.modelFallback ] && [ "$4" = --json ]; then
+  printf '%s\n' '{"key":"retry.modelFallback","value":false,"type":"boolean"}'
+  exit 0
+fi
+{ printf 'omp'; printf ' [%s]' "$@"; printf '\n'; } >>`+shellQuote(launched)+`
+exit 97
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	omp, _ := standinOMP(t, home, v28ReleaseDaemonAPIVersion, pane)
 	env := append(fixtureenv.Isolated(home),
 		"PATH="+strings.Join([]string{tmuxOnlyDir(t, tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+home, "TMUX_TMPDIR="+cfg.StateDir, "TMUX=", liveOmpPathEnv+"="+omp, "LEGION_LISTEN_FD=3")
@@ -196,13 +214,17 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 		stop()
 		t.Fatalf("the released v28.13.1 daemon did not serve project %s within 2m (health %+v); see v87-earlier-binary-boot.log", project, health)
 	}
-	// The paused project's claims stay as they stand: the watch reads the tmux server's panes and
-	// each claim's recorded process for the whole window, and any change is a launch.
+	// The paused project's claims stay as they stand: the watch reads the tmux server's panes, each
+	// claim's recorded process and each pane command the stand-in ran, for the whole window, and
+	// any change is a launch.
 	var launches []string
 	// Holds answers whether a launch showed within the window; none showing in the whole window is
 	// the paused boot's pass.
 	if !testwait.Holds(v87EarlierBootWatch, 500*time.Millisecond, func() bool {
 		launches = v87EarlierLaunches(t, tmuxPath, home, cfg, before, v87ClaimProcesses(t, db.pausedDaemon, db.project))
+		if ran, err := os.ReadFile(launched); err == nil && len(bytes.TrimSpace(ran)) != 0 {
+			launches = append(launches, strings.Split(strings.TrimSpace(string(ran)), "\n")...)
+		}
 		return len(launches) != 0
 	}) {
 		launches = []string{}
