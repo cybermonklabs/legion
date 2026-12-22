@@ -32,6 +32,15 @@ body: |-
   run on to the deadline, and each that lands whole is stored, so the next read asks GitHub nothing
   for it. No such read starts after the caller left, and a read with a read-only token keeps none.
 
+  A results read that would read a commit's pull requests while another read on the same server
+  reads them waits for that read's answer instead of asking GitHub again: it takes a whole answer
+  as its own, answers not known naming the other read where GitHub refused that read, and asks for
+  itself where the other read's deadline cut it. A read with a read-only token can wait on another
+  read but never leads one.
+
+  The check states of a check whose `ci_repo` is not a repository no longer read unknown because a
+  pull request's credit is unproven: they read as the results route answers such a check.
+
   The access-log line of a request that called GitHub for a pull request's history counts those
   calls as `github_history_calls`, and they count under the caller kind `commit_history` in the
   rate reading and in `envoy_dispatch_github_requests_total`. A results read at the present time

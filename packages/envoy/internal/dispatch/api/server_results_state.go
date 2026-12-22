@@ -57,10 +57,10 @@ type serverResultsState struct {
 	// resultsFetchRefused is asked by each fetch of a commit's pull requests a results read planned
 	// (prefetchCommitPulls), at the fetch's start and before the pool guard, with the repository and
 	// the commit: true refuses the fetch as the pool guard refuses one, so it lands unfetched.
-	// resultsFetched is called by each such fetch once its read has returned, whatever it answered,
-	// before the walk can apply it. Each is nil, which refuses nothing and calls nothing, in every
-	// server the deployment builds. Only a test sets them, to refuse a fetch, to see one start or
-	// land, or to hold one that landed.
+	// resultsFetched is called by each such fetch that asked GitHub itself once its read has
+	// returned, whatever it answered, before the walk, or a read that joined it, can apply it. Each
+	// is nil, which refuses nothing and calls nothing, in every server the deployment builds. Only a
+	// test sets them, to refuse a fetch, to see one start or land, or to hold one that landed.
 	resultsFetchRefused func(repo, sha string) bool
 	resultsFetched      func(repo, sha string)
 	// resultsReadingThrough, resultsClaiming and resultsClaimed are called by a results read at
@@ -108,10 +108,15 @@ type serverResultsState struct {
 	// Dispatch may hear of no event that moves it. A held answer, one Dispatch holds until a head
 	// is written at the commit, completes with the claim's span here: its shared hold is the
 	// pair's commit_pull_reads row (delivery.CommitPullHeldUntil, comparisonReader.storeClaimed).
-	// Speculative reads planned before a claim can each fetch the pair from GitHub.
+	// A writer's fetch of a pair, once started, is joined by the server's later reads
+	// (commitPullFlights), and reads of separate processes can each fetch the pair from GitHub.
 	// A read-only caller takes no claim and stores no answer. It reads what holds the pair
 	// (Held, Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
+	// commitPullFlights is each fetch of a commit's pull requests a writer's results read of this
+	// server started, from its start until that read's learn returns, which a later read of the
+	// server joins rather than ask GitHub for the pair again (results_fetch_join.go).
+	commitPullFlights commitPullFlights
 	// checkStatesSchedule is the check states settler's timing (check_states.go): the loop this
 	// process runs (runCheckStates) takes it. register sets production's; a test shortens it.
 	checkStatesSchedule checkStatesSchedule

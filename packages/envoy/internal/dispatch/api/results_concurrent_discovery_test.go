@@ -96,10 +96,11 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 			},
 		},
 		{
-			// A claims before B's speculative reads plan, so they pass the commit over (Refuses).
-			// B is refused the claim while A waits before its store, asks GitHub for the commit
-			// once itself, stores nothing, and answers; A's store then stands.
-			name: "A claims before B's speculative reads, so B asks GitHub itself",
+			// A claims before B plans, so B's planning takes the commit as a join-only pair of A's
+			// fetch, which has landed (commitPullFlights). B is refused the claim while A waits before
+			// its store, answers from A's answer for its own request alone, asks GitHub nothing for the
+			// commit and stores nothing; A's store then stands.
+			name: "A claims before B plans, so B takes A's fetch and asks GitHub nothing",
 			run: func(t *testing.T, rig *diagnosticsRig, gates *raceGates, b discoveryCaller, head string) {
 				aClaimed := gates.hold(raceClaimed, raceA)
 				aAnswer := rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)
@@ -114,7 +115,7 @@ func TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds(t *testi
 				aClaimed.open()
 				rig.finish(t, testwait.Receive(t, "A's answer", aAnswer), discoveryWriter, "A's read")
 				wantLearnedHead(t, rig.discoveryRig, read, head)
-				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 1)
+				wantAsked(t, asked, pullsKey(parityRepo, unheadedCommit), 0)
 				if stored := learnedHeadRows(t, rig.discoveryRig); stored != 1 {
 					t.Errorf("after A's read Dispatch stores %d rows of pull request 61, want A's one", stored)
 				}
@@ -201,9 +202,8 @@ func learnedHeadRows(t *testing.T, rig *discoveryRig) int {
 	return count
 }
 
-// raceReadKey is the key of the name a read of TestAReadRefusedTheClaimNeverAnswersWithoutTheHeadAnotherReadFinds
-// carries on its request's context (raceRead), which the server's read-through hooks read to tell
-// the two reads apart.
+// raceReadKey is the key of the name a read of a row that orders reads carries on its request's
+// context (raceRead), which the server's read-through hooks read to tell the reads apart.
 type raceReadKey struct{}
 
 // The names of the two reads.
@@ -230,18 +230,25 @@ const (
 	// raceClaimed is after a writer's read was granted the claim and before it stores
 	// (server.resultsClaimed).
 	raceClaimed
+	// raceStored is after a writer's read stored GitHub's answer under its claim and before it ends
+	// the claim (server.resultsStored), keepFetched's store among them.
+	raceStored
 )
 
-// raceGates is each gate a row holds a read at, by point and by the read's name. A row registers
-// every gate (hold) before it starts a read, so the hooks only read the map.
+// raceGates is each gate a row holds a read at, by point and by the read's name, and the read id
+// each named read carried at a hook (id). A row registers every gate (hold, holdAt) before it
+// starts a read, so the hooks only read the map of gates.
 type raceGates struct {
 	t     *testing.T
 	gates map[racePoint]map[string]*claimGate
+	mu    sync.Mutex
+	ids   map[string]string
 }
 
-// claimGate holds the first read that reaches it, on unheadedCommit, until the test opens it, and
-// lets every read through from then on.
+// claimGate holds each read that reaches it on one of its commits until the test opens it, and
+// lets every read through from then on; arrived is closed at the first.
 type claimGate struct {
+	commits []string
 	arrived chan struct{}
 	release chan struct{}
 	reached sync.Once
@@ -249,16 +256,22 @@ type claimGate struct {
 }
 
 func newRaceGates(t *testing.T) *raceGates {
-	return &raceGates{t: t, gates: map[racePoint]map[string]*claimGate{}}
+	return &raceGates{t: t, gates: map[racePoint]map[string]*claimGate{}, ids: map[string]string{}}
 }
 
-// hold registers the gate that holds the read named name at point.
+// hold registers the gate that holds the read named name at point, on unheadedCommit.
 func (g *raceGates) hold(point racePoint, name string) *claimGate {
+	return g.holdAt(point, name, unheadedCommit)
+}
+
+// holdAt registers the gate that holds the read named name at point, on each of commits.
+func (g *raceGates) holdAt(point racePoint, name string, commits ...string) *claimGate {
 	if g.gates[point] == nil {
 		g.gates[point] = map[string]*claimGate{}
 	}
-	gate := &claimGate{arrived: make(chan struct{}), release: make(chan struct{})}
+	gate := &claimGate{commits: commits, arrived: make(chan struct{}), release: make(chan struct{})}
 	g.gates[point][name] = gate
+	testcleanup.Add(g.t, gate.open)
 	return gate
 }
 
@@ -267,15 +280,29 @@ func (g *raceGates) install(served *server) {
 	served.resultsReadingThrough = g.hook(raceReadingThrough)
 	served.resultsClaiming = g.hook(raceClaiming)
 	served.resultsClaimed = g.hook(raceClaimed)
+	served.resultsStored = g.hook(raceStored)
+}
+
+// id is the read id (delivery.ReadIDOf), its request's log_id, that the read named name carried
+// at the first hook it reached.
+func (g *raceGates) id(name string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ids[name]
 }
 
 // hook is the server's hook for point: it holds the read its context names at the gate registered
-// for that read and point, where the commit is unheadedCommit.
+// for that read and point, where the commit is one of the gate's.
 func (g *raceGates) hook(point racePoint) func(ctx context.Context, repo, sha string) {
 	return func(ctx context.Context, _, sha string) {
 		name, _ := ctx.Value(raceReadKey{}).(string)
+		g.mu.Lock()
+		if name != "" && g.ids[name] == "" {
+			g.ids[name] = delivery.ReadIDOf(ctx)
+		}
+		g.mu.Unlock()
 		gate := g.gates[point][name]
-		if gate == nil || sha != unheadedCommit {
+		if gate == nil || !slices.Contains(gate.commits, sha) {
 			return
 		}
 		gate.reached.Do(func() { close(gate.arrived) })

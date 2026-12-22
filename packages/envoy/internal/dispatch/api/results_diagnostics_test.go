@@ -871,7 +871,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the recheck after another request's completion names the read that left the row incomplete", func(t *testing.T) {
+	t.Run("the recheck after another request's completion names each read's own history read", func(t *testing.T) {
 		t.Parallel()
 		recheckAfterAnotherCompletion(t, appKey)
 	})
@@ -903,11 +903,13 @@ func TestARecordedResultsReadThroughEndsAtItsGitHubDeadline(t *testing.T) {
 	}
 }
 
-// recheckAfterAnotherCompletion: read B, a writer's, has taken its bases and its mark of the claims
-// completed when read A, a writer's, stores the pull request GitHub names for B's result commit with
-// its attribution incomplete, its history read failing, and completes its claim. B, refused the
-// claim, reads the stored heads again for that completion and finds the row incomplete: its
-// line names A's read, A's log_id, the moment A read at and A's history error, beside A's own line.
+// recheckAfterAnotherCompletion: read B, a writer's, has fetched the pull requests GitHub names for
+// its result commit, pull request 62 with its history read failing, and waits before the stored
+// heads when read A, a writer's, joins B's fetch (commitPullFlights), stores B's answer with its
+// attribution incomplete and completes its claim. A asks GitHub nothing, and its line names B's
+// read, B's log_id, the moment B's fetch landed and B's history error. B, refused the claim, reads
+// the stored heads again for that completion and finds the row incomplete under its own stamp: its
+// line names its own history read of 62, not itself as an earlier read.
 func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	rig := newDiagnosticsRig(t, appKey, "CEL", nil)
 	rig.upload(t, siblingChecks)
@@ -919,14 +921,25 @@ func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	gates := newRaceGates(t)
 	bReading := gates.hold(raceReadingThrough, raceB)
 	gates.install(rig.served)
-	mark := rig.logged.Len()
+	asked := make(chan struct{}, 4)
+	rig.github.holds(func(_ http.ResponseWriter, _ *http.Request, key string) bool {
+		if key == pullsKey(parityRepo, unheadedCommit) {
+			asked <- struct{}{}
+		}
+		return false
+	})
+	fetched := make(chan struct{}, 4)
+	rig.served.resultsFetched = func(string, string) { fetched <- struct{}{} }
+	mark, bAt := rig.logged.Len(), rig.clock.now()
 	bAnswer := rig.start(t, raceRead(t.Context(), raceB), discoveryWriter)
+	testwait.Receive(t, "B's ask of the commit's pull requests", asked)
 	testwait.Receive(t, "B to reach the stored-heads check of the commit", bReading.arrived)
-	aMark, aAt := rig.logged.Len(), rig.clock.now()
+	testwait.Receive(t, "B's fetch of the commit's pull requests to return", fetched)
+	aMark, before := rig.logged.Len(), rig.github.snapshot()
 	rig.finish(t, testwait.Receive(t, "A's answer", rig.start(t, raceRead(t.Context(), raceA), discoveryWriter)), discoveryWriter, "A's read")
+	aAsked := rig.github.since(before)
 	aLines := logtest.JSONLines(t, rig.logged.String()[aMark:])
 	aID := rig.logID(t, aLines)
-	wantCause(t, aLines, aID, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"})
 	bReading.open()
 	read := rig.finish(t, testwait.Receive(t, "B's answer", bAnswer), discoveryWriter, "B's read")
 	awaitBackgroundWrites(t, rig.served)
@@ -935,9 +948,17 @@ func recheckAfterAnotherCompletion(t *testing.T, appKey string) {
 	if bID == aID {
 		t.Fatalf("A and B name one log_id %s, want one each", aID)
 	}
+	wantAsked(t, aAsked, pullsKey(parityRepo, unheadedCommit), 0)
+	wantAsked(t, aAsked, messagesKey(parityRepo, 62), 0)
+	history := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, ""}
+	wantEarlier(t, aLines, aID, history, earlierAt(bID, bAt, "500"))
 	wantNotKnown(t, read, "k1")
-	wantEarlier(t, lines, bID, causeWant{dependencyStoredHeads, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "incomplete"},
-		earlierAt(aID, aAt, "PR #62"))
+	wantCause(t, lines, bID, causeWant{history.dependency, history.fields, "500"})
+	for _, line := range causeLines(lines, bID, history) {
+		if line["earlier_log_id"] == bID {
+			t.Errorf("B's line names B's own read as an earlier read's: %v", line)
+		}
+	}
 }
 
 // TestAStoredIncompleteRowNamesTheReadThatLeftIt runs two Dispatches on one database. The first's

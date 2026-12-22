@@ -128,11 +128,13 @@ type CommitPullReads struct {
 // commitPullEntry is what holds one pair (hold), the moment the claim that holds it was granted
 // (claimed), which names the holder whose terminal call may end it, the moment it stops refusing
 // claims (until), for a completed hold, the count of the completion that made it (ended), and, for
-// a failed hold, the id of the read that failed it (by) and why (cause), which FailedBy answers.
+// a failed hold, the read whose failure it marks, its id (by) and the moment it read at (at), which
+// may be another read's than the holder's, and why it failed (cause), which FailedBy answers.
 type commitPullEntry struct {
 	hold      CommitPullHold
 	claimed   time.Time
 	until     time.Time
+	at        time.Time
 	ended     uint64
 	by, cause string
 }
@@ -207,8 +209,8 @@ func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPul
 	return entry.hold
 }
 
-// FailedBy is the read whose failed claim holds sha's pull requests in repoFull at now (Fail): its
-// id, the moment its claim was granted and its error; false where no failed mark holds the pair.
+// FailedBy is the read whose failure the failed mark holding sha's pull requests in repoFull at now
+// marks (Fail): its id, the moment it read at and its error; false where no failed mark holds the pair.
 func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -217,7 +219,7 @@ func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (Earlier
 		return EarlierRead{}, false
 	}
 	entry := c.holds[key]
-	return EarlierRead{By: entry.by, At: entry.claimed, Cause: entry.cause}, true
+	return EarlierRead{By: entry.by, At: entry.at, Cause: entry.cause}, true
 }
 
 // Completions is how many entries have become completed so far, by Complete or Settle. A results
@@ -250,11 +252,12 @@ func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (tim
 
 // Fail ends the claim on sha's pull requests in repoFull granted at claimed, where that claim still
 // holds the pair in flight (end), with a failed mark: Held answers CommitPullFailed for the pair,
-// and FailedBy names the holder's read, by, the id it carried (ReadIDOf), and cause, why its
-// discovery failed. The span stays the claim's, and the sweep drops the mark after it as it drops
-// any other.
-func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, by string, cause error) {
-	c.end(repoFull, sha, claimed, CommitPullFailed, EarlierRead{By: by, Cause: causeText(cause)})
+// and FailedBy names failed, the read whose answer failed the discovery, by the id it carried
+// (ReadIDOf) and the moment it read at, the holder's own read or another whose answer the holder
+// took, and cause, why the discovery failed. The span stays the claim's, and the sweep drops the
+// mark after it as it drops any other.
+func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, failed EarlierRead, cause error) {
+	c.end(repoFull, sha, claimed, CommitPullFailed, EarlierRead{By: failed.By, At: failed.At, Cause: causeText(cause)})
 }
 
 // Release drops the claim on sha's pull requests in repoFull granted at claimed, where that claim
@@ -286,7 +289,7 @@ func (c *CommitPullReads) end(repoFull, sha string, claimed time.Time, hold Comm
 		c.completions++
 		entry.ended = c.completions
 	case CommitPullFailed:
-		entry.by, entry.cause = failed.By, failed.Cause
+		entry.by, entry.at, entry.cause = failed.By, failed.At, failed.Cause
 	}
 	entry.hold = hold
 	c.holds[key] = entry

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"slices"
 
@@ -14,8 +15,9 @@ import (
 // restsOnNotKnownRead holds for the check. Once every check is answered the read writes one line
 // per cause it served (writeCauses), at Info, through its own logger (resultsLog), with the checks
 // the cause served. A cause that rests on an earlier read names that read where the claim, the hold
-// or the row it believes holds that read's stamp (earlierReadErr): its moment and its error, and its
-// id where that read named one.
+// or the row it believes holds that read's stamp, or where the answer it believes came from another
+// read's fetch it joined (commitPullFlight), as earlierReadErr records it: its moment and its error,
+// and its id where that read named one.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
 const resultsCauseMessage = "dispatch: a results read could not learn a fact its answer rests on"
@@ -45,9 +47,10 @@ const (
 // The errors of a cause no read of this request failed with: an answer it believes, a stored row or
 // an answer GitHub gave leaves nothing to answer with, or the deployment holds no GitHub App key.
 // Where that answer is an earlier read's failure, the cause names that read where the claim, the
-// hold or the stored row holds its stamp (earlierReadErr).
+// hold or the stored row holds its stamp, or where the answer came from that read's fetch this read
+// joined (earlierReadErr).
 var (
-	errClaimFailed           = errors.New("another read of the commit's pull requests failed its claim within the claim's span")
+	errClaimFailed           = errors.New("another read's read of the commit's pull requests failed, and a failed claim marks it within the claim's span")
 	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
 	errAttributionIncomplete = errors.New("the pull request's attribution is incomplete")
 	errRefusedRecently       = errors.New("the pull request's row records a read refused within the span a refusal is believed")
@@ -73,12 +76,19 @@ func storedHeadsCause(repo, sha string, err error) readCause {
 
 // unattributedCauses is the cause of each of heads, the rows stored at sha of repo, that is
 // unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number, naming the
-// read whose write left its attribution incomplete where the row holds that read's stamp. None
-// means no row stored there is unattributed.
-func unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
+// read whose write left its attribution incomplete where the row holds that read's stamp. A row
+// whose stamp names the read ctx carries (delivery.ReadIDOf), as one another read stored from a
+// fetch it joined of this read's does, is no earlier read's: its cause is this read's own history
+// read of the pull request (historyCause). None means no row stored there is unattributed.
+func (c *comparisonReader) unattributedCauses(ctx context.Context, repo, sha string, heads []delivery.StoredHead) []readCause {
+	own := delivery.ReadIDOf(ctx)
 	var causes []readCause
 	for _, head := range heads {
-		if head.Unattributed {
+		switch {
+		case !head.Unattributed:
+		case own != "" && head.Incomplete.By == own:
+			causes = append(causes, c.historyCause(repo, head.Number, delivery.EarlierRead{}))
+		default:
 			causes = append(causes, readCause{
 				key: causeKey{dependency: dependencyStoredHeads, repo: repo, commit: sha, number: head.Number},
 				err: earlierReadErr(errStoredHeadIncomplete, head.Incomplete),

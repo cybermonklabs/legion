@@ -340,6 +340,11 @@ const (
 	cutReadCommits = 4
 )
 
+// cutQuietSpan is how long TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline watches,
+// once the released ask's fetch has landed and freed its call slot, for an ask about a commit the
+// cut read had not started.
+const cutQuietSpan = 500 * time.Millisecond
+
 // TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline: a writer's read plans more commits
 // than its call slots, GitHub holds the two asks of a commit's pull requests it starts, and its
 // caller leaves at 10 s. GitHub then answers the first ask, before the read's GitHub deadline,
@@ -348,9 +353,10 @@ const (
 // on its commit, so a second process asks GitHub nothing about it. The deadline cuts the second ask:
 // its commit holds no marker and its claim is released, not failed, so the second process asks
 // about it again, as about each commit the cut read never started, since no fetch starts once its
-// caller has gone. The fetches run on a context whose own end comes keepFetchedBound after the
-// read's GitHub deadline. A read-only caller's read asks GitHub for no page once its caller has
-// gone.
+// caller has gone: between the landing of the first ask and the deadline, GitHub is asked about no
+// commit the read had not started. The fetches run on a context whose own end comes
+// keepFetchedBound after the read's GitHub deadline. A read-only caller's read asks GitHub for no
+// page once its caller has gone.
 func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("a writer's read", func(t *testing.T) {
@@ -366,6 +372,7 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 		landing, cut := newCutShortHolds(t), newCutShortHolds(t)
 		var mu sync.Mutex
 		asked, asks := map[string]int{}, 0
+		unstarted := make(chan string, cutReadCommits)
 		standIn.fake.answers(func(repo, sha string) string {
 			mu.Lock()
 			asked[sha]++
@@ -377,6 +384,11 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 				landing.hold(t.Context(), sha)
 			case 2:
 				cut.hold(t.Context(), sha)
+			default:
+				select {
+				case unstarted <- sha:
+				default:
+				}
 			}
 			return openPullAt(97, issue)(repo, newHeadCommit)
 		})
@@ -409,6 +421,8 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 		for sha := ""; sha != landingSHA; {
 			sha = testwait.Receive(t, "the released ask's fetch to land", landed)
 		}
+		testwait.Quiet(t, "an ask about a commit the cut read had not started", unstarted, cutQuietSpan,
+			"a fetch the cut read refuses to start reports nothing: an ask through the slot the released ask freed is the only sign it started")
 		clock.Advance(testHistoryDeadline - leaving)
 		testwait.Receive(t, "the cut read to return", done)
 
@@ -579,7 +593,7 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 		if !served.commitPulls.Claim(repo, sha, again) {
 			t.Fatal("the replacement holder was refused after the first claim lapsed")
 		}
-		served.commitPulls.Fail(repo, sha, again, "the replacement holder", errors.New("status 502"))
+		served.commitPulls.Fail(repo, sha, again, delivery.EarlierRead{By: "the replacement holder", At: again}, errors.New("status 502"))
 	}
 	readResults(t, handler, issue)
 	served.resultsClaimed = nil

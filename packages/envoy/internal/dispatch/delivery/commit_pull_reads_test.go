@@ -150,9 +150,10 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 // A claim whose holder's ask of GitHub failed (Fail) refuses every claim of its pair and answers
 // failed until CommitPullReadStaleAfter past the claim, as the claim did: a repository whose every
 // ask fails is asked once per span, and each read inside it answers the discovery failed. The
-// failed mark keeps who failed and why, and FailedBy answers them, with the moment of the claim
-// that asked, while the mark holds the pair, and nothing for a pair no failed mark holds: a claim
-// in flight, a completed one, a mark whose span has passed, or a late Fail of a claim that lapsed
+// failed mark keeps the failed read's id, the moment that read read at, which may be another
+// read's than the claim's holder, and why it failed, and FailedBy answers them while the mark holds
+// the pair, and nothing for a pair no failed mark holds: a claim in flight, a completed one, a mark
+// whose span has passed, or a late Fail of a claim that lapsed
 // and was granted again. The sweep keeps the mark inside that span and drops it after. A claim its
 // holder released (Release) leaves nothing: no claim, no failed mark and no settle, so the next
 // claim is granted at once.
@@ -160,14 +161,15 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
 	start := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
+	readAt := start.Add(-time.Minute)
 	for _, sha := range []string{"abc", "ghi"} {
 		if !reads.Claim("acme/widgets", sha, start) {
 			t.Fatalf("the first claim of %s was refused, want it granted", sha)
 		}
-		reads.Fail("acme/widgets", sha, start, "read-of-"+sha, errors.New("status 502 for "+sha))
+		reads.Fail("acme/widgets", sha, start, EarlierRead{By: "read-of-" + sha, At: readAt}, errors.New("status 502 for "+sha))
 	}
 	inside := start.Add(CommitPullReadStaleAfter - time.Nanosecond)
-	want := EarlierRead{By: "read-of-abc", At: start, Cause: "status 502 for abc"}
+	want := EarlierRead{By: "read-of-abc", At: readAt, Cause: "status 502 for abc"}
 	if failed, held := reads.FailedBy("acme/widgets", "abc", inside); !held || failed != want {
 		t.Fatalf("FailedBy of a failed pair inside its span = %+v, %t; want %+v, true", failed, held, want)
 	}
@@ -193,7 +195,7 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	if !other.Claim("acme/widgets", "completed", again) {
 		t.Fatal("the claim once the completed hold's span had passed was refused, want it granted")
 	}
-	other.Fail("acme/widgets", "completed", start, "the first holder", errors.New("late"))
+	other.Fail("acme/widgets", "completed", start, EarlierRead{By: "the first holder", At: start}, errors.New("late"))
 	if failed, held := other.FailedBy("acme/widgets", "completed", again); held {
 		t.Fatalf("FailedBy after the first holder's late Fail = %+v, true; want nothing: the claim in flight is the second holder's", failed)
 	}
@@ -279,7 +281,7 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		{"complete", func(reads *CommitPullReads) { reads.Complete("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullReadStaleAfter},
 		{"settle", func(reads *CommitPullReads) { reads.Settle("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullSettledFor},
 		{"fail", func(reads *CommitPullReads) {
-			reads.Fail("acme/widgets", "abc", start, "read-a", errors.New("status 502"))
+			reads.Fail("acme/widgets", "abc", start, EarlierRead{By: "read-a", At: start}, errors.New("status 502"))
 		}, CommitPullFailed, CommitPullReadStaleAfter},
 		{"release", func(reads *CommitPullReads) { reads.Release("acme/widgets", "abc", start) }, CommitPullUnheld, 0},
 	} {
@@ -330,7 +332,7 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 			func(repoFull, sha string, claimed time.Time) { reads.Complete(repoFull, sha, claimed) },
 			func(repoFull, sha string, claimed time.Time) { reads.Settle(repoFull, sha, claimed) },
 			func(repoFull, sha string, claimed time.Time) {
-				reads.Fail(repoFull, sha, claimed, "read-a", errors.New("status 502"))
+				reads.Fail(repoFull, sha, claimed, EarlierRead{By: "read-a", At: claimed}, errors.New("status 502"))
 			},
 			reads.Release,
 		} {
@@ -368,7 +370,7 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	reads.Complete("acme/widgets", "before", start)
 	counted("a completion", 1)
 	mark := reads.Completions()
-	reads.Fail("acme/widgets", "failed", start, "read-a", errors.New("status 502"))
+	reads.Fail("acme/widgets", "failed", start, EarlierRead{By: "read-a", At: start}, errors.New("status 502"))
 	reads.Release("acme/widgets", "released", start)
 	counted("a failed mark and a release", 1)
 
@@ -422,7 +424,7 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 	}{
 		{"completed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Complete(repo, sha, claimed) }},
 		{"failed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) {
-			reads.Fail(repo, sha, claimed, "read-b", errors.New("the ask failed"))
+			reads.Fail(repo, sha, claimed, EarlierRead{By: "read-b", At: claimed}, errors.New("the ask failed"))
 		}},
 		{"settled", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Settle(repo, sha, claimed) }},
 	} {
@@ -613,7 +615,7 @@ func TestOnlyAnAcceptedCompletionSuppliesAnAnsweredReadBound(t *testing.T) {
 			if !reads.Claim("acme/widgets", "replaced", start) || !reads.Claim("acme/widgets", "replaced", again) {
 				t.Fatal("the initial and replacement claims were not both granted")
 			}
-			reads.Fail("acme/widgets", "replaced", again, "read-b", errors.New("status 502"))
+			reads.Fail("acme/widgets", "replaced", again, EarlierRead{By: "read-b", At: again}, errors.New("status 502"))
 			until, accepted = finish.end(&reads, "acme/widgets", "replaced", start)
 			if accepted || !until.IsZero() {
 				t.Errorf("the rejected stale completion returned (%v, %t), want no recordable bound", until, accepted)

@@ -56,6 +56,8 @@ The three share one module, which pins their dependency versions, and one image;
   The wait for the results slot itself ends only with the read's own context (`takeResultsRead`).
   The deadline ends the GitHub calls alone, never the read's own context: its database reads and writes go on, and a call it cut is a failed read, never an answer refused for good.
 
+- A results read of the API server whose read of a commit's pull requests another read of that server already has under way, or has answered, until that read ends, waits for that answer after its own access check and within its own deadline, instead of asking GitHub; where GitHub failed that read it answers not known as that read does, and where the read was cut before it held a whole answer it asks GitHub itself while its own request lasts; a read-only caller's read is joined by none, and reads of separate processes do not join.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
