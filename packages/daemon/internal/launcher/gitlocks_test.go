@@ -1658,10 +1658,27 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 		_ = git.Wait()
 	})
 	// What the walk reads that process as, so a row whose git had already exited would fail here
-	// rather than pass for the wrong reason.
-	comm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(git.Process.Pid), "comm"))
-	if err != nil || strings.TrimSpace(string(comm)) != "git" {
+	// rather than pass for the wrong reason. Start can return as soon as the exec has closed the
+	// child's close-on-exec files, and Linux names the process after the file it runs only later in
+	// that exec, so the row waits for the name. Its exit is read from its stat, as the walk reads it
+	// (liveTask): a git that has exited and that nothing has waited on is a zombie whose comm still
+	// reads git.
+	pid := git.Process.Pid
+	var comm []byte
+	var state string
+	var listed, exited bool
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		comm, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
+		state, _, _, listed = statStateParentAndGroup("/proc", pid)
+		exited = !listed || liveTask("/proc", pid, state) == 0
+		return exited || (err == nil && strings.TrimSpace(string(comm)) == "git")
+	}) {
 		t.Fatalf("the row's own git reads its comm as %q (%v)", comm, err)
+	}
+	if exited {
+		_ = git.Wait()
+		t.Fatalf("the row's own git exited before the pass (%v): its stat reads state %q (read: %t), its comm %q",
+			git.ProcessState, state, listed, comm)
 	}
 	log := &lockedBuffer{}
 	s := c.sweep(log, procRoot(t, git.Process.Pid, os.Getpid()))
