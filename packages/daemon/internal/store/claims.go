@@ -1053,10 +1053,12 @@ func claimLive(alias string) string {
 }
 
 // LiveClaims reads every live claim of project (claimLive), with its pending delivery, in token
-// order, through claims_live: what the daemon's start builds a machine for (internal/daemon's
-// openSupervision; an over claim's machine is built on demand), and what the minute sweeps and the
-// pod update request act on. A stored locator that does not validate refuses the whole read,
-// naming the claim: a daemon that loaded it would believe in a process it has no way to act on. It
+// order, through claims_live: most of what the daemon's start builds a machine for
+// (internal/daemon's bootClaims, which also reads the over claims that owe the boot's relaunch,
+// OverClaimsOwingRelaunch; any other over claim's machine is built on demand), and what the minute
+// sweeps and the pod update request act on. A stored locator that does not validate refuses the
+// whole read, naming the claim: a daemon that loaded it would believe in a process it has no way
+// to act on. It
 // is LiveClaimsTx through a read-only transaction of its own, with the planner cost scoped to that
 // read (storetext.LiveRead), since under PostgreSQL's default the planner
 // reads the whole table instead once most of the project's claims are over.

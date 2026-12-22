@@ -201,8 +201,9 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 // sender below:
 //   - queryClaims, readClaims, liveRead, (*Store).readClaimsOnly, (*Store).claimColumn and
 //     (*Store).claimWhere are store's generic claim readers, used by ClaimTx, LiveClaimsTx,
-//     TreeLiveClaims, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx, ClaimOfProjectTx, GrantClaim,
-//     ShownClaimsTx, ShownClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
+//     TreeLiveClaims, OverClaimsOwingRelaunch, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx,
+//     ClaimOfProjectTx, GrantClaim, ShownClaimsTx, ShownClaimsPage, ClaimIssue, ClaimRole,
+//     ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
 //     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;

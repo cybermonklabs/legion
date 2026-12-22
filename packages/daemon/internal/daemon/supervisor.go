@@ -357,7 +357,9 @@ func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
-// LiveClaims is every claim of this daemon's project that is not over (store.LiveClaims).
+// LiveClaims is every claim of this daemon's project that is not over (store.LiveClaims): the
+// sweeps' and the pod update request's reading. The boot reads its own claims (bootClaims), which
+// also holds the over claims that owe its relaunch.
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }

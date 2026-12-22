@@ -339,12 +339,12 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 // reconciliation's proof (supervise.Machine.RelaunchUnfinished): a launch of this run whose record
 // of its process the store refused while the proof was missing.
 func (s *supervision) relaunchStranded(held []claim.Token) {
-	bootClaims := make(map[claim.Token]struct{}, len(held))
+	heldByTheBoot := make(map[claim.Token]struct{}, len(held))
 	for _, token := range held {
-		bootClaims[token] = struct{}{}
+		heldByTheBoot[token] = struct{}{}
 	}
 	for _, m := range s.supervisor.supervised() {
-		if _, boot := bootClaims[m.View().Claim.Token]; !boot {
+		if _, boot := heldByTheBoot[m.View().Claim.Token]; !boot {
 			m.RelaunchUnfinished()
 		}
 	}
