@@ -36,7 +36,7 @@ stale_plugin_baseline() {
   local baseline_root=$1 baseline_head baseline_old baseline_head_contract baseline_old_contract
   local baseline_main baseline_merge baseline_line baseline_held='' baseline_commit baseline_status
   local baseline_added baseline_intro baseline_before='' baseline_stamp baseline_old_stamp baseline_shallow
-  local baseline_entry=packages/daemon/internal/api/contract_20261220190937_stale-plugin-drain.go
+  local baseline_entry=packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go
   baseline_head=$(git -C "$baseline_root" rev-parse --verify --end-of-options 'HEAD^{commit}') || {
     stale_plugin_baseline_error 'HEAD names no commit of this repository'
     return 1

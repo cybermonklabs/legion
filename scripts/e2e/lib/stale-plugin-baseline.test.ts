@@ -35,9 +35,9 @@ const lib = join(import.meta.dir, "stale-plugin-baseline.sh");
 const scripts = join(import.meta.dir, "../..");
 const api = "packages/daemon/internal/api";
 const fixtures = "packages/contracts/fixtures/daemon-api";
-const repairId = "20261220190937";
+const repairId = "20261222033858";
 const repair = `${repairId}_stale-plugin-drain`;
-const later = "20261221090000_later";
+const later = "20261222090000_later";
 
 beforeAll(async () => {
   if (missing) return;
@@ -235,7 +235,7 @@ test("numeric fixture counts, not different stamps, determine whether contracts 
   repo.entry(later);
   repo.commit("different entry id, same number of fixtures");
   const lines = repo.selected(repo.boundary);
-  expect(lines[3]).toBe("v1:20261221090000");
+  expect(lines[3]).toBe("v1:20261222090000");
 });
 
 test("explicit revisions select exactly their commit, without the default's repair substitution", () => {

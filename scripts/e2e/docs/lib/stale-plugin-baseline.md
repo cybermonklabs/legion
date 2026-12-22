@@ -20,7 +20,7 @@ An empty root, empty explicit revision or wrong argument count is refused.
 The helper resolves `HEAD`, `origin/main` and their merge base.
 As `scripts/daemon-contract-order.sh` does, it finds the newest commit of main's first-parent history held by `HEAD`.
 Only that held history supplies the repair boundary: main may have advanced beyond a pull request's head.
-The boundary is the first parent of the commit that first introduces `packages/daemon/internal/api/contract_20261220190937_stale-plugin-drain.go` onto that history.
+The boundary is the first parent of the commit that first introduces `packages/daemon/internal/api/contract_20261222033858_stale-plugin-drain.go` onto that history.
 For a two-parent merge, it is main's parent, not the entry commit's parent on the feature branch, which may already contain the implementation.
 Later unrelated API entries do not move this boundary.
 
