@@ -6,7 +6,9 @@
 // the machine's own client, with every field the factory always gave it. Anything that stops the
 // person's route is an error, never the machine's client in its place, except in a process that
 // turns the person trade off (`PERSON_SIGNIN_TRADE=off`), which is the machine's own client
-// whatever the sign-in store holds, and reads none of it.
+// whatever the sign-in store holds, and reads none of it, and for a sign-in this machine cannot
+// renew that holds no live enrollment, which is passed over (`signin-pass-over.test.ts`). The
+// refusals below are of sign-ins whose enrollment the stub broker answers live.
 
 import { afterEach, expect, test } from "bun:test";
 import { createPublicKey, generateKeyPairSync } from "node:crypto";
@@ -19,6 +21,7 @@ import { serveMetadataIdentity } from "../../test/metadata-server";
 import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../test/sign-ins";
 import { type BrokerEnvironment, brokerTokenClient, PROJECTS_VAR } from "../environment";
 import {
+  NoSignInClientError,
   PERSON_TRADE_VAR,
   PERSON_VAR,
   SIGNIN_CLIENT_ID_VAR,
@@ -294,20 +297,62 @@ test("with no sign-in, the client is the machine's own: launcher_credential=fals
   expect(issuer.requests).toHaveLength(0);
 });
 
-test("a sign-in with no sign-in client configured is refused naming both variables and the person, and nothing trades", async () => {
+test("a sign-in with no sign-in client configured, whose enrollment is live, is refused naming both variables and where to set them, in fixed words, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
-  const env = await box(broker.url, issuer.url, [await signedIn(PERSON)]);
-  const refusal = await refusalOf({
+  const env = await box(broker.url, issuer.url, [
+    await signedIn(PERSON, { enrollment_id: "enr-live" }),
+  ]);
+  const unset = {
     ...env,
     [SIGNIN_CLIENT_ID_VAR]: undefined,
     [SIGNIN_CLIENT_SECRET_FILE_VAR]: undefined,
-  });
+  };
+  const refusal = await refusalOf(unset);
+  expect(refusal).toBeInstanceOf(NoSignInClientError);
+  // The box's environment names no HOME, so no settings file is read.
   expect(refusal?.message).toBe(
-    `${PERSON} is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`
+    `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
   );
+  // Fixed words: neither the person a record names nor the path under HOME, either of which a
+  // secret pasted into it would be, since a log prints the refusal whole.
+  const home = makeDirectory();
+  const named = (await refusalOf({ ...unset, HOME: home }))?.message;
+  expect(named).toBe(
+    `a person is signed in on this machine, and neither this process's environment nor ~/.config/agent-secrets/config names a sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`
+  );
+  expect(`${refusal?.message} ${named}`).not.toContain(PERSON);
+  expect(named).not.toContain(home);
   // A gap in the deployment, which no sign-in cures.
   expect(refusal?.message).not.toContain(SIGNIN_COMMAND);
-  expect(broker.trades).toHaveLength(0);
+  expect(broker.trades.filter((trade) => trade.form.has("subject_token"))).toHaveLength(0);
+});
+
+test("a sign-in client the environment leaves out is the machine's settings file's, as agent-secrets reads it, and the person trades", async () => {
+  // A session whose launcher handed it the broker and the machine identity but not the sign-in
+  // client, on a machine whose settings file names the client: `agent-secrets` in that session
+  // renews the sign-in with the file's client, and so does this one.
+  const { broker, issuer } = await stubs();
+  const env = await box(broker.url, issuer.url, [await signedIn(PERSON, { client_id: CLIENT_ID })]);
+  const home = makeDirectory();
+  const settings = join(home, ".config", "agent-secrets", "config");
+  await mkdir(join(home, ".config", "agent-secrets"), { recursive: true });
+  await writeFile(
+    settings,
+    `${SIGNIN_CLIENT_ID_VAR}=${CLIENT_ID}\n${SIGNIN_CLIENT_SECRET_FILE_VAR}=${env[SIGNIN_CLIENT_SECRET_FILE_VAR]}\n`,
+    { mode: 0o600 }
+  );
+  const client = await clientOf(
+    { ...env, HOME: home, [SIGNIN_CLIENT_ID_VAR]: undefined, [SIGNIN_CLIENT_SECRET_FILE_VAR]: "" },
+    "ses_01a9"
+  );
+  expect(client.describe()).toBe(`${PERSON}'s sign-in on this machine`);
+  expect((await client.token()).accessToken).toBe("broker-token-1");
+  expect(broker.trades[0]?.form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
+  expect(broker.trades[0]?.form.get("subject_token")).toBe(issuer.idTokens[0] as string);
+  // The issuer was asked as the file's client.
+  expect(issuer.requests.find((request) => request.path === "/token")?.form.get("client_id")).toBe(
+    CLIENT_ID
+  );
 });
 
 test("a sign-in client configured by half is refused, and nothing trades", async () => {
@@ -347,13 +392,16 @@ test("a box key that does not import is refused naming whose key it is, and noth
   expect(broker.trades).toHaveLength(0);
 });
 
-test("a sign-in made with another client than the configured one is refused, and nothing trades", async () => {
+test("a sign-in made with another client than the configured one, whose enrollment is live, is refused, and nothing trades", async () => {
   const { broker, issuer } = await stubs();
-  const record = await signedIn(PERSON, { client_id: "another-device-client" });
+  const record = await signedIn(PERSON, {
+    client_id: "another-device-client",
+    enrollment_id: "enr-live",
+  });
   const refusal = await refusalOf(await box(broker.url, issuer.url, [record]));
   expect(refusal?.message).toContain(`run: ${SIGNIN_COMMAND}`);
   expect(refusal?.message).toStartWith(`${PERSON} signed in with another client`);
-  expect(broker.trades).toHaveLength(0);
+  expect(broker.trades.filter((trade) => trade.form.has("subject_token"))).toHaveLength(0);
   expect(issuer.requests).toHaveLength(0);
 });
 

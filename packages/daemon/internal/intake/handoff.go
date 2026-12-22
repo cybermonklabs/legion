@@ -175,25 +175,24 @@ func DispatchOf(e HandoffEnvelope) (DispatchEvent, error) {
 type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
 
 // Handoffs is the project's durable hand-off consumer: the Legion project token its subjects and
-// its hand-offs name (claim.ProjectToken of the intake's project), its stream and its consumer,
-// and the run each of its deliveries is settled on (consumerRun), which keeps its failures and its
-// give-ups where the intake keeps its own. Its failure sweep runs every failureSweepEvery.
+// its hand-offs name (claim.ProjectToken of the intake's project), the naming its consumer is
+// selected through (consumerNaming, under the same mode and cutover marker as the intake's other
+// durables), its consumer, and the run each of its deliveries is settled on (consumerRun), which
+// keeps its failures and its give-ups where the intake keeps its own, under the logical name
+// whichever generation delivers them. Its failure sweep runs every failureSweepEvery.
 type Handoffs struct {
 	token    string
-	stream   jetstream.Stream
+	names    consumerNaming
 	consumer jetstream.Consumer
 	run      consumerRun
 }
 
 // OpenHandoffs creates or updates the project's durable hand-off consumer on
 // listenerwire.LegionHandoffSubject(<P>, ">"), P the Legion project token of spec's project
-// (claim.ProjectToken) (openHandoffConsumer). spec is the intake's own (the ConsumerSpec
-// OpenConsumers takes), so a hand-off the
-// loop keeps failing on is handled as an intake message that keeps failing is, under this
-// consumer's own name: delivered again at the same delays, given up under the same bound, kept in
-// the same record and counted in the same notice (consumeHandoff), and replayed through the loop
-// (GiveUps). Only the bound on one handling differs: AckWait, where an intake message's is
-// HandlerLimit.
+// (claim.ProjectToken), through the same naming and cutover gates as OpenConsumers. The hand-off
+// durable keeps no intake epoch. On fixed names a lost durable starts at the next hand-off;
+// on fresh names the selection record settles the name and start. The loop uses the same
+// failure and give-up records as intake, but bounds one handling by AckWait, not HandlerLimit.
 func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool, spec ConsumerSpec) (*Handoffs, error) {
 	if pool == nil {
 		return nil, errors.New("the hand-off consumer needs the Postgres pool its failures are kept in")
@@ -206,42 +205,40 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 	if err != nil {
 		return nil, err
 	}
-	stream, err := js.Stream(ctx, notificationStream)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", notificationStream, err)
-	}
+	logical := handoffConsumerName(token)
 	remade := &remadeFailures{}
-	consumer, err := openHandoffConsumer(ctx, stream, jetstream.ConsumerConfig{
-		Durable:       handoffConsumerName(token),
+	stream, names, err := openConsumerNaming(ctx, js, pool, spec, remade, logical)
+	if err != nil {
+		return nil, err
+	}
+	consumer, err := names.open(ctx, jetstream.ConsumerConfig{
+		Durable:       logical,
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
 	})
 	if err != nil {
+		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)
 	}
 	run := consumerRun{spec: spec, pool: pool, maxAge: stream.CachedInfo().Config.MaxAge, names: &issueNames{}, remade: remade}
-	return &Handoffs{token: token, stream: stream, consumer: consumer, run: run}, nil
+	return &Handoffs{token: token, names: names, consumer: consumer, run: run}, nil
 }
 
-// openHandoffConsumer updates the hand-off durable config names, keeping the start position it
-// was created with (JetStream refuses to change it), or creates it at the next hand-off. The
-// intake's epochs and checkpoints are its three durables' (OpenConsumers), and the hand-off
-// durable keeps none, so one JetStream lost starts again at the next hand-off: a hand-off
-// published while it was missing is not delivered to the loop, and the failure sweep gives up the
-// open failures it moved past.
-func openHandoffConsumer(ctx context.Context, stream jetstream.Stream, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	existing, err := stream.Consumer(ctx, config.Durable)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		config.DeliverPolicy = jetstream.DeliverNewPolicy
-		return stream.CreateConsumer(ctx, config)
+// Close releases the generation connections opened by OpenHandoffs. The caller owns the
+// connection passed to OpenHandoffs and stops Run before calling Close.
+func (h *Handoffs) Close() {
+	if h != nil && h.names != nil {
+		h.names.close()
 	}
-	if err != nil {
-		return nil, err
-	}
-	created := existing.CachedInfo().Config
-	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	return stream.UpdateConsumer(ctx, config)
+}
+
+// failureSweep is the hand-off consumer's failure sweep. It reads the consumer's ack floor through
+// the naming (h.names.info): on fresh names from the consumer the record selects, on fixed names
+// from the fixed name on the stream (fixedNaming.info).
+func (h *Handoffs) failureSweep() *failureSweep {
+	return &failureSweep{spec: h.run.spec, pool: h.run.pool, info: h.names.info,
+		names: []string{handoffConsumerName(h.token)}}
 }
 
 // Run hands every hand-off to handle until ctx ends (consumeHandoff), and beside it sweeps the
@@ -250,9 +247,9 @@ func (h *Handoffs) Run(ctx context.Context, handle HandoffHandler) error {
 	group, running := errgroup.WithContext(ctx)
 	group.Go(func() error { return h.consume(running, handle) })
 	group.Go(func() error {
-		sweep := &failureSweep{spec: h.run.spec, pool: h.run.pool, stream: h.stream, names: []string{handoffConsumerName(h.token)}}
-		return sweep.run(running, failureSweepEvery)
+		return h.failureSweep().run(running, failureSweepEvery)
 	})
+	group.Go(func() error { return h.names.watch(running) })
 	return group.Wait()
 }
 

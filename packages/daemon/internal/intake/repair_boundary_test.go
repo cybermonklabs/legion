@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -89,7 +90,7 @@ func TestRepairGiveUpKeepsAttemptsAcrossRestart(t *testing.T) {
 	spec.GiveUpAfter = time.Second
 	spec.NakDelay, spec.NakDelayCap = time.Millisecond, time.Millisecond
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	spec.Now = func() time.Time { return now }
+	spec.Clock = clocktest.New(now)
 	feed.renumbered(t, capturedIssueUpdatedEnvelope(t), 2)
 	raw, found, err := feed.read(ctx, "CAPTURE-3", 2)
 	if err != nil || !found {

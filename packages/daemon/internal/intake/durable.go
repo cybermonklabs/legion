@@ -69,12 +69,12 @@ func wakeConsumerConfig(spec ConsumerSpec) jetstream.ConsumerConfig {
 	}
 }
 
-// closeForGap holds d at its gap: the Dispatch durable's fetch stops and waits for the repair (a
-// Dispatch event applied before the events the gap lost could apply out of order), and the repairer
-// is woken. The GitHub and listener-wake fetches go on: their repair reads the present, not the
-// lost range. The caller holds mu, or is the only goroutine that knows the Consumers.
+// closeForGap holds Dispatch and GitHub fetches until their coverage repair commits. A Dispatch
+// event must not apply before the lost events, and GitHub delivery must not make the backlog look
+// complete while coverage is unresolved. The listener-wake fetch can continue: its lost reports
+// cannot be read again. The caller holds mu, or is the only goroutine that knows the Consumers.
 func (c *Consumers) closeForGap(d *durable) {
-	if d.kind == dispatchDurable {
+	if d.kind == dispatchDurable || d.kind == githubDurable {
 		d.gate.generation++
 		if d.gate.wait == nil {
 			d.gate.wait = make(chan struct{})

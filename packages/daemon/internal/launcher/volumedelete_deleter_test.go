@@ -524,7 +524,7 @@ const fillingLead = 4096
 //   - a removal that has reached three times fillingLead of the writer's names has made more than
 //     two passes' worth, and one with no bound on its passes fails there, on its own line, by
 //     count;
-//   - a removal that never answers fails at the hang guard, beforeDeadline, on its own line.
+//   - a removal that never answers fails at the hang guard, waitBound, on its own line.
 //
 // The writer is stopped, and the hook put back, in a cleanup registered after the caller's
 // t.TempDir, so it runs before that directory's removal and on every way out of the case, a
@@ -581,14 +581,14 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 			_ = os.Mkdir(filepath.Join(filling, fmt.Sprintf("d%07d", n)), 0o755)
 		}
 	}()
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, "the writer to have created names in the directory", func() bool {
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the writer to have created names in the directory", func() bool {
 		names, err := os.ReadDir(filling)
 		return err == nil && len(names) >= 100
 	})
 
-	// The hang guard is read before the removal's descriptor and goroutine exist: beforeDeadline
+	// The hang guard is read before the removal's descriptor and goroutine exist: waitBound
 	// fails the case when no time is left, and a failure there leaves neither behind.
-	guard := beforeDeadline(t)
+	guard := waitBound(t)
 	fd, err := unix.Dup(int(held.Fd()))
 	if err != nil {
 		t.Fatalf("a descriptor of the removal's own on the entry's directory: %v", err)
@@ -606,8 +606,8 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 		select {
 		case removal := <-answered:
 			return fmt.Sprintf("answered %v once the writer stopped", removal)
-		case <-time.After(cleanupBeforeDeadline(t)):
-			return "had not answered when the case gave up on it, at cleanupBeforeDeadline"
+		case <-time.After(cleanupBound(t)):
+			return "had not answered when the case gave up on it, at cleanupBound"
 		}
 	}
 	select {
@@ -620,7 +620,7 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 			reached.Load(), fillingLead, 2*fillingLead, drained())
 	case <-time.After(guard):
 		stopWriter()
-		t.Fatalf("the removal had not answered %v after it began, to 30 s before the test binary's deadline, and had reached %d of the writer's names: a removal that never answers; it %s",
+		t.Fatalf("the removal had not answered %v after it began, and had reached %d of the writer's names: a removal that never answers; it %s",
 			guard.Round(time.Second), reached.Load(), drained())
 	}
 	return nil
@@ -965,7 +965,7 @@ func holdOpen(t *testing.T, dir string) {
 	})
 	// ExtraFiles[0] is the child's descriptor 3.
 	fd := filepath.Join("/proc", strconv.Itoa(holder.Process.Pid), "fd", "3")
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, fd+" to name "+dir, func() bool {
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fd+" to name "+dir, func() bool {
 		target, err := os.Readlink(fd)
 		return err == nil && target == dir
 	})
@@ -994,7 +994,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	// The end of the requests, which the deleter answers by exiting: it then waits, a zombie,
 	// for whoever reaps it.
 	_ = remover.requests.Close()
-	testwait.WithinPolling(t, beforeDeadline(t), testwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
+	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	signals := make(chan os.Signal)
@@ -1068,6 +1068,7 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	// Not parallel: it writes the package variable trimDeleteLaunch (useContainedDeleter), which
 	// parallel tests read.
 	requireRoleNamespaces(t)
+	requireLongNameRefusal(t)
 	useContainedDeleter(t)
 	dir := t.TempDir()
 	handle, err := openVolumeDir(dir)
@@ -1105,6 +1106,27 @@ func TestTheDeleterAnswersARemovalItCannotMakeAsARefusal(t *testing.T) {
 	}
 	if _, err := os.Lstat(entry); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the entry the deleter answered removed is still there: %v", err)
+	}
+}
+
+// requireLongNameRefusal ends t, by skipOutsideCI, where this kernel answers the unlink of a name
+// longer than NAME_MAX, made through a directory's descriptor as the deleter makes it, with an
+// answer the deleter reads as an entry already gone (nil or ENOENT, treeRemoval.remove): a build
+// pod's gVisor answers ENOENT, so no refusal of such a name can be shown there. Any answer but
+// those and ENAMETOOLONG fails the test.
+func requireLongNameRefusal(t *testing.T) {
+	t.Helper()
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	switch err = unix.Unlinkat(int(dir.Fd()), strings.Repeat("x", 256), 0); {
+	case errors.Is(err, syscall.ENAMETOOLONG):
+	case err == nil, errors.Is(err, syscall.ENOENT):
+		skipOutsideCI(t, "this kernel answers the unlink of a name longer than NAME_MAX with %v, not ENAMETOOLONG, so the deleter reads it as an entry already gone and no refusal of such a name can be shown; run it on a native Linux kernel", err)
+	default:
+		t.Fatalf("the unlink of a name longer than NAME_MAX answered %v, neither ENAMETOOLONG nor an answer the deleter reads as gone", err)
 	}
 }
 
@@ -1149,7 +1171,7 @@ func TestADeleterThatIgnoresTheEndOfItsRequestsIsKilledAtTheGrace(t *testing.T) 
 	go func() { remover.close(); close(closed) }()
 	select {
 	case <-closed:
-	case <-time.After(beforeDeadline(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatalf("the remover's close had not returned %v after it began, with a child that ignores the end of its requests", time.Since(began))
 	}
 	took := time.Since(began)

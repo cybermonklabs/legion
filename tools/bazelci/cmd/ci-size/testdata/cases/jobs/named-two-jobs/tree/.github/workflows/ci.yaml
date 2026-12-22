@@ -1,0 +1,36 @@
+on: [merge_group]
+env:
+  CI_EXEMPT_RIG_JOB: test-rig test-rig-b
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo targets
+  rig-image:
+    needs: [targets]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-rig') && needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo image
+  test-rig:
+    needs: [targets, rig-image]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-rig') && needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [one, two, three]
+    steps:
+      - name: Run this rig's tests
+        run: bazel test --config=ci //packages/rig/${{ matrix.rig }}/...
+  test-rig-b:
+    needs: [targets, rig-image]
+    if: github.event_name != 'pull_request' && (inputs.job == '' || inputs.job == 'test-rig') && needs.targets.outputs.reach-test-rig == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      matrix:
+        rig: [four, five]
+    steps:
+      - name: Run this rig's tests
+        run: bazel test --config=ci //packages/rig/${{ matrix.rig }}/...

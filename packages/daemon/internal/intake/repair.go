@@ -174,7 +174,7 @@ func (c *Consumers) repairLoop(ctx context.Context, d *durable, handlers []Handl
 		if err != nil {
 			c.noteRepairError(ctx, d.name, gap.Epoch, err)
 			attempts++
-			now := c.spec.Now()
+			now := c.spec.Clock.Now()
 			if firstFailed.IsZero() {
 				firstFailed = now
 			}
@@ -852,7 +852,7 @@ func (c *Consumers) repairDispatchEvent(ctx context.Context, consumer string, it
 // bound a failed message is given up at is reached (giveUpDue). It answers whether it is given up.
 // A replay of a run gives up an event of it the same way (GiveUps.replayUnreadableRun).
 func noteRepairFailure(ctx context.Context, pool store.TxPool, spec ConsumerSpec, message record.IntakeMessage, attempt int, cause error) (bool, error) {
-	now := spec.Now()
+	now := spec.Clock.Now()
 	reason := record.GiveUpBound
 	if errors.As(cause, new(undecodableEvent)) {
 		reason = record.GiveUpUndecodable

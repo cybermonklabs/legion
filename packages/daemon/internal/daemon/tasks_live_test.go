@@ -109,23 +109,31 @@ var tasksControls = map[string]string{
 	// its step as another agent's (workflow's started), which a live claim leaves its session
 	// behind for (the outbox's prepareClaimForStep, supervise's revive).
 	"joined-tester-new-session": "joined-tester-session",
-	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
-	// on to its next step as a pass would, with no test again (workflow's settleAttestations), so
-	// c's reviewer starts before a corrected test passed.
-	"joined-review-early": "joined-review-sequence",
+	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them is not
+	// rejoined and moves on to its next step as a pass would, with no test again (the workflow core's
+	// settle pass), so the daemon refuses a's fixed completion and c's tester never runs again.
+	"joined-review-early": "joined-fix-ancestry",
+	// tasks.sh: a rejoined attester goes back to the step after its first attesting step (the
+	// workflow core's rejoinAttester), so the daemon starts c's reviewer once a's fix passes, before
+	// c's corrected test passed.
+	"joined-review-rejoin": "joined-review-sequence",
 	// the driver writes the first attempt's failing verdict on c's tester's row once it re-sends
 	// that delivery, as a daemon that took it would hold it.
 	"joined-stale-evidence": "joined-stale-rejected",
-	// tasks.sh: the attestation-validity predicate (workflow's attesterCovered, under taskAttested)
-	// takes an input's own-step pass, at its recorded implementation commit, for a missing
-	// certificate, every other rule of a certificate kept.
+	// tasks.sh: the old workflow package's attestation predicate (its attesterCovered, under
+	// taskAttested), which the driver asks, takes an input's own-step pass, at its recorded
+	// implementation commit, for a missing certificate, every other rule of a certificate kept.
 	"joined-own-pass-is-attested": "joined-merge-gated",
 	// tasks.sh: the same predicate no longer asks that a certificate be of the input's recorded
 	// implementation commit, the commit its read head was proved to hold, every other rule kept.
 	"joined-old-pass-attests": "joined-post-fix-unattested",
-	// tasks.sh: the merge gate (workflow's mergeAttested) asks every task of the plan to be done,
-	// the task that merges too, which is not done before it merges, so the gate stays closed.
+	// tasks.sh: the merge gate (the workflow core's mergeAttested) asks every task of the plan to be
+	// done, the task that merges too, which is not done before it merges, so the gate stays closed.
 	"joined-merge-never": "joined-merge-ready",
+	// tasks.sh: a rejoined attester that merges is rejoined at its merge, not at its first attesting
+	// step (the workflow core's rejoinAttester), so once a's fix passes the issue stands in merging
+	// before c's corrected test passed.
+	"joined-merge-rejoin": "joined-review-sequence",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.
 	"joined-retro-start-lost": "joined-retro-start",
@@ -565,19 +573,21 @@ func (l *tasksLive) yWaits(y liveTask, when string) {
 }
 
 // The versions of the plan of later-version, as the engine's test of the check writes them
-// (TestALaterVersionAddsChangesAndRemovesTasks): version 1 has a, which runs, and g, k and z, which
-// wait; version 2 adds f, which needs nothing and z now needs, changes g's steps and removes k;
-// version 3 changes the steps of the running a, and the control's version 3 changes only the
-// waiting g.
+// (TestALaterVersionAddsChangesAndRemovesTasks), but each task that implements has a step of its
+// own key after its implementer's that attests its work. The workflow asks that of each version it
+// applies (plan.UnattestedSince), in this test and in the engine's, whose task z has its own
+// tester: version 1 has a, which runs, and g, k and z, which wait; version 2 adds f, which needs
+// nothing and z now needs, changes g's steps and removes k; version 3 changes the steps of the
+// running a, and the control's version 3 changes only the waiting g.
 var (
 	changeV1 = tasksPlan{order: []string{"a", "g", "k", "z"}, needs: map[string][]string{"g": {"a"}, "k": {"a"}, "z": {"g", "k"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g", "k": "tester:k", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "tester:k", "z": "implementer:z reviewer:zr"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f", "g": "implementer:g reviewer:gr", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
 	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f", "g": "implementer:g tester:gt", "z": "implementer:z"}}
+		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr"}}
 )
 
 // laterVersion is the check later-version: while a runs its first step, version 2, which adds f,
@@ -649,9 +659,10 @@ func (l *tasksLive) laterVersion() {
 // needing a.
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
 
-// cyclePlan is the plan of cycle-refused: a needs b, and b needs a.
+// cyclePlan is the plan of cycle-refused: a needs b, and b needs a. Each task's reviewer attests its
+// work, so the control's cut of a's need leaves a plan register_plan takes.
 var cyclePlan = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": {"b"}, "b": {"a"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer"}}
+	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer"}}
 
 // cycleRefused is the check cycle-refused: register_plan of a plan whose a needs b and b needs a,
 // on an issue at admitted, is refused 409 PLAN_REFUSED, among its reasons the one that names the
@@ -1161,6 +1172,15 @@ var drainKinds = []string{string(record.OutboxKindSupervise), string(record.Outb
 // stepRecordsWait has passed fails the check naming it.
 func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep, bool) {
 	l.t.Helper()
+	return l.drainUntilOr(what, stop, nil)
+}
+
+// drainUntilOr is drainUntil, but a daemon that still holds work of the issue once stepRecordsWait
+// has passed is first judged by held, with that work, where held is not nil: a check whose judgment
+// names such work (a launch of a role it forbids in the interval) fails there, and drainUntilOr
+// fails the running check naming the work only where held returns.
+func (l *liveTasksRun) drainUntilOr(what string, stop func(taskStep) bool, held func(queued []string)) (*stepClaimant, taskStep, bool) {
+	l.t.Helper()
 	deadline := time.Now().Add(stepRecordsWait)
 	var quiet time.Time
 	for !l.done {
@@ -1192,6 +1212,9 @@ func (l *liveTasksRun) drainUntil(what string, stop func(taskStep) bool) (*stepC
 		}
 		if time.Now().After(deadline) {
 			l.tasksNow("when the drain for " + what + " ended")
+			if held != nil {
+				held(queued)
+			}
 			l.t.Fatalf("the daemon still held %v of %s after %s, so its work for the issue never drained while the walk waited for %s",
 				queued, l.key, stepRecordsWait, what)
 		}

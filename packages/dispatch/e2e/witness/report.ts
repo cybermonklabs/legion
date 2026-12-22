@@ -39,7 +39,7 @@ import { parseArgs } from "node:util";
 import type { WitnessRecord } from "./record";
 
 /** The largest document the tool writes, in bytes, its final newline counted. */
-export const DOCUMENT_LIMIT = 1024 * 1024;
+const DOCUMENT_LIMIT = 1024 * 1024;
 
 const SUMMARY = "witness-summary";
 
@@ -91,7 +91,7 @@ export function acrossBuilds(record: WitnessRecord): boolean {
 }
 
 /** What a record's run measured: `error` where it met one, else its judgement's verdict. */
-export function verdictOf(record: WitnessRecord): string {
+function verdictOf(record: WitnessRecord): string {
   if (record.errors.length > 0 || record.judgement === null) return "error";
   return record.judgement.verdict;
 }

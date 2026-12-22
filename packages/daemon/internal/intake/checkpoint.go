@@ -3,6 +3,9 @@ package intake
 import (
 	"context"
 	"time"
+	"slices"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -41,23 +44,34 @@ func (c *Consumers) checkpointLoop(ctx context.Context) error {
 // has not covered what lies below the floor), and so is one whose durable was never created. A
 // floor message that cannot be read keeps the checkpoint's time and cursor.
 func (c *Consumers) checkpointConsumer(ctx context.Context, d *durable) error {
-	epoch, found, err := c.latestEpoch(ctx, d.name)
-	if err != nil || !found || epoch.OpenedAt.IsZero() {
+	var epoch record.IntakeEpoch
+	var ready bool
+	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		var found bool
+		var err error
+		epoch, found, err = record.LatestIntakeEpoch(ctx, tx, d.name)
+		if err != nil || !found || epoch.OpenedAt.IsZero() {
+			return err
+		}
+		gaps, err := record.UnresolvedIntakeGaps(ctx, tx, []string{d.name})
+		ready = len(gaps) == 0
 		return err
-	}
-	if epoch.Gap != nil && epoch.Gap.ResolvedAt.IsZero() {
-		return nil
+	}); err != nil || !ready {
+		return err
 	}
 	stream, err := c.js.Stream(ctx, notificationStream)
 	if err != nil {
 		return err
 	}
-	consumer, err := stream.Consumer(ctx, d.name)
+	info, err := c.consumerInfo(ctx, d.name)
 	if err != nil {
 		return err
 	}
-	seq := consumer.CachedInfo().AckFloor.Stream
-	if seq == epoch.CheckpointSeq {
+	if !matchesEpoch(epoch, info) || !epoch.StreamCreated.Equal(stream.CachedInfo().Created.Truncate(time.Microsecond)) {
+		return nil
+	}
+	seq := info.AckFloor.Stream
+	if seq <= epoch.CheckpointSeq {
 		return nil
 	}
 	at, id, read := c.checkpointMetadata(ctx, stream, d, seq)
@@ -65,6 +79,11 @@ func (c *Consumers) checkpointConsumer(ctx context.Context, d *durable) error {
 		at = epoch.CheckpointTime
 	}
 	return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		return record.PutIntakeCheckpoint(ctx, tx, d.name, epoch.Epoch, seq, at, id)
+		return record.PutIntakeCheckpoint(ctx, tx, d.name, epoch.Epoch, epoch.FilterGeneration, seq, at, id)
 	})
+}
+
+func matchesEpoch(epoch record.IntakeEpoch, info *jetstream.ConsumerInfo) bool {
+	return epoch.Physical == info.Name && epoch.ConsumerCreated.Equal(info.Created.Truncate(time.Microsecond)) &&
+		slices.Equal(epoch.Filters, consumerFilters(info.Config))
 }

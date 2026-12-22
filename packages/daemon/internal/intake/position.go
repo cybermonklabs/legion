@@ -14,7 +14,7 @@ import (
 
 // streamPosition is where a durable consumer's message sits on the notification stream, or where
 // a repair's event sits in Dispatch's global log (origin record.IntakeOriginRepair, seq the event's
-// id and time its creation): the project whose consumer delivered it, that consumer, its sequence
+// id and time its creation): the project, the consumer's logical name (logicalConsumer), its sequence
 // and the time it was stored. openFailure says the message may have an open failure
 // (consumerRun.mayHaveFailed), which a fact's transaction deletes (clearOpenFailureIn), so a fact
 // that applies never leaves one behind.

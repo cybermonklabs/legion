@@ -15,19 +15,12 @@ import (
 )
 
 // intakeTables are the tables whose statements intake owns.
+// The shared consumernames/pgstore owns intake_consumers, outside the daemon module.
 var intakeTables = []string{"processed_events", "intake_epochs", "intake_failures"}
 
 // storeLayer is the store layer, by directory under packages/daemon: the only packages that may
 // send a statement on a table intake owns.
 var storeLayer = []string{"internal/record", "internal/store"}
-
-// intakeSQLExempt names the functions outside the store layer that send a statement on a table
-// intake owns, by file and function, each with why.
-var intakeSQLExempt = map[string]string{
-	"internal/daemon/launch_profile.go replayLaunches": "the boot's read of the launch rows with no applied fact is a " +
-		"statement over claims, which the claims inventory (store/testdata/claims-statements.txt) and its plan and " +
-		"trace tests key by this caller; it reads processed_events only to leave out a launch already applied",
-}
 
 // Only the store layer sends a statement on a table intake owns. The check reads every Go file of
 // the daemon module but its tests and lists each string literal outside the store layer that holds
@@ -35,7 +28,7 @@ var intakeSQLExempt = map[string]string{
 // a statement in the store layer too, so a walk that finds nothing fails instead of passing.
 func TestOnlyTheStoreLayerHoldsIntakeSQL(t *testing.T) {
 	t.Parallel()
-	for _, problem := range intakeSQLOutsideTheStore(t, "../..", intakeTables, intakeSQLExempt) {
+	for _, problem := range intakeSQLOutsideTheStore(t, "../..", intakeTables, nil) {
 		t.Error(problem)
 	}
 }

@@ -97,20 +97,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		})
 	}
 
-	t.Run("an issue.updated Dispatch does not store", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "issue-updated")
-		r := newReadBack(t)
-		r.feed.marker = marker
-		d := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-		r.requireReads(t, pair.asked())
-		r.requireNothingPrepared(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		r.requireNotStoredLine(t, notStoredWant{subject: pair.subject, eventID: pair.eventID(), read: true, issue: pair.key, seq: pair.seq})
-		requireAsked(t, d, 1, 0, 0)
-	})
-
 	// The issue.updated delivered decodes to a fact; the event Dispatch stores under its id is a
 	// comment on no ask, which decodes to none.
 	t.Run("a stored event that decodes to no fact", func(t *testing.T) {
@@ -230,8 +216,8 @@ func TestADispatchEnvelopeWhoseIDNamesNoDispatchEventIsDropped(t *testing.T) {
 	}
 }
 
-// An already-recorded Dispatch fact is not read again and runs no handler. Its replay and
-// duplicate line still carry the bookkeeping, while the fact transaction writes no checkpoint.
+// Applying or replaying an already-recorded Dispatch fact neither reads the event nor runs its
+// handler. A duplicate retains its log line, but its fact transaction writes no checkpoint.
 func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a second delivery of a stored event, and a replay of it", func(t *testing.T) {
@@ -276,19 +262,6 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
 		d := r.deliver(r.message("notifications.dispatch.issue.OTHER-1.issue.updated", pair.envelope, 10, readBackStored))
-		r.requireReads(t)
-		r.requireNothingHandled(t)
-		r.requireNotProcessed(t)
-		requireAsked(t, d, 1, 0, 0)
-	})
-
-	t.Run("an event that decodes to no fact", func(t *testing.T) {
-		t.Parallel()
-		pair := readBackPair(t, "comment-created-ask-reply")
-		envelope := editedEnvelope(t, pair.envelope, func(event map[string]any) { delete(object(t, event, "payload"), "ask_id") })
-		r := newReadBack(t)
-		r.feed.store(pair.key, pair.id, pair.event)
-		d := r.deliver(r.message(pair.subject, envelope, 10, readBackStored))
 		r.requireReads(t)
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)

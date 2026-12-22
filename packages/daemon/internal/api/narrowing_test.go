@@ -141,11 +141,13 @@ func droppedAt(t *testing.T, contract int) string {
 // caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
 // value off state, which follow its restore. The bands are read from the table rather than
 // written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Two bands write no line where their contract alone says they
-// should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
-// take `plan` from, because the earlier band already took `assignments` whole, and so drops
-// nothing; and below slotsReadingContract, workingHolderTimesContract's band finds no reading left
-// to take `working.oldest` from, because the earlier band already took `admission.slots` whole.
+// row rather than failing it. Four bands write no line where their contract alone says they
+// should: below assignmentsContract, assignmentPlanContract's band has no `assignments` to take
+// `plan` from; below slotsReadingContract, workingHolderTimesContract's band has no
+// `admission.slots` to take `working.oldest` from; below whyAndLineFieldsContract,
+// declaredWaitLineContract's band has no `waitingOn` left after the earlier band rebuilt the
+// waiting line's member from its place and length; and below intakeGiveUpsContract, the
+// `intakeGiveUps.repairs` band has no `intakeGiveUps` to take `repairs` from.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -160,9 +162,7 @@ func droppedAt(t *testing.T, contract int) string {
 // cachesSourceContract, so each is expected the caches source's line as well. Every caller below
 // OwnerPlanContract is expected the line of `holdReason`, and one from heldContract up the line
 // of the held words: below heldContract the band of that contract takes `admission.held` whole
-// first. Likewise a caller below intakeGiveUpsContract is expected no line of
-// `intakeGiveUps.repairs` (intakeCoverageGapContract's second band): the band of that contract
-// takes `intakeGiveUps` whole first.
+// first.
 func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
@@ -174,6 +174,9 @@ func narrowingsExpected(state State, contract int) []string {
 			continue
 		}
 		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
+			continue
+		}
+		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
 			continue
 		}
 		if narrowing.contract == entryNumber(intakeCoverageGapContract) && narrowing.dropped == "intakeGiveUps.repairs" && strip < intakeGiveUpsContract {
@@ -670,13 +673,12 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract the plan's band finds no assignment left, below
-		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
-		// reading left, and below intakeGiveUpsContract the band of `intakeGiveUps.repairs` finds no
-		// give-ups left, so none of the three writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-3+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's and the repair give-ups', the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-3, want)
+		// Earlier bands take the assignment, the slots reading, the declared wait and the
+		// intake give-ups from the oldest caller. None of their four later bands writes a line.
+		bands := len(stateNarrowings()) - 4
+		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != bands+3 {
+			t.Fatalf("a caller below every row expects %d lines, want %d bands plus the retired entries, the hold reason and the caches source: %v",
+				len(want), bands, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {

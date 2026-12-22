@@ -58,6 +58,8 @@ const (
 // zero for a consumer that ran before epochs were kept.
 type IntakeEpoch struct {
 	Consumer                string
+	Physical                string
+	ConsumerCreated         time.Time
 	Epoch                   int64
 	StreamCreated           time.Time
 	FilterGeneration        int64
@@ -70,25 +72,26 @@ type IntakeEpoch struct {
 	Gap                     *IntakeGap
 }
 
-const intakeEpochColumns = `consumer, epoch, stream_created, filter_generation, filters, start_seq,
+const intakeEpochColumns = `consumer, epoch, physical, consumer_created, stream_created, filter_generation, filters, start_seq,
 	checkpoint_seq, checkpoint_time, checkpoint_dispatch_id, chain_started_at, opened_at,
 	gap_from, gap_to, gap_reason, gap_resolved_at, gap_filters, gap_note, gap_given_up, gap_held, gap_repair_error`
 
 func scanIntakeEpoch(row pg.Row) (IntakeEpoch, error) {
 	var epoch IntakeEpoch
-	var created, chain, opened, resolved *time.Time
+	var consumerCreated, created, chain, opened, resolved *time.Time
 	var start, checkpoint int64
 	var dispatchID, from, to *int64
 	var reason, note, held, repairError *string
 	var filters []string
 	var givenUp bool
-	err := row.Scan(&epoch.Consumer, &epoch.Epoch, &created, &epoch.FilterGeneration, &epoch.Filters,
+	err := row.Scan(&epoch.Consumer, &epoch.Epoch, &epoch.Physical, &consumerCreated, &created, &epoch.FilterGeneration, &epoch.Filters,
 		&start, &checkpoint, &epoch.CheckpointTime, &dispatchID, &chain, &opened,
 		&from, &to, &reason, &resolved, &filters, &note, &givenUp, &held, &repairError)
 	if err != nil {
 		return IntakeEpoch{}, err
 	}
 	epoch.StartSeq, epoch.CheckpointSeq = uint64(start), uint64(checkpoint)
+	epoch.ConsumerCreated = utcOrZero(consumerCreated)
 	epoch.StreamCreated, epoch.ChainStartedAt, epoch.OpenedAt = utcOrZero(created), utcOrZero(chain), utcOrZero(opened)
 	if dispatchID != nil {
 		epoch.CheckpointDispatchID = *dispatchID
@@ -165,12 +168,12 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 	}
 	_, err = tx.Exec(ctx, pg.Write(`insert into intake_epochs
 		(consumer, epoch, stream_created, filter_generation, filters, start_seq, checkpoint_seq,
-		 checkpoint_time, checkpoint_dispatch_id, chain_started_at, gap_from, gap_to, gap_reason, gap_filters)
+		 checkpoint_time, checkpoint_dispatch_id, chain_started_at, gap_from, gap_to, gap_reason, gap_filters, physical, consumer_created)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9, 0),
-			case when $10 then $11::timestamptz else coalesce($11::timestamptz, now()) end, $12, $13, $14, $15)`,
+			case when $10 then $11::timestamptz else coalesce($11::timestamptz, now()) end, $12, $13, $14, $15, $16, $17)`,
 		epoch.Consumer, epoch.Epoch, timeOrNull(epoch.StreamCreated), epoch.FilterGeneration, epoch.Filters,
 		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID,
-		found, timeOrNull(epoch.ChainStartedAt), gapFrom, gapTo, gapReason, gapFilters))
+		found, timeOrNull(epoch.ChainStartedAt), gapFrom, gapTo, gapReason, gapFilters, epoch.Physical, timeOrNull(epoch.ConsumerCreated)))
 	if err != nil {
 		return IntakeEpoch{}, fmt.Errorf("start intake epoch for %s: %w", epoch.Consumer, err)
 	}
@@ -186,9 +189,9 @@ func StartIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeE
 func AdoptIntakeEpoch(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) (IntakeEpoch, error) {
 	if _, err := tx.Exec(ctx, pg.Write(`insert into intake_epochs
 		(consumer, epoch, stream_created, filter_generation, filters, start_seq, checkpoint_seq, checkpoint_time,
-		 checkpoint_dispatch_id, opened_at)
-		values ($1, 1, $2, 1, $3, $4, $5, $6, nullif($7, 0), now())`, epoch.Consumer, timeOrNull(epoch.StreamCreated), epoch.Filters,
-		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID)); err != nil {
+		 checkpoint_dispatch_id, opened_at, physical, consumer_created)
+		values ($1, 1, $2, 1, $3, $4, $5, $6, nullif($7, 0), now(), $8, $9)`, epoch.Consumer, timeOrNull(epoch.StreamCreated), epoch.Filters,
+		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID, epoch.Physical, timeOrNull(epoch.ConsumerCreated))); err != nil {
 		return IntakeEpoch{}, fmt.Errorf("adopt the durable %s's epoch: %w", epoch.Consumer, err)
 	}
 	stored, _, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
@@ -218,12 +221,24 @@ func AdoptIntakeStream(ctx context.Context, tx pg.Tx, consumer string, epoch int
 	return generation, err
 }
 
+// BindIntakeConsumer records the consumer JetStream selected. The reservation provides its start
+// for a sequence create; a first native create obtains its start from the selected consumer.
+func BindIntakeConsumer(ctx context.Context, tx pg.Tx, epoch IntakeEpoch) error {
+	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set physical = $3, consumer_created = $4, stream_created = $5,
+		start_seq = $6, checkpoint_seq = $7, checkpoint_time = $8, checkpoint_dispatch_id = nullif($9, 0),
+		opened_at = coalesce(opened_at, now()) where consumer = $1 and epoch = $2`,
+		epoch.Consumer, epoch.Epoch, epoch.Physical, epoch.ConsumerCreated, epoch.StreamCreated,
+		int64(epoch.StartSeq), int64(epoch.CheckpointSeq), epoch.CheckpointTime, epoch.CheckpointDispatchID))
+	return err
+}
+
 // PutIntakeCheckpoint writes the completed prefix. A dispatchID of 0, a checkpoint whose message
 // could not be read, keeps the cursor the epoch holds.
-func PutIntakeCheckpoint(ctx context.Context, tx pg.Tx, consumer string, epoch int64, seq uint64, at time.Time, dispatchID int64) error {
+func PutIntakeCheckpoint(ctx context.Context, tx pg.Tx, consumer string, epoch, generation int64, seq uint64, at time.Time, dispatchID int64) error {
 	_, err := tx.Exec(ctx, pg.Write(`update intake_epochs set checkpoint_seq = $3, checkpoint_time = $4,
 		checkpoint_dispatch_id = coalesce(nullif($5, 0), checkpoint_dispatch_id), checkpointed_at = now()
-		where consumer = $1 and epoch = $2`, consumer, epoch, int64(seq), at, dispatchID))
+		where consumer = $1 and epoch = $2 and filter_generation = $6 and checkpoint_seq <= $3`,
+		consumer, epoch, int64(seq), at, dispatchID, generation))
 	return err
 }
 

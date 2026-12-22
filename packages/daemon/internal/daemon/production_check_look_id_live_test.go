@@ -47,7 +47,7 @@
 //     part 6 in both of its orders: the store left as a daemon of the release before this change
 //     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
 //     What the way back does is the guide's section "Rolling back the release whose look report
-//     gives its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id
+//     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
 //     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. Each
 //     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
 //     whose tester the operator holds (part 3), a look whose check holds the id made for the
@@ -171,7 +171,7 @@ const (
 
 // lookIDWait bounds every wait of a step for the daemon to do what it is driven to: a step that
 // never sees it fails there, and the next step still runs, rather than every later step of the run
-// waiting out the test binary's deadline (testwait.Eventually).
+// waiting out the test binary's deadline.
 const lookIDWait = 2 * time.Minute
 
 // lookIDOutboxSweep is how often the fixtures' daemons sweep their outbox lanes
@@ -480,7 +480,6 @@ func (f *lookIDFixture) serve(key string, number int, head string) {
 		"number": number, "state": "open", "mergeable": true,
 		"base": map[string]string{"ref": lookIDBranch}, "head": map[string]string{"ref": claim.IssueBranch(key), "sha": head},
 	}
-	f.github.also[path+"/reviews"] = []any{}
 }
 
 // leaveStreamEmpty leaves the run's ENVOY_NOTIFICATIONS stream as the next fixture's proof
@@ -949,7 +948,7 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented it", Commit: lookIDHead,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s, want 200", status, body)
@@ -2822,7 +2821,7 @@ func (r *lookIDLive) newRunToTesting(f *lookIDFixture, tester *lookIDAgent, impl
 	f.nextPullRequest(f.key, f.number+1, lookIDHead2)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
 		GrantID: f.grant(imp.liveSession), Summary: "implemented the next run", Commit: lookIDHead2,
-		HandoffID: imp.handoff("implement"), HandoffVersion: 1,
+		Report: imp.liveSession.report("implement"),
 	}, false)
 	if status != http.StatusOK {
 		f.t.Fatalf("the new run's implementer completion = %d %s, want 200", status, body)
@@ -2943,7 +2942,7 @@ func (f *lookIDFixture) loggedIndex(from int, want func(loggedRecord) bool) int 
 // orders, the older start row after the boot's row, as the check names it, and before it.
 //
 // What the way back does is the guide's section "Rolling back the release whose look report gives
-// its look id" (docs/kubernetes.md), and which open looks the boot gives a new look id and a new
+// its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id and a new
 // task is workflow.Engine.RepairOpenChecks's, with its lookTaskGivesAnotherID. After the way back,
 // the seed of parts 1, 2, 3, 5, 6 and 8 leaves the check with no look id (seedOlder says where
 // such a check comes from), so where those parts leave a look open the boot finds it with no look
@@ -3116,7 +3115,7 @@ func (f *lookIDFixture) seedOlder(seed lookIDSeed) {
 // wayBack runs the way back of this release for the fixture's project with no daemon running, its
 // key in place of <PROJECT>, as an operator runs it: the block that ends the header of this
 // change's migration (migrations.WayBack), whose guide section, "Rolling back the release whose
-// look report gives its look id" (docs/kubernetes.md), says what it does. The base commit has no
+// look report gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), says what it does. The base commit has no
 // such migration.
 func (f *lookIDFixture) wayBack() {
 	f.t.Helper()

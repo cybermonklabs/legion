@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The machine a person signs in on in these tests and the fleet its entry lists it for. The
@@ -235,7 +237,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
 
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -568,16 +570,25 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 }
 
 // realSignIns is oauth.ExchangeConfig.PersonSignIns over the broker's own person_signins table, as
-// cmd/cipherd wires it where BROKER_PROJECT_ACCESS_URL is set (enroll.PersonSignIns(true)): the
-// sign-in recorded in the exchange's transaction, which holds the sign-in's row locked until the
-// trade commits.
-var realSignIns = enroll.PersonSignIns(true)
+// cmd/cipherd wires it where BROKER_PROJECT_ACCESS_URL is set (enroll.Service.PersonSignIns(true)):
+// the sign-in recorded in the exchange's transaction, which holds the sign-in's row locked until
+// the trade commits. Its enrollment service holds no store, since a sign-in is recorded, and what
+// it ends ended, in that transaction alone; what it ends cancels pending requests through the
+// requests package's PendingEnder.
+func realSignIns(t testing.TB) oauth.PersonSignIns {
+	t.Helper()
+	enrollments, err := enroll.New(&enroll.Service{}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	return enrollments.PersonSignIns(true)
+}
 
 const approveBoxSession = "box-approve"
 
 func newApproveSignInFixture(t *testing.T) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+	return newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
 }
 
 func (f *signInFixture) approveTrade(t *testing.T, box *ecdsa.PrivateKey, ask bool) (int, map[string]any) {
@@ -829,7 +840,7 @@ func TestTheFlagOnASignInMadeWithoutItIsRefused(t *testing.T) {
 func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(c *oauth.Config) {
-		c.Exchange.PersonSignIns = realSignIns
+		c.Exchange.PersonSignIns = realSignIns(t)
 		c.Approve = approveSettings()
 	})
 	for _, row := range []struct {
@@ -887,7 +898,7 @@ func TestTheFlagBesideAnythingButAPersonsOrdinaryTradeIsRefused(t *testing.T) {
 func TestABrokerWithNoDeviceGrantRefusesTheFlag(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
-		c.Exchange.PersonSignIns = realSignIns
+		c.Exchange.PersonSignIns = realSignIns(t)
 		c.VerificationURL = ""
 	})
 	status, body := f.approveTrade(t, newKey(t), true)
@@ -959,20 +970,22 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 		Origins:   []string{"https://dispatch.example"},
 		Replay:    unusedProofs{},
 		Address:   func(r *http.Request) string { return r.RemoteAddr },
+		// The test reads what the broker answers, not its five-second bound.
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("ciphertoken.New: %v", err)
 	}
 	caller = liveCaller(t, verifier, token)
 	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
-		t.Errorf("Verifier.Live = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+		t.Errorf("Verifier.LiveUntil = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
 	}
 }
 
-// enrollments is the enrollment service over f's database, which ends a sign-in and a credential
-// as the broker's routes do.
+// enrollments is the enrollment service over f's database (fixture.enrolled), which ends a sign-in
+// and a credential as the broker's routes do.
 func (f *fixture) enrollments() *enroll.Service {
-	return &enroll.Service{Store: &store.Store{Pool: f.pool}}
+	return f.enrolled
 }
 
 // revokeSignIn revokes the sign-in of person on box as the sign-ins route does
@@ -1206,7 +1219,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 	})
 	t.Run("a machine login's, once its credential is ended", func(t *testing.T) {
 		token, credential, _ := machineRead(t)
-		inTx(t, func(tx pgx.Tx) error { return enroll.RevokeReusedCredential(ctx, tx, credential) })
+		inTx(t, func(tx pgx.Tx) error { return f.enrollments().RevokeReusedCredential(ctx, tx, credential) })
 		notLive(t, token, "its credential was revoked")
 	})
 	t.Run("a machine login's, once its subject expires", func(t *testing.T) {
@@ -1229,7 +1242,7 @@ func TestANarrowedTokenEndsWithWhatItWasTradedFrom(t *testing.T) {
 		notLive(t, token, "its sign-in was revoked")
 	})
 	t.Run("a person's, whose trade commits while the revoke waits on the sign-in's row", func(t *testing.T) {
-		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns })
+		g := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
 		box := newKey(t)
 		g.exchanged(t, g.personTrade(t, narrowedBoxSession), box)
 		var signIn string

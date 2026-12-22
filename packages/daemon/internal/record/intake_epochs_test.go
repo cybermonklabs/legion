@@ -24,13 +24,13 @@ func TestACheckpointWithNoDispatchIDKeepsTheCursorTheEpochHolds(t *testing.T) {
 			CheckpointSeq: 3, CheckpointTime: at, CheckpointDispatchID: 7})
 		must(t, err)
 		must(t, MarkIntakeEpochOpened(ctx, tx, epoch.Consumer, epoch.Epoch))
-		must(t, PutIntakeCheckpoint(ctx, tx, epoch.Consumer, epoch.Epoch, 4, at.Add(time.Second), 0))
+		must(t, PutIntakeCheckpoint(ctx, tx, epoch.Consumer, epoch.Epoch, epoch.FilterGeneration, 4, at.Add(time.Second), 0))
 		latest, found, err := LatestIntakeEpoch(ctx, tx, epoch.Consumer)
 		must(t, err)
 		if !found || latest.CheckpointSeq != 4 || latest.CheckpointDispatchID != 7 {
 			t.Fatalf("the epoch after a checkpoint with no Dispatch id = %+v (found %t), want checkpoint 4 and the cursor 7 kept", latest, found)
 		}
-		must(t, PutIntakeCheckpoint(ctx, tx, epoch.Consumer, epoch.Epoch, 5, at.Add(2*time.Second), 9))
+		must(t, PutIntakeCheckpoint(ctx, tx, epoch.Consumer, epoch.Epoch, epoch.FilterGeneration, 5, at.Add(2*time.Second), 9))
 		latest, _, err = LatestIntakeEpoch(ctx, tx, epoch.Consumer)
 		must(t, err)
 		if latest.CheckpointDispatchID != 9 {

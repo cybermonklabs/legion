@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -37,59 +39,35 @@ func (c *Consumers) openConsumer(ctx context.Context, d *durable, config jetstre
 	if err != nil {
 		return nil, err
 	}
-	existing, err := c.stream.Consumer(ctx, d.name)
-	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return c.createConsumer(ctx, d, fresh, config)
-	}
-	if err != nil {
-		return nil, err
-	}
-	created := existing.CachedInfo().Config
-	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
-	updated, err := c.stream.UpdateConsumer(ctx, config)
-	if err != nil {
-		return nil, err
-	}
-	info := fresh.CachedInfo()
-	ack := existing.CachedInfo().AckFloor.Stream
-	epoch, found, err := c.latestEpoch(ctx, d.name)
-	if err != nil {
-		return nil, err
-	}
-	at, id, read := c.checkpointMetadata(ctx, fresh, d, ack)
-	switch {
-	case !found:
-		if !read {
-			at = info.State.LastTime
-		}
-		if at.IsZero() {
-			at = c.spec.Now()
-		}
-		if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-			var err error
-			epoch, err = record.AdoptIntakeEpoch(ctx, tx, record.IntakeEpoch{Consumer: d.name, StreamCreated: info.Created,
-				Filters: consumerFilters(config), StartSeq: max(uint64(1), created.OptStartSeq), CheckpointSeq: ack,
-				CheckpointTime: at, CheckpointDispatchID: id})
-			return err
-		}); err != nil {
-			return nil, err
-		}
-	case epoch.StreamCreated.IsZero() && read:
-		// An epoch carried from the position the release before kept, read at the durable's ack
-		// floor, so it has the floor's Dispatch cursor from this first open.
-		if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-			return record.PutIntakeCheckpoint(ctx, tx, d.name, epoch.Epoch, ack, at, id)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		_, err := record.AdoptIntakeStream(ctx, tx, d.name, epoch.Epoch, info.Created, consumerFilters(config))
+	var previous record.IntakeEpoch
+	var found bool
+	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		previous, found, err = record.LatestOpenedIntakeEpoch(ctx, tx, d.name)
 		return err
 	}); err != nil {
 		return nil, err
 	}
-	return updated, nil
+	var consumer jetstream.Consumer
+	switch names := c.names.(type) {
+	case *fixedNaming:
+		if err := names.rereadMarker(ctx); err != nil {
+			return nil, err
+		}
+		consumer, err = c.openFixedEpoch(ctx, d, fresh, config, previous, found)
+	case *durableNames:
+		consumer, err = c.openFreshEpoch(ctx, d, names, fresh, config, previous, found)
+	default:
+		return nil, errors.New("the intake consumer naming is not initialized")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := c.bindEpoch(ctx, d, fresh, consumer.CachedInfo()); err != nil {
+		return nil, err
+	}
+	c.created = fresh.CachedInfo().Created
+	return consumer, nil
 }
 
 // checkpointMetadata reads the message at stream sequence seq: the time JetStream stored it and,
@@ -140,62 +118,143 @@ func (c *Consumers) newestDispatchID(ctx context.Context) int64 {
 	return 0
 }
 
-// createConsumer creates d's durable again, after the epoch that measures where it starts. The
-// epoch is measured against the latest epoch whose durable JetStream created (an epoch whose create
-// failed is abandoned, and measured again here): with none, the consumer's first epoch starts at
-// the next message, with the newest Dispatch message's id as its cursor. Otherwise it
-// starts after the latest epoch's checkpoint, recording a gap where the stream no longer holds that
-// start (measureEpoch). A gap closes the durable's gate before the durable exists, so no fetch runs
-// ahead of its repair. A durable made at the next message, or past a gap, may have missed events
-// the stream passed before it, which the spec's DispatchGap is told of (toldOfGap). Its caller
-// holds mu, or runs before Run: the stream's creation time it reads, which a stream made again
-// changes, is what each message's position names from then on (consumeConsumer).
-func (c *Consumers) createConsumer(ctx context.Context, d *durable, fresh jetstream.Stream, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	var previous record.IntakeEpoch
-	var found bool
-	if err := readTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		previous, found, err = record.LatestOpenedIntakeEpoch(ctx, tx, d.name)
-		return err
-	}); err != nil {
+func (c *Consumers) openFixedEpoch(ctx context.Context, d *durable, stream jetstream.Stream, config jetstream.ConsumerConfig,
+	previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
+	existing, err := c.stream.Consumer(ctx, d.name)
+	if err == nil {
+		created := existing.CachedInfo().Config
+		config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
+		return c.stream.UpdateConsumer(ctx, config)
+	}
+	if fault.NATS(fault.NATSConsumerGet, err).Class != fault.Gone {
 		return nil, err
 	}
-	epoch := c.measureEpoch(ctx, d, fresh, config, previous, found)
+	epoch := c.measureEpoch(ctx, d, stream, config, previous, found)
 	if found {
 		if err := readRemadeFailures(ctx, c.pool, c.spec.Project, d.name, c.remade); err != nil {
 			return nil, err
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, epoch.StartSeq
 	} else {
-		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverNewPolicy, 0
+		config.DeliverPolicy = jetstream.DeliverNewPolicy
 	}
+	if err := c.prepareEpoch(ctx, d, epoch, d.name); err != nil {
+		return nil, err
+	}
+	consumer, err := c.stream.CreateConsumer(ctx, config)
+	if err == nil && (!found || epoch.Gap != nil) {
+		c.spec.toldOfGap(d.name)
+	}
+	return consumer, err
+}
+
+func (c *Consumers) openFreshEpoch(ctx context.Context, d *durable, names *durableNames, stream jetstream.Stream,
+	config jetstream.ConsumerConfig, previous record.IntakeEpoch, found bool) (jetstream.Consumer, error) {
+	sameProof := found && !previous.StreamCreated.IsZero()
+	var lower uint64
+	first := names.first
+	if sameProof {
+		start := c.measureEpoch(ctx, d, stream, config, previous, true).StartSeq
+		lower = start
+		first = func(context.Context) (consumernames.Start, error) {
+			return consumernames.Start{Seq: start}, nil
+		}
+	}
+	return names.openWithStart(ctx, config, first, lower, func(ctx context.Context, physical string, reserved consumernames.Start) error {
+		epoch := c.measureEpoch(ctx, d, stream, config, previous, sameProof)
+		if reserved.Native == "" {
+			// The reserved start includes an operator's earlier replay boundary.
+			epoch.StartSeq = reserved.Seq
+			epoch.CheckpointSeq = min(epoch.CheckpointSeq, reserved.Seq-1)
+		}
+		if err := c.prepareEpoch(ctx, d, epoch, physical); err != nil {
+			return err
+		}
+		if reserved.Native == consumernames.NativeNew || epoch.Gap != nil {
+			c.spec.toldOfGap(d.name)
+		}
+		return nil
+	})
+}
+
+func (c *Consumers) prepareEpoch(ctx context.Context, d *durable, epoch record.IntakeEpoch, physical string) error {
+	epoch.Physical = physical
 	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		epoch, err = record.StartIntakeEpoch(ctx, tx, epoch)
+		_, err := record.StartIntakeEpoch(ctx, tx, epoch)
 		return err
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	if epoch.Gap != nil {
 		c.closeForGap(d)
-		c.spec.Logger.Warn("intake: a consumer lost a stream range; repair is pending", "consumer", d.name, "epoch", epoch.Epoch,
+		c.spec.Logger.Warn("intake: a consumer lost a stream range; repair is pending", "consumer", d.name,
 			"from", epoch.Gap.From, "to", epoch.Gap.To, "reason", epoch.Gap.Reason)
 	}
-	consumer, err := c.stream.CreateConsumer(ctx, config)
+	return nil
+}
+
+// bindEpoch completes the prepared epoch of the selected consumer, including a create that
+// reached JetStream before the daemon could publish the selection. An existing durable from
+// before epochs takes its actual floor, not the old greatest-applied position.
+func (c *Consumers) bindEpoch(ctx context.Context, d *durable, stream jetstream.Stream, info *jetstream.ConsumerInfo) error {
+	created := stream.CachedInfo().Created
+	epoch, found, err := c.latestEpoch(ctx, d.name)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
-		return record.MarkIntakeEpochOpened(ctx, tx, d.name, epoch.Epoch)
-	}); err != nil {
-		return nil, err
+	prepared := found && epoch.Physical == info.Name && epoch.StreamCreated.Equal(created.Truncate(time.Microsecond))
+	bound := prepared && epoch.ConsumerCreated.Equal(info.Created.Truncate(time.Microsecond))
+	filters := consumerFilters(info.Config)
+	if bound {
+		if slices.Equal(epoch.Filters, filters) {
+			return nil
+		}
+		return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+			_, err := record.AdoptIntakeStream(ctx, tx, d.name, epoch.Epoch, created, filters)
+			return err
+		})
 	}
-	c.created = fresh.CachedInfo().Created
-	if !found || epoch.Gap != nil {
-		c.spec.toldOfGap(d.name)
+	legacy := found && epoch.Physical == ""
+	if !prepared && !legacy && found {
+		epoch = c.measureEpoch(ctx, d, stream, info.Config, epoch, true)
+		epoch.Physical, epoch.ConsumerCreated = info.Name, info.Created
+		if err := c.prepareEpoch(ctx, d, epoch, info.Name); err != nil {
+			return err
+		}
+		epoch, _, err = c.latestEpoch(ctx, d.name)
+		if err != nil {
+			return err
+		}
 	}
-	c.spec.Logger.Info("intake: a durable consumer is created at its checkpoint", "consumer", d.name, "epoch", epoch.Epoch, "start", epoch.StartSeq)
-	return consumer, nil
+	if !prepared || info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+		ack := info.AckFloor.Stream
+		at, id, read := c.checkpointMetadata(ctx, stream, d, ack)
+		if !read {
+			at = stream.CachedInfo().State.LastTime
+			if at.IsZero() {
+				at = c.spec.Clock.Now()
+			}
+		}
+		epoch.StartSeq = info.Config.OptStartSeq
+		if epoch.StartSeq == 0 {
+			epoch.StartSeq = max(uint64(1), info.Delivered.Stream+1)
+		}
+		if epoch.Gap == nil {
+			epoch.CheckpointSeq, epoch.CheckpointTime = ack, at
+			if id != 0 {
+				epoch.CheckpointDispatchID = id
+			}
+		}
+	}
+	epoch.Consumer, epoch.Physical, epoch.ConsumerCreated, epoch.StreamCreated = d.name, info.Name, info.Created, created
+	epoch.Filters = filters
+	return writeTyped(ctx, c.pool, func(ctx context.Context, tx pg.Tx) error {
+		if !found {
+			_, err := record.AdoptIntakeEpoch(ctx, tx, epoch)
+			return err
+		}
+		return record.BindIntakeConsumer(ctx, tx, epoch)
+	})
 }
 
 // measureEpoch is the epoch d's durable is created at, read against the stream as it is now.
@@ -216,7 +275,7 @@ func (c *Consumers) measureEpoch(ctx context.Context, d *durable, fresh jetstrea
 	if !found {
 		epoch.StartSeq, epoch.CheckpointSeq, epoch.CheckpointTime = info.State.LastSeq+1, info.State.LastSeq, info.State.LastTime
 		if epoch.CheckpointTime.IsZero() {
-			epoch.CheckpointTime = c.spec.Now()
+			epoch.CheckpointTime = c.spec.Clock.Now()
 		}
 		if d.kind == dispatchDurable {
 			epoch.CheckpointDispatchID = c.newestDispatchID(ctx)
