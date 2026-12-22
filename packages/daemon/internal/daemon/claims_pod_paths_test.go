@@ -196,8 +196,8 @@ func TestPodPathsReadOnlyTheirIssuesClaims(t *testing.T) {
 		if err := runner.execute(ctx, row); err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 			t.Errorf("the start = %v, want a wait that begins %q", err, startWaitToldPrefix)
 		}
-		if notices := outboxPodWaitHeld(t, runner, issue.Key); len(notices) != 1 {
-			t.Errorf("the start queued %d pod-wait-held notices, want one", len(notices))
+		if faults := podWaitFaults(t, runner, issue.Key); len(faults) != 1 {
+			t.Errorf("the start recorded %d pod wait faults, want one", len(faults))
 		}
 		requireOneIssueReads(t, "the podless wait notice", issue.Key, claimsReads(t, trace.since(0)), false)
 	})

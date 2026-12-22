@@ -146,15 +146,13 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 
 // claimWriteRefused tells who must know that the store refused a claim write for good
 // (intake.ClaimWriteRefused): the architect the notice's walk reaches, unless the claim is the
-// tree root's own architect, and the controller, in a row of its own (noticeWithController, or
-// that row alone where no architect is told). The roles told are those a run of provider errors
-// tells (the daemon's providerErrorRunReached):
+// tree root's own architect, and the alert sink, in a separate outbox row:
 //
-//   - a phase worker's claim tells the architect that owns the issue and the controller;
-//   - the tree root's architect's own claim tells the controller alone, since its notice would
+//   - a phase worker's claim tells the architect that owns the issue;
+//   - the root architect's claim routes only to the alert sink, since an architect notice would
 //     reach the claim it is about;
-//   - a child's own architect's claim tells the architect above that child, where the walk of
-//     the notice's kind starts (record.NoticeStartsAtParent), and the controller.
+//   - a child's architect claim tells the architect above that child, where the notice's walk
+//     starts.
 //
 // The fact's event id keeps the telling to once for each claim, generation, SQLSTATE and
 // constraint (the daemon's workflowRuntime.claimWriteRefused), so nothing here counts. An issue

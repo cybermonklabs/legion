@@ -18,6 +18,7 @@ Without `--since`, the command lists the full history.
 Each fault names the issue, or the project for a project-wide fault, and includes its evidence.
 The daemon keeps these records even if no controller is registered.
 For an issue fault, Dispatch also keeps a message on the issue.
+The daemon does not send the controller copies of these intake, architect, provider or pod faults.
 
 To receive new faults, choose a session with access to the project.
 In that session, use `envoy_role_set` with `{"role":"legion-example-operator"}` for project `EXAMPLE`.
@@ -941,9 +942,9 @@ For a Claude Code claim, a prompt's provider error counts in no run if the daemo
 another turn's clean report numbered after the prompt's turn. If the error arrives first, it counts
 like any other, until a clean turn ends the run. Either way, its task is still sent again on the
 ladder when the error can clear.
-A run of a phase worker's claim goes to the issue's architect and to the project's controller.
-A run of a child architect's claim goes to its parent's architect and to the controller.
-For the root architect's claim, the daemon records an operator fault and keeps the controller notice.
+A run of a phase worker's claim goes to the issue's architect.
+A run of a child architect's claim goes to its parent's architect.
+For the root architect's claim, the daemon records an operator fault.
 The count does not hold or stop the claim. A prompt's task is still kept and sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
@@ -985,16 +986,10 @@ The architect uses `escalate` with `to: "operator"`. The reason includes the cla
 The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
 The notice tells the operator where to find those lines.
 
-**When the memory guard of the controller's own pod ends one of the controller's programs**, the
-controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
-`tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
-notice names the program by its executable, with none of its arguments, and its pid, the memory
-it held, the pod's reading and the pod's limit. The controller's session and the pod's other
-processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
-sends twice is still one notice. The notice's own reason tells the controller what to do: not to
-run the same program again unchanged, but to bound its output or send heavy work where the
-deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution; completion is uncertain` at that moment is that kill.
+**When the memory guard or the kernel ends a process in the controller's pod**, read the project-level `memory-guard-kill` fault.
+The fault names the executable without arguments, its process ID, the pod, the measured memory and the limit.
+Repeated reports of the same kill record one fault.
+Normal supervision recovers the session if the kernel stopped its agent.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on) the daemon stops relaunching it and holds the issue. The daemon logs JSON
@@ -1456,9 +1451,8 @@ whose `legion` calls this daemon refuses is given its task only once the process
 starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
 whole of the refusal.
 
-Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
+The state carries no per-claim record of a refresh that is not finishing.
+An update-round fault refers to a pod replacement, not to a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -2813,9 +2807,8 @@ as handled and moves past it. The daemon writes one error line, `intake: a messa
 with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
 start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
 in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it. While a controller is registered, the daemon also tells it: one
-`intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
-(`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
+discard closes it.
+The `intake-gave-up` operator fault counts the give-ups in one minute and names up to 100 of them.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2849,8 +2842,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
-   The controller reads the counts in `read_state`'s summary, as
-   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
+   Use the intake record IDs in the fault to find the full errors.
 2. **Find the cause in the last error.** The subject names the event:
    `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
    `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log
@@ -3163,9 +3155,8 @@ tells nothing: that completion decides the issue.
     settlement envelope that it cannot decode at all, such as one whose source is not `github`, at
     its first delivery ([A message the intake gave up](#a-message-the-intake-gave-up)). It keeps the
     message in its database and writes the error line `intake: a message was given up`, with the
-    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps`. While a
-    controller is registered, the `intake-gave-up` notice also counts it. A settlement delivered
-    again after it applied writes no line.
+    reason `undecodable` and the `subject`. The state counts the message in `intakeGiveUps` and in
+    its minute's `intake-gave-up` fault. A settlement delivered again after it applied writes no line.
 
   A published settlement with no new `CI settled` message, no drop line and no give-up line is one
   of four things:

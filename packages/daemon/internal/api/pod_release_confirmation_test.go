@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -47,8 +49,7 @@ func newPodReleaseHarness(t *testing.T) *harness {
 }
 
 // declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
-// daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the two notices the daemon writes for it, of kind workspace-no-reader.
+// daemon's workspace check records one.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -61,14 +62,17 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 		if err != nil {
 			t.Fatalf("encode the architect's notice: %v", err)
 		}
-		controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}, at)
-		if err != nil {
-			t.Fatalf("encode the controller's notice: %v", err)
-		}
+		operator := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}
 		decline.NoReader = &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Operator: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
+					Kind: "workspace-no-reader", Issue: issue, Dedupe: "no-reader/" + issue + "/" + pod,
+					Evidence: operator, OpenedAt: at,
+				}, true)
+				return err
+			}}
 	}
 	if _, err := h.store.DeclineLeftPodClose(context.Background(), testProject, issue, decline); err != nil {
 		t.Fatalf("decline the close of %s's pod %s for %s: %v", issue, pod, reason, err)
@@ -248,6 +252,27 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	h.runtime.ScriptIssuePod(issue, "pod-a")
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed.Add(30*time.Minute))
+	read := confirmed(t, h.operator(http.MethodGet, podReleaseRecordsRoute+"?issue="+issue, nil))
+	if len(read.Observations) != 1 || read.Observations[0].ArchitectNotice.OutboxID <= 0 ||
+		read.Observations[0].ControllerNotice != nil {
+		t.Fatalf("read before seeding a historical copy = %+v, want one architect receipt and no controller receipt", read.Observations)
+	}
+	legacy, err := record.NewOutboxRow(issue, record.ControllerNotice{
+		Kind: record.WorkspaceNoReaderNotice, Reason: "No path could read its workspace.",
+	}, observed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		id, err := record.NewStore().EnqueueID(ctx, tx, legacy)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = $1 where issue = $2 and pod_uid = 'pod-a'`, id, issue)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the historical controller copy: %v", err)
+	}
 	view := confirmed(t, h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
 		GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a",
 		Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
@@ -256,6 +281,9 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 		t.Fatalf("the confirmation answered %+v, want one observation and one confirmation", view)
 	}
 	o, c := &view.Observations[0], &view.Confirmations[0]
+	if o.ControllerNotice == nil || !o.ControllerNotice.Queued || o.ControllerNotice.OutboxID <= 0 {
+		t.Fatalf("read did not preserve the historical controller receipt: %+v", o.ControllerNotice)
+	}
 	o.ArchitectNotice.OutboxID, o.ControllerNotice.OutboxID = 41, 42
 	o.ArchitectNotice.NextAt, o.ControllerNotice.NextAt = new(observed), new(observed)
 	c.ID, c.ConfirmedAt = 3, observed.Add(time.Hour)

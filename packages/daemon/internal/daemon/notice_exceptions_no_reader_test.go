@@ -47,19 +47,19 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
-	controller := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, rig.clock)
+	evidence := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
-		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Operator: recordPodFaultOnDecline(record.OperatorFault{Kind: "workspace-no-reader", Issue: "LEGION-1",
+				Dedupe: "workspace-no-reader/LEGION-1/pod-a", Evidence: evidence, OpenedAt: rig.clock})}}); err != nil || !told {
+		t.Fatalf("record the read of pod-a = %t, %v; want its architect notice and fault", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
-	// The store queues the two rows due at its own moment (now()), which is after the clock was
-	// read, so the runner's clock starts there and the rows are due at its first run.
+	// The store queues the rows at its own moment, after the test clock was read.
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
-		t.Fatalf("read when the two rows are due: %v", err)
+		t.Fatalf("read when the rows are due: %v", err)
 	}
 	rig.clock = rig.clock.UTC()
 	return rig

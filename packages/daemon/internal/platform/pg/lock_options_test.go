@@ -44,7 +44,7 @@ func TestLockRejectsQueryOptionsAndRewritersBeforeSending(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				before := len(sent.with("pg_advisory"))
 				err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
-					statement := Lock(KeyIntakeGiveUpNotice, row.arg)
+					statement := Lock(KeyOutboxLifecycle, row.arg)
 					if each {
 						statement = LockEach(KeyOutboxLifecycle, row.arg, 1)
 					}
@@ -62,7 +62,7 @@ func TestLockRejectsQueryOptionsAndRewritersBeforeSending(t *testing.T) {
 	}
 	before := len(sent.with("pg_advisory"))
 	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
-		_, err := tx.Exec(ctx, Lock(KeyIntakeGiveUpNotice, "LEGION"))
+		_, err := tx.Exec(ctx, Lock(KeyOutboxLifecycle, "LEGION-1"))
 		return err
 	}); err != nil {
 		t.Fatalf("valid bound argument was refused: %v", err)
@@ -88,7 +88,7 @@ func TestRawLockHelpersRejectQueryOptionsAndRewritersBeforeSending(t *testing.T)
 					if each {
 						return TakeLockEach(ctx, tx, KeyOutboxLifecycle, row.arg, 1)
 					}
-					return TakeLock(ctx, tx, KeyIntakeGiveUpNotice, row.arg)
+					return TakeLock(ctx, tx, KeyOutboxLifecycle, row.arg)
 				})
 				if err == nil {
 					t.Errorf("raw lock accepted %s", name)
@@ -101,7 +101,7 @@ func TestRawLockHelpersRejectQueryOptionsAndRewritersBeforeSending(t *testing.T)
 	}
 	before := len(sent.with("pg_advisory"))
 	if err := TransactRaw(ctx, begins{pool}, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return TakeLock(ctx, tx, KeyIntakeGiveUpNotice, "LEGION")
+		return TakeLock(ctx, tx, KeyOutboxLifecycle, "LEGION-1")
 	}); err != nil {
 		t.Fatalf("valid raw lock argument was refused: %v", err)
 	}

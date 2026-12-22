@@ -44,17 +44,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
-// refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
-// the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the lookup
-// the engine's own lost-role stop reads, so the check and the start cannot disagree on which roles
-// and models exist). The daemon still runs (design row 3: one dropped role must not
-// stop a whole project): no start is queued and nothing is stopped or held, so the step's
-// obligation stays open and the owner can give the step another role (row 2). The refusal, naming
-// the role or the model and the deployment's setting, is recorded against the step's owed start
-// (record.Store.RecordRefusedStart, the start error StartFailure reads), and the controller is told
-// once, in a core obligation notice that names the obligation: a refusal already recorded for the
-// owed start tells nothing again. A start that owes no step obligation records and tells nothing,
-// and is logged.
+// The obligation stays open so restoring the role or model can still start the same step.
 func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, s TaskScope, why, role string,
 	owed record.ObligationRef, obligationGeneration uint64,
 ) error {
@@ -73,15 +63,6 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	at := e.now()
-	controller := record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed}
-	row, err := record.NewOutboxRow(issue.Key, controller, at)
-	if err != nil {
-		return err
-	}
-	id, err := e.store.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return err
-	}
 	evidence := record.Notice{
 		Kind: record.CoreObligationConfigNotice, Obligation: &owed,
 		Reason: fmt.Sprintf("%s. The step remains pending. Restore the deployment's `%s` setting or give the step another role.", why, setting),
@@ -90,7 +71,7 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	_, err = e.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: "core-obligation-config", Issue: issue.Key, NoticeRow: &id, OpenedAt: at,
+		Kind: "core-obligation-config", Issue: issue.Key, OpenedAt: at,
 		Dedupe:   fmt.Sprintf("core-obligation-config:%s:%d:%d", issue.Key, obligationGeneration, owed.Episode),
 		Evidence: record.ControllerNotice(evidence),
 	}, true)

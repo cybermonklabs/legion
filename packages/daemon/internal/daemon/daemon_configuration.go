@@ -655,17 +655,9 @@ type plan struct {
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
 	// reaches the real store's own CheckLaunch.
 	checkLaunch func(context.Context, supervise.Claim) error
-	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
-	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
-	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
-	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
-	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
-	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
-	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
-	// rows only that project's daemon runs, and each caller says so rather than report a row it
-	// did not write.
-	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	// Rows that describe the same stall must commit together so a retry cannot duplicate a partial write.
+	enqueue         func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	recordPodFaults func(context.Context, string, []record.OperatorFault) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.

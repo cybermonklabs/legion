@@ -32,40 +32,21 @@ func registerPodFaultController(t *testing.T, pool *store.Pool, registered bool)
 
 func wantPodFault(t *testing.T, pool *store.Pool, issue, kind string, legacy record.NoticeKind, reasonParts ...string) record.ControllerNotice {
 	t.Helper()
-	var id int64
-	var evidence, previous []byte
-	if err := pool.QueryRow(t.Context(), `select f.notice_row, f.evidence, o.payload
-		from operator_faults f join outbox o on o.id = f.notice_row and o.issue = f.issue
-		where f.issue = $1 and f.kind = $2 and o.kind = 'controller_notice'`, issue, kind).Scan(&id, &evidence, &previous); err != nil {
-		t.Fatalf("read %s's %s fault beside its controller notice: %v", issue, kind, err)
+	var id *int64
+	var evidence []byte
+	if err := pool.QueryRow(t.Context(), `select notice_row, evidence from operator_faults
+		where issue = $1 and kind = $2`, issue, kind).Scan(&id, &evidence); err != nil {
+		t.Fatalf("read %s's %s fault: %v", issue, kind, err)
 	}
-	var fault, old record.ControllerNotice
+	if id != nil {
+		t.Errorf("new fault references retired controller row %d", *id)
+	}
+	var fault record.ControllerNotice
 	if err := json.Unmarshal(evidence, &fault); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(previous, &old); err != nil {
-		t.Fatal(err)
-	}
-	if fault.Kind != legacy || old.Kind != legacy || fault.Role != old.Role {
-		t.Fatalf("fault evidence = %+v, controller notice %d = %+v, want %s and the original role", fault, id, old, legacy)
-	}
-	if fault.Reason == old.Reason {
-		t.Errorf("fault reason did not change for the operator: %s", fault.Reason)
-	}
-	if fault.Update != nil && old.Update != nil {
-		got, err := json.Marshal(fault.Update)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want, err := json.Marshal(old.Update)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != string(want) {
-			t.Errorf("fault update = %s, controller notice update = %s", got, want)
-		}
-	} else if fault.Update != old.Update {
-		t.Errorf("fault update = %+v, controller notice update = %+v", fault.Update, old.Update)
+	if fault.Kind != legacy {
+		t.Fatalf("fault evidence kind = %s, want %s", fault.Kind, legacy)
 	}
 	for _, want := range reasonParts {
 		if !strings.Contains(fault.Reason, want) {
@@ -80,8 +61,8 @@ func wantPodFault(t *testing.T, pool *store.Pool, issue, kind string, legacy rec
 		issue, kind, string(legacy), fault.Reason).Scan(&faults, &notices, &posts); err != nil {
 		t.Fatal(err)
 	}
-	if faults != 1 || notices != 1 || posts != 1 {
-		t.Errorf("got %d faults, %d legacy notices and %d issue messages, want one of each", faults, notices, posts)
+	if faults != 1 || notices != 0 || posts != 1 {
+		t.Errorf("got %d faults, %d controller rows and %d issue messages, want 1, 0, 1", faults, notices, posts)
 	}
 	return fault
 }
@@ -101,7 +82,6 @@ func TestAWorkspaceWithoutAReaderIsAnOperatorFault(t *testing.T) {
 	withPodFaultControllerStates(t, func(t *testing.T, registered bool) {
 		rig := newLeftPodRig(t, false)
 		registerPodFaultController(t, rig.pool, registered)
-		// Leave the legacy notice and issue message queued while the workspace check itself runs.
 		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 		readsNoReader(rig.rt.Runtime, rig.issue.Key, readerPod)
 		rig.w.releaseIdlePods(t.Context())
@@ -122,6 +102,7 @@ func TestAWorkspaceWithoutAReaderIsAnOperatorFault(t *testing.T) {
 		}
 		wantPodFault(t, rig.pool, rig.issue.Key, "workspace-no-reader", record.WorkspaceNoReaderNotice,
 			readerPod, "found no reader", "legion issue confirm-pod-release", "person")
+		wantNoReaderArchitectNotice(t, rig.pool, rig.issue.Key, readerPod)
 	})
 	t.Run("left pod close respects the check lease", func(t *testing.T) {
 		withPodFaultControllerStates(t, func(t *testing.T, registered bool) {
@@ -148,6 +129,7 @@ func TestAWorkspaceWithoutAReaderIsAnOperatorFault(t *testing.T) {
 			}
 			wantPodFault(t, rig.pool, rig.issue.Key, "workspace-no-reader", record.WorkspaceNoReaderNotice,
 				pod, "the close of the pod of an issue that left the workflow", "legion issue confirm-pod-release")
+			wantNoReaderArchitectNotice(t, rig.pool, rig.issue.Key, pod)
 		})
 	})
 }
@@ -162,7 +144,23 @@ func TestAnUpdateRoundWithoutAWorkspaceReaderIsAnOperatorFault(t *testing.T) {
 		rig.roundEndsKept("over a pod no path can read", roles...)
 		wantPodFault(t, rig.pool, podUpdateIssue, "workspace-no-reader", record.WorkspaceNoReaderNotice,
 			podUpdatePod, "found no reader", "ended with no replacement", "legion issue confirm-pod-release")
+		wantNoReaderArchitectNotice(t, rig.pool, podUpdateIssue, podUpdatePod)
 	})
+}
+
+func wantNoReaderArchitectNotice(t *testing.T, pool *store.Pool, issue, pod string) {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(t.Context(), `select count(*) from workspace_no_reader_observations w
+		join outbox o on o.id = w.architect_outbox_id and o.issue = w.issue
+		where w.issue = $1 and w.pod_uid = $2 and w.controller_outbox_id is null
+		and o.kind = 'notice' and o.payload->>'kind' = 'workspace-no-reader' and o.payload->>'role' = 'architect'
+		and strpos(o.payload->>'reason', $2) > 0`, issue, pod).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("%s pod %s: found %d observations with their architect notice and no controller row, want one", issue, pod, count)
+	}
 }
 
 func TestAWorkspaceKeptAfterAFailedArchitectDeliveryIsOneFault(t *testing.T) {
@@ -222,7 +220,10 @@ func TestAWorkspaceKeptAfterAFailedArchitectDeliveryIsOneFault(t *testing.T) {
 					wantNoPodFault(t, pool, issue)
 					return
 				}
-				wantPodFault(t, pool, issue, string(tc.kind), tc.kind, append([]string{"architect"}, tc.want...)...)
+				fault := wantPodFault(t, pool, issue, string(tc.kind), tc.kind, append([]string{"architect"}, tc.want...)...)
+				if fault.Role != claim.RoleArchitect {
+					t.Errorf("fault evidence role = %s, want architect", fault.Role)
+				}
 			})
 		})
 	}
@@ -238,8 +239,11 @@ func TestAnIdlePodHeldByASuspensionIsAnOperatorFault(t *testing.T) {
 		for range 2 {
 			rig.w.releaseUnownedPods(t.Context())
 		}
-		wantPodFault(t, rig.pool, rig.issue.Key, "idle-suspension-held", record.PodWaitHeldNotice,
+		fault := wantPodFault(t, rig.pool, rig.issue.Key, "idle-suspension-held", record.PodWaitHeldNotice,
 			"checker", readerPod, string(rig.token), "The controller suspended", "operator grant")
+		if fault.Role != "checker" {
+			t.Errorf("fault role = %s, want the waiting checker", fault.Role)
+		}
 	})
 }
 
@@ -273,7 +277,10 @@ func TestADeclinedWorkspaceBlockingAnUpdateRoundIsAnOperatorFault(t *testing.T) 
 				rig.declines(decline)
 				rig.sweepsSettled(2)
 				want := append([]string{string(checkerRole), podUpdatePod, podUpdateRound}, tc.want...)
-				wantPodFault(t, rig.pool, podUpdateIssue, "update-workspace-declined", record.PodWaitHeldNotice, want...)
+				fault := wantPodFault(t, rig.pool, podUpdateIssue, "update-workspace-declined", record.PodWaitHeldNotice, want...)
+				if fault.Role != checkerRole {
+					t.Errorf("fault role = %s, want the waiting checker", fault.Role)
+				}
 			})
 		})
 	}
@@ -290,28 +297,23 @@ func TestAnUpdateDeclineDoesNotRetellOverlappingWaitsAfterRestart(t *testing.T) 
 		rig.clock.advance(time.Minute)
 		declineWriters[0].write(rig, rig.clock.Now())
 		rig.sweepsSettled(2)
-		rig.wantPodWaitToldOnce("the first wait behind a decline", checkerRole)
+		wantPodFault(t, rig.pool, podUpdateIssue, "update-workspace-declined", record.PodWaitHeldNotice, string(checkerRole))
 
 		rig.startWaits(critic, checkerWaits, true)
 		rig.sweepsSettled(2)
-		if notices := rig.podWaitHeldNotices(); len(notices) != 2 || notices[1].Role != critic {
-			t.Fatalf("legacy notices after the second wait = %+v, want one for each waiter", notices)
+		if messages := rig.messages(); len(messages) != 2 || !strings.Contains(messages[1], string(critic)) {
+			t.Fatalf("messages after the second wait = %q, want a new fault naming the critic", messages)
 		}
 
 		rig.startWaits(examiner, checkerWaits, true)
 		rig.startWaits(auditor, checkerWaits, true)
 		next := rig.restart()
 		next.sweepsSettled(2)
-		if notices := next.podWaitHeldNotices(); len(notices) != 3 ||
-			!strings.Contains(notices[2].Reason, string(examiner)) || !strings.Contains(notices[2].Reason, string(auditor)) ||
-			strings.Contains(notices[2].Reason, string(checkerRole)) || strings.Contains(notices[2].Reason, string(critic)) {
-			t.Fatalf("legacy notices after restart = %+v, want the third notice to name only the two new waiters", notices)
+		if messages := next.messages(); len(messages) != 4 {
+			t.Fatalf("messages after restart = %q, want only two new fault messages", messages)
 		}
 		again := next.restart()
 		again.sweepsSettled(2)
-		if notices := again.podWaitHeldNotices(); len(notices) != 3 {
-			t.Errorf("legacy notice count after all four waits were recorded = %d, want 3", len(notices))
-		}
 		for _, role := range []claim.Role{checkerRole, critic, examiner, auditor} {
 			var faults, posts int
 			if err := again.pool.QueryRow(again.ctx, `select count(*), count(*) filter (where exists (
@@ -329,12 +331,13 @@ func TestAnUpdateDeclineDoesNotRetellOverlappingWaitsAfterRestart(t *testing.T) 
 			where issue = $1 and kind = 'update-workspace-declined'`, podUpdateIssue).Scan(&linked); err != nil {
 			t.Fatal(err)
 		}
-		if linked != 3 {
-			t.Errorf("faults linked to legacy notices = %d, want one fault for each of the three legacy notices", linked)
+		if linked != 0 {
+			t.Errorf("faults linked to retired controller rows = %d, want none", linked)
 		}
 		if messages := again.messages(); len(messages) != 4 {
 			t.Fatalf("issue messages after the overlapping waits = %q, want one per wait", messages)
 		}
+		wantNoPodControllerRow(t, again.pool, podUpdateIssue, record.PodWaitHeldNotice)
 	})
 }
 
@@ -424,9 +427,7 @@ func TestAnUpdateRoundRecordsNewOperatorActionsWithoutRepeatingTheLegacyNotice(t
 			!strings.Contains(messages[2], string(rig.tokens[claim.RoleReviewer])) {
 			t.Fatalf("issue messages after the second suspension = %q, want one new fault naming both suspensions", messages)
 		}
-		if notices := rig.notices(); len(notices) != 1 {
-			t.Errorf("legacy notice count = %d, want only the original unread-pod notice", len(notices))
-		}
+		wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.UpdateStalledNotice)
 		var faults, linked int
 		if err := rig.pool.QueryRow(rig.ctx, `select count(*), count(notice_row) from operator_faults
 			where issue = $1 and kind = 'update-suspended'`, podUpdateIssue).Scan(&faults, &linked); err != nil {
@@ -474,8 +475,12 @@ func TestAnAllHeadsReadThatKeepsAPauseHeldDiskIsAnOperatorFault(t *testing.T) {
 					return len(rig.rt.CallsOf("PodWorkspaceWork")) == 1 && c.UpdateRound == ""
 				})
 				rig.sweepsSettled(2)
-				wantPodFault(t, rig.pool, podUpdateIssue, "update-kept-after-pause", record.UpdateStalledNotice,
+				fault := wantPodFault(t, rig.pool, podUpdateIssue, "update-kept-after-pause", record.UpdateStalledNotice,
 					fmt.Sprintf("Pause %d", pause), podUpdatePod, "every head", "kept the pod and its disk", wantRead, "Preserve")
+				if fault.Update == nil || fault.Update.Round != podUpdateRound || fault.Update.Pod != podUpdatePod {
+					t.Fatalf("kept disk's fault update = %+v, want %s on pod %s", fault.Update, podUpdateRound, podUpdatePod)
+				}
+				wantWaiting(t, fault, map[claim.Role]bool{claim.RoleImplementer: false})
 			})
 		})
 	}
@@ -484,26 +489,28 @@ func TestAnAllHeadsReadThatKeepsAPauseHeldDiskIsAnOperatorFault(t *testing.T) {
 func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		wait func(*testing.T, bool) (*podUpdateRig, []record.ControllerNotice)
+		wait func(*testing.T, bool) *podUpdateRig
 	}{
-		{"ended pause", func(t *testing.T, registered bool) (*podUpdateRig, []record.ControllerNotice) {
+		{"ended pause", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.tellPauseHeldWait(rig.ctx, podUpdateIssue, podUpdatePod, rig.snapshot(),
 				[]record.WaitingStart{{Role: checkerRole, Slot: claim.Agent(checkerRole), Since: rig.clock.Now()}},
 				podPlanRoles{}, nil, podHolds{{ID: 1, HeldAt: rig.clock.Now()}})
-			return rig, rig.podWaitHeldNotices()
+			rig.wantRecordedPodWait(checkerRole)
+			return rig
 		}},
-		{"update allowance", func(t *testing.T, registered bool) (*podUpdateRig, []record.ControllerNotice) {
+		{"update allowance", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 			rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 			rig.startWaits(checkerRole, checkerWaits, true)
 			rig.sweepsSettled(2)
-			return rig, rig.podWaitHeldNotices()
+			rig.wantRecordedPodWait(checkerRole)
+			return rig
 		}},
-		{"two pods", func(t *testing.T, registered bool) (*podUpdateRig, []record.ControllerNotice) {
+		{"two pods", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
@@ -512,9 +519,10 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.settleAll()
 			rig.clockAt(podUpdateBound)
 			rig.s.reconcilePodUpdates(rig.ctx, stale)
-			return rig, rig.notices()
+			rig.awaitClaim(claim.RoleImplementer, "the past-bound two-pod wait to be recorded", func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+			return rig
 		}},
-		{"busy role machine", func(t *testing.T, registered bool) (*podUpdateRig, []record.ControllerNotice) {
+		{"busy role machine", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := faultRound(t, registered, readyWorker(claim.RoleImplementer))
 			rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 			release := sync.OnceFunc(rig.holdInDecision(claim.RoleImplementer))
@@ -525,32 +533,28 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 				defer close(swept)
 				rig.s.reconcilePodUpdates(rig.worker(), group)
 			}()
-			testwait.Eventually(t, "the busy round's controller notice or the sweep's end", func() bool {
-				select {
-				case <-swept:
-					return true
-				default:
-					return len(rig.notices()) != 0
-				}
+			testwait.Eventually(t, "the busy round to report its wait", func() bool {
+				return strings.Contains(rig.logs.String(), "an update round is held past its bound")
 			})
 			release()
 			testwait.Receive(t, "the busy round's sweep to end", swept)
-			return rig, rig.notices()
+			rig.awaitClaim(claim.RoleImplementer, "the past-bound busy wait to be recorded", func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+			return rig
 		}},
-		{"no pod and no suspension", func(t *testing.T, registered bool) (*podUpdateRig, []record.ControllerNotice) {
+		{"no pod and no suspension", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := newPodUpdateRig(t, podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.tellPodlessRound(rig.ctx, podUpdateIssue, rig.snapshot(), podUpdateRound,
 				roundClock{now: podUpdateBound, grace: podUpdateGrace})
-			return rig, rig.notices()
+			rig.awaitClaim(claim.RoleImplementer, "the past-bound podless wait to be recorded", func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
+			return rig
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withPodFaultControllerStates(t, func(t *testing.T, registered bool) {
-				rig, existing := tc.wait(t, registered)
-				if len(existing) != 1 {
-					t.Fatalf("legacy notice count = %d, want one to show the wait reached the notice path", len(existing))
-				}
+				rig := tc.wait(t, registered)
+				wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.PodWaitHeldNotice)
+				wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.UpdateStalledNotice)
 				wantNoPodFault(t, rig.pool, podUpdateIssue)
 			})
 		})
@@ -561,11 +565,9 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 			rig.s.tellLateRound(rig.ctx, podUpdateIssue, rig.snapshot(), podUpdateRound, podUpdatePod, podUpdateDrift,
 				busyMemberReason(supervise.ErrMachineBusy), stallFault{}, roundClock{now: rig.clock.Now(), grace: podUpdateGrace})
-			rig.awaitClaim(claim.RoleImplementer, "the legacy notice to be marked told",
+			rig.awaitClaim(claim.RoleImplementer, "the past-bound busy wait to be recorded",
 				func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
-			if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, "machine") {
-				t.Fatalf("transient controller notices = %+v, want one notice about the busy machine", notices)
-			}
+			wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.UpdateStalledNotice)
 			wantNoPodFault(t, rig.pool, podUpdateIssue)
 
 			rig.rt.FailPodDrift(errors.New("runtime read failed after the machine became free"))
@@ -580,12 +582,76 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			if noticeRow != nil || faults != 1 || !strings.Contains(reason, "runtime read failed after the machine became free") {
 				t.Fatalf("fault count = %d, notice row = %v, reason = %q, want one concrete fault with no new legacy notice", faults, noticeRow, reason)
 			}
-			if notices := rig.notices(); len(notices) != 1 {
-				t.Fatalf("legacy controller notice count = %d, want the original transient notice only", len(notices))
-			}
+			wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.UpdateStalledNotice)
 			if messages := rig.messages(); len(messages) != 1 || messages[0] != reason {
 				t.Fatalf("issue messages = %q, want just the concrete fault", messages)
 			}
 		})
 	})
+}
+
+func wantNoPodControllerRow(t *testing.T, pool *store.Pool, issue string, kind record.NoticeKind) {
+	t.Helper()
+	var count int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = $2`, issue, string(kind)).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Errorf("%s: found %d controller rows of kind %s, want none", issue, count, kind)
+	}
+}
+
+func (r *podUpdateRig) wantRecordedPodWait(roles ...claim.Role) {
+	r.t.Helper()
+	got := r.s.podWaitHeldTold[podUpdateIssue]
+	if len(got.waits) != len(roles) {
+		r.t.Fatalf("recorded waits = %+v, want exactly %v", got.waits, roles)
+	}
+	for _, role := range roles {
+		found := false
+		for _, wait := range got.waits {
+			found = found || wait.role == role
+		}
+		if !found {
+			r.t.Errorf("recorded waits = %+v, missing %s", got.waits, role)
+		}
+	}
+}
+
+func (r *podUpdateRig) updateFaults() []record.ControllerNotice {
+	r.t.Helper()
+	return r.podFaultEvidence(record.UpdateStalledNotice, "")
+}
+
+func (r *podUpdateRig) podFaultEvidence(kind record.NoticeKind, faultKind string) []record.ControllerNotice {
+	r.t.Helper()
+	wantNoPodControllerRow(r.t, r.pool, podUpdateIssue, kind)
+	rows, err := r.pool.Query(r.ctx, `select evidence from operator_faults
+		where issue = $1 and evidence->>'kind' = $2 and ($3 = '' or kind = $3) order by id`,
+		podUpdateIssue, string(kind), faultKind)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer rows.Close()
+	var faults []record.ControllerNotice
+	for rows.Next() {
+		var evidence record.ControllerNotice
+		if err := rows.Scan(&evidence); err != nil {
+			r.t.Fatal(err)
+		}
+		faults = append(faults, evidence)
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return faults
+}
+
+func (r *podUpdateRig) wantSilentPodWait(roles ...claim.Role) {
+	r.t.Helper()
+	r.wantRecordedPodWait(roles...)
+	if faults := r.podWaitHeldFaults(); len(faults) != 0 {
+		r.t.Errorf("transient waits opened faults: %+v", faults)
+	}
 }

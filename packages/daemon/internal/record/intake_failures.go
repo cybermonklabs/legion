@@ -12,22 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// giveUpNoticeDelay is how long the intake-gave-up notice a give-up opens waits for its publish,
-// so the give-ups after it join it rather than wake the controller one by one. Give-ups come in
-// bursts of one cause: on 2026-11-18 one project's daemon terminated 2,293 messages that did not
-// decode. A minute folds such a burst into a few notices and puts off the controller's first word
-// of a give-up by no more than that minute.
-const giveUpNoticeDelay = time.Minute
-
-// giveUpNoticeNames bounds the give-ups one notice names; its count goes on past the bound. A name
-// is a record id, a consumer and a subject, a few hundred bytes at most, so a hundred keep the
-// notice to tens of kilobytes, far below the 1 MiB NATS takes in one message (max_payload), and
-// small in the controller's context. The state lists the open records, and a bulk replay or
-// discard takes them by consumer and stream sequence rather than by name.
+// Keep evidence bounded even when a consumer gives up a burst of messages.
 const giveUpNoticeNames = 100
 
 // ConsumerMovedPastError is the error a sweep's give-up keeps (SweepPassedFailures): the message
@@ -98,9 +86,9 @@ type IntakeMessage struct {
 // IntakeFailure is one row of intake_failures. It is an open failure while GivenUpAt is zero, and
 // a give-up after: open while ClosedAt is zero, and closed by a replay or a discard after.
 // ClosedHow, ClosedAt and ClosedBy are its latest close; DiscardedAt, DiscardedBy and
-// DiscardReason its discard, which a replay's close after it keeps. NoticeID is the outbox row of
-// the notice that counted the give-up, 0 where no controller was registered. ReplayClaimedAt is
-// the claim of the replay that runs it, zero for none. A zero time is a null column.
+// DiscardReason its discard, which a replay's close after it keeps. NoticeID is the historical
+// controller outbox row ID, or zero. ReplayClaimedAt is the claim of the replay that runs it,
+// zero for none. A zero time is a null column.
 type IntakeFailure struct {
 	ID int64
 	IntakeMessage
@@ -412,12 +400,7 @@ func IntakeHeldReviewWithinBound(ctx context.Context, tx pgx.Tx, failureID int64
 	return held, nil
 }
 
-// GiveUpIntakeMessage is the whole of a give-up's step in the record, in the transaction that
-// decides it: the open failure id of project is marked given up at now for reason, with lastError
-// as storetext.FarSideError keeps it, and, where a controller is registered, counted in a notice
-// whose outbox id the record keeps (countIntakeGiveUp). It answers the record as it left it,
-// without the message's bytes, and false, with nothing written, where project has no open failure
-// of that id: one given up already, or none.
+// The give-up and its fault count share a transaction so a retried delivery counts only once.
 func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project string, id int64, reason IntakeGiveUpReason, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	switch reason {
 	case GiveUpBound, GiveUpDidNotEnd, GiveUpRetention, GiveUpUndecodable, GiveUpConsumerMovedPast:
@@ -434,19 +417,13 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("give up intake record %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, project, failure, now)
-	if err != nil {
+	if err := s.countGiveUp(ctx, tx, project, failure, now); err != nil {
 		return IntakeFailure{}, false, err
 	}
-	return given, true, nil
+	return failure, true, nil
 }
 
-// RecordUndecodable records message, which did not decode, as given up at its delivery delivered
-// with decodeError, holding its payload and headers and no event id, and counts it in a notice as
-// a give-up does. An open failure of the same message is given up with it. It answers the record,
-// without the message's bytes, and true; and false, with nothing written, for a message recorded
-// as given up already, which is a termination that was lost: no second record and no second
-// count.
+// Re-delivery after a lost termination must not count an undecodable message twice.
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
 		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created)
@@ -463,18 +440,17 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 	if err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("record %s's undecodable message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, message.Project, failure, now)
-	if err != nil {
+	if err := s.countGiveUp(ctx, tx, message.Project, failure, now); err != nil {
 		return IntakeFailure{}, false, err
 	}
-	return given, true, nil
+	return failure, true, nil
 }
 
 // GiveUpGoneKeptReview gives up the kept review id, a review of a pull request the daemon did not
 // record whose body or author's permission GitHub answered 404 or 410 when the recording read it,
 // in tx, the recorder's: it writes the message the kept row holds into a record given up at now as
-// GiveUpGone, with lastError as storetext.FarSideError keeps it, counts it in a notice as every
-// give-up is counted, and deletes the kept row. A record of the same message already in the table
+// GiveUpGone, with lastError as storetext.FarSideError keeps it, and deletes the kept row.
+// A record of the same message already in the table
 // (the give-up a replay kept the review from, closed as applied, or the open failure of a
 // redelivery) is given up again as gone and opened: its close and its claim are cleared, and its
 // first failure, deliveries and discard stay. It answers the record, without the message's bytes,
@@ -508,100 +484,17 @@ func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64
 	if _, err := tx.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, id); err != nil {
 		return IntakeFailure{}, false, fmt.Errorf("delete the gone kept review %d: %w", id, err)
 	}
-	given, err := s.countGiveUp(ctx, tx, failure.Project, failure, now)
-	if err != nil {
+	if err := s.countGiveUp(ctx, tx, failure.Project, failure, now); err != nil {
 		return IntakeFailure{}, false, err
 	}
-	return given, true, nil
+	return failure, true, nil
 }
 
-// countGiveUp is countGiveUps of the one record failure, which it answers as it left it.
-func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, failure IntakeFailure, now time.Time) (IntakeFailure, error) {
-	given := []IntakeFailure{failure}
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return IntakeFailure{}, err
-	}
-	return given[0], nil
-}
-
-// countGiveUps records every failure for the operator. Only the legacy notice depends on
-// controller registration, so a controller that registers later starts from the state.
-func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
-	if len(failures) == 0 {
-		return nil
-	}
-	for _, failure := range failures {
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: failure.Subject,
-			StreamSeq: failure.StreamSeq, LastError: failure.LastError}
-		if err := s.CountIntakeGiveUpFault(ctx, tx, project, named, now); err != nil {
-			return err
-		}
-	}
-	session, err := s.ControllerSession(ctx, tx, project)
-	if err != nil || session == "" {
-		return err
-	}
-	for i := range failures {
-		failure := &failures[i]
-		// The notice is a jsonb row, which refuses the \u0000 escape a NUL in the subject encodes
-		// to, so it names the subject as the store keeps text, as the state shows it.
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
-		notice, err := s.countIntakeGiveUp(ctx, tx, project, named, now)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, failure.ID, notice); err != nil {
-			return fmt.Errorf("keep notice %d on intake record %d: %w", notice, failure.ID, err)
-		}
-		failure.NoticeID = notice
-	}
-	return nil
-}
-
-// countIntakeGiveUp counts giveUp in project's intake-gave-up notice and answers that notice's
-// outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
-// consumers, each in a transaction of its own, join one row rather than each opening one. The
-// notice it joins is the oldest of the project's that no publish has taken: no lease holds it and
-// no attempt has run it. Its count rises by one, and it names giveUp while it names fewer than
-// giveUpNoticeNames. A count raised in a row a publish took may never reach the controller: a
-// leased row is being published, and a row the outbox gave back to retry may have reached the
-// controller in the attempt that failed, while its retry publishes under the same key
-// (OutboxPublishKey), which Envoy does not deliver twice. So with no row left to join it opens one
-// on the project key, due giveUpNoticeDelay after now, counting and naming giveUp.
-func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
-	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
-		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
-	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, project, string(IntakeGaveUpNotice)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
-		if err != nil {
-			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
-		}
-		return s.EnqueueID(ctx, tx, opened)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	payload, err := DecodeOutboxPayload(row)
-	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
-	}
-	notice, _ := payload.(ControllerNotice)
-	notice.Count++
-	if len(notice.GiveUps) < giveUpNoticeNames {
-		notice.GiveUps = append(notice.GiveUps, giveUp)
-	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
-	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
-	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
-	}
-	return row.ID, nil
+func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, failure IntakeFailure, now time.Time) error {
+	return s.CountIntakeGiveUpFault(ctx, tx, project, NoticeGiveUp{
+		ID: failure.ID, Consumer: failure.Consumer, Subject: failure.Subject,
+		StreamSeq: failure.StreamSeq, LastError: failure.LastError,
+	}, now)
 }
 
 // ClearIntakeFailure deletes project's open failure of the message consumer delivered at
@@ -657,9 +550,7 @@ func (s *Postgres) ListPassedFailures(ctx context.Context, tx pgx.Tx, project, c
 // SweepPassedFailures gives up, at now, each of project's open failures among ids that no
 // statement wrote since listedAt, the sweep's previous pass, which listed them at or below the
 // consumer's ack floor too: the reason is GiveUpConsumerMovedPast and the error
-// ConsumerMovedPastError, and each is counted in a notice as a give-up is. A failure written since
-// is one a delivery reached, which the next pass lists again or finds gone. It answers the records
-// it gave up, in stream order.
+// ConsumerMovedPastError. A failure written since is one a delivery already reached.
 func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project string, ids []int64, listedAt, now time.Time) ([]IntakeFailure, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -676,8 +567,10 @@ func (s *Postgres) SweepPassedFailures(ctx context.Context, tx pgx.Tx, project s
 		return nil, fmt.Errorf("give up %s's open failures its consumers moved past: %w", project, err)
 	}
 	slices.SortFunc(given, inStreamOrder)
-	if err := s.countGiveUps(ctx, tx, project, given, now); err != nil {
-		return nil, err
+	for _, failure := range given {
+		if err := s.countGiveUp(ctx, tx, project, failure, now); err != nil {
+			return nil, err
+		}
 	}
 	return given, nil
 }

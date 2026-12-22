@@ -364,7 +364,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 func (r *podUpdateRig) podWaitHeldReasons() []string {
 	r.t.Helper()
 	var reasons []string
-	for _, notice := range r.notices() {
+	for _, notice := range r.podWaitHeldFaults() {
 		if notice.Kind == record.PodWaitHeldNotice {
 			reasons = append(reasons, notice.Reason)
 		}

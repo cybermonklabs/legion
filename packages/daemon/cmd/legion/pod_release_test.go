@@ -46,8 +46,7 @@ func newPodReleaseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 }
 
 // declineUnreadablePod records, as the daemon's close of a left pod records it, that no path of
-// podReleaseIssue's pod pod could read its workspace at at: the decline, its observation and the two
-// notices of kind workspace-no-reader.
+// podReleaseIssue's pod pod could read its workspace at at.
 func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Time) {
 	t.Helper()
 	words := "The daemon keeps the pod " + pod + " of " + podReleaseIssue + ". No path of the pod can read its workspace."
@@ -55,16 +54,19 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 	if err != nil {
 		t.Fatalf("encode the architect's notice: %v", err)
 	}
-	controller, err := record.NewOutboxRow(podReleaseIssue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}, at)
-	if err != nil {
-		t.Fatalf("encode the controller's notice: %v", err)
-	}
+	operator := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}
 	if _, err := st.DeclineLeftPodClose(context.Background(), "legion", podReleaseIssue, store.IdleReleaseDecline{
 		At: at, Role: legionclaim.RoleArchitect, Reason: pods.DeclineWorkspaceNoReader, PodUID: pod,
 		NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}},
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
+			Operator: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
+					Kind: "workspace-no-reader", Issue: podReleaseIssue, Dedupe: "no-reader/" + pod,
+					Evidence: operator, OpenedAt: at,
+				}, true)
+				return err
+			}},
 	}); err != nil {
 		t.Fatalf("decline the close of %s's pod %s: %v", podReleaseIssue, pod, err)
 	}
@@ -76,10 +78,9 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 // POD_NOT_NO_READER; once one did, a confirmation of another pod than the issue's pod now is
 // refused POD_UID_MISMATCH. Neither records anything. The confirmation of the exact uid is recorded
 // as the operator's, with the person, the reference and the reason, and printed; the same request
-// again prints the first record unchanged. The records print the observation, its evidence, the
-// delivery record of the architect's notice and of the controller's, and the confirmation with who
-// recorded it and when, and, once a later read of the same pod finds no reader again, that newest
-// read with its evidence. A call with no --pod-uid is a usage error that reaches nothing.
+// again prints the first record unchanged. The records print the observation, its evidence,
+// the architect's delivery receipt, and the confirmation. A new record has no controller receipt.
+// A later read appears with its evidence. A call with no --pod-uid reaches nothing.
 func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	t.Parallel()
 	d := newPodReleaseCommandDaemon(t)
@@ -112,13 +113,10 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	observation := records().Observations[0]
 	delivered := observed.Add(time.Minute)
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), d.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observation.Architect.OutboxID, store.NoReaderDelivered, delivered); err != nil {
-			return err
-		}
-		_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderController, observation.Controller.OutboxID, "no controller holds the role", time.Time{})
+		_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observation.Architect.OutboxID, store.NoReaderDelivered, delivered)
 		return err
 	}); err != nil {
-		t.Fatalf("record how the two notices ended: %v", err)
+		t.Fatalf("record the architect's delivery: %v", err)
 	}
 
 	if code, _, errb := d.legion(confirm("pod-b")...); code != 1 || !strings.Contains(errb, "409") || !strings.Contains(errb, "POD_UID_MISMATCH") ||
@@ -140,8 +138,7 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	observationLines := "pod pod-a: no path could read its workspace at 2026-12-07T04:00:00Z (left_pod_close)\n" +
 		"  evidence: architect: the shim refused workspace-work in a response frame\n" +
 		"  evidence: launcher: it states no readsWorkspace\n" +
-		"  architect's notice (row " + strconv.FormatInt(observation.Architect.OutboxID, 10) + "): delivered at 2026-12-07T04:01:00Z\n" +
-		"  controller's notice (row " + strconv.FormatInt(observation.Controller.OutboxID, 10) + "): ended undelivered: no controller holds the role\n"
+		"  architect's notice (row " + strconv.FormatInt(observation.Architect.OutboxID, 10) + "): delivered at 2026-12-07T04:01:00Z\n"
 	want := podReleaseIssue + ": pods that no path could read: 1; confirmations: 1\n" + observationLines + confirmation
 	if first != want {
 		t.Fatalf("confirm-pod-release printed\n%s\nwant\n%s", first, want)

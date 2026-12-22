@@ -51,15 +51,6 @@ func (s *Postgres) RecordOperatorFault(ctx context.Context, tx pgx.Tx, f Operato
 	return true, nil
 }
 
-// LinkOperatorFaultNotice joins a legacy copy that could not be queued when the fault was recorded.
-func (s *Postgres) LinkOperatorFaultNotice(ctx context.Context, tx pgx.Tx, dedupe string, noticeRow int64) error {
-	_, err := tx.Exec(ctx, `update operator_faults set notice_row = $2 where dedupe = $1 and notice_row is null`, dedupe, noticeRow)
-	if err != nil {
-		return fmt.Errorf("link operator fault with notice %d: %w", noticeRow, err)
-	}
-	return nil
-}
-
 // A minute can name 100 errors. The operator can use the intake IDs to find the original records.
 const giveUpFaultErrorRunes = 200
 
@@ -83,6 +74,34 @@ func (s *Postgres) CountIntakeGiveUpFault(ctx context.Context, tx pgx.Tx, projec
 		return fmt.Errorf("count an intake give-up fault for %s: %w", project, err)
 	}
 	return nil
+}
+
+// Intake give-ups wrote minute faults and a separate, delayed controller batch.
+// A batch may span minutes, and its payload caps the IDs it can name. Use the
+// original intake rows to prove each whole minute was counted before skipping it.
+func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project string, row int64, count int) (bool, error) {
+	if count <= 0 {
+		return false, nil
+	}
+	var covered bool
+	err := tx.QueryRow(ctx, `with linked as materialized (
+		select given_up_at from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null
+	), minutes as (
+		select distinct date_trunc('minute', given_up_at, 'UTC') as start_at from linked
+	)
+	select (select count(*) from linked) = $3 and not exists (
+		select 1 from minutes m
+		left join operator_faults f on f.project = $1
+			and f.dedupe = 'intake-gave-up:' || $1 || ':' || extract(epoch from m.start_at)::bigint
+		where coalesce((f.evidence->>'count')::bigint, 0) < (
+			select count(*) from intake_failures i where i.project = $1
+				and i.given_up_at >= m.start_at and i.given_up_at < m.start_at + interval '1 minute'
+		)
+	)`, project, row, count).Scan(&covered)
+	if err != nil {
+		return false, fmt.Errorf("check the intake give-ups of notice %d: %w", row, err)
+	}
+	return covered, nil
 }
 
 func (s *Postgres) OperatorFaults(ctx context.Context, tx pgx.Tx, project string, limit int) ([]OperatorFault, error) {

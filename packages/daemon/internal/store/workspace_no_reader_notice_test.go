@@ -27,6 +27,11 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
 		t.Fatalf("the read of pod-a = %t, %v; want its notices queued", told, err)
 	}
+	// A historical outcome outlives the controller outbox row.
+	if _, err := st.Pool().Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = 900001
+		where project = 'legion' and issue = $1 and pod_uid = 'pod-a'`, rootIssue); err != nil {
+		t.Fatal(err)
+	}
 	ids := releaseRecordsOf(t, st).Observations[0]
 	reopen := func(row int64) (bool, error) {
 		var reopened bool

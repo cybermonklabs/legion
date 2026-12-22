@@ -33,3 +33,18 @@ func ReopenNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, row int64) (bool, er
 	}
 	return tag.RowsAffected() == 1, nil
 }
+
+// A retry can still be queued after the controller's delivery receipt committed.
+// Do not replace that receipt when settling the retired row.
+func EndConvertedNoReaderNoticeTx(ctx context.Context, tx pgx.Tx, row int64) error {
+	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `update workspace_no_reader_observations
+		set controller_outcome = 'not delivered: recorded as an operator fault'
+		where controller_outbox_id = $1 and controller_outcome is null`, row)
+	if err != nil {
+		return fmt.Errorf("end the converted no-reader notice %d: %w", row, err)
+	}
+	return nil
+}

@@ -388,7 +388,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 				func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
 			told := func(when string, found ...string) {
 				t.Helper()
-				notices := rig.notices()
+				notices := rig.podFaultEvidence(record.UpdateStalledNotice, "update-kept-after-pause")
 				if len(notices) != len(found) {
 					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
 				}

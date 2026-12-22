@@ -790,26 +790,6 @@ func (a *Admission) controllerWakeRow(ctx context.Context, tx pgx.Tx, notice rec
 	return row, err == nil, err
 }
 
-// TellController queues notice on issue in the caller's transaction, for a caller outside any
-// fact: the supervisor, whose machine decides inside its own lock (supervise's
-// Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
-// wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
-}
-
-// TellControllerID also identifies the legacy row when a producer records a fault beside it.
-func (a *Admission) TellControllerID(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) (int64, error) {
-	row, ready, err := a.controllerWakeRow(ctx, tx, notice, issue, a.now())
-	if err != nil || !ready {
-		return 0, err
-	}
-	return a.store.EnqueueID(ctx, tx, row)
-}
-
 // queuePersonHandover fences the status write to the status the label found. Otherwise
 // delivery could undo a person's later park. A pending handover already carries that write.
 func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
@@ -4492,11 +4472,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 			return true, nil
 		}
 	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
-	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
+	return false, nil
 }
 
 // owedEntryRoles is every role of an issue at work that is behind the entry it stands on
@@ -4956,14 +4932,8 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 // (convergeEntries). Running after the fence repair rather than before it is what repairs a slot
 // whose start row the fences rejected on the pass that rejected it, instead of a pass later.
 //
-// After the sends it reads the three stall arms over the architect of every root the selection
-// holds (readSlotHolders), and wakes the controller for each arm no mark has told yet,
-// while a controller is registered (architectStalls, wakeStalledArchitects), so a root the pass
-// could still do something for is wholly served before the controller is woken about it. The
-// arms read the holders as the pass read them before its sends, and the roots whose architect
-// start the pass wrote are handed to them, so the second arm reads that start and its reason
-// says what the pass did. floor is the floor the arms count from, which the caller read with the
-// project's pause (readStallFloor) and found the project not paused, so this reads no pause.
+// Use the same holder snapshot for stall actions and entry repair. A start written by this pass
+// can explain why a claim does not need another start or why evidence names a queued start.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {
@@ -5020,7 +4990,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 	if err != nil {
 		return err
 	}
-	return a.wakeStalledArchitects(ctx, tx, stalls)
+	return a.handleArchitectStalls(ctx, tx, stalls)
 }
 
 // convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own

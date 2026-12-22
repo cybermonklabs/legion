@@ -1771,13 +1771,9 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 // real publisher (notify.HTTPPublisher). The rows hold every kind the lanes run that WaitsForRole
 // names, so a kind added to that list fails this test until somebody gives it a row.
 //
-// A notice of a pod no path can read (record.WorkspaceNoReaderNotice), the architect's, a copy of
-// it a re-hold queued (record.Notice.ResendOf) and the controller's, also writes how it ended on the
-// store's record of that read, in the finish's own transaction (refusedNoReaderEnd): its
-// recipient's end says the listener refused the message itself, then the refusal, with no moment of
-// delivery, a copy writing the record of the row it copies, and the other recipient's end stays as
-// it was. Where the store refuses that write, the row is kept with no refusal line, and its run
-// after its lease has expired, the store taking the write again, ends it as above.
+// A workspace-no-reader refusal writes the architect's outcome in the finish transaction.
+// A re-held copy writes the outcome against the original row. If the store refuses the outcome
+// write, the row stays queued and retries after its lease expires.
 //
 // The control of each row is the listener's 503 of a bus that did not answer, a plain failure: the
 // row is retried on its backoff, kept with one attempt more, no refusal line is logged and no
@@ -1802,7 +1798,6 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 		{"an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNotice, store.NoReaderArchitect},
 		{"a copy of an architect's notice of a pod no path can read", record.OutboxKindNotice, queueNoReaderNoticeCopy, store.NoReaderArchitect},
 		{"a controller's notice", record.OutboxKindControllerNotice, queueControllerNotice, ""},
-		{"a controller's notice of a pod no path can read", record.OutboxKindControllerNotice, queueNoReaderControllerNotice, store.NoReaderController},
 		{"the merger's message that its pull request left the merge queue", record.OutboxKindMergeQueueRemoval, queueMergeQueueRemoval, ""},
 		{"a merge forward's ask to the merger", record.OutboxKindMergeForward, queueMergeForward, ""},
 		{"a role message", record.OutboxKindRoleMessage, queueRoleMessage, ""},
@@ -2311,19 +2306,6 @@ func queueNoReaderNoticeCopy(t *testing.T, listener *listenerStandIn) (*outbox, 
 		t.Fatalf("read the copy of the architect's row %d: %v", rig.row, err)
 	}
 	return rig.runner, id, architectTopic(t, "LEGION-1")
-}
-
-// queueNoReaderControllerNotice is queueNoReaderNotice with the project's controller registered as
-// ses_controller and that session the live holder of the controller's role at the listener, as
-// workspace_no_reader_notice_test.go has it once the controller holds its role, so the controller's
-// row publishes (controllerHolds). It answers the rig's runner, the id of the controller's row and
-// the controller's role topic.
-func queueNoReaderControllerNotice(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
-	t.Helper()
-	rig := newNoReaderReholdRig(t, false, listener.publisher)
-	registerProjectControllerAs(t, rig.pool.Config().ConnString(), "legion", "ses_controller")
-	listener.holds(legionController, "ses_controller")
-	return rig.runner, rig.observed(t).Controller.OutboxID, controllerRoleTopic
 }
 
 // noReaderObservation is the one record of a read of a pod no path can read that pool holds, the

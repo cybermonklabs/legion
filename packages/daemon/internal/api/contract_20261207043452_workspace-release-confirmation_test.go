@@ -66,8 +66,8 @@ func podReleaseRecordsFixture() PodReleaseRecordsView {
 	return PodReleaseRecordsView{
 		Observations: []NoReaderObservationView{
 			{PodUID: "pod-a", Operation: "idle_release", Evidence: evidence, ObservedAt: at, LastReadAt: new(at.Add(30 * time.Minute)),
-				LastEvidence: evidence[:1], ArchitectNotice: delivered, ControllerNotice: waiting},
-			{PodUID: "pod-0", Operation: "update_round", Evidence: evidence, ObservedAt: at.Add(-time.Hour), ArchitectNotice: waiting, ControllerNotice: delivered},
+				LastEvidence: evidence[:1], ArchitectNotice: delivered, ControllerNotice: &waiting},
+			{PodUID: "pod-0", Operation: "update_round", Evidence: evidence, ObservedAt: at.Add(-time.Hour), ArchitectNotice: waiting, ControllerNotice: &delivered},
 		},
 		Confirmations: []PodReleaseConfirmationView{{ID: 3, PodUID: "pod-a",
 			Caller: PauseActorView{Kind: "controller", Session: "ses_controller"}, ConfirmedBy: "a person",

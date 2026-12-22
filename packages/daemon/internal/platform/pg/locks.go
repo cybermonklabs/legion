@@ -16,7 +16,6 @@ type Querier interface {
 
 const (
 	takeApplyFact         = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
-	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
 	takeLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
 	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
 	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
@@ -72,8 +71,6 @@ func takeSQL(key Key) (string, error) {
 	switch key {
 	case KeyApplyFact:
 		return takeApplyFact, nil
-	case KeyIntakeGiveUpNotice:
-		return takeGiveUp, nil
 	case KeyOutboxLifecycle:
 		return takeLifecycle, nil
 	case KeyOutboxCatchUp:

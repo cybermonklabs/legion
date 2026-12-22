@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,14 +17,104 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-func convertRetiredNotice(_ context.Context, _ pgx.Tx, _ string, notice record.ControllerNotice, _ *int64) (handled bool, err error) {
+// Some historical rows identify the condition only in their reason. Recognize
+// the state-only variants explicitly so an unfamiliar reason keeps its evidence.
+func retiredControllerFault(notice record.ControllerNotice) (kind string, retired bool) {
+	reason := notice.Reason
 	switch notice.Kind {
 	case record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
 		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died":
-		return true, nil
+		return "", true
+	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice, record.ProviderErrorsNotice,
+		record.WorkspaceNoReaderNotice, record.WorkspaceKeptNotice, record.WorkspaceTakenNotice:
+		return string(notice.Kind), true
+	case record.CoreObligationControllerNotice:
+		return "core-obligation-config", true
+	case record.ArchitectStalledNotice:
+		switch {
+		case strings.HasPrefix(reason, "the root is slow before its gate: "):
+			return "", true
+		case strings.HasPrefix(reason, "the architect took nothing: "):
+			return "architect-took-nothing", true
+		case strings.HasPrefix(reason, "the architect's claim cannot be reached: "):
+			return "architect-unreachable", true
+		}
+	case record.PodWaitHeldNotice:
+		switch {
+		case strings.Contains(reason, " Only the update round of the pod ends this wait. ") ||
+			strings.HasPrefix(reason, "Only the update round of the pod ends this wait. "):
+			return "", true
+		case strings.Contains(reason, "Resume or stop that claim. Then the daemon replaces or removes the pod"):
+			return "idle-suspension-held", true
+		case strings.Contains(reason, "The idle release of this deployment is off (idle_minutes: 0)"):
+			return "idle-release-disabled", true
+		case strings.Contains(reason, "No role runs in the pod, so the daemon keeps the pod and opens no update round for it."):
+			return "idle-release-declined", true
+		case strings.Contains(reason, "The daemon keeps the pod and opens no update round of it while that read stands."):
+			return "update-workspace-declined", true
+		}
+	case record.UpdateStalledNotice:
+		detail := strings.TrimPrefix(reason, "The bound of the update round is past. ")
+		switch {
+		case strings.HasPrefix(detail, "The claims of the issue record two pods. A replacement is in flight,") ||
+			strings.HasPrefix(detail, "The pod replacement waits for a role's machine, which was deciding something"):
+			return "", true
+		case strings.HasPrefix(detail, "No claim of the issue records a process in the pod of the round."):
+			return "update-no-process", true
+		case strings.HasPrefix(detail, "The daemon cannot read the pod of the round from the runtime."):
+			return "update-pod-unread", true
+		case strings.HasPrefix(detail, "The pod replacement failed."):
+			return "update-replacement-failed", true
+		case strings.HasPrefix(detail, "A project's pause held pod ") && strings.Contains(detail, "The round kept the pod and its disk, and ended."):
+			return "update-kept-after-pause", true
+		case strings.HasSuffix(detail, "The round waits for a resume of one of these agents."):
+			return "update-podless-suspended", true
+		case strings.HasSuffix(detail, "The daemon does not replace the pod until a resume lifts each of these suspensions."):
+			return "update-suspended", true
+		}
 	default:
-		return false, nil
+		return "", false
 	}
+	return string(notice.Kind), true
+}
+
+func convertRetiredNotice(ctx context.Context, tx pgx.Tx, issue string, notice record.ControllerNotice,
+	kind string, id int64, createdAt time.Time, key string,
+) error {
+	if kind == "" {
+		return nil
+	}
+	if notice.Kind == record.IntakeGaveUpNotice {
+		counted, err := record.IntakeGiveUpNoticeAlreadyCounted(ctx, tx, issue, id, notice.Count)
+		if err != nil || counted {
+			return err
+		}
+	}
+	_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
+		Kind: kind, Issue: issue, Dedupe: "retired-controller/" + key, NoticeRow: &id,
+		Evidence: notice, OpenedAt: createdAt,
+	}, notice.Reason != "")
+	if err != nil {
+		return err
+	}
+	if notice.Kind == record.WorkspaceNoReaderNotice {
+		return store.EndConvertedNoReaderNoticeTx(ctx, tx, id)
+	}
+	return nil
+}
+
+func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
+	kind, retired := retiredControllerFault(notice)
+	if !retired || kind == "" {
+		return retired, nil
+	}
+	return true, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+		if err != nil || !leased {
+			return err
+		}
+		return convertRetiredNotice(ctx, tx, row.Issue, notice, kind, row.ID, row.CreatedAt, record.OutboxPublishKey(row.ID, row.CreatedAt))
+	})
 }
 
 // Converting held todos before the lanes start leaves no commit that can make an
@@ -42,12 +134,8 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("held controller todo row %d decoded as %T", row.ID, payload)
 			}
-			handled, err := convertRetiredNotice(ctx, tx, row.Issue, controller, &row.ID)
-			if err != nil {
-				return err
-			}
-			if !handled {
-				return fmt.Errorf("held controller todo row %d was not converted", row.ID)
+			if kind, retired := retiredControllerFault(controller); !retired || kind != "" {
+				return fmt.Errorf("held controller todo row %d does not settle without a fault", row.ID)
 			}
 			finished, err := r.records.DropOutboxRow(ctx, tx, row)
 			if err != nil {
@@ -70,8 +158,8 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	if !ok {
 		return intake.Result{}, nil
 	}
-	id, _, ok := record.ParseOutboxKey(letter.Key)
-	if !ok {
+	id, createdAt, ok := record.ParseOutboxKey(letter.Key)
+	if !ok || createdAt.IsZero() {
 		return intake.Result{}, nil
 	}
 	// A dead letter contains text for the sender, not the notice. The full, time-bearing key
@@ -91,11 +179,15 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 		return intake.Result{}, fmt.Errorf("decode the controller publish for %s: %w", letter.Key, err)
 	}
 	notice := record.ControllerNotice(original.Notice)
-	handled, err := convertRetiredNotice(ctx, tx, issue, notice, &id)
-	if handled && err == nil {
-		pg.OnCommit(ctx, func() {
-			h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
-		})
+	kind, handled := retiredControllerFault(notice)
+	if !handled {
+		return intake.Result{}, nil
 	}
-	return intake.Result{}, err
+	if err := convertRetiredNotice(ctx, tx, issue, notice, kind, id, createdAt, letter.Key); err != nil {
+		return intake.Result{}, err
+	}
+	pg.OnCommit(ctx, func() {
+		h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
+	})
+	return intake.Result{}, nil
 }

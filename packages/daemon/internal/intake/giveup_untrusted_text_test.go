@@ -16,8 +16,8 @@ import (
 // daemon before the record terminated it then, and a decoded message whose handling always fails
 // is recorded at its first failure and given up at the bound. The record keeps the subject's bytes
 // exactly as sent, so a replay decodes the subject the delivery decoded, and the event id as the
-// store keeps text; the controller's notice names the subject as the store keeps text, since its
-// jsonb row refuses the escape a NUL becomes. A Dispatch envelope whose event id holds a NUL names
+// store keeps text. Fault evidence sanitizes the subject for JSONB, which cannot store a NUL.
+// A Dispatch envelope whose event id holds a NUL names
 // no event Dispatch stores (dispatch-<n>), so it is dropped before any handler, with the line that
 // says so, acknowledged and recorded nowhere; a GitHub envelope's event id keeps the NUL to its
 // record.
@@ -84,6 +84,9 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				if notices, _ := giveUpNotices(t, pool); notices != 0 {
 					t.Fatalf("the outbox holds %d intake-gave-up notices, want none", notices)
 				}
+				if batches, count := intakeFaultBatches(t, pool); batches != 0 || count != 0 {
+					t.Fatalf("a dropped envelope opened %d fault batches counting %d failures", batches, count)
+				}
 				return
 			}
 			delivery := first
@@ -109,15 +112,17 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 				t.Fatalf("the record = %+v (found %t), want it given up for %q with the subject %q byte for byte and event id %q",
 					given, found, want, row.subject, storetext.Text(row.eventID))
 			}
-			var notices int
-			var named string
-			if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max(payload->'giveUps'->0->>'subject'), '') from outbox
-				where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
-				Scan(&notices, &named); err != nil {
-				t.Fatalf("read the intake-gave-up notice: %v", err)
+			if copies, _ := giveUpNotices(t, pool); copies != 0 || given.NoticeID != 0 {
+				t.Fatalf("the give-up linked to notice %d and queued %d controller copies", given.NoticeID, copies)
 			}
-			if notices != 1 || named != storetext.Text(row.subject) {
-				t.Fatalf("the outbox holds %d intake-gave-up notices naming %q, want one naming %q", notices, named, storetext.Text(row.subject))
+			var faults int
+			var named string
+			if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max(evidence->'giveUps'->0->>'subject'), '')
+				from operator_faults where kind = 'intake-gave-up'`).Scan(&faults, &named); err != nil {
+				t.Fatalf("read intake-gave-up fault evidence: %v", err)
+			}
+			if faults != 1 || named != storetext.Text(row.subject) {
+				t.Fatalf("operator faults = %d naming %q, want one naming %q", faults, named, storetext.Text(row.subject))
 			}
 		})
 	}

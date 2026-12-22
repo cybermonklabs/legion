@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The controller no longer gets copies of intake, architect, provider or pod faults.
+  Operators can still read the faults, and architects still receive notices they can act on.
+  The daemon records pending old fault copies without notifying the controller or duplicating a fault it already recorded.
+time: 2026-12-22T14:17:33Z
+custom:
+  Issue: INFRA-9487

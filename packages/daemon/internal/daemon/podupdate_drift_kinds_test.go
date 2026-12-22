@@ -674,7 +674,7 @@ func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) 
 	if asked := rig.byIssueAsks(); len(asked) != 0 {
 		t.Fatalf("the runtime was asked to replace the pod by issue %+v while nobody could read its drift, want nothing", asked)
 	}
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 || notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
 		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice of round %s", notices, podUpdateRound)
 	}

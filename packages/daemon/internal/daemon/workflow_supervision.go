@@ -334,14 +334,8 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	// The controller's notice is keyed by this claim, not by another agent of its role.
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
 	go func() {
-		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (pg.Worker). The notices are their own transaction,
-		// so it owns the commit hook their writes register (projectRecords, pg.OnCommit), as
-		// ApplyFact does for a fact's rows: each row's lane is woken once the two commit.
+		// The callback runs outside ApplyFact, so its own commit scope wakes the outbox.
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -350,12 +344,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 				if err != nil {
 					return err
 				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
-			}
-			if tellsArchitect {
-				return w.admission.TellController(ctx, tx, told, c.Issue)
+				return w.records.Enqueue(ctx, tx, row)
 			}
 			// Relaunching the same session can change Generation without ending the error run.
 			dedupe := fmt.Sprintf("provider-errors:%s:%d", c.Token, c.ProviderErrorEpoch)
@@ -363,24 +352,17 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 			if err != nil || !first {
 				return err
 			}
-			id, err := w.admission.TellControllerID(ctx, tx, told, c.Issue)
-			if err != nil {
-				return err
-			}
-			evidence := told
-			evidence.Claim = c.Token
-			evidence.Reason = fmt.Sprintf("Architect claim %s, launch %d. %s", c.Token, c.Generation, reason)
-			var noticeRow *int64
-			if id != 0 {
-				noticeRow = &id
+			evidence := record.ControllerNotice{
+				Kind: record.ProviderErrorsNotice, Role: c.Role, Claim: c.Token,
+				Reason: fmt.Sprintf("Architect claim %s, launch %d. %s", c.Token, c.Generation, reason),
 			}
 			_, err = w.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-				Kind: "provider-errors", Issue: c.Issue, Dedupe: dedupe, NoticeRow: noticeRow,
+				Kind: "provider-errors", Issue: c.Issue, Dedupe: dedupe,
 				Evidence: evidence, OpenedAt: time.Now().UTC(),
 			}, true)
 			return err
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("record a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
 		}
 	}()
 }

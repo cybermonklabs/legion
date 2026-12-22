@@ -294,7 +294,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+		if err := r.recordKeptPodFault(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
@@ -584,8 +584,8 @@ func (r *outbox) noticePublished(row record.OutboxRow, payload record.Notice, re
 // it named is handed over to that fresh catch-up instead (workflow.Engine.HandOverKept, through
 // supersededKept), the copy that would have carried its claims on never being written. Nor is
 // a notice whose architect stopped with its finished tree (stoppedWithTree): nothing of the close
-// is sent to it, and a person's spec decision such a notice reports goes to the controller instead
-// (parkDecision), as does a notice of the issue pod's disk (tellControllerOfKeptPod). Those checks
+// is sent to it. A person's spec decision goes to parkDecision; a notice about the issue's disk
+// is recorded as an operator fault. Those checks
 // read the claim from memory, outside ApplyFact's lock, which the
 // ready handler holds, so a copy can still lose the race to a ready; the notice executor checks
 // again when it runs the row. An owner-step that is not queued again writes no end of its notice
@@ -624,7 +624,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 			if reason != "" {
 				why += ": " + reason
 			}
-			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, why); err != nil {
+			if err := r.recordKeptPodFault(ctx, issue, reported.row, notice, key, reported.architect, why); err != nil {
 				return err
 			}
 			r.log.Info("outbox notice not re-held: its architect stopped with its finished tree",

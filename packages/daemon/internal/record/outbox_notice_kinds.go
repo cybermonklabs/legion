@@ -161,14 +161,8 @@ func (n ControllerNotice) validateObligation() error {
 // the pause the resume ended (ProjectPause). Each is queued in the pause's or the resume's own
 // transaction (store's Pause and Resume); the controller's own pause or resume tells it nothing.
 //
-// An intake-gave-up notice counts the messages the intake gave up while it waited for its
-// publish, and names the first giveUpNoticeNames of them by their records' ids (Count, GiveUps).
-// It carries no role, and its issue is the project key, as a tick's is. The give-up writes it,
-// and only while a controller is registered (Postgres.GiveUpIntakeMessage, countIntakeGiveUp):
-// the first give-up of a burst opens it, due giveUpNoticeDelay later, each later give-up joins it
-// while no publish has taken it, and one that finds it leased or given back to retry opens the
-// next. Nobody inside a tree is told: the message is the intake's, of no issue an architect runs,
-// and the controller replays or discards it.
+// An intake-gave-up row from an older daemon names its project and up to
+// giveUpNoticeNames records. Its count may exceed the number of IDs it names.
 //
 // A closed-check-failed notice names an issue that this release closed by its checks
 // (issues.closed_on_checks_at), the check, and the result that recorded a fail after that close.
@@ -226,10 +220,8 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
-// ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
-// mark that keeps one wake to one root, one run and one arm (ArchitectStall,
-// Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that
-// reads two wakes of one root reads two different facts:
+// ArchitectStallArm distinguishes the conditions a root's entry or claim can
+// wait on. Each has a separate mark for the root's run:
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
@@ -391,11 +383,8 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // delete a disk only after a read shows it clean. It names the state of each claim of the issue
 // and what the read found, and it is sent once for each pod kept so (store's recordDecline). It is
 // the architect's because no live role of the issue is there to push the work, and the architect
-// is who can bring one back. Where the owning architect will not hold its role again, the notice
-// reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
-// queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
-// among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
+// is who can bring one back. If the notice cannot reach its architect, the
+// daemon keeps the evidence in an operator fault.
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's

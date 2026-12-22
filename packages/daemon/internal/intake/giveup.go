@@ -527,16 +527,8 @@ func (r consumerRun) recordGiveUp(ctx context.Context, tx pgx.Tx, metadata *jets
 	return nil
 }
 
-// wakeOnGiveUps registers, on the transaction of ctx in which given were given up, the commit
-// hooks that wake the outbox lane of the project's controller notices once, where any of them was
-// counted in one (ConsumerSpec.WakeOutbox), and that tell the daemon's issue reconcile the key of
-// each issue a message of the Dispatch consumer among them was about, once each
-// (ConsumerSpec.DispatchGivenUp): the event given up may have moved that issue's status, label or
-// parent, which no other event then carries.
+// The give-up may be the only event that carried a change to an issue's status, label or parent.
 func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.IntakeFailure) {
-	if spec.WakeOutbox != nil && slices.ContainsFunc(given, func(failure record.IntakeFailure) bool { return failure.NoticeID != 0 }) {
-		pg.OnCommit(ctx, func() { spec.WakeOutbox(spec.Project, record.OutboxKindControllerNotice) })
-	}
 	if spec.DispatchGivenUp == nil {
 		return
 	}

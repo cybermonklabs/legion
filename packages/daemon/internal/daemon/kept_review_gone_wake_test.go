@@ -3,8 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,15 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A kept review GitHub reports gone is given up at its pull request's recording through the
-// engine's records (workflow.Engine.GiveUpGoneReview), and the controller notice that counts the
-// give-up wakes its lane once the recording commits, as a consumer's give-up wakes it: the lane is
-// woken once, for the project's controller notices, with the give-up and its notice committed by
-// then. Without the wake, the notice waits for the lane's sweep, every outboxLease.
-//
-// Control: give the review up through the plain record (no wake in projectRecords), and the lane is
-// never woken.
-func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
+func TestAGoneKeptReviewsGiveUpAndFaultCommitTogetherWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
@@ -36,7 +28,6 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	// A registered controller, since a give-up is counted in a notice only where one is.
 	token, err := claim.ProjectToken("CAPTURE")
 	if err != nil {
 		t.Fatal(err)
@@ -67,46 +58,46 @@ func TestAGoneKeptReviewsGiveUpWakesTheNoticeLaneOnceItCommits(t *testing.T) {
 		t.Fatalf("keep the review: %v", err)
 	}
 
-	committed := func() (giveUps, notices int) {
-		if err := pool.QueryRow(ctx, `select (select count(*) from intake_failures where give_up_reason = 'gone'),
-			(select count(*) from outbox where kind = $1)`, string(record.OutboxKindControllerNotice)).Scan(&giveUps, &notices); err != nil {
-			t.Errorf("count the committed give-ups and notices: %v", err)
-		}
-		return giveUps, notices
-	}
-	type wake struct {
-		issue            string
-		kind             record.OutboxKind
-		giveUps, notices int
-	}
-	var mu sync.Mutex
-	var wakes []wake
+	const reason = "read review 901's body on acme/widgets#86: GitHub answered 404"
+	var wakes []record.OutboxKind
 	log := slog.New(slog.DiscardHandler)
-	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(issue string, kind record.OutboxKind) {
-		giveUps, notices := committed()
-		mu.Lock()
-		wakes = append(wakes, wake{issue: issue, kind: kind, giveUps: giveUps, notices: notices})
-		mu.Unlock()
+	records := projectRecords{Store: record.NewStore(), project: "CAPTURE", log: log, wake: func(_ string, kind record.OutboxKind) {
+		wakes = append(wakes, kind)
 	}}
 	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		given, ok, err := engine.GiveUpGoneReview(ctx, tx, id, "read review 901's body on acme/widgets#86: GitHub answered 404")
-		if err != nil || !ok || given.NoticeID == 0 {
-			t.Errorf("the give-up = %+v, %t, %v, want it given up and counted in a notice", given, ok, err)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		if len(wakes) != 0 {
-			t.Errorf("the lane was woken %v before the recording committed, want no wake until then", wakes)
+	apply := func(ctx context.Context, tx pgx.Tx) error {
+		given, ok, err := engine.GiveUpGoneReview(ctx, tx, id, reason)
+		if err != nil || !ok || given.NoticeID != 0 || given.GiveUpReason != record.GiveUpGone {
+			t.Fatalf("give-up = %+v, %t, %v; want the gone review with no controller notice", given, ok, err)
 		}
 		return nil
-	}); err != nil {
-		t.Fatalf("the recording's transaction: %v", err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(wakes) != 1 || wakes[0] != (wake{issue: "CAPTURE", kind: record.OutboxKindControllerNotice, giveUps: 1, notices: 1}) {
-		t.Fatalf("the lanes woken = %+v, want CAPTURE's controller notices once, with the give-up and its notice committed", wakes)
+	rollback := errors.New("abort the review give-up")
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := apply(ctx, tx); err != nil {
+			return err
+		}
+		return rollback
+	}); !errors.Is(err, rollback) {
+		t.Fatalf("roll back the give-up: %v", err)
+	}
+	var kept, faults, copies int
+	if err := pool.QueryRow(ctx, `select (select count(*) from kept_pull_request_facts),
+		(select count(*) from operator_faults), (select count(*) from outbox where kind = 'controller_notice')`).
+		Scan(&kept, &faults, &copies); err != nil || kept != 1 || faults != 0 || copies != 0 {
+		t.Fatalf("after rollback, kept/faults/controller notices = %d/%d/%d, %v; want 1/0/0", kept, faults, copies, err)
+	}
+	if err := store.Transact(ctx, pool, apply); err != nil {
+		t.Fatal(err)
+	}
+	var matched int
+	if err := pool.QueryRow(ctx, `select (select count(*) from kept_pull_request_facts),
+		(select count(*) from outbox where kind = 'controller_notice'),
+		(select count(*) from operator_faults f join intake_failures i on i.id = (f.evidence->'giveUps'->0->>'id')::bigint
+			where f.issue = 'CAPTURE' and f.kind = 'intake-gave-up' and (f.evidence->>'count')::int = 1
+				and i.give_up_reason = 'gone' and i.last_error = $1 and f.evidence->'giveUps'->0->>'lastError' = $1)`, reason).
+		Scan(&kept, &copies, &matched); err != nil || kept != 0 || copies != 0 || matched != 1 || len(wakes) != 0 {
+		t.Fatalf("after commit, kept/controller notices/matching faults = %d/%d/%d, %v; wakes %v; want 0/0/1 and no wake", kept, copies, matched, err, wakes)
 	}
 }

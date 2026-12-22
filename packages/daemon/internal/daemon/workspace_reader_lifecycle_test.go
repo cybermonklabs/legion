@@ -5,8 +5,8 @@ package daemon
 // by one rule for a pod whose role shims cannot answer the read: a clean read, through the shim or
 // the fallback reader the runtime chose in the same pod, lets the act go on; a read that finds work
 // keeps the pod; and a read that finds no path of the pod that can read it
-// (runtime.ErrNoWorkspaceReader) keeps the pod, records the read and its two notices once, and
-// waits for a person's confirmation. A round over a drift that breaks the pod is the control: it
+// (runtime.ErrNoWorkspaceReader) keeps the pod, records its architect notice and operator fault,
+// and waits for a person's confirmation. A round over a drift that breaks the pod is the control: it
 // replaces the pod whatever the read found. Each act here is driven through its own rig, and the
 // fake runtime is scripted with the outcome of the read (fake.Runtime.ScriptWorkspaceWork,
 // FailWorkspaceWork): the fallback itself is internal/runtime/sandbox's, and is not copied here.
@@ -317,8 +317,8 @@ func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.Pod
 	}
 	observed := out.records.Observations
 	if len(observed) != 1 || observed[0].PodUID != pod || observed[0].Operation != act || len(observed[0].Evidence) == 0 ||
-		observed[0].Architect.OutboxID == 0 || observed[0].Controller.OutboxID == 0 {
-		t.Fatalf("the records of reads that found no reader are %+v, want one of pod %s by %s, with its evidence and both notices", observed, pod, act)
+		observed[0].Architect.OutboxID == 0 || observed[0].Controller != (store.NoReaderDelivery{}) {
+		t.Fatalf("the observations = %+v, want one of pod %s by %s with its evidence and architect notice only", observed, pod, act)
 	}
 }
 
@@ -330,8 +330,7 @@ func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.Pod
 //     declined or recorded;
 //   - unpushed_work: the read finds a commit origin lacks: the act keeps the pod with the decline
 //     unpushed_work, and no record of a pod no path can read;
-//   - no_reader: no reader of the pod can read it: the act keeps the pod with the decline
-//     workspace_no_reader of that pod and one record of the read with its two notices.
+//   - no_reader: the act preserves the pod and records the observation with its architect notice.
 //
 // The round over a drift that breaks the pod is the control: it replaces the pod in every case,
 // and records no pod no path can read.

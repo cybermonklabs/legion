@@ -119,7 +119,10 @@ func TestTheAlertPointCarriesTheRecordedStartError(t *testing.T) {
 			if n, err := runner.Sweep(t.Context()); err != nil || n != 2 {
 				t.Fatalf("the work and alert points delivered = %d, %v; want 2, nil", n, err)
 			}
-			alerts, _, messages := alertsAndMessages(r)
+			alerts, controllers, messages := alertsAndMessages(r)
+			if len(controllers) != 0 {
+				t.Fatalf("the alert point queued controller notices: %+v", controllers)
+			}
 			if len(alerts) != 1 || alerts[0].Reason != tc.want {
 				t.Fatalf("alerts = %+v, want one whose text is exactly %q", alerts, tc.want)
 			}

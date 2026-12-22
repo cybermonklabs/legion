@@ -703,11 +703,9 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 // which recordDecline queues once for each pod, whether the read found work or failed.
 //
 // NoReader is the record of a read of a pod that no path can read (runtime.ErrNoWorkspaceReader),
-// set exactly where Reason is pods.DeclineWorkspaceNoReader: the act, the evidence and the two
-// notices that tell the architect and the controller, which recordNoReader writes with the
-// observation once for each pod. Such a decline names its pod, found no work of its own, and
-// carries no Message: its notices belong to the observation, not to the decline row. The row keeps
-// the work an earlier read of the same pod found (recordDecline).
+// set exactly where Reason is pods.DeclineWorkspaceNoReader. Its architect notice and fault
+// belong to the observation, not to the decline row. The decline keeps the work an earlier
+// read of the same pod found.
 type IdleReleaseDecline struct {
 	At       time.Time
 	Role     claim.Role
@@ -720,8 +718,8 @@ type IdleReleaseDecline struct {
 	Message  *IdleReleaseRow
 	Kept     bool
 	NoReader *WorkspaceNoReader
-	// OnNotice lets a caller pair a durable effect with the new notice's ID before commit.
-	OnNotice func(context.Context, pgx.Tx, int64) error
+	// Operator records the pause-held disk fault in the transaction that keeps the disk.
+	Operator func(context.Context, pgx.Tx) error
 }
 
 // check refuses a decline the rules could not read.
@@ -733,6 +731,9 @@ func (d IdleReleaseDecline) check(issue string) error {
 	if noReader := d.Reason == pods.DeclineWorkspaceNoReader; noReader != (d.NoReader != nil) {
 		return fmt.Errorf("the decline of %s's release carries the record of a pod no path can read exactly where its reason is %s (%q)",
 			issue, pods.DeclineWorkspaceNoReader, d.Reason)
+	}
+	if d.Operator != nil && (!d.Kept || d.NoReader != nil || d.Message != nil) {
+		return fmt.Errorf("the operator fault of %s's kept pod requires a kept decline with no notice", issue)
 	}
 	if d.NoReader == nil {
 		return nil
@@ -748,8 +749,7 @@ func (d IdleReleaseDecline) check(issue string) error {
 // read it (internal/daemon's checkLeftPodWorkspace), under the shared serializer as every writer of
 // the issue's lifecycle takes it. That close marked no release, so there is nothing to cancel: the
 // check queued no stop, and the pod stays with its roles as they are. It answers whether the
-// decline's message was queued, or for a pod no path can read whether the observation's two
-// notices were (recordDecline). It joins the caller's transaction where one is open.
+// first-observation effects committed (recordDecline). It joins the caller's transaction where one is open.
 func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	return s.declinePodDelete(ctx, project, issue, decline, "decline the close of")
 }
@@ -759,8 +759,8 @@ func (s *Store) DeclineLeftPodClose(ctx context.Context, project, issue string, 
 // no path of the pod that can make it, in a round that does not break the pod (internal/daemon's
 // keepPodForRound). The round records this as a release's decline is recorded (recordDecline),
 // under the shared serializer: the pod (PodUID), the work, the moment, and the role told. The idle
-// rule reads the same row as its own decline (pods.IdleDecline). It answers whether the decline's
-// message, or the observation's two notices, were queued.
+// rule reads the same row as its own decline (pods.IdleDecline). The result reports whether
+// the decline's notice or fault was recorded.
 func (s *Store) DeclinePodReplacement(ctx context.Context, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	return s.declinePodDelete(ctx, project, issue, decline, "record the update round's keep of")
 }
@@ -900,11 +900,7 @@ func (s *Store) LeftPodTurned(ctx context.Context, project, issue string, turnSt
 var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where project = $1 and issue = $2
 	and ` + claimWorkedSince(`$3`) + `)`)
 
-// recordDecline writes the decline of issue's release (idle_release_declines, one row per issue)
-// and queues its message, through the caller's transaction, and answers whether it queued the
-// message, or for a pod no path can read whether it queued the observation's two notices. The
-// row's started_row is the newest start row of the issue's claims, read in this transaction, so a
-// role process started after it ends the decline (pods.IdleDecline.Stands).
+// A new role process ends the decline, so record the newest start row from the same transaction.
 // checked_at keeps the newest check's moment (latestDeclineCheck). An older read that commits
 // after a newer read of the same pod leaves that moment unchanged.
 //
@@ -948,17 +944,9 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // could not name takes the uid of the first decline that names one. A failed read that tells moves
 // the row's role to the architect and its declined_at to the read's moment, the telling's own.
 //
-// A Kept decline whose role is the controller (claim.RoleController) is the keep of a held pod that
-// a launch waits on (internal/daemon's recordPodKept), and its message is the controller's
-// update-stalled notice. Whether the controller was told is read apart from whether the architect
-// was: such a decline tells unless told_pod names its pod and the row's role is the controller and
-// its reason is this decline's. So a silent keep or the architect's notice of the same pod keeps no
-// controller notice back, a read whose result changes (a failed read, then one that finds work)
-// tells again, and a read that finds what the controller was last told tells nothing. Nor does the
-// controller's notice keep the architect's back: a Kept decline of any other role reads a row whose
-// role is the controller as one that told the architect nothing. A row whose role is the
-// controller is therefore a row whose told pod the controller was told of, which internal/daemon's
-// podHolds.keptForWaitingLaunch reads before it opens no round over the pod.
+// A fault for a kept pause-held disk and an architect notice have separate dedupe. Earlier
+// controller declines count as recorded operator actions, so the sweep does not repeat the read
+// at cutover. A later read with a different outcome can open another fault.
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	var named claim.Token
 	if decline.Claim != "" {
@@ -968,14 +956,14 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	}
 	const startedRow = `(select coalesce(max(last_start_row), 0) from claims where project = $1 and issue = $2)`
-	// told is a Kept decline whose pod the architect was already told of (told_pod), or, for the
-	// controller's decline, whose pod and reason the controller was already told of.
+	operator := decline.Operator != nil
 	var told bool
 	if decline.Kept {
 		err := tx.QueryRow(ctx, `select told_pod is not null and (told_pod = $3 or told_pod = '' or $3 = '')
-			and case when $4 then role = $5 and reason = $6 else role <> $5 end
+			and case when $4 then (operator_recorded or role = $5) and reason = $6
+				else not operator_recorded and role <> $5 end
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.PodUID, decline.Role == claim.RoleController, string(claim.RoleController),
+			project, issue, decline.PodUID, operator, string(claim.RoleController),
 			decline.Reason).Scan(&told)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
@@ -986,17 +974,16 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	// same is a successful read of the same work for the same role and recipient.
 	var same bool
 	if !unread && !noReader {
-		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and role = $6 and claim = $7
+		err := tx.QueryRow(ctx, `select head = $3 and commits = $4 and changed = $5 and claim = $7
+			and case when $9 then operator_recorded or role = $8 else not operator_recorded and role = $6 end
 			from idle_release_declines where project = $1 and issue = $2 for update`,
-			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named)).Scan(&same)
+			project, issue, decline.Head, decline.Commits, decline.Changed, string(decline.Role), string(named), string(claim.RoleController), operator).Scan(&same)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, fmt.Errorf("read the decline of %s's release: %w", issue, err)
 		}
 	}
-	// tells is whether the decline queues its message, decided once: a Kept decline tells unless
-	// the architect was told of its pod (told), and any other tells only where it replaces the row
-	// whole, since the claim was told of the work the row names and a failed read tells it nothing.
-	tells := decline.Message != nil && !told && (decline.Kept || (!unread && !same))
+	// A repeated kept decline can update the read without recording the same effect twice.
+	tells := (decline.Message != nil || operator) && !told && (decline.Kept || (!unread && !same))
 	switch {
 	case noReader:
 		// The row stands as a decline of this pod that no path can read.
@@ -1008,7 +995,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 				declined_at = case when `+again+` then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = `+latestDeclineCheck+`,
 				claim = case when idle_release_declines.role = excluded.role then idle_release_declines.claim else excluded.claim end,
-				role = excluded.role, reason = excluded.reason, `+keptWork+`,
+				role = excluded.role, operator_recorded = false, reason = excluded.reason, `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID, string(named)); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
@@ -1024,8 +1011,8 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 		if tells {
-			if _, err := tx.Exec(ctx, `update idle_release_declines set role = $3, declined_at = $4, claim = $5
-				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At, string(named)); err != nil {
+			if _, err := tx.Exec(ctx, `update idle_release_declines set role = $3, declined_at = $4, claim = $5, operator_recorded = $6
+				where project = $1 and issue = $2`, project, issue, string(decline.Role), decline.At, string(named), operator); err != nil {
 				return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 			}
 		}
@@ -1037,14 +1024,13 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		}
 	default:
 		if _, err := tx.Exec(ctx, `insert into idle_release_declines
-			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, claim)
-			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9, $10)
+			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid, claim, operator_recorded)
+			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9, $10, $11)
 			on conflict (project, issue) do update set declined_at = excluded.declined_at,
 				checked_at = `+latestDeclineCheck+`, role = excluded.role, reason = excluded.reason,
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
-				started_row = excluded.started_row, pod_uid = excluded.pod_uid, claim = excluded.claim`,
-			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed,
-			decline.PodUID, string(named)); err != nil {
+				started_row = excluded.started_row, pod_uid = excluded.pod_uid, claim = excluded.claim, operator_recorded = excluded.operator_recorded`,
+			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed, decline.PodUID, string(named), operator); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
 		}
 	}
@@ -1052,7 +1038,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 		if _, err := tx.Exec(ctx, `update idle_release_declines
 			set told_pod = case when $3 then $4 when told_pod = '' and $4 <> '' then $4 else told_pod end
 			where project = $1 and issue = $2`, project, issue, tells, decline.PodUID); err != nil {
-			return false, fmt.Errorf("record whom the decline of %s's release told: %w", issue, err)
+			return false, fmt.Errorf("mark the recorded effect of %s's kept decline: %w", issue, err)
 		}
 	}
 	if noReader {
@@ -1061,14 +1047,12 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	if !tells {
 		return false, nil
 	}
-	row, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message)
-	if err != nil {
-		return false, err
-	}
-	if decline.OnNotice != nil {
-		if err := decline.OnNotice(ctx, tx, row); err != nil {
+	if operator {
+		if err := decline.Operator(ctx, tx); err != nil {
 			return false, err
 		}
+	} else if _, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message); err != nil {
+		return false, err
 	}
 	return true, nil
 }

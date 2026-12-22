@@ -1,9 +1,5 @@
 package daemon
 
-// A pod no path can read (runtime.ErrNoWorkspaceReader) is told to the issue's architect and the
-// project's controller once, and read on no timer. An ordinary failed read keeps today's hourly
-// read (pods.DeclineUnreadRetry).
-
 import (
 	"context"
 	"errors"
@@ -25,10 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noticeRecipients has rig deliver the two notices of a pod no path can read: its tree root's
-// architect holds its role (created where noRoleRig has not made it already), and the project's
-// controller is registered and holds its role at the listener the runner publishes to, which it
-// answers and which records every publish.
+// A registered controller would receive a mistakenly queued copy.
 func noticeRecipients(t *testing.T, rig *idleRig) *outboxPublisher {
 	t.Helper()
 	publisher := &outboxPublisher{}
@@ -56,22 +49,20 @@ func noReaderPublishes(published []outboxPublish, topic string) []record.Notice 
 	return notices
 }
 
-func wantToldOnceEach(t *testing.T, published []outboxPublish, tree, issue, pod string, act store.PodReleaseAct,
+func wantNoReaderDelivery(t *testing.T, published []outboxPublish, tree, issue, pod string, act store.PodReleaseAct,
 	observed []store.NoReaderObservation) {
 	t.Helper()
 	architect, controller := noReaderPublishes(published, architectTopic(t, tree)), noReaderPublishes(published, controllerRoleTopic)
-	if len(architect) != 1 || len(controller) != 1 {
-		t.Fatalf("workspace-no-reader notices published = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
+	if len(architect) != 1 || len(controller) != 0 {
+		t.Fatalf("workspace-no-reader deliveries: architect %d, controller %d, want 1 and 0", len(architect), len(controller))
 	}
-	for _, notice := range []record.Notice{architect[0], controller[0]} {
-		for _, want := range []string{issue, pod, podReleaseActWords(act)} {
-			if !strings.Contains(notice.Reason, want) {
-				t.Fatalf("the notice reads %q, want it to name %q", notice.Reason, want)
-			}
+	for _, want := range []string{issue, pod, podReleaseActWords(act)} {
+		if !strings.Contains(architect[0].Reason, want) {
+			t.Fatalf("the architect's notice reads %q, want it to name %q", architect[0].Reason, want)
 		}
 	}
-	if len(observed) != 1 || observed[0].Architect.Outcome != store.NoReaderDelivered || observed[0].Controller.Outcome != store.NoReaderDelivered {
-		t.Fatalf("the records of the read = %+v, want one whose two notices are delivered", observed)
+	if len(observed) != 1 || observed[0].Architect.Outcome != store.NoReaderDelivered || observed[0].Controller != (store.NoReaderDelivery{}) {
+		t.Fatalf("observations = %+v, want one delivered architect notice and no controller row", observed)
 	}
 }
 
@@ -119,13 +110,7 @@ func noReaderRows(t *testing.T, pool *store.Pool, issue string) int {
 	return rows
 }
 
-// noReaderToldOnceOverPasses runs an act of rig over a pod no path can read, whose role shim
-// refused the read (readsNoReader), through pass (a pass of its rule and a drain), and holds it to
-// "told once, read on no timer": the first pass keeps the pod, records the read and delivers one
-// notice to the architect and one to the controller; passes
-// past pods.DeclineUnreadRetry with no turn and no start read nothing, queue no row and write
-// neither the decline nor another hold streak; and a turn, then a restarted daemon after another
-// turn, read the pod again and tell nobody, and delete nothing.
+// Test the no-reader case across a timer, a new turn and a restart.
 func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPublisher, act store.PodReleaseAct, hold workflow.IdleHold, pass func()) {
 	t.Helper()
 	baseline := suspendedPods(rig)
@@ -133,12 +118,13 @@ func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPub
 	pass()
 	out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > baseline)
 	wantNoReaderKept(t, out, readerPod, act)
-	wantToldOnceEach(t, publisher.publishes(), rig.issue.Tree, rig.issue.Key, readerPod, act, out.records.Observations)
+	wantNoReaderDelivery(t, publisher.publishes(), rig.issue.Tree, rig.issue.Key, readerPod, act, out.records.Observations)
+	noReaderFaultEvidence(t, rig.pool, rig.issue.Key)
 	if held := holdsOf(t, rig, hold); len(held) != 1 {
 		t.Fatalf("holds = %+v, want one %s streak", rig.records(t).Holds, hold)
 	}
 	if rows := noReaderRows(t, rig.pool, rig.issue.Key); rows != 0 {
-		t.Fatalf("workspace-no-reader rows left = %d, want both finished once delivered", rows)
+		t.Fatalf("workspace-no-reader rows left = %d, want the architect's row settled", rows)
 	}
 
 	backdateDecline(t, rig.pool, rig.issue.Key)
@@ -176,14 +162,15 @@ func noReaderToldOnceOverPasses(t *testing.T, rig *idleRig, publisher *outboxPub
 	}
 	out = readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > baseline)
 	wantNoReaderKept(t, out, readerPod, act)
-	wantToldOnceEach(t, publisher.publishes(), rig.issue.Tree, rig.issue.Key, readerPod, act, out.records.Observations)
+	wantNoReaderDelivery(t, publisher.publishes(), rig.issue.Tree, rig.issue.Key, readerPod, act, out.records.Observations)
+	noReaderFaultEvidence(t, rig.pool, rig.issue.Key)
 	if rows := noReaderRows(t, rig.pool, rig.issue.Key); rows != 0 {
 		t.Fatalf("workspace-no-reader rows after the later reads = %d, want none queued again", rows)
 	}
 }
 
 // The idle release of a pod its live planner runs in, whose read finds no reader of the pod.
-func TestNoReaderIdleReleaseNotifiesBothOnce(t *testing.T) {
+func TestNoReaderIdleReleaseNotifiesArchitectOnce(t *testing.T) {
 	t.Parallel()
 	rig := newLeftPodRig(t, false)
 	publisher := noticeRecipients(t, rig)
@@ -196,7 +183,7 @@ func TestNoReaderIdleReleaseNotifiesBothOnce(t *testing.T) {
 }
 
 // The close of a left pod through its live planner, whose read finds no reader of the pod.
-func TestNoReaderLeftPodCloseNotifiesBothOnce(t *testing.T) {
+func TestNoReaderLeftPodCloseNotifiesArchitectOnce(t *testing.T) {
 	t.Parallel()
 	rig := leftPodCloseRig(t)
 	publisher := noticeRecipients(t, rig)
@@ -235,12 +222,7 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	}
 }
 
-// The round the project's controller asks for, over a drift that does not break the pod, whose
-// read finds no reader of the pod: the round keeps the pod with the record of that read and its
-// pair of notices in place of the workspace-kept notice, both notices publish once, and the round
-// is not asked again by a timer; a turn and the controller's next round, then a restarted daemon's
-// round, read the pod again and tell nobody, and replace nothing.
-func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
+func TestNoReaderNonbreakingRoundNotifiesArchitectOnce(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
@@ -255,18 +237,19 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 	if messages := rig.roleMessagesTo(claim.RoleImplementer); len(messages) != 0 {
 		t.Fatalf("the implementer was told %q, want nothing: no role can push on the word of a read that could not be made", messages)
 	}
-	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-		t.Fatalf("workspace-no-reader rows queued = %d, want the architect's and the controller's", queued)
+	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+		t.Fatalf("workspace-no-reader rows queued = %d, want the architect's row alone", queued)
 	}
 	publisher := &holderPublisher{}
 	observed := out.records.Observations[0]
-	runNotices(t, noticeRunner(t, rig, publisher), rig.pool, observed.Architect.OutboxID, observed.Controller.OutboxID)
+	runNotices(t, noticeRunner(t, rig, publisher), rig.pool, observed.Architect.OutboxID)
 	_, published := publisher.snapshot()
 	delivered, err := rig.st.WorkspaceReleaseRecords(rig.ctx, "legion", podUpdateIssue)
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", podUpdateIssue, err)
 	}
-	wantToldOnceEach(t, published, podUpdateIssue, podUpdateIssue, podUpdatePod, store.PodReleaseUpdateRound, delivered.Observations)
+	wantNoReaderDelivery(t, published, podUpdateIssue, podUpdateIssue, podUpdatePod, store.PodReleaseUpdateRound, delivered.Observations)
+	noReaderFaultEvidence(t, rig.pool, podUpdateIssue)
 
 	reads, version := rig.workspaceReads(), declineVersion(t, rig.pool, podUpdateIssue)
 	rig.clock.advance(pods.DeclineUnreadRetry + time.Minute)
@@ -294,19 +277,16 @@ func TestNoReaderNonbreakingRoundNotifiesBothOnce(t *testing.T) {
 	if roundActed(rig) || roundActed(next) {
 		t.Fatal("a round replaced a pod no path can read with no person's confirmation")
 	}
-	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-		t.Fatalf("workspace-no-reader rows = %d after the later rounds, want the first pair alone", queued)
+	if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+		t.Fatalf("workspace-no-reader rows after the later rounds = %d, want the original architect row alone", queued)
 	}
 	if records, err := next.st.WorkspaceReleaseRecords(next.ctx, "legion", podUpdateIssue); err != nil || len(records.Observations) != 1 {
 		t.Fatalf("the records of %s = %+v, %v; want the one read of pod %s", podUpdateIssue, records, err, podUpdatePod)
 	}
+	noReaderFaultEvidence(t, rig.pool, podUpdateIssue)
 }
 
-// Each notice of a pod no path can read waits for its recipient: while the issue's owning
-// architect holds no role at the listener and the project's controller holds none, both rows stay
-// queued and the store's record says neither was delivered; once each recipient holds its role,
-// its row is delivered and recorded as delivered. A row that ended undelivered, or one recorded as
-// delivered while it waits, fails the case.
+// An absent architect's row stays queued without a delivery receipt. Its fault does not wait.
 func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	t.Parallel()
 	rig, _ := noRoleRig(t, false)
@@ -322,9 +302,10 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
 	waiting := out.records.Observations[0]
-	if !waiting.Architect.Queued || waiting.Architect.Outcome != "" || !waiting.Controller.Queued || waiting.Controller.Outcome != "" {
-		t.Fatalf("the records while no recipient holds its role = %+v, want both rows queued and neither recorded as ended", waiting)
+	if !waiting.Architect.Queued || waiting.Architect.Outcome != "" || waiting.Controller != (store.NoReaderDelivery{}) {
+		t.Fatalf("observation with an absent architect = %+v, want the architect's row queued and no controller row", waiting)
 	}
+	noReaderFaultEvidence(t, rig.pool, rig.issue.Key)
 	if _, delivered := publisher.snapshot(); len(noReaderPublishes(delivered, architectTopic(t, rig.issue.Tree))) != 0 ||
 		len(noReaderPublishes(delivered, controllerRoleTopic)) != 0 {
 		t.Fatalf("published %+v while no recipient held its role, want nothing", delivered)
@@ -341,7 +322,7 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the records of %s: %v", rig.issue.Key, err)
 	}
-	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
+	wantNoReaderDelivery(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
 // An ordinary failed read keeps today's path: a timeout of the read, and a refusal a shim that
@@ -439,16 +420,29 @@ func TestANoReaderDeclineRecordsItsEvidenceBounded(t *testing.T) {
 	}
 }
 
-// noReaderNoticesTold is the one workspace-no-reader notice published to the architect of rig's
-// tree and the one published to the project's controller, through publisher.
 func noReaderNoticesTold(t *testing.T, rig *idleRig, publisher *outboxPublisher) []record.Notice {
 	t.Helper()
 	published := publisher.publishes()
 	architect, controller := noReaderPublishes(published, architectTopic(t, rig.issue.Tree)), noReaderPublishes(published, controllerRoleTopic)
-	if len(architect) != 1 || len(controller) != 1 {
-		t.Fatalf("workspace-no-reader notices published = %d to the architect and %d to the controller, want one each", len(architect), len(controller))
+	if len(architect) != 1 || len(controller) != 0 {
+		t.Fatalf("workspace-no-reader deliveries: architect %d, controller %d, want 1 and 0", len(architect), len(controller))
 	}
-	return []record.Notice{architect[0], controller[0]}
+	return []record.Notice{architect[0], record.Notice(noReaderFaultEvidence(t, rig.pool, rig.issue.Key))}
+}
+
+func noReaderFaultEvidence(t *testing.T, pool *store.Pool, issue string) record.ControllerNotice {
+	t.Helper()
+	wantNoPodControllerRow(t, pool, issue, record.WorkspaceNoReaderNotice)
+	var fault record.ControllerNotice
+	var count int
+	if err := pool.QueryRow(t.Context(), `select evidence, count(*) over () from operator_faults
+		where issue = $1 and kind = 'workspace-no-reader' and notice_row is null`, issue).Scan(&fault, &count); err != nil {
+		t.Fatalf("read operator evidence for the unreadable pod of %s: %v", issue, err)
+	}
+	if count != 1 || fault.Kind != record.WorkspaceNoReaderNotice {
+		t.Fatalf("%s has %d faults, evidence %+v; want one workspace-no-reader fault", issue, count, fault)
+	}
+	return fault
 }
 
 // Work that a read of a pod found survives a later read of the same pod that found no reader, so

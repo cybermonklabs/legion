@@ -135,9 +135,9 @@ type Notice struct {
 	// Retained with Held, Silent and Slots for the old tick payload.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Held uses the same shape as admission.held in legion state.
-	Held []HeldIssue `json:"held,omitempty"`
+	Held   []HeldIssue   `json:"held,omitempty"`
 	Silent []SilentIssue `json:"silent,omitempty"`
-	Slots *SlotsReading `json:"slots,omitempty"`
+	Slots  *SlotsReading `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
 	// Dispatch actor as `<kind>:<id>`, a person `user:<login>`. Empty where no person decided:
@@ -178,9 +178,8 @@ type Notice struct {
 	// Volume is what a volume-near-full notice carries: one sweep of the issue pod's volume as
 	// the cache trimmer in that pod's launcher reported it. Only that kind carries one.
 	Volume *VolumeNearFull `json:"volume,omitempty"`
-	// Count is how many messages the intake gave up that an intake-gave-up notice counts, and
-	// GiveUps names the first of them, at most giveUpNoticeNames (Postgres.countIntakeGiveUp). Only
-	// that kind carries either: the controller reads the rest in the state.
+	// A historical intake-gave-up notice names at most giveUpNoticeNames
+	// records, even when it counts more. Keep both fields when converting it.
 	Count   int            `json:"count,omitempty"`
 	GiveUps []NoticeGiveUp `json:"giveUps,omitempty"`
 	// OwnerStep is the run an owner-step notice tells (OwnerStepNotice): the place of the step and

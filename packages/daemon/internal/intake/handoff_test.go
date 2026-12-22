@@ -175,14 +175,7 @@ func TestAHandoffReachesTheLoopWhateverItsExpectsReply(t *testing.T) {
 	}
 }
 
-// A hand-off the loop fails on every time is given up visibly, as an intake message whose handler
-// always fails is: delivered again at delays doubling from NakDelay up to five minutes, each
-// failure kept, and given up at the 21st delivery, the first an hour or more after its first
-// failure, for the reason bound, under the hand-off consumer's own name. The give-up is counted in
-// the controller's intake-gave-up notice, which names it, listed among the open give-ups the state
-// shows, logged at error, and its message terminated. A replay of it hands the stored hand-off to
-// the loop again: with the loop off it fails and leaves the record open, and once the loop records
-// it the record is closed as applied.
+// The hand-off is given up only after both retry bounds, and remains replayable.
 func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -227,26 +220,25 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
 	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
-		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID == 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, counted in a notice", given, found, clock.Now(), first)
+		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID != 0 {
+		t.Fatalf("record = %+v (found %t); want the hand-off given up at the bound at %s, its first failure at %s, and no controller notice link", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
 	}
 
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("%d intake-gave-up notices, the highest counting %d, want one counting the hand-off", notices, count)
+	if notices, _ := giveUpNotices(t, pool); notices != 0 {
+		t.Fatalf("queued %d controller intake-gave-up notices; want none", notices)
 	}
-	var named []record.NoticeGiveUp
-	var namedJSON []byte
-	if err := pool.QueryRow(ctx, `select payload->'giveUps' from outbox where id = $1`, given.NoticeID).Scan(&namedJSON); err != nil {
-		t.Fatalf("read the notice's give-ups: %v", err)
+	var faults int
+	var evidence record.ControllerNotice
+	if err := pool.QueryRow(ctx, `select count(*), (array_agg(evidence))[1] from operator_faults where kind = 'intake-gave-up' and project = 'CAPTURE'`).
+		Scan(&faults, &evidence); err != nil {
+		t.Fatalf("read intake-gave-up fault evidence: %v", err)
 	}
-	if err := json.Unmarshal(namedJSON, &named); err != nil {
-		t.Fatalf("decode the notice's give-ups %s: %v", namedJSON, err)
-	}
-	if want := []record.NoticeGiveUp{{ID: given.ID, Consumer: consumer, Subject: subject}}; !slices.Equal(named, want) {
-		t.Fatalf("the notice names %+v, want %+v", named, want)
+	wantGiveUps := []record.NoticeGiveUp{{ID: given.ID, Consumer: consumer, Subject: subject, StreamSeq: seq, LastError: errAlwaysFails.Error()}}
+	if faults != 1 || evidence.Count != 1 || !slices.Equal(evidence.GiveUps, wantGiveUps) {
+		t.Fatalf("faults = %d, evidence %+v; want one counting and naming %+v", faults, evidence, wantGiveUps)
 	}
 	var shown record.IntakeGiveUps
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

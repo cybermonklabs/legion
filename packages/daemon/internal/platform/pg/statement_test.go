@@ -276,8 +276,8 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		if _, err := tx.Exec(ctx, Lock(KeyApplyFact)); err != nil {
 			t.Fatalf("Lock(KeyApplyFact): %v", err)
 		}
-		if _, err := tx.Exec(ctx, Lock(KeyIntakeGiveUpNotice, "INFRA")); err != nil {
-			t.Fatalf("Lock(KeyIntakeGiveUpNotice): %v", err)
+		if _, err := tx.Exec(ctx, Lock(KeyOutboxLifecycle, "LEGION-1")); err != nil {
+			t.Fatalf("Lock(KeyOutboxLifecycle): %v", err)
 		}
 		if n := held(ctx, tx); n != 2 {
 			t.Fatalf("advisory locks held = %d, want 2", n)
@@ -287,8 +287,8 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pool.Write: %v", err)
 	}
-	if got := sent.with("pg_advisory"); !slices.Equal(got, []string{takeApplyFact, takeGiveUp}) {
-		t.Fatalf("lock statements sent = %q, want the registry's two texts %q", got, []string{takeApplyFact, takeGiveUp})
+	if got := sent.with("pg_advisory"); !slices.Equal(got, []string{takeApplyFact, takeLifecycle}) {
+		t.Fatalf("lock statements sent = %q, want the registry's two texts %q", got, []string{takeApplyFact, takeLifecycle})
 	}
 	if got := sent.with("1208099"); len(got) != 0 {
 		t.Fatalf("the forged key's text was sent: %q", got)

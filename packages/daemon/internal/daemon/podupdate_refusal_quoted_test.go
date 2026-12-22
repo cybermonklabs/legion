@@ -33,7 +33,7 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
 
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 {
 		t.Fatalf("at the bound the controller was told %d times of a replacement that failed, want once", len(notices))
 	}

@@ -247,7 +247,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				} else if len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept, want no message", messages)
 				}
-				notices := rig.notices()
+				notices := rig.updateFaults()
 				switch {
 				case tc.told && (len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended")):
 					t.Errorf("the controller was told %+v, want once of the operator's suspension that holds the round past its bound", notices)

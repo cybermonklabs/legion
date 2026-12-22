@@ -232,7 +232,7 @@ func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T
 	rig.suspendByOperator(claim.RoleTester)
 	rig.clockAt(podUpdateBound)
 	rig.tick()
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 || notices[0].Update == nil {
 		t.Fatalf("at the bound %s the controller was told %+v, want one update-stalled notice", rig.clock.Now(), notices)
 	}
@@ -249,6 +249,7 @@ func TestPodUpdateWithNoOutboxPublishesNothingAndStillRunsTheRound(t *testing.T)
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.s.plan.enqueue = nil
+	rig.s.plan.recordPodFaults = nil
 	rig.drifts(podUpdateDrift)
 	before := rig.prompts()
 

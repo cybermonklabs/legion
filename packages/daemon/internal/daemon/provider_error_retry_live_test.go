@@ -105,9 +105,7 @@ const (
 	malformedProvider  = "malformed"
 )
 
-// ladderSends is how many times the daemon sends the ladder's task: the first send and five
-// re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
-// issue's architect and the project's controller.
+// The sixth turn is the first one that queues a provider-errors notice.
 const ladderSends = 6
 
 // ladderWaitedOut is how many of the ladder's rungs the proof waits out where they are real: its
@@ -153,16 +151,14 @@ type providerErrorLive struct {
 	ladderTask string
 }
 
-// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive drives the five steps in the
-// order each one's state follows from the last: the ladder a 529 walks, the controller's notice at
-// the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
-// and the operator's commands over the claims the first and the fourth leave.
+// The same daemon carries the pending task through the retry ladder and the operator's retry.
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newProviderErrorLive(t)
+	r.notices.holds(string(r.token(r.ladder, claim.RoleArchitect)), "ses-provider-errors-architect")
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
-	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
+	r.step("step2-the-sixth-turn-in-a-row-tells-only-the-architect", r.architectIsTold)
 	r.step("step3-a-content-filter-carries-no-status-and-the-task-goes-again", r.refusalGoesAgain)
 	r.step("step4-an-error-that-cannot-clear-fails-the-claim-and-holds-the-issue", r.cannotClearFails)
 	r.step("step5-the-operator-stops-retries-and-reads-the-claims", r.operatorDrivesTheClaims)
@@ -227,12 +223,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	return r
 }
 
-// registerController registers a controller session for the project. The daemon tells a
-// controller nothing while none is registered (admit's wakeController), and the controller's copy
-// of the notice a run of provider errors earns is the one thing step 2 reads, so a session is
-// registered here as `legion controller start` registers the operator's own
-// (ControllerLaunchOperator). No controller process runs: the proof reads what the daemon published
-// to the listener for it, never what an agent did with it.
+// Register a live controller so no-copy assertions can catch a controller delivery.
 func (r *providerErrorLive) registerController() {
 	t := r.t
 	t.Helper()
@@ -256,7 +247,7 @@ func (r *providerErrorLive) registerController() {
 	// the controller claims the role, so a notice for it is published there (the outbox's
 	// controllerNotice).
 	r.notices.holds(string(claim.ControllerToken(r.project)), session)
-	r.note("the project's controller is registered as %s and holds its role, so a notice for it is published rather than kept waiting", session)
+	r.note("the project's controller is registered as %s and holds its role", session)
 }
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), the
@@ -455,39 +446,40 @@ func (r *providerErrorLive) ladderWalks() {
 		r.stands[overloadedProvider].count(), r.stands[overloadedProvider].requestsHolding(marker))
 }
 
-// controllerIsTold reads the controller's copy of the notice a run of provider errors earns, one
-// of two, since the issue's architect and the project's controller are each told: at the sixth
-// turn in a row the controller is told, once, and nothing is held.
-func (r *providerErrorLive) controllerIsTold() {
+func (r *providerErrorLive) architectIsTold() {
 	t := r.t
-	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))
-	var told []listenerPublish
-	r.await("the controller's notice of a run of provider errors", 3*time.Minute, func() bool {
-		told = nil
-		for _, published := range r.notices.acceptedOn(topic) {
-			var payload struct {
-				Kind   string `json:"kind"`
-				Reason string `json:"reason"`
-			}
-			if err := json.Unmarshal([]byte(published.Payload), &payload); err != nil {
-				t.Fatalf("decode the controller notice %q: %v", published.Payload, err)
-			}
-			if payload.Kind == string(record.ProviderErrorsNotice) {
-				published.Payload = payload.Reason
-				told = append(told, published)
-			}
-		}
-		return len(told) == 1
-	})
-	r.note("the controller was told once on %s: %q", topic, told[0].Payload)
+	told := awaitArchitectProviderErrors(&r.liveAgentProof, r.ladder, 1)
 	if !strings.Contains(told[0].Payload, strconv.Itoa(ladderSends)+" turns in a row") {
-		t.Fatalf("the controller's notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
+		t.Fatalf("the provider-errors notice does not name the run of %d turns: %q", ladderSends, told[0].Payload)
 	}
 	if issue := r.issue(r.ladder); issue.Phase == phase.Held {
 		t.Fatalf("%s was held by the run of provider errors: %+v", r.ladder, issue)
 	}
 	r.note("%s is still %s: the notice holds nothing, and no attempt limit holds the issue",
 		r.ladder, r.issue(r.ladder).Phase)
+}
+
+func awaitArchitectProviderErrors(p *liveAgentProof, issue string, count int) []listenerPublish {
+	p.t.Helper()
+	var told []listenerPublish
+	p.await(fmt.Sprintf("%s's architect to receive %d provider-errors notices", issue, count), 3*time.Minute, func() bool {
+		told = p.architectNotices(issue, string(record.ProviderErrorsNotice))
+		return len(told) >= count
+	})
+	if len(told) != count {
+		p.t.Fatalf("%s's architect got %d provider-errors notices, want %d: %v", issue, len(told), count, told)
+	}
+	var queued int
+	if err := p.st.Pool().QueryRow(p.t.Context(), `select count(*) from outbox
+		where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'`, issue).Scan(&queued); err != nil || queued != 0 {
+		p.t.Fatalf("controller provider-errors rows on %s = %d, %v; want none", issue, queued, err)
+	}
+	for _, published := range p.notices.acceptedOn(notify.RoleTopicPrefix + string(claim.ControllerToken(p.project))) {
+		if published.Message == noticeSummary(record.ProviderErrorsNotice, issue) {
+			p.t.Fatalf("the controller received a provider-error notice: %+v", published)
+		}
+	}
+	return told
 }
 
 // refusalGoesAgain drives the second half of R2: a turn a content filter ended carries no HTTP

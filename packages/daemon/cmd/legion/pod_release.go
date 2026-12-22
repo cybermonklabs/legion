@@ -123,7 +123,9 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 				}
 			}
 			fmt.Fprintf(&lines, "  architect's notice %s\n", noticeWords(o.ArchitectNotice))
-			fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))
+			if o.ControllerNotice != nil {
+				fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(*o.ControllerNotice))
+			}
 		}
 		for _, c := range records.Confirmations {
 			fmt.Fprintf(&lines, "confirmation %d of pod %s: %s confirmed at %s, recorded by %s", c.ID, terminalText(c.PodUID),

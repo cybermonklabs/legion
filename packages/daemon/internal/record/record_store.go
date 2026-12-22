@@ -754,23 +754,12 @@ type Store interface {
 	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
 	// tree of its own.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
-	// for the run its generation names of its tree, and answers, at each index of stalls,
-	// whether this call is the telling of that one: a stall already marked, or one an earlier
-	// index of the same call marked, answers false, so the one row decides who tells. Each arm has
-	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
-	// other. Each arm is told once, because the pass that raises them runs again and again (the
-	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
-	// controller's topic. A re-admission opens a new generation and tells it anew, as
-	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
-	// run within one tree alone. It is one statement however many stalls it marks, and none for no
-	// stall, since every pass of the project calls it
-	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+	// TellArchitectsStalled marks a root's stall once per arm and tree run.
+	// It returns a result for each input, in order. A repeated mark does not
+	// mask another arm or a stall of a later run.
 	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
-	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
-	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's
-	// OwesEntryWork), in one statement, and in none for no stall.
+	// ArchitectStallsUntold is the read-only form used by the entry sweep to
+	// decide whether any unmarked arm needs a pass.
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
 	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
@@ -1681,7 +1670,6 @@ type Store interface {
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
 	RecordOperatorFault(ctx context.Context, tx pgx.Tx, fault OperatorFault, post bool) (bool, error)
-	LinkOperatorFaultNotice(ctx context.Context, tx pgx.Tx, dedupe string, noticeRow int64) error
 	OperatorFaults(ctx context.Context, tx pgx.Tx, project string, limit int) ([]OperatorFault, error)
 	OperatorFaultsSince(ctx context.Context, tx pgx.Tx, project string, since time.Time) ([]OperatorFault, error)
 	PendingOperatorNotices(ctx context.Context, tx pgx.Tx, project string) (int, error)

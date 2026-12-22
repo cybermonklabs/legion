@@ -240,9 +240,7 @@ func TestMigration20261120144241KeepsEachIntakeFailureToItsRules(t *testing.T) {
 	}
 }
 
-// registerProjectController records project's controller as the daemon does at
-// `legion controller start`, under the project token, so the give-ups below are counted in a
-// notice (record.Postgres.ControllerSession).
+// Register a controller so roll-forward checks can detect an unintended fresh notice.
 func registerProjectController(t *testing.T, store *Store, project string) {
 	t.Helper()
 	ctx := t.Context()
@@ -274,10 +272,7 @@ func intakeMessage(project string, seq uint64) record.IntakeMessage {
 	}
 }
 
-// intakeRecords is the records one project's daemon leaves at the moment it stops for the
-// rollback, written by this release's own statements: an open failure, a give-up the notice
-// counts and that waits for its replay, a give-up a replay closed, a discarded one, and a message
-// that did not decode. It answers the ids of the open failure and of the given-up records.
+// The rollback needs a historical controller row and its original links.
 func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (open int64, givenUp []int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -309,6 +304,23 @@ func intakeRecords(t *testing.T, store *Store, project string, at time.Time) (op
 		}
 		undecodable, _, err := records.RecordUndecodable(ctx, tx, intakeMessage(project, 45), 1, "Envoy envelope payload is not JSON", at)
 		givenUp = append(givenUp, undecodable.ID)
+		if err != nil {
+			return err
+		}
+		names := make([]record.NoticeGiveUp, 0, len(givenUp))
+		for i, id := range givenUp {
+			message := intakeMessage(project, uint64(42+i))
+			names = append(names, record.NoticeGiveUp{ID: id, Consumer: message.Consumer, Subject: message.Subject})
+		}
+		row, err := record.NewOutboxRow(project, record.ControllerNotice{Kind: record.IntakeGaveUpNotice, Count: len(names), GiveUps: names}, at.Add(time.Minute))
+		if err != nil {
+			return err
+		}
+		noticeID, err := records.EnqueueID(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update intake_failures set notice_id = $1 where id = any($2)`, noticeID, givenUp)
 		return err
 	}); err != nil {
 		t.Fatalf("write %s's intake records: %v", project, err)
@@ -375,7 +387,7 @@ func controllerNotices(t *testing.T, store *Store) []record.OutboxRow {
 //
 // The roll forward after the rollback is this release's Migrate, which finds the migration's
 // version recorded and applies nothing, and reads the records where they stood: the two still
-// open are in the state, and a new give-up is recorded and counted in a new notice.
+// open are in the state, and a new give-up is counted in a fault, not a controller notice.
 func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,12 +480,23 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			return err
 		}
 		gave, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, failure.LastError, later)
-		if err != nil || !ok || gave.NoticeID == 0 {
-			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want it given up and counted in a notice", gave, ok, err)
+		if err != nil || !ok || gave.NoticeID != 0 {
+			return fmt.Errorf("roll-forward give-up = %#v, %t, %v; want it given up with no controller notice", gave, ok, err)
+		}
+		faults, err := records.OperatorFaults(ctx, tx, "LEGION", 1)
+		if err != nil {
+			return err
+		}
+		if len(faults) != 1 || faults[0].Evidence.Count != 1 || len(faults[0].Evidence.GiveUps) != 1 ||
+			faults[0].Evidence.GiveUps[0].ID != gave.ID {
+			return fmt.Errorf("newest fault after roll-forward = %+v; want one intake fault naming record %d", faults, gave.ID)
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read and write the records after the roll forward: %v", err)
+	}
+	if rows := controllerNotices(t, store); len(rows) != 1 || rows[0].ID != before[0].ID {
+		t.Fatalf("controller rows after a fresh give-up = %+v; want the original tick only", rows)
 	}
 }
 

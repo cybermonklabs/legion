@@ -274,6 +274,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			}
 		}},
 		{"SweepPassedFailures", func(t *testing.T, st *store.Store) {
+			registerIntakeController(t, st, "LEGION")
 			listed := at.Add(time.Minute)
 			passed := opened(t, st, failingMessage("LEGION", 41), 3, at)
 			touched := opened(t, st, failingMessage("LEGION", 42), 3, listed.Add(time.Second))
@@ -290,6 +291,10 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			}
 			holds(t, st, "SweepPassedFailures", want)
 			holds(t, st, "SweepPassedFailures", touched)
+			assertIntakeFaultBatch(t, st, "LEGION", 1, []NoticeGiveUp{namedGiveUp(want)})
+			if copies := intakeNotices(t, st); len(copies) != 0 {
+				t.Fatalf("sweeping an abandoned failure queued controller notices: %+v", copies)
+			}
 		}},
 		{"OpenIntakeGiveUps", func(t *testing.T, st *store.Store) {
 			dispatch := givenUp(t, st, failingMessage("LEGION", 41))
@@ -391,22 +396,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.ClosedAt, want.ClosedHow, want.ClosedBy, want.UpdatedAt = later, IntakeDiscarded, "operator", later
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
-		}},
-		{"countIntakeGiveUp", func(t *testing.T, st *store.Store) {
-			giveUp := NoticeGiveUp{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}
-			var id int64
-			inTx(t, st, func(tx pgx.Tx) {
-				var err error
-				id, err = records.countIntakeGiveUp(ctx, tx, "LEGION", giveUp, at)
-				must(t, err)
-			})
-			notices := intakeNotices(t, st)
-			if len(notices) != 1 || notices[0].row.ID != id {
-				t.Fatalf("countIntakeGiveUp answered row %d and the outbox holds %#v, want that one row", id, notices)
-			}
-			if want := (ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}); !reflect.DeepEqual(notices[0].notice, want) {
-				t.Fatalf("the notice reads %#v, want %#v", notices[0].notice, want)
-			}
 		}},
 	} {
 		t.Run(row.statement, func(t *testing.T) {

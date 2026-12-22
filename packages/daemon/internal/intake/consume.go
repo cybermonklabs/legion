@@ -151,11 +151,6 @@ type ConsumerSpec struct {
 	// come for the message not to be given up at once (retentionEnds); none is
 	// defaultRetentionMargin.
 	RetentionMargin time.Duration
-	// WakeOutbox wakes the outbox lane that runs kind for issue once a give-up's transaction has
-	// committed a notice of it (the controller's intake-gave-up notice, which each give-up
-	// statement of the record counts it in), as the daemon's records wake a lane for every row
-	// they write. None (a test) wakes nothing, and the outbox's sweep finds the row.
-	WakeOutbox func(issue string, kind record.OutboxKind)
 	// DispatchGivenUp is told, once a transaction that gave up messages of the Dispatch consumer has
 	// committed, the key of each issue whose message it gave up, once each: a give-up at the bound
 	// or the retention, a message that did not decode, and a message the consumer moved past (the

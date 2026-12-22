@@ -972,20 +972,28 @@ func populatedPodHolds(s *seeding) {
 //     at the next, 07:55 (ListPassedFailures, SweepPassedFailures);
 //   - a Dispatch message about LEGION-214 did not decode, and was given up at its first delivery
 //     (RecordUndecodable).
-//
-// The project's controller is registered, so each give-up is counted in a controller notice due a
-// minute later (record's countGiveUps), which the outbox's controller-notice lane publishes then
-// (ClaimRow, FinishOutbox). The records' ids are the clone's sequence's, which an insert's
-// conflict consumes too.
 func populatedIntake(s *seeding) {
-	publish := func(given record.IntakeFailure, at time.Time) {
+	// This snapshot retains the identifiers a deployed daemon assigned to historical give-ups.
+	publishHistoricalNotice := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
-		if given.NoticeID == 0 {
-			s.t.Fatalf("seed the give-up of %s's message %d: no notice counted it, though a controller is registered", given.Consumer, given.StreamSeq)
-		}
-		row := s.lease(given.NoticeID, at, time.Minute)
-		s.in("the publish of the intake-gave-up notice", func(ctx context.Context, tx pgx.Tx) error {
-			return s.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		row, err := record.NewOutboxRow(given.Project, record.ControllerNotice{
+			Kind: record.IntakeGaveUpNotice, Count: 1, GiveUps: []record.NoticeGiveUp{
+				{ID: given.ID, Consumer: given.Consumer, Subject: given.Subject},
+			},
+		}, at)
+		s.must("build the historical intake-gave-up notice", err)
+		var id int64
+		s.in("link the historical intake-gave-up notice", func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if id, err = s.records.EnqueueID(ctx, tx, row); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `update intake_failures set notice_id = $1 where id = $2`, id, given.ID)
+			return err
+		})
+		leased := s.lease(id, at, time.Minute)
+		s.in("finish the historical intake-gave-up notice", func(ctx context.Context, tx pgx.Tx) error {
+			return s.records.FinishOutbox(ctx, tx, leased.ID, leased.LeaseToken)
 		})
 	}
 
@@ -1010,7 +1018,7 @@ func populatedIntake(s *seeding) {
 		boundGiven = given
 		return err
 	})
-	publish(boundGiven, at(22, 7, 32, 5))
+	publishHistoricalNotice(boundGiven, at(22, 7, 32, 5))
 
 	passed := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-github",
 		Subject: "notifications.github.acme.widgets.pr.1247.review", StreamSeq: 812004, StoredAt: at(22, 6, 2, 0),
@@ -1043,7 +1051,7 @@ func populatedIntake(s *seeding) {
 	if len(swept) != 1 {
 		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed", swept)
 	}
-	publish(swept[0], at(22, 7, 56, 1))
+	publishHistoricalNotice(swept[0], at(22, 7, 56, 1))
 
 	undecodable := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
 		Subject: "notifications.dispatch.issue.LEGION-214.issue.updated", StreamSeq: 6044896, StoredAt: at(22, 8, 40, 12),
@@ -1057,7 +1065,7 @@ func populatedIntake(s *seeding) {
 		undecodableGiven = given
 		return err
 	})
-	publish(undecodableGiven, at(22, 8, 41, 14))
+	publishHistoricalNotice(undecodableGiven, at(22, 8, 41, 14))
 }
 
 // seedPaused is the populated record ten seconds after the controller paused the project for a

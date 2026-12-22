@@ -286,15 +286,14 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 			func(c supervise.Claim) bool { return reads() == 1 && c.UpdateRound == "" })
 		out := readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		for _, notice := range rig.notices() {
-			if notice.Kind == record.UpdateStalledNotice {
-				t.Fatalf("the controller was queued %+v, want no update-stalled notice: the pair of a pod no path can read takes its place", notice)
-			}
+		if faults := rig.updateFaults(); len(faults) != 0 {
+			t.Fatalf("additional update-stalled faults = %+v, want only the workspace-no-reader fault", faults)
 		}
+		noReaderFaultEvidence(t, rig.pool, podUpdateIssue)
 		rig.tick()
 		rig.tick()
 		if got := reads(); got != 1 {
-			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: the controller was told, and no timer reads it again", got)
+			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: no timer reads an unreadable pod again", got)
 		}
 		confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
 		rig.awaitReplacement(1, "by the person's confirmation of the held pod")
@@ -460,9 +459,10 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		}
 		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+			t.Fatalf("workspace-no-reader rows = %d, want the original architect notice alone", queued)
 		}
+		noReaderFaultEvidence(t, rig.pool, podUpdateIssue)
 		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
 	})
 	t.Run("the_idle_release_takes_the_pod_by_a_fresh_confirmation", func(t *testing.T) {
@@ -479,7 +479,7 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 			t.Fatal(err)
 		}
 		if told, err := rig.st.DeclinePodReplacement(ctx, "legion", rig.issue.Key, kept); err != nil || !told {
-			t.Fatalf("record the round's keep = %t, %v; want it recorded with its pair of notices", told, err)
+			t.Fatalf("record the round's keep = %t, %v; want it recorded with its architect notice and fault", told, err)
 		}
 		// The round's notices run long before the idle release, as an hour after the keep.
 		rig.drain(t)

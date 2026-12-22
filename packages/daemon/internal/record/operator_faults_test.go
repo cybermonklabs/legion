@@ -173,7 +173,7 @@ func TestAGiveUpWithNoControllerIsAFault(t *testing.T) {
 	testGiveUpOperatorFault(t, false)
 }
 
-func TestAGiveUpWithAControllerAlsoRecordsAFault(t *testing.T) {
+func TestAGiveUpWithAControllerRecordsOnlyTheFault(t *testing.T) {
 	testGiveUpOperatorFault(t, true)
 }
 
@@ -191,7 +191,7 @@ func testGiveUpOperatorFault(t *testing.T, registered bool) {
 		must(t, err)
 		given, gaveUp, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, GiveUpBound, "the handler failed", at)
 		must(t, err)
-		if !gaveUp || (given.NoticeID != 0) != registered {
+		if !gaveUp || given.NoticeID != 0 {
 			t.Fatalf("controller registered=%t: give-up = %+v, fresh = %t", registered, given, gaveUp)
 		}
 		got, err := records.OperatorFaults(ctx, tx, "LEGION", 100)

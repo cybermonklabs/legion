@@ -1,11 +1,5 @@
 package daemon
 
-// podkeep_notice.go holds the words of the controller's pod-wait-held notice of a round something
-// holds back: how the notice opens (podWaitLead), what it says the pod was made without or before
-// (podMadeList), and what it says of each holder, a decline on record (podWaitDeclinedRoundWords,
-// declinedHold), the hold of a pause that has ended (podWaitPauseHeldWords) and the project's
-// round limits (podWaitLimitHeldWords).
-
 import (
 	"fmt"
 	"slices"
@@ -20,39 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podWaitDeclinedRoundWords is what the controller is told of waiters, the waits on pod of issue,
-// while the decline on record holds back the update round the walk opens once the decline ends
-// (tellWaitHeld): who waits and why (podWaitLead), what the read of the workspace found, or that
-// the last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. A claim of
-// the issue records a process in the pod or waits on it, so the walk owns the pod, and the
-// project's controller can ask for that round now (requestPodUpdate). The words of a start's own
-// wait where no claim records the pod are the outbox's (podWaitDeclinedWords). The controller agent
-// reads it in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold workflow.IdleHold) string {
-	lead := podWaitLead(issue, pod, waiters)
-	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
-		return fmt.Sprintf("%s "+
-			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
-			"The daemon keeps the pod and opens no update round of it while that read stands. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			lead, noReaderRules)
-	}
-	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
-	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
-		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
-	}
-	return fmt.Sprintf("%s %s "+
-		"The daemon keeps the pod and opens no update round of it while that read stands. %s "+
-		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
-		"You can also ask for an update round of the pod now. You are told this once.",
-		lead, found, ends)
-}
-
-func declinedRoundFault(issue, pod string, operator record.ControllerNotice, waiter podWaiter, decline pods.IdleDecline, now time.Time) record.OperatorFault {
+func declinedRoundFault(issue, pod string, waiter podWaiter, decline pods.IdleDecline, now time.Time) record.OperatorFault {
 	declinedAt := decline.At.UTC().Format(time.RFC3339Nano)
-	operator.Role = waiter.role
+	operator := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiter.role}
 	lead := podWaitLead(issue, pod, []podWaiter{waiter})
 	var outcome, retry, action string
 	switch declinedHold(decline) {
@@ -125,11 +89,7 @@ func podWaitLead(issue, pod string, waiters []podWaiter) string {
 	return strings.Join(lead, " ")
 }
 
-// declinedHold is the hold podWaitDeclinedWords and podWaitDeclinedRoundWords word a wait by, for declined, the decline of the
-// pod on record that holds the wait's round back: a read that failed
-// (pods.DeclineWorkspaceUnread) is workflow.IdleHoldUnownedWorkspaceUnread, and a read that found
-// work that origin does not hold is workflow.IdleHoldUnownedUnpushedWork. A pod no path can read
-// with no known work uses workflow.IdleHoldUnownedWorkspaceNoReader and its recovery procedure.
+// Known work outranks a later read that could not read it.
 func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 	if declined.Reason == pods.DeclineWorkspaceNoReader && !declined.Work {
 		return workflow.IdleHoldUnownedWorkspaceNoReader
@@ -193,30 +153,4 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "without a slot or a role this start needs")
 	}
 	return strings.Join(made, ", and ")
-}
-
-// podWaitPauseHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and why
-// (podWaitLead), what holds the round back, and what ends the hold. The controller agent reads it
-// in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
-	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
-		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
-		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
-		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
-		podWaitLead(issue, pod, waiters))
-}
-
-// podWaitLimitHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// limit, set to number, holds back the update round of the pod (tellLimitHeldWait): who waits and
-// why (podWaitLead), what holds the round back, and what ends the wait. The controller agent reads
-// it in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitLimitHeldWords(issue, pod string, waiters []podWaiter, limit podUpdateLimit, number int) string {
-	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
-		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+
-		"The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
-		podWaitLead(issue, pod, waiters), limit, number)
 }

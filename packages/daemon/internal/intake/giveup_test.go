@@ -454,6 +454,15 @@ func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
 	return notices, count
 }
 
+func intakeFaultBatches(t *testing.T, pool *pgxpool.Pool) (batches, count int) {
+	t.Helper()
+	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(sum((evidence->>'count')::int), 0)
+		from operator_faults where kind = 'intake-gave-up'`).Scan(&batches, &count); err != nil {
+		t.Fatalf("read intake fault batches: %v", err)
+	}
+	return batches, count
+}
+
 // A RetryLater wait longer than the doubled nak delay takes its place, whole, with no cap; a
 // shorter one leaves the doubled delay. The nak line names the delay and the delivery count.
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
@@ -579,9 +588,7 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		t.Fatalf("intake_failures after the failed termination = %+v, want the one give-up", records)
 	}
 	given := records[0]
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("the outbox holds %d intake-gave-up notices counting %d, want one counting 1", notices, count)
-	}
+	assertOneIntakeFaultAndNoControllerCopy(t, pool)
 
 	for _, delivery := range []struct {
 		name  string
@@ -598,9 +605,17 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		if records := intakeRecords(t, pool); len(records) != 1 || !reflect.DeepEqual(records[0], given) {
 			t.Fatalf("%s: intake_failures = %+v, want the one give-up as it was: %+v", delivery.name, records, given)
 		}
-		if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-			t.Fatalf("%s: the outbox holds %d intake-gave-up notices counting %d, want one counting 1", delivery.name, notices, count)
-		}
+		assertOneIntakeFaultAndNoControllerCopy(t, pool)
+	}
+}
+
+func assertOneIntakeFaultAndNoControllerCopy(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	if copies, _ := giveUpNotices(t, pool); copies != 0 {
+		t.Fatalf("queued %d controller intake-gave-up notices, want none", copies)
+	}
+	if batches, count := intakeFaultBatches(t, pool); batches != 1 || count != 1 {
+		t.Fatalf("intake fault batches = %d counting %d give-ups, want one counting one", batches, count)
 	}
 }
 

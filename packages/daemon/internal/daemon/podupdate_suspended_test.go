@@ -414,11 +414,11 @@ func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T
 		if calls := rig.replacements(); len(calls) != 0 {
 			t.Fatalf("at %s the pod was replaced %d times under the operator's suspension of the tester (bound %s)", at, len(calls), podUpdateBound)
 		}
-		if notices := rig.notices(); at.Before(podUpdateBound) && len(notices) != 0 {
+		if notices := rig.updateFaults(); at.Before(podUpdateBound) && len(notices) != 0 {
 			t.Fatalf("at %s, before the bound, the controller was told %+v", at, notices)
 		}
 	}
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended") {
 		t.Fatalf("the controller was told %+v, want one notice naming the operator's suspension", notices)
 	}
@@ -427,7 +427,7 @@ func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T
 	rig.resumeInPod(claim.RoleTester)
 	rig.signal(claim.RoleTester, "e4f5a6b")
 	rig.awaitReplacement(1, "once the operator resumed the tester and it answered")
-	if notices := rig.notices(); len(notices) != 1 {
+	if notices := rig.updateFaults(); len(notices) != 1 {
 		t.Fatalf("the controller was told %d times, want the one notice: %+v", len(notices), notices)
 	}
 }

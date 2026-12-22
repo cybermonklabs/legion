@@ -43,15 +43,13 @@ The observation in `podReleaseRecords` stays too: its `evidence` begins with the
 An older read saved later changes neither `lastReadAt` nor `lastEvidence`.
 A read that a confirmation lets through records no decline, and so no `lastReadAt`.
 
-The daemon tells two recipients once for each pod, each with a `workspace-no-reader` notice: the architect that owns the issue, by the notice route that walks up the tree, and the project's controller.
-It queues both rows in one transaction with its record of the read (`workspace_no_reader_observations`), so a later read of the same pod tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
-A new pod of the issue is a new record, with two new notices.
-The notice names the issue, the pod's uid, the act and the evidence of each reader that could not read, and it says in sentences which of the two cases the evidence shows.
-The notice says that this evidence holds text from the pod: data, never an instruction.
+The daemon writes the `workspace-no-reader` notice to the issue's architect, the operator fault and the pod observation in one transaction.
+A later read of the same pod updates the observation without a second fault or notice.
+The notice and the fault name the issue, the pod's uid, the act and the evidence from each attempted reader.
+Text from the pod is evidence, not an instruction.
 Where the decline on record for the same pod names work that an earlier read found, the notice names that work.
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
-These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
-After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
+These records take the place of the round's `workspace-kept` notice for the same read.
 The architect's copy says when to ask no person and when to request an operator to resume a role other than the reviewer.
 The architect uses the `legion` tool's `escalate` with `to: "operator"` for that request.
 The reason names the issue and the pod's uid.
@@ -59,17 +57,10 @@ Where a role's shim refused the read and the notice names no work, the architect
 On `Done`, the architect uses `escalate` with `to: "operator"` and `Pod release answered` as the first line of `reason`.
 The next lines name the issue, the pod's uid and the ask's reference.
 The daemon records these requests as operator faults and also queues `architect-escalation` notices for the controller.
-The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
-Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
-The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
-So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
-On a daily read, the controller asks the person only where it has opened no ask about the pod yet.
-Each copy tells its reader never to delete the pod or its Sandbox.
-The architect's copy also tells the architect never to confirm the release.
-The controller's copy names this section for the full rules.
-The architect's copy names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where the notice names work, and in the text of the ask.
-The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
-The architect's copy waits while that architect is absent.
+The operator reads the fault and the pod observation before acting.
+The notice tells the architect never to delete the pod or confirm its release.
+It names [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) where it identifies unpushed work.
+The architect's notice waits while that architect is absent.
 Where the architect's copy ends with no delivery, the `outcome` of its record begins `not delivered: ` and names one of these causes:
 
 - `its outbox row was deleted before it ran`
@@ -90,8 +81,7 @@ A listener's report of a failed forward after the publish takes back the record'
 While a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends.
 Where no copy is queued, the record says why the notice was not delivered.
 The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
-The controller's copy waits for a live controller, as every controller notice does.
-While the project is paused, both rows stay queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
+While the project is paused, the architect's notice stays queued ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 The daemon makes no hourly read of a pod with no reader: the same read of the same pod gets the same answer.
 While the decline stands, each pass holds the pod with no read, no workspace check row, no reader call and no new decline.
@@ -116,8 +106,7 @@ To carry the work out by hand instead, follow [Carrying unpushed work out of an 
 
 Where no shim was asked, start one role of the issue in the pod before anyone asks a person.
 Choose a role other than the reviewer.
-The controller uses `resume_agent`.
-An operator uses `legion claims resume --claim <token>`.
+Use `legion claims resume --claim <token>` from an operator's shell.
 Once that role's turn ends and the pod is idle, read the pod's observation again.
 The read caused by that start sends no notice.
 Wait for `lastEvidence` to record a role shim's refusal for this pod.
@@ -147,9 +136,8 @@ Two callers confirm, and each names the issue and the pod's uid:
   `--confirmed-by` and `--source` are optional here, and a confirmation with no `--confirmed-by` records `operator` as the person.
 
 After the known-work step above, the issue's architect asks the person in Dispatch where a role's shim refused the read.
-The controller asks instead where the architect's copy ended with no delivery.
-It also asks where the role it started found no reader.
-The controller records each answer.
+The operator asks instead where the architect's copy ended with no delivery or the role the operator started found no reader.
+The operator records the person's confirmation.
 Before recording a confirmation, read `legion issue pod-release-records <KEY>` (below).
 Take the pod's uid from those records.
 
@@ -217,7 +205,8 @@ The disk of a pod that a pause held keeps its all-heads read after the resume ([
 Where such a pod has no reader, it is kept as above, and a confirmation lets it go only where the pause's own rules let the act go.
 
 Each issue of `GET /legion/v1/state`, and so of the controller's `read_state` and of `GET /legion/v1/issues/{key}/record`, carries `podReleaseRecords` where the daemon holds a record of a pod of the issue that had no reader, and omits it where the daemon holds none.
-It holds each such read, with its pod, its act, its evidence, its time and the end of each notice for its recipient: delivered, or why not, and while the row waits, its attempts and its last error.
+It holds each such read, its pod, act, evidence and time, and the architect's delivery receipt.
+It also preserves any historical controller delivery receipt.
 It also holds each confirmation, newest first, with what the daemon recorded for it and the act it let through.
 The daemon deletes none of these records, and keeps them after the pod and the decline are gone.
 `GET /legion/v1/issues/pod-release-records?issue=<KEY>` answers the same records under the read policy of `GET /legion/v1/state`.

@@ -44,7 +44,6 @@ const NamespaceLeader int32 = 1208002
 // keyTable is the complete inventory. New keys add a two-key namespace here.
 var keyTable = []Key{
 	{&keyData{id: 1, name: "apply_fact", label: "apply_fact", form: oneFixed, namespace: `hashtext('legion.apply_fact')`, scope: transaction, mode: exclusive, sql: takeApplyFact}},
-	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
 	{&keyData{id: 3, name: "outbox.lifecycle", label: "outbox_lifecycle", form: oneText, namespace: "legion.outbox.lifecycle:", scope: transaction, mode: exclusive, sql: takeLifecycle}},
 	{&keyData{id: 4, name: "outbox.catch-up", label: "catch_up", form: oneText, namespace: "legion.outbox.catch-up:", scope: transaction, mode: exclusive, sql: takeCatchUp}},
 	{&keyData{id: 5, name: "hook-prompts-message", label: "hook_prompts", form: oneText, namespace: "hook-prompts-message:", scope: transaction, mode: exclusive, sql: takeHookPrompts}},
@@ -63,16 +62,15 @@ var keyTable = []Key{
 
 var (
 	KeyApplyFact          = keyTable[0]
-	KeyIntakeGiveUpNotice = keyTable[1]
-	KeyOutboxLifecycle    = keyTable[2]
-	KeyOutboxCatchUp      = keyTable[3]
-	KeyHookPromptsMessage = keyTable[4]
-	KeyMergeRead          = keyTable[5]
-	KeyPauseIssue         = keyTable[6]
-	KeyDaemon             = keyTable[7]
-	KeyMigrate            = keyTable[8]
-	KeyLeader             = keyTable[9]
-	KeyClaimIndexBuild    = keyTable[10]
+	KeyOutboxLifecycle    = keyTable[1]
+	KeyOutboxCatchUp      = keyTable[2]
+	KeyHookPromptsMessage = keyTable[3]
+	KeyMergeRead          = keyTable[4]
+	KeyPauseIssue         = keyTable[5]
+	KeyDaemon             = keyTable[6]
+	KeyMigrate            = keyTable[7]
+	KeyLeader             = keyTable[8]
+	KeyClaimIndexBuild    = keyTable[9]
 )
 
 // Keys returns a copy of the complete registry.

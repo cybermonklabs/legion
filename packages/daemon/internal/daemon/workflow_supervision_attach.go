@@ -29,12 +29,9 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
 // the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
-// supervision's update-round sweep and its stall backstop write their notices, their asks and
-// their issue message through (plan.enqueue), and the narrowest thing that gives
-// supervision an outbox at all: rows to write, and no engine, no admission and no Dispatch client
-// behind it. Rows given together land together or not at all, so a stall is never half told.
+// supervision's update-round sweep and stall backstop write their asks, notices and issue messages through.
 //
-// It answers whether it wrote the rows or had already recorded the waits.
+// It answers whether it wrote the rows.
 // Supervision builds its rows from a claim's issue with no record read, and a claim of another project's issue, which the operator's spawn makes under
 // this daemon's token, is in its sweeps as every claim is: a row keyed by that issue is one only
 // that project's daemon runs (claim.KeyOfProject). So for such an issue it writes nothing, logs
@@ -47,14 +44,6 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	wrote := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, payload := range payloads {
-			if paired, ok := payload.(podFaultNotice); ok {
-				settled, err := w.enqueuePodFaultNotice(ctx, tx, issue, paired)
-				if err != nil {
-					return err
-				}
-				wrote = wrote || settled
-				continue
-			}
 			row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
 			if err != nil {
 				return fmt.Errorf("encode a %s row of %s: %w", payload.OutboxKind(), issue, err)
@@ -71,45 +60,20 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return wrote, nil
 }
 
-func (w *workflowRuntime) enqueuePodFaultNotice(ctx context.Context, tx pgx.Tx, issue string, paired podFaultNotice) (bool, error) {
-	var first string
-	var inserted []int
-	for i := range paired.faults {
-		fault := paired.faults[i]
-		fresh, err := w.records.RecordOperatorFault(ctx, tx, fault, true)
-		if err != nil {
-			return false, err
-		}
-		if fresh {
-			if first == "" {
-				first = fault.Dedupe
-			}
-			if paired.noticeForNew != nil {
-				inserted = append(inserted, i)
+func (w *workflowRuntime) recordPodFaults(ctx context.Context, issue string, faults []record.OperatorFault) (bool, error) {
+	if !claim.KeyOfProject(w.dispatchProject, issue) {
+		return false, nil
+	}
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, fault := range faults {
+			if _, err := w.records.RecordOperatorFault(ctx, tx, fault, true); err != nil {
+				return err
 			}
 		}
-	}
-	if paired.Kind == "" {
-		return first != "", nil
-	}
-	if first == "" {
-		// A restart forgets the sweep's marks, not the notices it committed.
-		return true, nil
-	}
-	legacy := paired.ControllerNotice
-	if paired.noticeForNew != nil {
-		legacy = paired.noticeForNew(inserted)
-	}
-	row, err := record.NewOutboxRow(issue, legacy, time.Now().UTC())
-	if err != nil {
-		return false, fmt.Errorf("encode the %s notice of %s: %w", legacy.Kind, issue, err)
-	}
-	id, err := w.records.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return false, fmt.Errorf("enqueue the %s notice of %s: %w", legacy.Kind, issue, err)
-	}
-	// The batch has one legacy row. Its unique link belongs to the first new wait.
-	return true, w.records.LinkOperatorFaultNotice(ctx, tx, first, id)
+		return nil
+	})
+	// A restarted sweep can rebuild its marks from already committed faults.
+	return err == nil, err
 }
 
 // newOutbox is the daemon's outbox over this runtime: its stores and Dispatch, and the workflow

@@ -180,7 +180,9 @@ A pod whose drift holds only kinds that drain and that no start waits on opens n
 it keeps working on its old image and settings until one of the other ends above, its idle release above all, and the issue's next pod is built from the configuration then ([Idle release](idle-release.md#idle-release)).
 A pod with a kind that breaks, or that a start waits on, opens a round at once, under the two limits below, and the round's reasons, and the log line that opens it, name every kind the pod has drifted on, the kinds that drain among them.
 A round that only a waiting start or claim opens records no reason with the breaking mark, so its read of the workspace keeps a pod that holds work that origin does not hold, as the round the controller asks for does.
-While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait, and the project's controller is told once of each waiting role; once it ends the next sweep opens the round again.
+While that decline holds and its workspace read came after the oldest wait began, the daemon records an operator fault for each waiting role and opens no round for that wait.
+A start or turn, a different pod, or an hour after a failed read can end that hold (`podKeepStands`, `pods.IdleDecline.Stands`).
+The next sweep can then open the round.
 A decline read before every wait on the pod began holds no round back.
 For a decline of a pod no path can read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
@@ -316,7 +318,9 @@ The refusal and the kind read one condition (`awaitsPodRound`, `packages/daemon/
 A launch also waits when its issue pod uses a different session store.
 After a project resumes, the round can open if only waiting launches need the pod.
 It still follows the workspace checks in [Pausing a project](pausing-a-project.md#pausing-a-project).
-A round over a drift that breaks the pod replaces the pod whatever the read finds, but for an unused disk that a project's pause holds, and a keep of the pod holds no such round back, but for the keep of a held pod that only a launch waiting for its round needs, which the controller was told of, while that keep stands (`podHolds.keptForWaitingLaunch`); a pod whose disk is a kept volume that the issue's next pod mounts is kept as any other pod is, since a replacement stops the turn that runs at the bound and its subagents although the volume keeps the files.
+A round over a drift that breaks the pod replaces it whatever the read finds, except for the unused disk that a project's pause holds.
+A keep also holds the round while a launch waits for the pause-held pod and the daemon has recorded the keep's fault (`podHolds.keptForWaitingLaunch`).
+A kept volume does not preserve a running turn or its subagents, so the daemon applies the same hold rules to pods that mount kept volumes.
 Where such a replacement's read found work or failed, the issue's architect is told once what it took (`workspace-taken`): each commit and the working-copy change by name, or that no read could be made, and whether the work is gone or on a kept volume.
 For the no-reader case of a breaking round, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 If the next pod uses another repository, the round's `workspace-taken` notice distinguishes the old branch from the new origin.
@@ -411,13 +415,11 @@ The sweep opens every round of its tick before it makes any pod replacement, and
 a replacement waits its pod out, its read up to the round's workspace-read budget and a sweep interval and its call up to a sweep interval, so one made where it is decided would hold every issue behind it in the walk until it finished.
 What the last sweep decided under the two limits is one line of `legion claims list` ([Contract discipline](contract-discipline.md#contract-discipline)).
 
-A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
-What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's, each named with its holder and with who can resume it (`holdSentences`) — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a role's machine that is deciding something when the replacement tries to hold its process a sweep interval or more after the bound (`holdRoundMembers`, `busyMemberReason`; at the bound itself the replacement waits one sweep for such a machine), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
-Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
-No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
-A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
-One round is told once, however many sweeps find it open.
-A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
+After the bound, the daemon records operator faults for suspensions, failed replacements, and missing or unreadable pods or replacement processes that need intervention.
+Each fault identifies the issue, round, pod and waiting roles.
+A replacement already in flight, a busy role machine, or a wait on a claim to start does not wake anyone.
+The daemon continues to check the round on each sweep.
+A round waiting for its roles before the bound needs no notice because the bound ends that wait.
 A suspension that holds is the one hold the bound never steps over: the daemon replaces the pod only after a resume lifts each such suspension.
 Only the operator's needs the operator, who alone resumes it; the controller resumes its own.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.

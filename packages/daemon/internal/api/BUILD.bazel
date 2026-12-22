@@ -124,6 +124,7 @@ go_library(
         "contract_20261222083001_operator-faults.go",
         "contract_20261222100250_escalation-to.go",
         "contract_20261222115741_operator-notices-pending.go",
+        "contract_20261222141838_optional-controller-pod-release-receipt.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

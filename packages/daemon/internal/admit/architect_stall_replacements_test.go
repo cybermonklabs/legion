@@ -33,13 +33,13 @@ func TestAnUnconfirmedArchitectEntryIsOneFaultWithoutASecondTask(t *testing.T) {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "unconfirmed-1")
-			assertOneStallFault(t, pool, f.key, "architect-took-nothing", registered, "outbox:21", "phase entry", "launch", "confirmed", "send-1")
+			assertOneStallFault(t, pool, f.key, "architect-took-nothing", "outbox:21", "phase entry", "launch", "confirmed", "send-1")
 			if !registered {
 				registerController(t, pool)
 			}
 			applySweep(t, pool, a, "unconfirmed-2")
 			applySweep(t, pool, a, "unconfirmed-3")
-			assertOneStallFault(t, pool, f.key, "architect-took-nothing", true, "outbox:21")
+			assertOneStallFault(t, pool, f.key, "architect-took-nothing", "outbox:21")
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 0 {
 				t.Fatalf("unconfirmed entry queued new starts: %+v", starts)
 			}
@@ -68,13 +68,19 @@ func TestAFailedRootClaimIsRetriedByTheDaemonBeforeItIsAFault(t *testing.T) {
 			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
 				t.Fatalf("the eligible recheck queued controller wakes before recovery: %v", wakes)
 			}
-			if marks := architectWakeMarks(t, pool, f.key, f.generation); len(marks) != 0 {
-				t.Fatalf("the eligible recheck spent a controller mark before recovery: %v", marks)
+			if marks := architectActionMarks(t, pool, f.key, f.generation); len(marks) != 0 {
+				t.Fatalf("the eligible recheck spent a terminal action mark before recovery: %v", marks)
 			}
 			starts := architectStartsOf(t, pool, f.key)
 			if len(starts) != 1 || starts[0].FreshSession || starts[0].Task != "" || starts[0].Tree != f.key || starts[0].Generation != f.generation ||
 				starts[0].RecheckFailedLaunch == nil || *starts[0].RecheckFailedLaunch != f.generation {
 				t.Fatalf("failed claim starts = %+v; want one taskless retry of its session", starts)
+			}
+			var marked bool
+			recheckKey := fmt.Sprintf("architect-stall:%s:%s:%d:claim-unreachable", f.key, f.key, f.generation)
+			if err := pool.QueryRow(t.Context(), `select exists(select 1 from processed_events
+				where source = 'architect-stall-recheck' and event_id = $1)`, recheckKey).Scan(&marked); err != nil || !marked {
+				t.Fatalf("recheck mark for %s = %t, %v; want the durable one-retry fence", f.key, marked, err)
 			}
 			applySweep(t, pool, a, "failed-2")
 			assertStallFaultCount(t, pool, f.key, 0)
@@ -121,7 +127,7 @@ func TestARootClaimThatCannotBeRecoveredIsOneFault(t *testing.T) {
 			})
 			applySweep(t, pool, a, "unreachable-2")
 			applySweep(t, pool, a, "unreachable-3")
-			assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, "failed", "phase entry", "launch", "runtime refused restart")
+			assertOneStallFault(t, pool, f.key, "architect-unreachable", "failed", "phase entry", "launch", "runtime refused restart")
 			if starts := architectStartsOf(t, pool, f.key); len(starts) != 1 {
 				t.Fatalf("persistent failure queued %d starts; want the original retry alone", len(starts))
 			}
@@ -236,7 +242,7 @@ func TestABlockedArchitectRecheckStopsSuppressingAFaultAtTheExistingBound(t *tes
 						t.Fatalf("the pause floor kept the recheck within its bound, but it queued wakes: %v", wakes)
 					}
 				} else {
-					assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, fmt.Sprintf("%d unsuccessful attempts", attempts))
+					assertOneStallFault(t, pool, f.key, "architect-unreachable", fmt.Sprintf("%d unsuccessful attempts", attempts))
 				}
 				if starts := architectStartsOf(t, pool, f.key); len(starts) != 1 {
 					t.Fatalf("blocked recheck queued %d starts; want the original probe alone", len(starts))
@@ -399,7 +405,7 @@ func TestARetiredOrSuspendedRootClaimIsNotRetried(t *testing.T) {
 					t.Fatalf("%s claim queued starts: %+v", state, starts)
 				}
 				if state == supervise.StateRetired {
-					assertOneStallFault(t, pool, f.key, "architect-unreachable", registered, "retired")
+					assertOneStallFault(t, pool, f.key, "architect-unreachable", "retired")
 				} else {
 					assertStallFaultCount(t, pool, f.key, 0)
 				}
@@ -462,12 +468,9 @@ func TestARootSlowBeforeItsGateNotifiesItsArchitectOnce(t *testing.T) {
 			if count != 1 || !strings.Contains(reason, "slot 0") || !strings.Contains(reason, "design gate") || !strings.Contains(reason, f.admittedAt.Format("2006-01-02T15:04:05Z07:00")) {
 				t.Fatalf("architect notice = %d, %q; want one notice naming the slot, admission time and gate absence", count, reason)
 			}
-			want := 0
-			if registered {
-				want = 1
-			}
-			if got := len(architectWakes(t, pool, f.key)); got != want {
-				t.Fatalf("legacy notices = %d, want %d", got, want)
+			assertStallFaultCount(t, pool, f.key, 0)
+			if got := architectWakes(t, pool, f.key); len(got) != 0 {
+				t.Fatalf("slow gate queued controller notices: %v", got)
 			}
 		})
 	}
@@ -481,7 +484,7 @@ func assertStallFaultCount(t *testing.T, pool *pgxpool.Pool, issue string, want 
 	}
 }
 
-func assertOneStallFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, paired bool, facts ...string) {
+func assertOneStallFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, facts ...string) {
 	t.Helper()
 	assertStallFaultCount(t, pool, issue, 1)
 	var evidence string
@@ -490,13 +493,8 @@ func assertOneStallFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, p
 		t.Fatal(err)
 	}
 	wakes := architectWakes(t, pool, issue)
-	if paired {
-		var wakeID int64
-		if err := pool.QueryRow(t.Context(), `select id from outbox where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'architect-stalled'`, issue).Scan(&wakeID); err != nil || row == nil || *row != wakeID || len(wakes) != 1 {
-			t.Fatalf("fault row link = %v, controller wake = %d, %v; want one paired row", row, wakeID, err)
-		}
-	} else if row != nil || len(wakes) != 0 {
-		t.Fatalf("controller not registered: notice id %v, queued wakes %v", row, wakes)
+	if row != nil || len(wakes) != 0 {
+		t.Fatalf("fault row link = %v, queued controller notices = %v; want neither", row, wakes)
 	}
 	for _, fact := range facts {
 		if !strings.Contains(evidence, fact) {
@@ -504,7 +502,9 @@ func assertOneStallFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, p
 		}
 	}
 	var posts int
-	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2`, issue, record.OutboxKindDispatchMessage).Scan(&posts); err != nil || posts != 1 {
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox o join operator_faults f on f.issue = o.issue
+		and f.evidence->>'reason' = o.payload->>'body' where f.issue = $1 and f.kind = $2 and o.kind = 'dispatch_message'`, issue, kind).
+		Scan(&posts); err != nil || posts != 1 {
 		t.Fatalf("issue reason posts = %d, %v; want 1", posts, err)
 	}
 }

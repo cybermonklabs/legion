@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -13,22 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The two notices of a pod no path can read each write how they ended on the store's record of
-// that read, since the outbox deletes a row it finishes and the record is what says who was told.
-// The store records the read of LEGION-1's pod pod-a with its two rows, as the workspace check does
-// (store.IdleReleaseDecline.NoReader), and each row then runs through its own executor:
-//
-//   - its_architect_holds_its_role: the architect's row publishes to the architect's role topic and
-//     writes delivered, with the moment, on the architect's record alone; the controller's row,
-//     while no registered controller holds its role, waits and writes nothing; once the controller
-//     holds it live, it publishes and writes delivered on the controller's record alone;
-//   - its_architect_will_not_hold_its_role_again: the architect failed and no start of it is
-//     queued, so the architect's row ends undelivered and writes that reason, with no moment, and
-//     no copy of it goes to the controller, whose own row is the controller's word.
-//
-// A record of the controller's row on the architect's side, a delivered outcome for a row that
-// ended undelivered, or an outcome for a row that waits fails the case.
-func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.T) {
+func TestANoReaderNoticeRecordsItsArchitectDeliveryWithoutAControllerCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -67,14 +54,14 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			t.Cleanup(st.Close)
 			reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 			architect := record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
-			controller := record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}
-			architectRow, controllerRow := mustOutboxRow(t, "LEGION-1", architect, clock), mustOutboxRow(t, "LEGION-1", controller, clock)
+			architectRow := mustOutboxRow(t, "LEGION-1", architect, clock)
 			if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: clock, Role: claim.RoleArchitect,
 				Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-					Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-					Architect:  store.IdleReleaseRow{Kind: string(architectRow.Kind), Payload: architectRow.Payload},
-					Controller: store.IdleReleaseRow{Kind: string(controllerRow.Kind), Payload: controllerRow.Payload}}}); err != nil || !told {
-				t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+					Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+					Architect: store.IdleReleaseRow{Kind: string(architectRow.Kind), Payload: architectRow.Payload},
+					Operator: recordPodFaultOnDecline(record.OperatorFault{Kind: "workspace-no-reader", Issue: "LEGION-1",
+						Dedupe: "workspace-no-reader/LEGION-1/pod-a", Evidence: record.ControllerNotice(architect), OpenedAt: clock})}}); err != nil || !told {
+				t.Fatalf("record the read of pod-a = %t, %v; want its architect notice and fault", told, err)
 			}
 			observed := func() store.NoReaderObservation {
 				t.Helper()
@@ -86,7 +73,6 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			ids := observed()
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
-			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
 			if err := runner.notice(ctx, architectRow, architect); err != nil {
 				t.Fatalf("run the architect's row: %v", err)
@@ -96,35 +82,27 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 				(tc.delivered && !got.Architect.DeliveredAt.Equal(clock)) {
 				t.Fatalf("the architect's record after its row = %+v, want the outcome %q, with a moment of delivery only where it was delivered", got.Architect, tc.architect)
 			}
-			if got.Controller.Outcome != "" || !got.Controller.DeliveredAt.IsZero() {
-				t.Fatalf("the controller's record after the architect's row = %+v, want none: the architect's row writes the architect's record alone", got.Controller)
+			if got.Controller != (store.NoReaderDelivery{}) {
+				t.Fatalf("the controller's record after the architect's row = %+v, want none", got.Controller)
 			}
-			var copies int
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'controller_notice'
-				and payload->>'kind' = 'workspace-no-reader'`).Scan(&copies); err != nil {
-				t.Fatalf("count the controller's rows: %v", err)
-			}
-			if copies != 1 {
-				t.Fatalf("the controller's workspace-no-reader rows = %d, want its own one alone: the architect's notice is no disk notice", copies)
-			}
+			wantPodFault(t, pool, "LEGION-1", "workspace-no-reader", record.WorkspaceNoReaderNotice, "pod-a")
 
-			if err := runner.controllerNotice(ctx, controllerRow, controller); err == nil {
-				t.Fatal("the controller's row ran while no controller holds its role, want it to wait")
+			// A row from an older build can still settle without writing the architect's receipt.
+			const historicalID = 900001
+			if _, err := pool.Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = $1
+				where issue = 'LEGION-1' and pod_uid = 'pod-a'`, historicalID); err != nil {
+				t.Fatal(err)
 			}
-			if got := observed(); got.Controller.Outcome != "" || !got.Controller.Queued {
-				t.Fatalf("the controller's record while its row waits = %+v, want no outcome and the row queued", got.Controller)
-			}
-			publisher.holds(legionController, "ses_controller")
-			clock = clock.Add(time.Minute)
-			if err := runner.controllerNotice(ctx, controllerRow, controller); err != nil {
-				t.Fatalf("run the controller's row once the controller holds its role: %v", err)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderController, historicalID, "not delivered: recorded as an operator fault", time.Time{})
+				return err
+			}); err != nil {
+				t.Fatal(err)
 			}
 			done := observed()
-			if done.Controller.Outcome != store.NoReaderDelivered || !done.Controller.DeliveredAt.Equal(clock) {
-				t.Fatalf("the controller's record after its row = %+v, want delivered at %s", done.Controller, clock)
-			}
-			if done.Architect != got.Architect {
-				t.Fatalf("the architect's record after the controller's row = %+v, want it as the architect's row left it: %+v", done.Architect, got.Architect)
+			if done.Controller.OutboxID != historicalID || done.Controller.Outcome != "not delivered: recorded as an operator fault" ||
+				!done.Controller.DeliveredAt.IsZero() || done.Architect != got.Architect {
+				t.Fatalf("historical settlement = %+v, want the controller's outcome and unchanged architect receipt %+v", done, got.Architect)
 			}
 		})
 	}

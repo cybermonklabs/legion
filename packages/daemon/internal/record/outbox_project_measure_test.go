@@ -51,7 +51,6 @@ type outboxPlanChoice uint8
 const (
 	outboxProjectIndex outboxPlanChoice = iota
 	outboxProjectOrIssueIndex
-	outboxPrimaryIndex
 )
 
 type outboxStatementPlan struct {
@@ -114,11 +113,9 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 			var scoped bool
 			for _, scan := range pgplan.IndexScans(t, measured.Plan, "outbox") {
 				switch {
-				case choice != outboxPrimaryIndex && (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
+				case (scan.Index == "outbox_project_kind" || scan.Index == "outbox_project_kind_due" || scan.Index == "outbox_project_start" || scan.Index == "outbox_pause_due" || scan.Index == "outbox_project_todo") && strings.Contains(scan.IndexCond, "project"):
 					scoped = true
 				case choice == outboxProjectOrIssueIndex && (scan.Index == "outbox_issue" || (name == "DueRows/state" && scan.Index == "outbox_state_seq_unique")) && strings.Contains(scan.IndexCond, "issue"):
-					scoped = true
-				case choice == outboxPrimaryIndex && scan.Index == "outbox_pkey" && strings.Contains(scan.IndexCond, "id"):
 					scoped = true
 				}
 			}
@@ -233,8 +230,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 func measureProjectOutboxStatements(t *testing.T) {
 	t.Helper()
 	capture := captureProjectOutboxStatements(t)
-	if len(capture.cases) != 19 {
-		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
+	if len(capture.cases) != 18 {
+		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
@@ -456,7 +453,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	unfinished.laneListing = true
 	dueIssue := outboxStatementPlan{filter: "outbox.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectOrIssueIndex, noBitmapGeneric: true, noBitmapCustom: true, singleProject: sp}
 	holderIssue := outboxStatementPlan{filter: "o.project = $", generic: outboxProjectOrIssueIndex, custom: outboxProjectIndex, noBitmapGeneric: true, singleProject: sp}
-	primary := outboxStatementPlan{generic: outboxPrimaryIndex, custom: outboxPrimaryIndex}
 	holderPlan := holderClaimsPlan
 	holderPlan.singleProject = sp
 	holder := outboxPlanCase{"HolderClaims", func(tx pgx.Tx) error {
@@ -525,10 +521,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
-		{"countIntakeGiveUp", func(tx pgx.Tx) error {
-			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
-			return e
-		}, []outboxStatementPlan{project, primary}},
 	}
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)

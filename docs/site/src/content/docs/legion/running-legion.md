@@ -1069,7 +1069,7 @@ What each part is for:
   workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
   alerts anyway, naming the read it did not make.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
-  it gives the run up the controller is told, as for any message it gives up
+  it gives the run up, the intake records the give-up and counts it in the minute's operator fault
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
   A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
   The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
@@ -2758,8 +2758,8 @@ CI copies.
 
 ## Replay or discard a message the intake gave up
 
-The daemon gives up on a message whose handling keeps failing, keeps it whole and tells the
-controller; [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
+The daemon gives up on a message whose handling keeps failing, keeps it whole and counts it in an
+operator fault. [A message the intake gave up](/legion/legion/troubleshooting/#a-message-the-intake-gave-up)
 says when, how to find the cause, and when to replay and when to discard. From an operator's
 shell, two commands act on those records, as the controller does through its `legion` tool's
 `replay_give_up` and `discard_give_up`:

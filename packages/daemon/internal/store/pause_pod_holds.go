@@ -115,15 +115,11 @@ type PausePodHold struct {
 	// fields. A round can treat the hold as unused when all those claims await that round.
 	// Decline is the issue's decline on record (idle_release_declines, as the idle view reads it,
 	// with the newest confirmation of its pod) beside such a hold, and the zero pods.IdleDecline
-	// otherwise; ControllerTold is whether that row is the controller's: its role is the
-	// controller, and the controller was told of its pod (recordDecline). The sweep opens no round
-	// over the pod again while a read of its disk since the pause keeps it and the controller was
-	// told (internal/daemon's podHolds.keptForWaitingLaunch), so no silent keep holds the round back
-	// unannounced.
-	ClaimsOnlySince time.Time
-	ClaimsOnly      []claim.Token
-	Decline         pods.IdleDecline
-	ControllerTold  bool
+	// otherwise. A keep without a fault or a legacy receipt cannot hold back a round.
+	ClaimsOnlySince  time.Time
+	ClaimsOnly       []claim.Token
+	Decline          pods.IdleDecline
+	OperatorRecorded bool
 	// RolesOnlySince is the end of the latest pause since this hold opened (holdEnded) when the
 	// hold still stands, no pause of the project stands, no held outbox row is queued, no claim
 	// records a process (pausePodNeededOnlyByRoles), and at least one role still needs the pod by
@@ -459,7 +455,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
+				(d.operator_recorded or d.role = '`, string(claim.RoleController), `') and d.told_pod is not null
 					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
 				dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
@@ -490,9 +486,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 			var rolesOnly, kept []string
 			var reason, declinePod *string
 			var startedRow, confirmation, confirmedRow *int64
-			var work, controllerTold *bool
+			var work, operatorRecorded *bool
 			h, err := scanOwedPausePodHold(row, &letOut, &unused, &rolesOnlySince, &rolesOnly, &claimsOnly, &kept,
-				&declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &controllerTold,
+				&declinedAt, &checkedAt, &reason, &startedRow, &declinePod, &work, &operatorRecorded,
 				&confirmation, &confirmedRow, &confirmedTurn)
 			if err != nil {
 				return PausePodHold{}, err
@@ -512,7 +508,7 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					h.Decline = pods.IdleDecline{At: *declinedAt, CheckedAt: orZero(checkedAt), Reason: *reason,
 						StartedRow: *startedRow, PodUID: *declinePod, Work: *work,
 						Confirmation: confirmationOfDecline(*declinePod, confirmation, confirmedRow, confirmedTurn)}
-					h.ControllerTold = *controllerTold
+					h.OperatorRecorded = *operatorRecorded
 				}
 			}
 			return h, nil

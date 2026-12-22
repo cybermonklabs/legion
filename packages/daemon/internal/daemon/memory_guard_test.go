@@ -143,14 +143,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-// The holder applies a kill of the controller's pod as one fact under the kill's own identity, so
-// the same report sent twice is one fact and one controller notice; the outbox's run publishes
-// that notice once, to the controller's role topic while the registered controller session holds
-// the role live, as `memory-guard-kill on LEGION`, and to no other topic. The notice's reason is
-// the guard's note whole: the process, its pid, its size, the pod's reading and the limit, then
-// the advice, with no pointer to the controller's skill, which has no section for this notice
-// (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
-func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
+func TestMemoryGuardAControllerKillReportedTwiceRecordsOneProjectFault(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -161,6 +154,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	token := claim.ControllerToken("legion")
 	report := memoryGuardKill()
 	report.Guard = "guard-c0de"
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 
 	for range 2 {
 		if err := kills.controllerKilled(ctx, token, "pod-controller", report); err != nil {
@@ -172,31 +166,22 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 		t.Fatalf("the kill is applied as %d facts under memory-guard-kill:guard-c0de:3, want one", applied)
 	}
 
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &outboxPublisher{}
-	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	for run := range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run %d: %v", run, err)
-		}
+	var evidence record.ControllerNotice
+	var linked *int64
+	if err := pool.QueryRow(ctx, `select evidence, notice_row from operator_faults
+		where kind = 'memory-guard-kill' and project = 'LEGION' and issue = 'LEGION'`).Scan(&evidence, &linked); err != nil {
+		t.Fatal(err)
 	}
-	const topic = controllerRoleTopic
-	published := publisher.publishes()
-	if len(published) != 1 || published[0].topic != topic || published[0].message != "memory-guard-kill on LEGION" {
-		t.Fatalf("published %+v, want one notice on %s as memory-guard-kill on LEGION", published, topic)
+	const reason = "The launcher's memory guard stopped `python3` (PID 4242) in controller pod pod-controller. " +
+		"The process held 812.40 MiB. Pod memory read 3.13 GiB against a 4.00 GiB limit. The controller session continues. Report guard-c0de/3."
+	if evidence.Kind != record.MemoryGuardKillNotice || evidence.Role != claim.RoleController || evidence.Claim != token || evidence.Reason != reason || linked != nil {
+		t.Fatalf("project fault evidence = %+v, linked legacy row %v; want the authenticated controller report and no link", evidence, linked)
 	}
-	notice, ok := published[0].payload.(record.Notice)
-	if !ok || notice.Kind != record.MemoryGuardKillNotice || notice.Role != claim.RoleController {
-		t.Fatalf("the published payload is %#v, want a memory-guard-kill notice of the controller", published[0].payload)
-	}
-	const reason = "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"Your session and the pod's other processes go on. " +
-		"Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-	if notice.Reason != reason {
-		t.Fatalf("the notice's reason is %q, want %q", notice.Reason, reason)
+	var faults, copies int
+	if err := pool.QueryRow(ctx, `select (select count(*) from operator_faults),
+		(select count(*) from outbox where kind in ('controller_notice', 'notice', 'dispatch_message'))`).
+		Scan(&faults, &copies); err != nil || faults != 1 || copies != 0 {
+		t.Fatalf("faults/message rows = %d/%d, %v; want 1/0", faults, copies, err)
 	}
 }
 

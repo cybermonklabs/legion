@@ -28,8 +28,8 @@ func TestAControllerMemoryGuardKillIsOneProjectFault(t *testing.T) {
 			applyControllerKill(t, pool, engine, claim.ControllerToken("legion"), report)
 			applyControllerKill(t, pool, engine, claim.ControllerToken("legion"), report)
 			assertReplacementFault(t, pool, "LEGION", "memory-guard-kill", "pod-controller", "guard-7f3a", "python3", "4242", "4.00 GiB")
-			if got := outboxRows(t, pool); got != 1 {
-				t.Fatalf("project fault wrote %d outbox rows; want only the unchanged controller copy", got)
+			if rows := outboxStrings(t, pool, `select kind from outbox where issue = $1 and kind in ('notice', 'controller_notice', 'dispatch_message')`, "LEGION"); len(rows) != 0 {
+				t.Fatalf("project fault queued unrelated messages: %v", rows)
 			}
 		})
 	}
@@ -117,10 +117,15 @@ func registerReplacementTestController(t *testing.T, pool *pgxpool.Pool, registe
 
 func assertReplacementFault(t *testing.T, pool *pgxpool.Pool, issue, kind string, fragments ...string) {
 	t.Helper()
-	rows := outboxStrings(t, pool, `select f.evidence::text from operator_faults f join outbox o on o.id = f.notice_row
-		where f.issue = $1 and f.kind = '`+kind+`' and o.kind = 'controller_notice' and o.issue = f.issue`, issue)
+	rows := outboxStrings(t, pool, `select evidence::text from operator_faults where issue = $1 and kind = '`+kind+`'`, issue)
 	if len(rows) != 1 {
-		t.Fatalf("operator faults with a legacy notice link for %s = %v; want one", issue, rows)
+		t.Fatalf("operator faults of kind %s for %s = %v; want one", kind, issue, rows)
+	}
+	if legacy := outboxStrings(t, pool, `select payload::text from outbox where issue = $1 and kind = 'controller_notice'`, issue); len(legacy) != 0 {
+		t.Fatalf("fault for %s also queued controller copies: %v", issue, legacy)
+	}
+	if linked := outboxStrings(t, pool, `select notice_row::text from operator_faults where issue = $1 and notice_row is not null`, issue); len(linked) != 0 {
+		t.Fatalf("new fault for %s links to controller rows %v", issue, linked)
 	}
 	for _, part := range fragments {
 		if !strings.Contains(rows[0], part) {

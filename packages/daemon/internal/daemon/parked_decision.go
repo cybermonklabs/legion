@@ -218,12 +218,9 @@ func (parkedResumeRule) stillWanted(ctx context.Context, r *outbox, row record.O
 	return wanted, err
 }
 
-// keptPodControllerSource is the processed-event source of the copies of workspace-kept and
-// workspace-taken notices that the outbox queues for the controller (tellControllerOfKeptPod). Its
-// event id is the key of the row the undelivered notice names (record.OutboxKey, as
-// record.Notice.Published gives it: a re-held copy's is its original row's), so one notice queues
-// one controller row however often its row runs and however many copies carry it.
-const keptPodControllerSource = "workspace-kept-controller"
+// The source and original delivery key are shared by old and new daemons so a retry or a re-held
+// copy cannot open a second fault at cutover.
+const keptPodFaultSource = "workspace-kept-controller"
 
 // Disk evidence must outlive delivery because the workspace or its only reachable owner may be gone.
 func diskNotice(kind record.NoticeKind) bool {
@@ -231,45 +228,31 @@ func diskNotice(kind record.NoticeKind) bool {
 }
 
 // The original delivery key also identifies retries and re-held copies of the same disk notice.
-func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+func (r *outbox) recordKeptPodFault(ctx context.Context, issue string, row int64, notice record.Notice, key string,
 	architect claim.Token, why string) error {
 	if !diskNotice(notice.Kind) {
 		return nil
 	}
 	now := r.now().UTC()
-	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), now)
-	if err != nil {
-		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
-	}
 	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodControllerSource, key)
+		fresh, err := r.records.MarkProcessed(ctx, tx, keptPodFaultSource, key)
 		if err != nil {
 			return err
 		}
-		pg.OnCommit(ctx, func() {
-			if !fresh {
-				r.log.Info("outbox disk notice handed to the controller before under this key", args...)
-				return
-			}
-			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
-		})
 		if !fresh {
 			return nil
 		}
-		id, err := r.records.EnqueueID(ctx, tx, copied)
-		if err != nil {
-			return err
-		}
+		pg.OnCommit(ctx, func() { r.log.Info("outbox disk notice recorded as an operator fault", args...) })
 		evidence := record.ControllerNotice(notice)
 		evidence.Reason = operatorDiskFailureReason(notice, architect, why)
 		_, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
 			Kind: string(notice.Kind), Issue: issue, Dedupe: "workspace-delivery/" + issue + "/" + key,
-			NoticeRow: &id, Evidence: evidence, OpenedAt: now,
+			Evidence: evidence, OpenedAt: now,
 		}, true)
 		return err
 	}); err != nil {
-		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+		return fmt.Errorf("record the %s fault of %s: %w", notice.Kind, issue, err)
 	}
 	return nil
 }

@@ -204,18 +204,14 @@ func TestPodWaitsOfIdleReleaseAreFaults(t *testing.T) {
 					t.Fatalf("start returned %v, want a wait for its pod", err)
 				}
 			}
-			reasons := outboxPodWaitHeld(t, runner, issue.Key)
-			if len(reasons) != 1 {
-				t.Fatalf("legacy controller notices after retry without a settlement mark = %v, want one", reasons)
-			}
+			podWaitFaults(t, runner, issue.Key)
 			var evidence record.ControllerNotice
-			var sameNoticeRow bool
+			var linked *int64
 			var faults int
-			err := runner.pool.QueryRow(ctx, `select f.evidence, o.payload->>'reason' = $3, count(*) over ()
-				from operator_faults f join outbox o on o.id = f.notice_row
-				where f.issue = $1 and f.kind = $2`, issue.Key, tc.kind, reasons[0]).Scan(&evidence, &sameNoticeRow, &faults)
-			if err != nil || !sameNoticeRow || faults != 1 {
-				t.Fatalf("fault not linked to exactly one legacy notice: linked=%t count=%d err=%v", sameNoticeRow, faults, err)
+			err := runner.pool.QueryRow(ctx, `select evidence, notice_row, count(*) over ()
+				from operator_faults where issue = $1 and kind = $2`, issue.Key, tc.kind).Scan(&evidence, &linked, &faults)
+			if err != nil || linked != nil || faults != 1 {
+				t.Fatalf("pod wait fault after retry: count=%d notice_row=%v err=%v; want one fault without a controller copy", faults, linked, err)
 			}
 			if evidence.Kind != record.PodWaitHeldNotice || evidence.Role != "checker" || !strings.Contains(evidence.Reason, pod) || !strings.Contains(evidence.Reason, tc.why) {
 				t.Fatalf("retained pod wait evidence = %+v, want role, pod and %q", evidence, tc.why)

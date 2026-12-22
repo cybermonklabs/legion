@@ -36,12 +36,11 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 	}
 }
 
-// podWaitHeldNotices are the reasons of the pod-wait-held controller notices queued for issue.
-func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
+func idleSuspensionFaultReasons(t *testing.T, r *idleRig) []string {
 	t.Helper()
-	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		r.issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
+	wantNoPodControllerRow(t, r.pool, r.issue.Key, record.PodWaitHeldNotice)
+	rows, err := r.pool.Query(t.Context(), `select evidence->>'reason' from operator_faults
+		where issue = $1 and kind = 'idle-suspension-held' order by id`, r.issue.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +74,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		rig.startWaitsForPod(t, "checker")
 
 		rig.w.releaseUnownedPods(ctx)
-		notices := podWaitHeldNotices(t, rig)
+		notices := idleSuspensionFaultReasons(t, rig)
 		if len(notices) != 1 {
 			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
 		}
@@ -92,7 +91,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		}
 
 		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 1 {
+		if notices := idleSuspensionFaultReasons(t, rig); len(notices) != 1 {
 			t.Errorf("after a second pass the outbox holds %d pod-wait-held notices, want the first alone", len(notices))
 		}
 
@@ -100,7 +99,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 2 {
+		if notices := idleSuspensionFaultReasons(t, rig); len(notices) != 2 {
 			t.Errorf("after the streak ended and the hold read again the outbox holds %d pod-wait-held notices, want two", len(notices))
 		}
 	})
@@ -111,7 +110,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		rig.startWaitsForPod(t, "checker")
 
 		rig.w.releaseUnownedPods(ctx)
-		notices := podWaitHeldNotices(t, rig)
+		notices := idleSuspensionFaultReasons(t, rig)
 		if len(notices) != 1 {
 			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 		}
@@ -124,7 +123,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		rig.w.records = rig.issues
 		rig.suspendedByOperator(t)
 		rig.w.releaseUnownedPods(ctx)
-		if notices := podWaitHeldNotices(t, rig); len(notices) != 0 {
+		if notices := idleSuspensionFaultReasons(t, rig); len(notices) != 0 {
 			t.Errorf("a pass over a pod no start waits for queued %d pod-wait-held notices, want none", len(notices))
 		}
 	})
@@ -150,7 +149,7 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 	rig.startWaitsForPod(t, "checker")
 
 	rig.w.releaseUnownedPods(ctx)
-	notices := podWaitHeldNotices(t, rig)
+	notices := idleSuspensionFaultReasons(t, rig)
 	if len(notices) != 1 {
 		t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 	}
@@ -212,7 +211,7 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 			rig.startWaitsForPodClaim(t, checkerRole, "")
 
 			rig.w.releaseUnownedPods(ctx)
-			notices := podWaitHeldNotices(t, rig)
+			notices := idleSuspensionFaultReasons(t, rig)
 			if len(notices) != 1 {
 				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 			}
@@ -283,7 +282,7 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 			}
 
 			rig.w.releaseUnownedPods(ctx)
-			notices := podWaitHeldNotices(t, rig)
+			notices := idleSuspensionFaultReasons(t, rig)
 			if len(notices) != 1 {
 				t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 			}
@@ -339,7 +338,7 @@ func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
 		name   string
 		refuse func(*testing.T, *store.Pool) func()
 	}{
-		{name: "the store refuses the notice", refuse: refusePodWaitHeld},
+		{name: "the store refuses the fault", refuse: refusePodWaitHeld},
 		{name: "the store refuses the hold record", refuse: refusePodHolds},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -350,7 +349,7 @@ func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
 			lift := tc.refuse(t, rig.pool)
 
 			rig.w.releaseUnownedPods(ctx)
-			if notices := podWaitHeldNotices(t, rig); len(notices) != 0 {
+			if notices := idleSuspensionFaultReasons(t, rig); len(notices) != 0 {
 				t.Errorf("the pass whose write the store refused queued %d pod-wait-held notices, want none: the pass recorded no streak", len(notices))
 			}
 			if holds := rig.records(t).Holds; len(holds) != 0 {
@@ -360,7 +359,7 @@ func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
 			lift()
 			rig.w.releaseUnownedPods(ctx)
 			rig.w.releaseUnownedPods(ctx)
-			if notices := podWaitHeldNotices(t, rig); len(notices) != 1 {
+			if notices := idleSuspensionFaultReasons(t, rig); len(notices) != 1 {
 				t.Errorf("after the store took both writes, two passes queued %d pod-wait-held notices in all, want one", len(notices))
 			}
 			if holds := rig.records(t).Holds; len(holds) != 1 {

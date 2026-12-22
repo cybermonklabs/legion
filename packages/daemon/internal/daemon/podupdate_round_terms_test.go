@@ -79,7 +79,7 @@ func TestTheUnreadPodNoticeStatesTheRestatedTerms(t *testing.T) {
 	rig.rt.FailPodDrift(errRoundRead)
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	rig.sweepsSettled(2)
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 || notices[0].Update == nil {
 		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
 	}
@@ -96,7 +96,7 @@ func TestThePodlessLateRoundNoticeStatesTheRestatedTerms(t *testing.T) {
 	rig.restated()
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	rig.sweepsSettled(2)
-	notices := rig.notices()
+	notices := rig.updateFaults()
 	if len(notices) != 1 || notices[0].Update == nil {
 		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice", notices)
 	}

@@ -28,7 +28,7 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 	heldLocks := Observe("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")
 
 	// Control: each constructor refuses the rewriter when it is given as an argument.
-	if err := Lock(KeyIntakeGiveUpNotice, swapText("x")).err; !errors.Is(err, ErrLockArgument) {
+	if err := Lock(KeyOutboxLifecycle, swapText("x")).err; !errors.Is(err, ErrLockArgument) {
 		t.Fatalf("Lock with the rewriter as its argument = %v, want ErrLockArgument", err)
 	}
 	if err := Read("select $1::int", swapText("x")).err; !errors.Is(err, ErrStatementArgument) {
@@ -37,7 +37,7 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 
 	t.Run("a Lock statement sends the registry text", func(t *testing.T) {
 		args := []any{"INFRA"}
-		lock := Lock(KeyIntakeGiveUpNotice, args...)
+		lock := Lock(KeyOutboxLifecycle, args...)
 		if lock.err != nil {
 			t.Fatalf("Lock refused a plain argument: %v", lock.err)
 		}
@@ -55,7 +55,7 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 				return err
 			}
 			if held != 1 {
-				t.Errorf("advisory locks held after Lock(KeyIntakeGiveUpNotice) = %d, want 1", held)
+				t.Errorf("advisory locks held after Lock(KeyOutboxLifecycle) = %d, want 1", held)
 			}
 			return nil
 		})
@@ -66,9 +66,9 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 
 	t.Run("two Lock statements built from one reused slice keep their own arguments", func(t *testing.T) {
 		args := []any{"probe-a"}
-		first := Lock(KeyIntakeGiveUpNotice, args...)
+		first := Lock(KeyOutboxLifecycle, args...)
 		args[0] = "probe-b"
-		second := Lock(KeyIntakeGiveUpNotice, args...)
+		second := Lock(KeyOutboxLifecycle, args...)
 		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
 			for _, s := range []Statement{first, second} {
 				if _, err := tx.Exec(ctx, s); err != nil {
@@ -91,7 +91,7 @@ func TestAStatementKeepsTheArgumentsItsConstructorChecked(t *testing.T) {
 
 	t.Run("a batch sends the Lock statement's registry text", func(t *testing.T) {
 		args := []any{"INFRA"}
-		lock := Lock(KeyIntakeGiveUpNotice, args...)
+		lock := Lock(KeyOutboxLifecycle, args...)
 		args[0] = swapText("select 'swapped_batch_text'")
 		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
 			var b Batch
@@ -138,7 +138,7 @@ func TestEveryConstructorKeepsACopyOfItsArguments(t *testing.T) {
 		{"Write", []any{"before"}, func(args []any) Statement { return Write("select $1::text", args...) }},
 		{"Read", []any{"before"}, func(args []any) Statement { return Read("select $1::text", args...) }},
 		{"Observe", []any{"before"}, func(args []any) Statement { return Observe("select $1::text", args...) }},
-		{"Lock", []any{"before"}, func(args []any) Statement { return Lock(KeyIntakeGiveUpNotice, args...) }},
+		{"Lock", []any{"before"}, func(args []any) Statement { return Lock(KeyOutboxLifecycle, args...) }},
 		{"LockEach", []any{"before", "notice"}, func(args []any) Statement { return LockEach(KeyOutboxCatchUp, args...) }},
 	} {
 		s := c.build(c.args)
