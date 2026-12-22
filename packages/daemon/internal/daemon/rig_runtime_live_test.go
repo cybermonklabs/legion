@@ -405,11 +405,14 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 // whole, and then the channel stays empty.
 func (r *rigRelay) dropTurnEnd(t testing.TB, token claim.Token) <-chan relayDrop {
 	t.Helper()
-	ends := &relayEnds{claim: token, drop: make(chan relayDrop, 1)}
+	// The caller's copy of the channel: once the record is published, dropsEnd sets its drop to
+	// nil under the relay's mu, so the record's field is no longer this function's to read.
+	drop := make(chan relayDrop, 1)
+	ends := &relayEnds{claim: token, drop: drop}
 	if !r.ends.CompareAndSwap(nil, ends) {
 		t.Fatalf("the relay already has a drop armed, for %s; it arms one", r.ends.Load().claim)
 	}
-	return ends.drop
+	return drop
 }
 
 // endsCarried is when the relay carried each agent_end line of token's to the daemon after the
