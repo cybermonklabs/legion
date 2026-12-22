@@ -3239,6 +3239,21 @@ func stepCases() []stepCase {
 	failListed := passOwnPlusListed
 	failListed.Verdict, failListed.FailedTasks, failListed.Body = workflow.VerdictFail, []string{"a"}, caseFailBody
 
+	earlyCritic := caseAttesting()
+	earlyCritic.Tasks = earlyCritic.Tasks[:3]
+	earlyCritic.PlanRoles = []string{genCritic}
+	early := &earlyCritic.Tasks[2]
+	early.Line = []workflow.LineStep{
+		{Phase: workflow.StepPhase, Role: genCritic, Claim: genClaim(genCritic), Type: workflow.TypeReview, Attests: true},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+	}
+	early.Needs, early.AttestationTargets = []string{"b"}, []string{"b"}
+	early.JoinedHead, early.JoinedInputs = "c1", []workflow.Input{{Key: "b", Head: "b1"}}
+	earlyCritic.Runs = append(earlyCritic.Runs[:2], caseRun("c", 1, genCritic, 1))
+	earlyCritic.Runs[2].ReviewType = true
+	passCritic := caseReport("critic-pass", genCritic, 1, workflow.VerdictPass, "review passed", "")
+	passCritic.Task, passCritic.Commit = "c", "c1"
+
 	refusesFailedTask := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
 		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 			t.Helper()
@@ -3496,6 +3511,18 @@ func stepCases() []stepCase {
 					return f.Kind == workflow.EffectEndStep && f.Step.Task == "c" && f.Step.Result == workflow.ResultPassed
 				}) {
 					t.Fatalf("the pass answered %+v, want the end of c's passed step", effects[0])
+				}
+			},
+		},
+		{
+			name:   "early_critic_attests_listed_work",
+			start:  earlyCritic,
+			events: []workflow.Event{workflow.NewReport(200, passCritic)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				want := []workflow.Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: "b1", ReadHead: "c1", Verdict: workflow.VerdictPass}}
+				if got := states[0]; !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
+					t.Fatalf("critic's pass recorded %+v and moved c to %d, want %+v and place 2", got.Evidence, got.Tasks[2].At, want)
 				}
 			},
 		},

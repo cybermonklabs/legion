@@ -147,7 +147,7 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   else
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
-    else if implements t && place < lastImplementation t then []
+    else if implements t && place < lastImplementation t then integrationAttestationTargets s.tasks t
     else attestationTargets s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=

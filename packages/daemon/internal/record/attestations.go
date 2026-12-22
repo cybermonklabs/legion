@@ -74,9 +74,8 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 	})
 }
 
-// AttestedInputs is the work this step reads: its own implementation and the other
-// implementation tasks listed in attests. An implementing task's testing or review step before
-// its last implementation step attests nothing: that implementation has not yet passed.
+// AttestedInputs is the work this step reads: its own implementation at or after its last
+// implementation step, followed by the other implementation tasks listed in attests.
 // The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
@@ -87,14 +86,11 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		return nil
 	}
 	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
-	if implementing && position < last.Position {
-		return nil
-	}
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil
 	}
-	return p.attestationTargets(row, implementing)
+	return p.attestationTargets(row, implementing && position >= last.Position)
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,

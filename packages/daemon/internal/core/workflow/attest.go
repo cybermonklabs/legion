@@ -395,10 +395,7 @@ func attestedInputs(s State, t Task, place int64) []string {
 		return nil
 	}
 	last := lastImplementation(t)
-	if place < last {
-		return nil
-	}
-	return attestationTargets(s.Tasks, t, last != 0)
+	return attestationTargets(s.Tasks, t, last != 0 && place >= last)
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed

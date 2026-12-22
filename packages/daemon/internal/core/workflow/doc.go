@@ -519,9 +519,10 @@
 //     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests. It
-//     attests nothing unless Attests and that step Attests. Before T's last implementation step
-//     it attests nothing. Otherwise it attests T itself if T implements, then each other known
-//     implementation task T lists in attests, once and in list order. A need alone does not attest.
+//     attests nothing unless Attests and that step Attests. An attesting step reads T itself first
+//     if T implements and p is at or after T's last implementation step. It always reads the other
+//     known implementation tasks listed in T's attests, once and in list order. A need alone does
+//     not attest.
 //     A new plan can list another task only if it is a direct need. Stored targets can also name
 //     implementation work reached through an intermediate task.
 //     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a

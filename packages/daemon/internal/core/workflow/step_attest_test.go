@@ -90,6 +90,37 @@ func TestIntegrationWithoutAttestsDoesNotAttestItsNeeds(t *testing.T) {
 	}
 }
 
+func TestAnEarlyCriticAttestsListedWorkButNotItsOwn(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks = s.Tasks[:3]
+	s.PlanRoles = []string{trCritic}
+	critic := LineStep{Phase: StepPhase, Role: trCritic, Claim: trClaim, Type: TypeReview, Attests: true}
+	tester := s.Tasks[2].Line[0]
+	c := &s.Tasks[2]
+	c.Line = []LineStep{critic, {Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}, tester}
+	c.Needs, c.AttestationTargets = []string{"b"}, []string{"b"}
+	c.JoinedHead, c.JoinedInputs = "c1", []Input{{Key: "b", Head: "b1"}}
+	s.Runs = append(s.Runs[:2], Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true})
+
+	if got := attestedInputs(s, *c, 1); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("critic before implementation attests %q, want [b]", got)
+	}
+	if got := attestedInputs(s, *c, 3); !slices.Equal(got, []string{"c", "b"}) {
+		t.Errorf("tester after implementation attests %q, want [c b]", got)
+	}
+
+	report := trCriticReport("c1")
+	report.Task = "c"
+	got, effects := Step(s, NewReport(200, report))
+	want := []Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+		SourceHead: "b1", ReadHead: "c1", Verdict: VerdictPass}}
+	if !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
+		t.Errorf("critic's pass recorded %+v and moved c to %d, want %+v and place 2; effects %+v",
+			got.Evidence, got.Tasks[2].At, want, effects)
+	}
+}
+
 func TestAnImplementingTestAttestsItsOwnAndListedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
