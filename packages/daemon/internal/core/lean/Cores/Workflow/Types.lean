@@ -269,6 +269,25 @@ structure Task where
   place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
   before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
   reruns : List Int64 := []
+  /-- Why `reruns` are owed, which the start of each stale step is told (`rerunWords`): the reason the approval of the
+  task's own pull request last reset, or that a replacement pull request holds no approval of its own (`replacedWhy`).
+  It is set with `reruns` (`bindReruns`) and cleared with them (`withoutReruns`): `""` where `reruns` is empty (Go
+  `Task.RerunWhy`, `core/workflow/types.go:195-199` at 08819779). -/
+  rerunWhy : String := ""
+  /-- The number of the task's own pull request its merge stands on, whose approval the merge reads: bound where the
+  task enters its merge or its approval resets there and it is bound to none (`bindMergePull`), and moved to a
+  replacement (`resetForReplacement`). 0 for none, as for a task that stood at its merge before the upgrade; the record
+  clears it on each move out of the merge (`record.Store.MoveTask`, `StopTask`), and the core reads it only at the merge
+  (`ReplacedAtMerge`). The loader reads the binding the core decides: while the bound pull request stands open or merged
+  as the issue's own it is the task's own (`pullNumber`; the record's `mergeStandsOn`), so a task's own pull request
+  that is another one replaced it (`ReplacedAtMerge`) (Go `Task.MergePull`, `core/workflow/types.go:200-208` at
+  08819779). -/
+  mergePull : Int64 := 0
+  /-- The head of the pull request `mergePull` names, as the record holds its row (the loader's read, like `pullHead` of
+  the task's own): `""` where the record holds no such row, as after a re-admission's clear deleted it. A replacement at
+  that head carries the same code (`resetForReplacement`); at any other head, or with no row, nothing proves its head
+  was tested (Go `Task.MergePullHead`, `core/workflow/types.go:209-213` at 08819779). -/
+  mergePullHead : String := ""
   /-- The episode of the task's open round obligation, the id of the `EffectOpen` of kind `round` the core emitted
   (`openRound`, Go `core/workflow/review.go:546-549` at c2101c3a); 0 where none is open (INFRA-6532 spec R7, revised
   2026-12-19: the round's obligation is open only while the round runs unanswered). -/
@@ -285,9 +304,13 @@ structure Task where
   readCompared : List Input := []
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false
-  /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
-  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
-  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  /-- The repository and number of the task's own pull request, as the record reads it (the record's row of it,
+  `PullRequestRowOfTask`): at a merge bound to a pull request (`mergePull`) the bound one while it stands open or merged
+  as the issue's own (the record's `mergeStandsOn`), else the one the record ranks first. It is the merge its move into
+  merging and the last pass of its stale steps take (`takeMerge`) and the one whose close's holds that move tells
+  (`EffectTellCloseHolds`; Go `Task.PullRepo`, `PullNumber`, `core/workflow/types.go:233-239` at 08819779). LEGION's
+  decision of 2026-12-18 01:51Z: the move into a merge decides from, and names, the moving task's own pull request,
+  never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
