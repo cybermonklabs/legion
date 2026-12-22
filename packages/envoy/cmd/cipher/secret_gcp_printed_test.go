@@ -262,8 +262,9 @@ func TestGCPCredentialsFilePrintsItsVariableNeverItsPathOrContent(t *testing.T) 
 // command carries the access token the file's key was given. Where no variable chose the source
 // (the metadata server) the commands carry no prefix, and under a gcloud login they carry the
 // login (the controls).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv); it changes the whole process's working directory (t.Chdir); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 	const secret = "hunter2pw-cmdtoken-27d0ae"
 	for _, mode := range []struct {
 		name string
