@@ -3777,7 +3777,51 @@ func stepCases() []stepCase {
 	missingParts := *groupReport.Parts
 	missingParts.Missing = []string{"f2"}
 	missingPartReport.Parts = &missingParts
+	// A child that remains ready through its rejoin can leave a renewed parts notice after
+	// the group returns. The old three-round budget omitted that final notice.
+	groupReturn := func(bound bool) workflow.State {
+		s := workflow.State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Attests: true}
+		f := workflow.Task{ID: "f", At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation,
+			PassedHead: "f-head", JoinedHead: "f-head",
+			Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: workflow.SubOwner, Claim: "group-owner"}}}
+		p := workflow.Task{ID: "p", PartOf: "f", At: 1, State: workflow.TaskPassed, PassedHeadOnMain: true,
+			Needs: []string{"f"}, PassedHead: "p-head", JoinedHead: "p-head",
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "tester", Attests: true}}}
+		if bound {
+			p.Bound = workflow.BoundPart{Task: "p", Child: "LEG-8", ReportRevision: 1}
+			p.BoundReady = true
+			p.BoundHeads = []workflow.Input{{Key: "repo", Head: "child-head"}}
+		}
+		s.Tasks = []workflow.Task{f, p}
+		s.Rows = []workflow.Row{{Task: "f", Place: 1, Role: workflow.SubOwner, Completed: 100,
+			Commit: "f-head", Record: "rec-f", Verdict: workflow.VerdictPass}}
+		s.Told = []workflow.Told{{Kind: workflow.KeptPartsReport, Key: fmt.Sprintf(
+			`LEG-7:3:f:0:100:"f-head":"rec-f":"p":0:"p-head":%q:%d;`, p.Bound.Child, p.Bound.ReportRevision)}}
+		return s
+	}
+	checkGroupReturn := func(wantNotice bool) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			hasPartsNotice := func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticePartsDone
+			}
+			if states[0].Tasks[0].Pass != 1 || states[0].Tasks[1].Pass != 1 ||
+				slices.ContainsFunc(effects[0], hasPartsNotice) != wantNotice ||
+				slices.ContainsFunc(effects[1], hasPartsNotice) {
+				t.Fatalf("expected one group return and child rejoin, first parts notice=%t, no second notice; states=%+v effects=%+v",
+					wantNotice, states, effects)
+			}
+		}
+	}
 	cases := []stepCase{
+		{
+			name: "sub_owner_extended_settle_sends_bound_child_notice", start: groupReturn(true),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(300)}, check: checkGroupReturn(true),
+		},
+		{
+			name: "sub_owner_return_with_ordinary_child_has_no_notice", start: groupReturn(false),
+			events: []workflow.Event{workflow.NewSettle(300), workflow.NewSettle(300)}, check: checkGroupReturn(false),
+		},
 		{
 			name: "sub_owner_checks_parts_and_keeps_handoff", start: group,
 			events: []workflow.Event{workflow.NewSettle(200), workflow.NewReport(300, groupReport)},
