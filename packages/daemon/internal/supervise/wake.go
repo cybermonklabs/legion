@@ -202,14 +202,17 @@ type wake struct {
 	dueAtJoin time.Time
 	kind      WakeKind
 	state     ClaimState
-	run       func(context.Context) error
+	// A wake over a recorded process is not yet an unfinished launch. Its provenance stays in
+	// the wake until it replaces that process; a wake over no process uses the claim's pair.
+	from LaunchFrom
+	run  wakeLaunch
 	// again is the work this wake holds raised again from the top (launchAfter), for the turn
 	// whose own lifecycle recheck the store could not answer: that retry waits the probe interval
 	// (relaunchLater, relaunchAgain) and must recheck the lifecycle when it comes, as every launch
 	// of this package does, so it re-enters the gate rather than the launch — and takes a place
 	// in the pacing again, which reserveWake states. Every wake a machine parks today starts a
 	// process and carries it; the field is nil where the launch path raised none to retry with.
-	again func(context.Context) error
+	again wakeLaunch
 	// pluginMark is the intent of the stale-plugin relaunch this wake holds: the contract that
 	// relaunch is made for, which the launch writes to PluginRelaunchFor when it starts the
 	// process at this wake's turn, and the kind this wake was reserved under, which came from
@@ -264,6 +267,15 @@ type wake struct {
 	// refresh credit until the grant's decision, or the one that drops the wake, ends with nothing
 	// of that launch owed (laneLaunchOwed).
 	park *podHold
+}
+
+type wakeLaunch func(context.Context, LaunchFrom) error
+
+func (run wakeLaunch) bind(from LaunchFrom) func(context.Context) error {
+	if run == nil {
+		return nil
+	}
+	return func(ctx context.Context) error { return run(ctx, from) }
 }
 
 // reserveWake is the wake gate: it takes this wake a place in the pacing's queue its claim's class
@@ -336,15 +348,15 @@ type wake struct {
 // already: a second launch over a wake still on the machine, a start under way, or the relaunch
 // of a process whose end the claim already records. Otherwise an earlier queue time belongs to
 // no start on its way and this raise takes its own time.
-func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
+func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, from LaunchFrom, run, again wakeLaunch) error {
 	if m.claim.OwedStartSince().IsZero() ||
 		(!m.launchMet() && !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = m.deps.Clock.Now(), m.claim.Generation
 	}
 	kind := m.pluginRelaunch.waitsUnder()
 	if pause, holds := m.pauseHolds(); holds {
-		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
-			pluginMark: m.takePluginRelaunch()}, pause)
+		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, from: from,
+			run: run, again: again, pluginMark: m.takePluginRelaunch()}, pause)
 	}
 	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
 	if exempt || !gatePaces(&m.deps, controller) {
@@ -352,7 +364,7 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// names (R6), so a wake no pacing could have held — the pacing off, or this wake let
 		// through — says so rather than swelling that count.
 		m.wakeRan(kind, false, 0, m.spendKeptPlace(), nil)
-		return run(ctx)
+		return run(ctx, from)
 	}
 	// Past the return above there is a pacer and this wake is not one it lets through, so the
 	// pacing could have held it: the daemon hands a Pacer only while the operator's rate is above
@@ -369,19 +381,19 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		// time that join was given and how much later the launch ran.
 		if !place.Joined().Waited {
 			m.wakeRan(kind, true, let.At.Sub(let.JoinedAt), let, nil)
-			return run(ctx)
+			return run(ctx, from)
 		}
 		ran := &wake{place: place, joined: let.JoinedAt, kind: kind}
 		m.wakeQueued(ran, "the wake gate parked this launch, and its turn came before the gate bound it")
 		m.wakeRan(kind, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
-		return run(ctx)
+		return run(ctx, from)
 	}
 	// The intent of a stale-plugin relaunch travels with the launch it names, so the wake that
 	// holds that launch holds the intent while it waits and gives it back at its turn
 	// (markPluginRelaunch, runWake, wake.pluginMark). A launch that runs above leaves it on the
 	// machine, where the launch itself commits it (launchNow, commitPluginRelaunch).
-	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true, run: run, again: again,
-		pluginMark: m.takePluginRelaunch()}
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: kind, state: m.claim.State, paid: true,
+		from: from, run: run, again: again, pluginMark: m.takePluginRelaunch()}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -454,7 +466,7 @@ func (m *Machine) dropLoggedWake(w *wake, cause wakeDropCause) {
 // wakeDropCause is what dropped a launch that wrote its join line instead of running it, as its
 // drop line names it (dropLoggedWake): the kind of the event whose decision dropped it (kindOf),
 // which names a timer by the timer's kind, so a wake dropped by an operator's retry reads apart from
-// one dropped by a stop, a suspension, the pause gate's own stop or a launch that replaced it; the
+// one dropped by a stop, an end of the session, the pause gate's own stop or a launch that replaced it; the
 // name of the locked section outside Handle that dropped it, which decides no event
 // (Machine.section); or the refusal a turn's lifecycle recheck met (runWake), which the event of
 // that turn's decision does not say.
@@ -573,20 +585,13 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 			m.disarm(kind)
 		}
 	} else {
-		m.claim.State = StateLaunching
+		m.claim.State, m.claim.LaunchFrom = StateLaunching, waiting.from
 	}
 	return m.persist(ctx)
 }
 
 // wakeNow is the wake's turn (TimerWake): the pacer has let the wake's place out, which is the one
 // turn of the pacing the launch takes, and the launch the gate held runs now.
-//
-// Both ways out of a held suspension leave no launch of this refresh owed, so the end of this
-// decision gives the credit of the refresh gate this machine may hold back (endRefreshLane,
-// laneLaunchOwed, dispatch://INFRA-2712 R1): the wake that starts no process is spent where it
-// is read, and the suspension that ends the claim's process lets that process go with the wake
-// it was parked over (endHeld, suspendedFor, letGo). The wake is off the machine either way, and
-// neither arms a retry, which is what that end reads.
 //
 // Two things a launch does before it launches, which together close the window over a process
 // the gate left running (reserveWake), and which runWake below takes for this turn and for an
@@ -724,6 +729,11 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 		return nil
 	}
+	from := waiting.from
+	if m.claim.Locator == nil {
+		from = m.claim.LaunchFrom
+	}
+	again := m.retryHolding(waiting.pluginMark, waiting.again.bind(from))
 	// Every kind a machine parks today starts a process (StartsProcess), so both steps are taken
 	// for every wake that reaches here. The branch is what keeps a kind added later that starts
 	// no process out of a launch's own steps: it replaces nothing, so it has no tree to recheck
@@ -734,7 +744,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			// cause, which the event the decision's end would name (endLoggedWake) does not say.
 			m.dropLoggedWake(waiting, wakeDropCause(err.Error()))
 			m.watchAgain()
-			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
+			return m.relaunchRefused(ctx, waiting.kind, from, again, err)
 		}
 		if m.claim.Locator != nil {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
@@ -747,10 +757,10 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	}
 	// The park held a launch written launching with no process for as long as its wait, which
 	// over a wave is tens of minutes, and the start it was raised for may be of work its issue has
-	// left since: such a start starts no process unless the claim holds a task of work its issue
-	// still holds, queued during the wait, which the launch goes on for (startLeftWhileParked),
-	// whichever park held it — the pacing's, the pause's, or the pod gate's let out after a pause.
-	if left, err := m.startLeftWhileParked(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again)); left {
+	// left since: such a start starts no process, whatever task of other work the claim holds
+	// (startLeftWhileParked), whichever park held it — the pacing's, the pause's, or the pod gate's
+	// let out after a pause.
+	if left, err := m.startLeftWhileParked(ctx, waiting.kind, from, again); left {
 		return err
 	}
 	// Past both steps the launch runs, so the intent this wake carried goes back to the machine
@@ -764,7 +774,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
 	}
-	return waiting.run(ctx)
+	return waiting.run(ctx, from)
 }
 
 // retryHolding wraps a retry so that it re-enters the wake gate as the lane that raised it. The
@@ -801,7 +811,7 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 // it, so an intent put back at the refusal or at the failed write would be dropped as that
 // decision ended and the retry would park under the launch kind after all (endRefreshLane).
 // The closure is what carries it across the probe interval the retry waits out. A retry
-// relaunchLater armed and the machine then drops — by a suspension it ends that claim with at
+// relaunchLater armed and the machine then drops — by an end of the claim's session it makes at
 // that timer instead (relaunchAgain), or with the process it is let go with (letGo) — takes the
 // intent with it, so nothing is left to mark the next launch of this machine, whatever raised
 // it (markPluginRelaunch, commitPluginRelaunch), and the end of that decision gives the credit
@@ -1186,8 +1196,8 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // exemptWake draws: the controller's retries, which it asks of as many agents at once as it decides
 // to, keep the turn the pacing gave them and launch at it) of a claim whose launch the pacing or
 // the pause's gate parked over no process, where the state the gate found is one no retry row acts
-// on: queued, which every spawn and the boot's relaunch of an unfinished launch park from;
-// suspended, which a rule's resume parks from; and launching, which a try the pause met after its
+// on: queued, which every spawn, a rule's resume and the boot's relaunch of an unfinished launch
+// park from; and launching, which a try the pause met after its
 // write (pauseHeldTry) and a start whose pod grant the pause met (podStartDue) are held in, their
 // wake already past the pacing (wake.ran), whose run is a fresh try. The claim reads launching for
 // the whole wait, so a person who sees it stuck reaches for `legion claims retry`; refusing that
@@ -1209,10 +1219,8 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 //
 // The launch takes no turn of the pacing, as an operator's task over a parked launch takes none
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
-// behind it. Nor is it judged by the
-// workflow start it was raised for: the operator's request is judged by nothing, so the claim's
-// start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
-// ends it for that start's work.
+// behind it. The takeover writes the asked provenance and clears the workflow start before the
+// lifecycle read, so either the held try or a retry of that read belongs to the operator.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
@@ -1227,7 +1235,17 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start = StateLaunching, StartWork{}
+	from := AskedLaunch()
+	m.claim.State, m.claim.Start, m.claim.LaunchFrom = StateLaunching, StartWork{}, from
+	if err := m.persist(ctx); err != nil {
+		// A refusal rebuilds over the stored pair. A lost answer retries from the top; it needs
+		// a fresh launching write before it can start, so it cannot use the old written try.
+		if writeFailureOf(err) != WriteRefused && ctx.Err() == nil {
+			again := m.retryHolding(dropped.pluginMark, dropped.again.bind(from))
+			m.relaunchLater(m.deps.Timeouts.Probe, dropped.kind, from, again)
+		}
+		return true, err
+	}
 	return true, m.runWake(ctx, dropped, false)
 }
 

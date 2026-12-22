@@ -752,6 +752,7 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 			putClaim(t, cfg, supervise.Claim{
 				Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
 				Generation: 1, State: tc.state, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+				LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 			})
 			writePrompt(t, cfg, token)
 			rt := fake.NewRuntime()
@@ -774,6 +775,13 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 // not answer refuses the release of an uncertain launch, until the returned function lets it through.
 func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	t.Helper()
+	return refuseClaimWrites(t, cfg, token, "new.state = 'queued'")
+}
+
+// refuseClaimWrites has the store refuse every write of token's claim whose new row meets when, a
+// condition of a trigger's WHEN clause over new, until the returned function lets it through.
+func refuseClaimWrites(t *testing.T, cfg config.Config, token claim.Token, when string) func() {
+	t.Helper()
 	ctx := context.Background()
 	st, err := store.Open(ctx, cfg.PostgresDSN)
 	if err != nil {
@@ -783,10 +791,10 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	for _, statement := range []string{
 		"create function " + name + "() returns trigger language plpgsql as $$ begin raise exception 'the store refused the write'; end $$",
 		"create trigger " + name + " before insert or update on claims for each row when (new.token = '" + string(token) +
-			"' and new.state = 'queued') execute function " + name + "()",
+			"' and " + when + ") execute function " + name + "()",
 	} {
 		if _, err := st.Pool().Exec(ctx, statement); err != nil {
-			t.Fatalf("make the store refuse the release: %v", err)
+			t.Fatalf("make the store refuse the claim's writes: %v", err)
 		}
 	}
 	var once sync.Once
@@ -794,7 +802,7 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 		once.Do(func() {
 			for _, statement := range []string{"drop trigger if exists " + name + " on claims", "drop function if exists " + name + "()"} {
 				if _, err := st.Pool().Exec(ctx, statement); err != nil {
-					t.Errorf("let the store take the release: %v", err)
+					t.Errorf("let the store take the claim's writes: %v", err)
 				}
 			}
 		})
@@ -806,28 +814,41 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	return let
 }
 
-// refusedWriteWindow is the probe interval a test that refuses a release (refuseRelease) runs its
-// daemon on. A claim write the store refused opens a window of one probe interval in which no
-// claim write of that claim reaches the store (supervise's reread, Machine.writesWaitUntil), and
-// the release the orphan sweep tries again waits for its end, which the machine reads on its clock.
-// The daemon tests' clock (stillClock) reads the wall clock and fires no timer, so the probe
-// interval sets nothing else, and testConfig's 30 s would hold the retried release for 30 s of the
-// wall clock after the store takes it.
-const refusedWriteWindow = 100 * time.Millisecond
+// relaunchClock is the clock a test that refuses a claim write (refuseClaimWrites) runs its
+// daemon on: held, so no timer fires before the test fires it. A claim write the store refused
+// opens a window of one probe interval in which no claim write of that claim reaches the store
+// (supervise's reread, Machine.writesWaitUntil), and the machine rebuilt over the row relaunches a
+// launch no process carries one probe interval after the refusal (supervise's rebuild,
+// relaunchLater, TimerRelaunch). The test makes its reads of the claim the refusal left, and only
+// then lets that relaunch come (relaunch).
+func relaunchClock() *heldClock { return &heldClock{at: time.Now().UTC().Truncate(time.Microsecond)} }
+
+// relaunch moves clock past the window a refused claim write opened, probe long, and fires the
+// machines' relaunch timers (TimerRelaunch) until launched answers, so the relaunch a refused
+// write left waiting is made then and not before.
+func relaunch(t *testing.T, clock *heldClock, probe time.Duration, what string, launched func() bool) {
+	t.Helper()
+	clock.advance(probe)
+	testwait.Eventually(t, what, func() bool {
+		clock.fireKind(supervise.TimerRelaunch)
+		return launched()
+	})
+}
 
 // A release of an uncertain launch the store does not take, outside the daemon's stop, leaves the
-// claim stored launching with no process, which nothing but a release moves on. The daemon tries the release again
-// at each orphan sweep and relaunches the claim once the store takes it, rather than leave it
-// stranded until the next restart (LEGION-650).
+// claim stored launching with no process. The machine rebuilt over that row launches it again at
+// the probe interval (supervise's rebuild), and the boot's next sweep finds that relaunch waiting
+// and leaves the claim to it (launchMet), so the claim is launched once more without a restart
+// (LEGION-650), at the next generation, and once.
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-3", Role: claim.RolePlanner,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, token)
 	letRelease := refuseRelease(t, cfg, token)
@@ -835,6 +856,8 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	logs := &syncBuffer{}
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 20 * time.Millisecond
+	clock := relaunchClock()
+	o.clock = clock
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(logs, nil)))
 
 	testwait.Eventually(t, "the store to refuse the release", func() bool {
@@ -846,9 +869,12 @@ func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
 		t.Fatalf("spawns while the store refuses the release = %+v, want none", spawns)
 	}
+	testwait.Eventually(t, "the machine rebuilt over the refused release to arm its relaunch", func() bool {
+		return clock.liveOfKind(supervise.TimerRelaunch) > 0
+	})
 	letRelease()
 
-	testwait.Eventually(t, "the claim to be launched again without a restart", func() bool {
+	relaunch(t, clock, cfg.ProbeInterval, "the claim to be launched again without a restart", func() bool {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
@@ -875,6 +901,7 @@ func TestRunWaitsToRelaunchAnUnfinishedClaimUntilOrphanReconciliationSucceeds(t 
 		Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken), CapabilityHash: oldCapability[:],
 		PluginContract: api.DaemonAPIVersion(),
+		LaunchFrom:     supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, token)
 	rt := fake.NewRuntime()
@@ -980,6 +1007,7 @@ func TestRunBootRepairRevokesAStaleSecretBeforeItMintsAGrant(t *testing.T) {
 		Generation: 1, State: supervise.StateReady, Session: "ses_reviewer", SessionFile: "/sessions/reviewer.jsonl",
 		CapabilityHash: capability[:], Enrollment: &supervise.Enrollment{ID: "enr-reviewer", Incarnation: "pane-1"},
 		PluginContract: api.DaemonAPIVersion(),
+		LaunchFrom:     supervise.LaunchFrom{Origin: "automatic"},
 	})
 	rt := fake.NewRuntime()
 	rt.FailReconcileOrphans(errors.New("tmux list-panes timed out"))
@@ -1041,6 +1069,7 @@ func TestRunRetriesTheBootReconciliationWithTheClaimsAsTheyAreNow(t *testing.T) 
 	putClaim(t, cfg, supervise.Claim{
 		Token: unfinished, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, unfinished)
 	rt := &reconcileHold{Runtime: fake.NewRuntime()}

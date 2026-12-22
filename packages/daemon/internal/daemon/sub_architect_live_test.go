@@ -199,6 +199,7 @@ func (r *subArchitectLive) seed() {
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: architect, Project: r.project, Tree: r.tree, Issue: r.tree, Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	}); err != nil {
 		t.Fatalf("record the architect's unfinished launch: %v", err)
 	}

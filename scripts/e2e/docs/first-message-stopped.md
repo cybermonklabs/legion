@@ -1,7 +1,7 @@
 # first-message-stopped.sh
 
 This proof runs the whole daemon with a real listener, scratch Dispatch, PostgreSQL, NATS and local Oh My Pi workers.
-It stops a task, publishes a kept message to its future tester, waits for the daemon to acknowledge the wake and checks that no start or claim was created.
+It moves a task to `left`, publishes a kept message to its future tester, waits for the daemon to acknowledge the wake and checks that no start or claim was created.
 A still-live task's tester must start through the same listener and deliver its message.
 
 ```sh

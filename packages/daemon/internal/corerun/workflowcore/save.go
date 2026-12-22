@@ -158,10 +158,10 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 // none: its place and state, a hold for its
 // children before its retro with the marks of the holds told for the
 // retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
-// written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
-// that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
+// for, a join at the attempt the core raised. A move and a hold for the task's children written
+// here end the wait of the step the task stood at (record.MoveTask), so a step that waits for
+// nothing after one of them has no wait left to write, and the record refuses that write on a task
+// the move left held. A move into a running step at another place whose
 // step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
 // (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
 // written as any move where no carrier enters it. The release of a task held before its retro for

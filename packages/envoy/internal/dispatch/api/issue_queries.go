@@ -980,6 +980,13 @@ func issueSummaryColumns(advances string, values listingValues) string {
 	return issueSummaryColumnsWithMoved(advances, issueMovedColumns, values)
 }
 
+// listingBacklogUnrequested is the last column of a listing row, ancestor_in_backlog, where the
+// request does not ask for it: null, which the row leaves out. A listing with
+// ancestor_in_backlog=true replaces it with refs.AncestorInBacklogTerm over the row's parent, in
+// the listing's own statement, so the bit is read in the snapshot that reads the row: at a cut,
+// over the issues as they stood at the cut, as the issue read reads it (issueRowSelect).
+const listingBacklogUnrequested = `null::boolean /* ancestor_in_backlog */`
+
 // issueSummaryColumnsWithMoved is issueSummaryColumns with moved in place of issueMovedColumns,
 // so statements that never read backlog moves can select null constants without a lateral join.
 func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) string {
@@ -996,7 +1003,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
 	       to_char(i.due_date, 'YYYY-MM-DD'),
-	       i.closed_at`
+	       i.closed_at, ` + listingBacklogUnrequested
 }
 
 // issueMovedColumns are the two cells `?moved=true` answers on a listing row, in
@@ -1524,6 +1531,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if argument != nil {
 		arguments = append(arguments, argument)
 	}
+	if query.Get("ancestor_in_backlog") == "true" {
+		listQuery = strings.ReplaceAll(listQuery, listingBacklogUnrequested, refs.AncestorInBacklogTerm("i.parent_key"))
+	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus, listed)
 	if !ok {
 		return
@@ -1976,7 +1986,12 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
-	w.out = append(w.out, "}}"...)
+	w.out = append(w.out, '}')
+	if issue.AncestorInBacklog != nil {
+		w.out = append(w.out, `,"ancestor_in_backlog":`...)
+		w.out = strconv.AppendBool(w.out, *issue.AncestorInBacklog)
+	}
+	w.out = append(w.out, '}')
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
@@ -2005,7 +2020,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets = append(targets, r.progress.targets()...)
 	targets = append(targets, r.components.targets()...)
 	targets = append(targets, r.repo.targets()...)
-	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt)
+	return append(targets, &r.issue.DueDate, &r.issue.ClosedAt, &r.issue.AncestorInBacklog)
 }
 
 // resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
@@ -2727,7 +2742,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       ` + progressColumns + `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'), ` + refs.AncestorInBacklogTerm("i.parent_key") + links + `
 		from issues i
 		` + progress + `
 		` + issueAdvancesJoin + `
@@ -2843,7 +2858,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, progress.targets()...)
 	targets = append(targets, components.targets()...)
 	targets = append(targets, repo.targets()...)
-	targets = append(targets, &issue.DueDate)
+	targets = append(targets, &issue.DueDate, &issue.AncestorInBacklog)
 	if err := row.Scan(append(targets, extra...)...); err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}

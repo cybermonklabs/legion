@@ -25,8 +25,8 @@ import (
 //
 // It is refused, as the sign-off is and with the same code, while any issue beneath the root is
 // still in the workflow (OpenBeneath), a child that waits in verifying included: the close lingers
-// the whole tree, which would suspend those issues mid-turn and lose their work, and a child in
-// verifying has its checks and any next change still to happen in that tree (D10). This is wider
+// the whole tree, which would stop its issues' work, and a child in verifying has its checks and
+// any next change still to happen in that tree (D10). This is wider
 // than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
 // sign-off accepts work and this ends the tree. A root at admitted with children running is
 // exactly the shape children-first creates, so this is the common case rather than a corner of
@@ -44,8 +44,8 @@ import (
 // controller's own Dispatch close the daemon set back, as a session's write on a waiting root).
 // It keeps its slot while it waits (blockers.waitsOf), and leave frees that slot once.
 //
-// A held root closes too where none of its work ran (heldCloseRefusal): its task was stopped, or
-// its claim failed, before any worker of it began a turn, so nothing it would lose exists — no
+// A held root closes too where none of its work ran (heldCloseRefusal): its claim failed before
+// any worker of it began a turn, so nothing it would lose exists — no
 // worker's turn, no commit on a branch of its plan, no open pull request (dispatch://INFRA-3570: a
 // person answered "Close it" on a root held from implementing, its architect's close was refused
 // as a tree past its first phase, and the daemon set back a session's done). Every

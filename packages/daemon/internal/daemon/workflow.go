@@ -64,8 +64,6 @@ type workflowRuntime struct {
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
-	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
 	// the boot can turn its state events on once the boot event is queued (publishRecordStates).
 	recordStore *record.Postgres
@@ -681,7 +679,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return written, err
 	}, time.Second)
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
-	// The engine reads and writes the pod tables of the idle release through the store's own
+	// The engine reads and writes the pod tables of the pod rules through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
 	// of the project the tables are keyed by.
 	if engineCfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {
@@ -745,6 +743,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 			w.stampRecordedBoot()
 		}
 	}()
+	if err := w.backlogLegacyOwnerStops(ctx); err != nil {
+		return nil, err
+	}
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
 	left, err := backfillRepositories(ctx, repositoryBackfill{
@@ -765,7 +766,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, err
 	}
 	if cfg.DispatchTokenBroker {
-		w.putProjectController, w.controllerP0 = client.PutProjectController, cfg.ControllerP0
+		w.putProjectController = client.PutProjectController
+		if !cfg.ControllerP0 {
+			w.putProjectController = client.PutStopOnlyController
+		}
 		st.PublishProjectController(projectID, w.enqueueProjectController)
 		if err := st.AdvanceControllerPublication(ctx, projectID); err != nil {
 			return nil, fmt.Errorf("queue the controller publication at boot: %w", err)

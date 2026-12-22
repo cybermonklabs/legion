@@ -188,12 +188,10 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 
 // state is where l's task stands as the core reads it. A task held for its children before its
 // retro (record.HoldForChildren) is held for them; a task the record holds for any other cause, its
-// worker's failed claim among them, and a task the record holds stopped (record.TaskStopped, or
-// held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
-// stopped state. A running task whose start the issue's wait on its children holds
-// (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
+// worker's failed claim among them, is held, where no role works. A running task whose start the
+// issue's wait on its children holds (record.Issue.WaitHolds) awaits them. A task left by its issue
+// reads as done, and the done task that merges reads as verifying while its issue's close waits
+// (record.StandingOfTask). With no plan rows a held issue's one task is held, whatever the hold.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
 		switch {
@@ -211,8 +209,6 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 		if l.task.HoldReason == record.HoldForChildren {
 			return workflow.TaskHeldForChildren
 		}
-		return workflow.TaskHeld
-	case record.TaskStopped:
 		return workflow.TaskHeld
 	case record.TaskPassed:
 		return workflow.TaskPassed

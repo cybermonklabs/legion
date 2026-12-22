@@ -67,7 +67,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	// The retry the operator makes while the sweep's reconciliation runs: the claim's machine
 	// launches it again, and its agent registers on a stale contract.
 	machine, _ := sup.Machine(token)
-	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	machine.Wait()

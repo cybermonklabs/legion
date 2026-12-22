@@ -64,8 +64,9 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 }
 
 // A task that a later version removes closes its pull request, and its row goes in the version's
-// transaction. Task a runs its tester's step on the issue's branch, b stopped at its implementer's
-// step with its open pull request #2 on its own branch, and z, the task that merges, waits on
+// transaction. Task a runs its tester's step on the issue's branch, b waits again at its
+// implementer's step with its open pull request #2 on legion/LEGION-208.b, and z, the task that
+// merges, waits on
 // both. Version 2 removes b: one row closes #2 with the comment `Task b was removed from the plan.`,
 // and the record holds no row of #2. Version 3 adds b back: b is a new task, which starts on
 // a second branch, one the generation gave to no task before. GitHub's close of #2,
@@ -86,7 +87,7 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
 	var bBranch string
@@ -175,7 +176,7 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 			seedPR(t, pool, record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/LEGION-208", HeadSHA: "head", Failing: []string{}})
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
+				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
 				planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedTaskBranch(t, pool, root.Key, "a", "legion/LEGION-208")
@@ -222,7 +223,7 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskWaiting})
 	var branch string
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
 		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "x"))
@@ -234,10 +235,6 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: branch, Base: "main", HeadSHA: "head-x", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
-	}
-
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
 		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)

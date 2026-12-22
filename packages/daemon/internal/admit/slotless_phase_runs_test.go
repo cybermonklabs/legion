@@ -215,10 +215,10 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	// is still queued and no lane holds it, and the two are one row: the retry takes the place of
 	// the row the issue already holds, which waits for what it waits for — nothing
 	// (record.Store.EnqueueStart). Two rows would start the worker twice for one piece of work,
-	// and no fence of the outbox's would end the second — the phase, generation and entry fences
-	// end a row that serves a phase the issue has left, an older generation or an entry a later
-	// one has passed, and both of these serve the phase the issue stands in, at its own
-	// generation, and the retry sends the entry the row already names.
+	// and no fence of the outbox's would end the second — the generation fence ends a row of an
+	// older generation and the run fence a row whose own run no longer stands, and both of these
+	// serve the one run that still stands, at the issue's generation, and the retry sends the
+	// entry the row already names.
 	t.Run("a retry past the review is written over the queued start", func(t *testing.T) {
 		const retried = "LEGION-500"
 		slotlessRoot(t, pool, retried, phase.Retro, "in_progress", "F")

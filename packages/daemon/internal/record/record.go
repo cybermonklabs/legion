@@ -49,6 +49,11 @@ type Issue struct {
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
 	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
 	HandedOver bool
+	// AncestorInBacklog mirrors the Dispatch parent chain, which can cross daemon projects.
+	AncestorInBacklog bool
+	// BacklogAt identifies the episode whose process stops must finish before admission returns it.
+	BacklogAt      *time.Time
+	BacklogStopped bool
 	// TakenBack is whether the issue's run has stood in a phase of its own — one that carries a run
 	// (CarriesRun's rule: neither phase.Admitted nor phase.Done) — as part of the tree it now roots or
 	// belongs to. It is a fact about the run, not about the issue's history. Promotion reads it
@@ -243,7 +248,7 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
-	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
+	// TreeGeneration is the tree's run, read on a tree root: what fences each member's pod
 	// release, the end of its sessions and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
@@ -755,7 +760,7 @@ func (i Issue) CarriesRun() bool {
 // whose step has reported (PlanTask.JoinReported) would hold a task of that phase until the other
 // step reports too: a send of a task that a provider error took back would then hand the role the
 // work it has reported. Every other role's task holds on the issue's phase and run alone. It reads
-// no run: a reader that holds the claim's run reads where that run stands (Store.StepStands).
+// no run: a reader that holds the claim's run reads where that run stands (Store.StandingRun).
 func TaskHolds(issue *Issue, role claim.Role, token claim.Token, queuedFor phase.Phase, generation uint64) bool {
 	if issue == nil {
 		return true

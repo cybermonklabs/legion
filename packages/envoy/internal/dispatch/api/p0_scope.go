@@ -89,7 +89,8 @@ func canUseControllerRole(writer issueWriter, project string) bool {
 }
 
 // controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
+const controllerSessionSelect = `select 1 from project_controllers where project_key = $1 and session = $2`
+const controllerP0Select = controllerSessionSelect + ` and p0_enabled`
 
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
@@ -102,6 +103,14 @@ func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, projec
 		return "", fmt.Errorf("read the controller of %s: %w", project, err)
 	}
 	return role, nil
+}
+
+// controllerStopRole checks the published identity, not the optional P0 privilege.
+func controllerStopRole(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
+	if !canUseControllerRole(writer, project) {
+		return "", nil
+	}
+	return queryControllerP0Role(ctx, q, controllerSessionSelect+` for share`, project, writer.actor.ID)
 }
 
 func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {

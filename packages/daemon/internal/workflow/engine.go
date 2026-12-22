@@ -76,8 +76,10 @@ type Config struct {
 	// Deployment is the roles a step may name, each with its type, its model and its harness, as
 	// the deployment this engine is given defines them, with the models it lists: a stored step
 	// takes the type plan.RolesOf gives its role, the plan's own role's before the deployment's
-	// (planSteps), and a task with a step of a role neither it nor the plan in force defines, or of
-	// a role of the plan on a model it does not list, stops (Walk.lostAt). A Config that sets no
+	// (planSteps). A step of a role neither its task nor the plan in force defines, or of a role of
+	// the plan on a model it does not list, starts nothing when it comes due (refuseLostStart): its
+	// start stays owed with the refusal recorded, the controller is told once, and no task is held.
+	// A Config that sets no
 	// roles takes Legion's own (plan.BuiltinRoles). The daemon gives its engine the settings'
 	// deployment (config.Config.Deployment): Legion's own roles and each role of `roles`.
 	Deployment plan.Deployment
@@ -187,7 +189,8 @@ type Config struct {
 	// BootRelaunches is whether the boot's own relaunch takes the launch of token's claim up: the
 	// daemon reads the claim's machine without waiting on a decision in flight
 	// (supervise.Machine.BootRelaunchOwed), which holds from the boot's restore of a launch the
-	// previous daemon left unfinished until the boot's relaunch of it is decided. The boot releases
+	// previous daemon left unfinished until the boot's relaunch of it is decided, and while a
+	// relaunch the store did not answer waits for its retry at the probe interval. The boot releases
 	// such a launch to queued before it relaunches it, so the start of the queued owners
 	// (startQueuedOwners) passes such a claim over rather than write a second start of that one
 	// launch. Nil reads nothing and passes no claim over: every engine built without the daemon's
@@ -503,8 +506,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.signOff(ctx, tx, fact)
 	case intake.CloseRoot:
 		return e.closeRoot(ctx, tx, fact)
-	case intake.TaskStopped:
-		return e.taskStopped(ctx, tx, fact)
 	case intake.TaskJoined:
 		return e.taskJoined(ctx, tx, fact)
 	case intake.PlanGiven:

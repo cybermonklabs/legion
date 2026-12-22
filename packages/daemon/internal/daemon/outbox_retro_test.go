@@ -99,11 +99,15 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	st := outboxTreeStore(t, pool, issues[0].Tree)
 	rt := fake.NewRuntime()
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
+	answers := &workflowRuntime{pool: pool, records: records}
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
-		RetroWakeHolds:       (&workflowRuntime{pool: pool, records: records}).retroWakeHolds,
-		RetroAfterCloseHolds: (&workflowRuntime{pool: pool, records: records}).retroAfterCloseHolds,
+		RootHears:            answers.rootHears,
+		LookHolds:            answers.lookHolds,
+		RetroWakeHolds:       answers.retroWakeHolds,
+		RetroAfterCloseHolds: answers.retroAfterCloseHolds,
+		SpecialStartHolds:    answers.specialStartHolds,
+		LeftWorkflow:         record.OutOfWorkflow,
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
@@ -968,7 +972,7 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plannerMachine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := plannerMachine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := plannerMachine.Claim().Generation
@@ -1089,7 +1093,10 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 			}},
 		{name: "queued behind a turn of the agent's own", free: supervise.StateIdle,
 			before: func(r *retroOutboxRig, machine *supervise.Machine, token claim.Token, conn *fake.Conn) {
-				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+				// An operator's spawn brings the agent's process up (the api's spawn, an asked
+				// launch): the child is done, so no launch the daemon raises on its own is the
+				// issue's work (the launch gate's issue rule), and a person's is judged at none.
+				if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch()}); err != nil {
 					r.t.Fatalf("resume %s: %v", token, err)
 				}
 				readyUp(r.ctx, r.t, machine, token)
@@ -1436,7 +1443,7 @@ const retroPhaseEntry = 5
 // resume is the retro phase's start reaching the implementer's suspended claim: its rule resume.
 func (w *retroWindow) resume() {
 	w.t.Helper()
-	if err := w.machine.Handle(w.r.ctx, supervise.RequestSpawn{Claim: w.token}); err != nil {
+	if err := w.machine.Handle(w.r.ctx, supervise.RequestSpawn{Claim: w.token, From: supervise.AutomaticLaunch()}); err != nil {
 		w.t.Fatalf("resume %s: %v", w.token, err)
 	}
 }
@@ -1528,6 +1535,12 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 			r.sup.deps.Clock = clock
 			r.sup.deps.StepStands = (&workflowRuntime{pool: r.pool, records: r.records}).stepStands
 			machine, token := r.claimOf(inRetro, claim.RoleImplementer, supervise.StateQueued)
+			// The start of the retro phase raised the implementer's entry on the retro's run, as
+			// the entry into a phase does (workflow's enter, record.RunStart.Entry), and its task
+			// names that entry: the claim's task is held to its own run, entry included, until the
+			// close keeps the retro on that entry (record.RunRetro.Entry).
+			task := retroTaskLine(inRetro)
+			seedEntryRun(t, r.pool, inRetro.Key, claim.RoleImplementer, record.RunEntry{Entry: retroPhaseEntry, Task: task, Given: task}, time.Time{})
 			conn, _ := r.sup.deps.Conns.Conn(token)
 			w := &retroWindow{t: t, r: r, issue: inRetro, machine: machine, token: token, conn: conn.(*fake.Conn), clock: clock}
 			tc.before(w)

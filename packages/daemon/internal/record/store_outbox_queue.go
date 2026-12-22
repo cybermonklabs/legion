@@ -187,9 +187,8 @@ func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) err
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
 // reviveArchitect), the roles brought back beside a member's phase worker (admit's
-// startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
-// release — and each of them is a start of its own that must still run. None of them is ever
-// taken out here.
+// startMidPhaseMembers), a production check's look and a pod wake — and each of them is a start
+// of its own that must still run. None of them is ever taken out here.
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 // phaseStartRow recognises a phase worker's queued start without selecting its issue.
@@ -226,15 +225,16 @@ const phaseStartRow = `kind = 'supervise'
 // starts.
 //
 // Two start rows of one issue the outbox cannot tell apart start that issue's worker twice for
-// one piece of work, and that is what this keeps to one row. The outbox's fences end a row that
-// serves a phase the issue has left, an older generation, or an entry a later entry of the same
-// role has passed; what no fence reaches is two rows that serve the phase the issue stands in,
-// at its own generation and at one entry, which is the pair the held phase's retry writes
-// (workflow's restart sends the entry its row already names, marked ResendEntry) while the
-// first start is still queued. While every start of a phase worker was marked for the slot, the
-// mark could stand for the row's shape; some starts of accepting, retro or merging carry none,
-// so the shape is read from the row itself, and a retro's or a merger's retry is written over
-// the queued row as an implementer's is.
+// one piece of work, and that is what this keeps to one row. The outbox's fences end a row of an
+// older generation, and a row whose own run no longer stands: its claim runs no open run of the
+// row's phase, plan task, role and entry at the issue's generation, or that run's task is held or
+// stopped (daemon's outboxStartStands, "outbox start's run no longer stands"). What no fence
+// reaches is two rows that serve one run that still stands, at its own generation and at one
+// entry, which is the pair the held phase's retry writes (workflow's restart sends the entry its
+// row already names, marked ResendEntry) while the first start is still queued. While every start
+// of a phase worker was marked for the slot, the mark could stand for the row's shape; some starts
+// of accepting, retro or merging carry none, so the shape is read from the row itself, and a
+// retro's or a merger's retry is written over the queued row as an implementer's is.
 //
 // The mark is part of what the row must match, because a start that waits for a slot and one
 // that waits for none are two different waits and neither may be taken out for the other. A
@@ -244,10 +244,10 @@ const phaseStartRow = `kind = 'supervise'
 // from the moment a row it never waited on was queued, ahead of issues that came to wait before
 // it. The other way round, a start that waits for nothing is claimable at once, so taking out a
 // row that is waiting would move the start ahead of anything its lane has still to run behind
-// that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
-// start behind that suspend, so the worker comes back after the stop rather than before it).
+// that row, a close's end_session among them (admit's promotion of a re-admitted tree queues its own
+// start behind that end_session, so the worker comes back after the stop rather than before it).
 // If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
-// The outbox's phase, generation and entry fences end stale starts, as admission's repair
+// The outbox's generation and run fences end stale starts, as admission's repair
 // does where a row waits in the line.
 //
 // The row written carries the replaced row's created_at because the waiting line is ordered on

@@ -17,7 +17,6 @@
  * claim token, generation). `call` is one of:
  *   - `register_plan` (args `issue`, `artifactId`, `version`): `client.planRegister` with a grant
  *     minted by `mintClaimGrant`, as tools.ts's `register_plan` posts it;
- *   - `stop_task` (args `issue`, `task`): `client.taskStop`, as tools.ts's `stop_task`;
  *   - `handoff_complete` (args as the tool's: `summary`, `verdict`, `return_to`, `report`): the
  *     phase op itself (`executePhaseOp`), with the pane's own reporter (`paneHandoffReport`), which
  *     sends the report with the head it names as the commit;
@@ -260,12 +259,6 @@ async function call(): Promise<unknown> {
         issue: args.issue,
         artifactId: args.artifactId,
         version: args.version,
-      });
-    case "stop_task":
-      return client.taskStop({
-        grantId: await phaseOps.mintClaimGrant(client, claim),
-        issue: args.issue,
-        task: args.task,
       });
     case "handoff_complete":
       return phaseOps.executePhaseOp(

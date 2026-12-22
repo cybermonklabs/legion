@@ -15,7 +15,7 @@
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
-#   - client-phase-worker-refused: planRegister and taskStop with the implementer's grant throw
+#   - client-phase-worker-refused: planRegister with the implementer's grant throws
 #     LegionDaemonApiError 403 ARCHITECT_REQUIRED; the architect's answer fails the same check;
 #   - client-return-to: the phase op handoff_complete {verdict fail, return_to 1, report} of a
 #     tester (executePhaseOp) is taken and returns task a to its step 1;
@@ -24,18 +24,13 @@
 #   - older-client-reads: a tester's claim whose recorded contract is set to the release before's
 #     while no daemon runs (a pane registered under that release that outlives the upgrade, within
 #     its turn; this daemon refuses a new registration at any other contract and relaunches such a
-#     pane when its turn ends) reads, through that release's client, state(); its report after its
-#     owner's stop is refused 409 HANDOFF_NOT_CURRENT_PHASE naming the phase held, or 400
-#     HANDOFF_RECORD_RETIRED where that release is below the one-call completion and names the
-#     record its worker wrote; and its own registration at its contract is refused 409. Its read
-#     of the issue held task-stopped must parse in that release's own schema and carry no hold
-#     reason that release does not know: the daemon serves each client the shape of the contract
-#     its request states;
-#   - client-stop-task: taskStop of task a with the architect's grant answers 200 {} and the issue
-#     stands held task-stopped; a task the plan does not hold fails the same check;
-#   - client-stopped-report-refused: the stopped task's tester's handoff_complete throws 409
-#     HANDOFF_NOT_CURRENT_PHASE naming the phase held, since the workflow core reads a held task
-#     as a phase no role works; the taken pass above fails the same check;
+#     pane when its turn ends) reads, through that release's client, state() and its own
+#     registration at its contract, refused 409. Its read of the issue in testing must parse in
+#     that release's own schema and carry no hold, its read of a fourth issue, its task held after
+#     an escalation while no daemon runs, must parse there held from implementing with the
+#     holdReason `escalated`, the one value every contract's schema admits, and its client has
+#     planRegister exactly when that release speaks api.OwnerPlanContract or a later contract: the
+#     daemon serves each client the shape of the contract its request states;
 #   - for each host, `omp` (Oh My Pi's createLegionTool with pi-shared's phase reminder) and then
 #     `claude` (Claude Code's answerLegionTool with its phase hook endpoint), on an issue of its
 #     own given the plan `implementer tester`:

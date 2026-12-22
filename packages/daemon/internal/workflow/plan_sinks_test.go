@@ -630,14 +630,13 @@ func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 
 // The architect's retry of a held task of a root whose plan has other than one task that no task
 // needs is refused with the hold's own words, which name the version that ends it, and starts
-// nothing. Before, the retry read the task's own hold alone: a stopped task answered the stop's
-// refusal, which names a version that changes that task, and a task held for a failed claim was
-// no plan hold at all, so the retry started its step again on an issue the core steps nothing of
-// and the start was lost. The control is the same retry on a one-sink plan, which is no plan hold
-// and starts the stopped task's step again (held_task_test.go).
+// nothing. Before, the retry read the task's own hold alone: a task held for a failed claim was no
+// plan hold at all, so the retry started its step again on an issue the core steps nothing of and
+// the start was lost. The control is the same retry on a one-sink plan, which is no plan hold and
+// starts the held task's step again (held_task_test.go).
 func TestARetryOfAHeldTaskOfAPlanOfTwoSinksNamesTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
-	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atStep("a", record.TaskStopped), atMerge("b", record.TaskRunning)}})
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atStep("a", record.TaskHeld), atMerge("b", record.TaskRunning)}})
 	heldForSinks(t, pool, engine, root.Key, "after the boot", "")
 	started := startsWritten(t, pool, root.Key)
 	result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
@@ -795,8 +794,8 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 // instruction alone: a worker's call is told to keep its work and wait, an architect's to register
 // the version first, and each that the call changed nothing and sending it again changes nothing
 // while the hold stands. The architect's retry and escalation are among them, with no task named
-// and with a running task named: the hold is the issue's, so no task of the plan stands held or
-// stopped for them to choose. Each architect's fact carries what its route builds it from: the
+// and with a running task named: the hold is the issue's, so no task of the plan stands held for
+// them to choose. Each architect's fact carries what its route builds it from: the
 // owning architect's claim, the generation it read, and for a sign-off or the architect's move
 // back the open run it read (record.Store.OpenStep, as api's signOff and phaseBackward read it),
 // since the record judges each of those before the hold (requestRefusal). The control is the same
@@ -834,9 +833,6 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			return intake.SignOff{Issue: root.Key, By: read.by, Generation: root.Generation, Entry: read.entry}
 		}},
 		{"retro_report", workerWaits, func(root record.Issue, _ callRead) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
-		{"stop_task", architectFirst, func(root record.Issue, read callRead) intake.Fact {
-			return intake.TaskStopped{Issue: root.Key, Task: "a", By: read.by, Generation: root.Generation}
-		}},
 		{"report_defect", architectFirst, func(root record.Issue, _ callRead) intake.Fact {
 			return intake.DefectReport{Issue: root.Key, Text: "a defect"}
 		}},

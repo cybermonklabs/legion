@@ -507,7 +507,24 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// or needs_remove: it reads the links it merges into under these locks, which every write of
 	// an issue's links takes, so two such writes of one issue merge one after the other and each
 	// keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	// So is a write that can change what stands stopped under Dispatch backlog (crossesBacklog): a
+	// status write into or out of backlog, the removal of the legion label, which moves the issue to
+	// backlog, and a reparent. Every such write holds this lock, so under it neither a status in
+	// backlog nor a parent link above or below the issue moves, and readBacklogStop reads which
+	// issues the write stops or starts. A plain status write, and a label write that keeps the
+	// label, take no dependency lock, as before. The read here holds no lock; the check under the
+	// owner lock answers errBacklogMoved where it no longer holds, and writeIssue runs the attempt
+	// again.
+	boundary := parentProvided || input.Status != nil && status == "backlog"
+	if !boundary && (input.Status != nil || input.Labels != nil && !hasLegionLabel(*input.Labels)) {
+		var inBacklog, legionLabelled bool
+		err := tx.QueryRow(ctx, issueBacklogStateSelect, key).Scan(&inBacklog, &legionLabelled)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return issueWriteResult{}, err
+		}
+		boundary = crossesBacklog(input, status, parentProvided, inBacklog, legionLabelled)
+	}
+	dependencyWrite := waitsProvided || changesBlockers || priorityProvided || input.RefuseOpenForeignChildren || boundary
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -533,7 +550,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// The issues under this one that take their priority from it (refs.IssueInheritingDescendantRows):
 	// a write of its own priority or of its parent that moves what it passes down to them moves the
 	// priority each of them resolves to, or the issue it comes from, and appends an issue.updated
-	// on each of them (queueInheritedPriorityEvents). What the write does to what the issue passes
+	// on each of them (queueInheritedEvents). What the write does to what the issue passes
 	// down (move) is read once, here, under the dependency lock taken above and before any owner
 	// lock: every move, every create under a parent and every priority write takes that lock first,
 	// so what the issue passes down and the set the write reads stand until it commits. That one
@@ -555,6 +572,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			}
 		}
 	}
+	// What a write across the backlog boundary stops or starts is read once, here, under the
+	// dependency lock taken above, which holds it until the write commits (readBacklogStop): the
+	// issues under it whose ancestor_in_backlog the write moves join the one lock call below.
+	var stop backlogStop
+	if boundary {
+		if stop, err = readBacklogStop(ctx, tx, key, input, status, parent, parentProvided); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 
 	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
 	// of them: the issue, its current parent when a status change or a reparent appends to it, the
@@ -562,7 +588,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
 	// waiting for another that a second write holds. Validation, the dependency walk and the rank
 	// reads below are plain reads of issues whose locks it holds.
-	named := make([]string, 0, 3+len(inheriting))
+	named := make([]string, 0, 3+len(inheriting)+len(stop.told))
 	if parent != nil {
 		named = append(named, *parent)
 	}
@@ -584,8 +610,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
+	for _, below := range stop.told {
+		named = append(named, below.Key)
+	}
 	lock := lockPatchOwners
-	if input.Status != nil || parentProvided {
+	if input.Status != nil || boundary {
 		lock = lockPatchOwnersAndParent
 	}
 	if err := lock(ctx, tx, key, named...); err != nil {
@@ -614,6 +643,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
 	if err != nil {
 		return issueWriteResult{}, err
+	}
+	// The read that chose this attempt's locks held no lock, so check it under the owner lock: an
+	// issue that entered or left backlog, or gained or lost its legion label, since then makes the
+	// attempt start over (errBacklogMoved), and writeIssue runs it again from the issue as it
+	// stands. Under the dependency lock nothing but a label write can move either, and a write
+	// that took no dependency lock must not cross the boundary.
+	inBacklog, legionLabelled := before.Status == "backlog", hasLegionLabel(before.Labels)
+	if boundary && (stop.inBacklog != inBacklog || stop.legionLabelled != legionLabelled) ||
+		!boundary && crossesBacklog(input, status, parentProvided, inBacklog, legionLabelled) {
+		return issueWriteResult{}, errBacklogMoved
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
 		if call.step == nil {
@@ -701,12 +740,33 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	// Removing the legion label moves the issue to backlog (R36), whatever status it stood in: the
+	// stop of the issues under it, in any project, is their ancestor_in_backlog, which only a status
+	// in backlog above them sets. So the write sets no other status beside it.
+	removeLegion := input.Labels != nil && legionLabelled && !hasLegionLabel(labels)
+	if removeLegion && input.Status != nil && status != "backlog" {
+		return issueWriteResult{}, errorf(apicode.InvalidStatus, "removing the legion label moves %s to backlog; do not set a different status in the same write", key)
+	}
 	afterParent := before.Parent
 	if parentProvided {
 		afterParent = parent
 	}
-	statusChanged := input.Status != nil && before.Status != status
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, afterParent)
+	enterBacklog := status == "backlog" && !inBacklog
+	// A reparent stops or starts the issue and the issues under it where it puts the issue under
+	// backlog or takes it from there, unless the issue itself stands in backlog on both sides.
+	reparentMovesStop := parentChanged && stop.standsBefore != stop.standsAfter &&
+		!(inBacklog && stop.afterInBacklog(input, status))
+	if removeLegion || enterBacklog || reparentMovesStop {
+		if err := refuseStopWriter(ctx, tx, call, before.Project, enterBacklog && !removeLegion && !parentChanged); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if removeLegion {
+		status = "backlog"
+		input.Status = &status
+	}
+	statusChanged := input.Status != nil && before.Status != status
 	var labelsAfter *[]string
 	if input.Labels != nil || (input.LabelsAdd != nil && labelsMerged == nil) {
 		labelsAfter = &labels
@@ -1006,6 +1066,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		addOwner(&below.Key)
 	}
+	for _, below := range stop.told {
+		addOwner(&below.Key)
+	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 			return issueWriteResult{}, err
@@ -1225,11 +1288,21 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// read under the dependency lock moved. inheriting holds issues only where that move moved one.
 	// A step of a status change that unlinks a child appends its own, in its own transaction.
 	if len(inheriting) > 0 {
-		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+		inherited, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed, nil)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
 		appended = append(appended, inherited...)
+	}
+	// Where the write stopped or started the issues under it (readBacklogStop), each of them now
+	// stands under backlog or no longer does: one issue.updated on each naming ancestor_in_backlog,
+	// which the Legion daemon of its project reads as its stop or its return (R36).
+	if len(stop.told) > 0 {
+		stopped, err := s.queueInheritedEvents(ctx, tx, ledger, actor, key, payload.Ancestors, stop.walk, []string{"ancestor_in_backlog"}, backlogTells)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		appended = append(appended, stopped...)
 	}
 	if appended, err = s.appendRankRunEvents(ctx, tx, ledger, actor, key, rankPlaced.Rewritten, appended); err != nil {
 		return issueWriteResult{}, err
@@ -1454,24 +1527,27 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 	return last
 }
 
-// queueInheritedPriorityEvents queues on ledger one issue.updated on each issue of inheriting, the
-// issues under written that take their priority from it as the write read them under the
-// dependency lock, for a write of written that moved what it passes down: changed names the fields
-// it moved (priorityMove.changed), the actor is the write's, and the payload is the issue as the
-// write leaves it, whole, as an issue.updated carries it (newIssueEventPayload's type). The
-// payloads are read in one statement (loadIssues) rather than one loadIssue per issue, and each
-// issue's ancestors follow from the descent's parent links and ancestors, written's own after the
-// write, rather than one walk per issue: a write over a large tree pays one descent, one read and
-// one batch however many issues are under it. It answers the events it queued, nearest first,
-// which the write's batch fills in as it runs.
-func (s *server) queueInheritedPriorityEvents(
+// queueInheritedEvents queues on ledger one issue.updated on each issue of descendants, issues under
+// written as the write read them under the dependency lock, each of which takes something the
+// write moved from written: the priority it resolves to (IssueInheritingDescendantRows, for a
+// write that moved what written passes down) or whether it stands under backlog
+// (readBacklogStop). changed names the fields moved (priorityMove.changed, or
+// ancestor_in_backlog), the actor is the write's, and the payload is the issue as the write leaves
+// it, whole, as an issue.updated carries it (newIssueEventPayload's type). The payloads are read
+// in one statement (loadIssues) rather than one loadIssue per issue, and each issue's ancestors
+// follow from the descent's parent links and ancestors, written's own after the write, rather
+// than one walk per issue: a write over a large tree pays one descent, one read and one batch
+// however many issues are under it. tell, where it is not nil, keeps the events to the issues it
+// answers true for; the others still give the chain of the issues under them. It answers the
+// events it queued, nearest first, which the write's batch fills in as it runs.
+func (s *server) queueInheritedEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
-	inheriting []refs.IssueDescendant, changed []string,
+	descendants []refs.IssueDescendant, changed []string, tell func(refs.IssueDescendant) bool,
 ) ([]*model.Event, error) {
-	chains := make(map[string][]string, len(inheriting)+1)
+	chains := make(map[string][]string, len(descendants)+1)
 	chains[written] = ancestors
-	keys := make([]string, 0, len(inheriting))
-	for _, below := range inheriting {
+	keys := make([]string, 0, len(descendants))
+	for _, below := range descendants {
 		// Each issue comes after its parent. One that a raced reparent's cycle brings back deeper,
 		// written itself among them, takes one event, at its nearest place.
 		if _, seen := chains[below.Key]; seen {
@@ -1482,7 +1558,9 @@ func (s *server) queueInheritedPriorityEvents(
 		above = above[:min(len(above), refs.IssueDepthCap-1)]
 		chain := make([]string, 0, len(above)+1)
 		chains[below.Key] = append(append(chain, below.Parent), above...)
-		keys = append(keys, below.Key)
+		if tell == nil || tell(below) {
+			keys = append(keys, below.Key)
+		}
 	}
 	issues, err := s.loadIssues(ctx, tx, keys)
 	if err != nil {

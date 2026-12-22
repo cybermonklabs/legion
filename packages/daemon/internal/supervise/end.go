@@ -52,6 +52,13 @@ var ErrPauseEnded = errors.New("the pause this end names has ended, so nothing w
 // ends no session after the resume (pauseEnded). The one such end decided all the same is one
 // that already cut its claim's start short while its pause still stood (Handle, startCutShort):
 // that start left the claim launching with nothing running, which only this end completes.
+//
+// An end that ends a session ends the claim's newest start too, in the end's own write (ended,
+// endsItsStart), so neither a run of that start row the outbox still holds nor its launch starts
+// the claim after it; a pause's end does not, since the pause's resume starts again what the pause
+// ended, and neither does a backlog's end (CutsTurn): the launch gate holds every launch of the
+// issue while Dispatch backlog stops it (admitTry), and the issue's return starts again what the
+// backlog ended.
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	reason := request.Reason
@@ -59,19 +66,30 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
 	}
+	if m.claim.State == StateWorking && !m.deadTurn() && !request.CutsTurn {
+		m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
+		return ErrInTurn
+	}
+	if request.Pause == 0 && !request.CutsTurn {
+		m.endingStart = true
+		defer func() { m.endingStart = false }()
+	}
 	if m.claim.State == StateWorking {
-		if !m.deadTurn() && request.CutsTurn {
+		if !m.deadTurn() {
 			m.log.Info("supervise: the end cuts the claim's turn off: a move to backlog freezes its issue's writers", "reason", reason)
+			stopped := stopOwed
+			if m.claim.Locator != nil {
+				if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), cutsWriters: true}); err != nil {
+					return fmt.Errorf("freeze writers of %s: %w", m.claim.Token, err)
+				}
+				stopped = stopMade
+			}
 			if m.compacting == nil {
 				if err := m.interrupted(ctx, "the daemon ended the session in its turn: the issue moved to backlog", ordinaryEnd); err != nil {
 					return fmt.Errorf("take back the task of %s before its end: %w", m.claim.Token, err)
 				}
 			}
-			return m.endNow(ctx)
-		}
-		if !m.deadTurn() {
-			m.log.Info("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing", "reason", reason)
-			return ErrInTurn
+			return m.ended(ctx, daemonEnd, stopped)
 		}
 		m.log.Info("supervise: the daemon's end reached a claim stored working over a process the daemon found gone; ending it here",
 			"reason", reason, "incarnation", m.claim.Locator.Incarnation)
@@ -82,7 +100,34 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 	}
 	m.log.Info("supervise: ending the claim's session", "reason", reason, "state", m.claim.State,
 		"process", m.claim.Locator != nil)
-	return m.endNow(ctx)
+	return m.endProcess(ctx, request.CutsTurn)
+}
+
+// endRunsNothing is the daemon's end of a claim that runs nothing (RequestEnd over a queued or a
+// failed claim): no process or launch is under way to stop, but the end still ends the claim's
+// work, in one write, as every end does (ended): the boot's relaunch owed ends
+// (Claim.RelaunchOwedAt), so neither its retry (TimerBootRelaunch) nor a restart launches the
+// claim, and the claim's newest start is ended (endsItsStart). A pause's end and a backlog's end
+// end no start, as they end none of a claim they stop (endSession), and one whose pause is no
+// longer the open one ends nothing (pauseEnded). A claim whose row already holds both writes
+// nothing.
+func endRunsNothing(m *Machine, ctx context.Context, ev Event) error {
+	request := ev.(RequestEnd)
+	if m.pauseEnded(request) {
+		return nil
+	}
+	owed, fence := m.claim.OwedBootRelaunch(), m.claim.StoppedStartRow
+	if request.Pause == 0 && !request.CutsTurn {
+		m.endsItsStart()
+	}
+	if !owed && m.claim.StoppedStartRow == fence {
+		return nil
+	}
+	m.claim.RelaunchOwedAt, m.claim.LaunchFrom = time.Time{}, LaunchFrom{}
+	m.disarm(TimerBootRelaunch)
+	m.log.Info("supervise: the end of a claim that runs nothing ends its newest start and the boot's relaunch owed",
+		"reason", request.Reason, "state", m.claim.State, "relaunchOwed", owed, "stoppedStartRow", m.claim.StoppedStartRow)
+	return m.persist(ctx)
 }
 
 // pauseEnded is whether request is a project pause's end (RequestEnd.Pause) whose pause is not the
@@ -127,10 +172,14 @@ func (m *Machine) startCutShort() bool {
 // and the next observation finds that process gone and recovers it as a daemon start over the
 // same row would (rebuild). A claim that records no process has nothing to stop.
 func (m *Machine) endNow(ctx context.Context) error {
+	return m.endProcess(ctx, false)
+}
+
+func (m *Machine) endProcess(ctx context.Context, cutsWriters bool) error {
 	if m.claim.Locator == nil {
 		return m.ended(ctx, daemonEnd, stopOwed)
 	}
-	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator)}); err != nil {
+	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), cutsWriters: cutsWriters}); err != nil {
 		return fmt.Errorf("end %s: %w", m.claim.Token, err)
 	}
 	return m.ended(ctx, daemonEnd, stopMade)
@@ -178,6 +227,10 @@ func (m *Machine) endNow(ctx context.Context) error {
 //     only a failure or a start whose work the issue left ends it (Claim.SignOffMarked).
 //   - A queued restart is spent with the process the end lets go: the claim is queued for the
 //     desired state's next start, which dates its own launch.
+//   - The boot's relaunch owed ends with the let-go (Claim.RelaunchOwedAt, letGo), and an end of
+//     the claim's work — a stop, a close, or the daemon's end of its session that neither a pause
+//     nor a backlog asked (endingStart) — ends the claim's newest start too (endsItsStart), in this
+//     one write.
 //
 // A launch its issue pod's gate holds leaves the gate as this end's at the end of the decision,
 // so the start the gate grants next names an end as what ended its wait (endPodPark,
@@ -200,6 +253,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 		m.claim.MessageMarkAt = time.Time{}
 	}
 	m.claim.State = StateQueued
+	if kind == stopEnd || kind == closeEnd || m.endingStart {
+		m.endsItsStart()
+	}
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
 	if p := m.claim.Pending; p != nil && p.Phase != "" && !m.claim.EndKeptTask {
 		m.endRetires = p.ID
@@ -210,6 +266,15 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	}
 	m.log.Info("supervise: the claim's session ended; the claim is queued with its session kept", "cause", cause)
 	return nil
+}
+
+// endsItsStart is the fence an end of the claim's work raises (ended, endRunsNothing): the newest
+// start run against the claim (Claim.LastStartRow) is the newest one an end ended
+// (Claim.StoppedStartRow), so a run of that start row the outbox still holds launches nothing
+// (StartedBy), and neither does that start's launch (admitTry). The fence only rises: lowering it
+// would let an older start row run again.
+func (m *Machine) endsItsStart() {
+	m.claim.StoppedStartRow = max(m.claim.StoppedStartRow, m.claim.LastStartRow)
 }
 
 // endKind is who ends the claim's session (ended). It names the cause what the ended process was
@@ -361,7 +426,10 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 // as it was. A claim in a turn is refused, which nothing here cuts off, but for one whose process
 // the daemon found gone (deadTurn), which is ended over its dead process first
 // (endOverADeadProcess); the table refuses a failed claim, which the asked retry in a new session
-// starts again (RequestAskedRetry.FreshSession).
+// starts again (RequestAskedRetry.FreshSession). In the window after a refused claim write the
+// fresh session is not made, and nothing is stopped for it: its launch would wait for the window's
+// end (revive), and no one makes it then, so the asker is answered the window's wait
+// (writesHeldUntil) with the agent still running, and asks again.
 func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestFreshSession)
 	if err := askedBy(m, "fresh session", request.By); err != nil {
@@ -378,6 +446,9 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "fresh session",
 			Reason: "the agent is in a turn, which a fresh session does not cut off; ask again once the turn has ended"}
 	}
+	if until, waits := m.writesWait(); waits {
+		return m.writesHeld(until)
+	}
 	m.log.Info("supervise: a fresh session of the agent: its session is left behind and a new agent launched",
 		"by", string(request.By), "session", m.claim.Session, "state", string(m.claim.State))
 	switch {
@@ -391,5 +462,5 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), nil, StartWork{}, why, nil)
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), nil, StartWork{}, why, AskedLaunch(), nil)
 }

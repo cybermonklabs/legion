@@ -108,9 +108,11 @@ func sessionWakeStale(payload record.SuperviseRequest, held supervise.Claim) boo
 // resume, a wake — finishes here, above StartedBy, since the start of the step's agent brings the
 // claim back for it (prepareClaimForStep, revive). A start that must act — a production check's
 // look, an owner's step — waits for that start. Where the issue stands at no step of this role, or
-// at one whose agent's session the claim holds, the start acts. It reads the claim once, and the
-// outbox calls it below the fences that finish a start. finished is whether the row is done; a
-// wait is an error.
+// at one whose agent's session the claim holds, the start acts. A start's launch that ended with
+// its work left and began no session takes back the agent its admission recorded (supervise's
+// startLeft, which says when the record stays), so that agent does not hold a later start here. It
+// reads the claim once, and the outbox calls it below the fences that finish a start. finished is
+// whether the row is done; a wait is an error.
 func (r *outbox) startOnAnotherAgentsSession(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	payload record.SuperviseRequest, machine *supervise.Machine, found bool) (finished bool, err error) {
 	if !found || payload.Agent != "" {
@@ -159,10 +161,4 @@ func workflowStart(payload record.SuperviseRequest) bool {
 // check opening as its fence, so an older daemon can still decode the row.
 func checkWaitStart(payload record.SuperviseRequest) bool {
 	return payload.CheckLook == 0 && !payload.CheckOpenedAt.IsZero() && payload.WakeKind != ""
-}
-
-// entryHolds compares a task's entry with the current entry of its stored run, or the
-// architect's own row. A later entry supersedes an older task.
-func entryHolds(taskEntry, roleEntry int64) bool {
-	return taskEntry >= roleEntry
 }

@@ -15,7 +15,8 @@
 // `legion worker-shim` around a real harness. Each implementer is the pinned Oh My Pi with this
 // checkout's two plugins. Each tester is the pinned Claude Code behind `legion claude-bridge` with
 // this checkout's claude-envoy build. Each architect is the test's own session on the worker
-// stream. Its grant gives each issue its plan and stops task a, and no check reads its record. Each
+// stream. Its grant gives each issue its plan, and no check reads its record. A person closes each
+// issue to end its last step. Each
 // pane talks to a stand-in of the test's own, which waits three seconds before every answer. The
 // stand-in keeps a list of each response it served, the oracle the record's counts are held to. The
 // comparator then judges the records against the transcripts. The run also captures what a real
@@ -398,7 +399,7 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, b
 // it applies the completion. The daemon hands a ready task over at once, while the other agent may
 // still be in its turn, and each harness starts a turn of its own after that one when its
 // background subagent reports. Without the hold, that turn's response ends within the comparator's
-// two seconds of the start read, and the comparator takes no step of partner's. stopTask holds an
+// two seconds of the start read, and the comparator takes no step of partner's. closeIssue holds an
 // end read the same way.
 func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
 	poll := time.NewTicker(100 * time.Millisecond)
@@ -763,10 +764,10 @@ const (
 // test, the run writes under its own temporary directory, so it leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
-// The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
+// The endedBy of a step's end line: its own agent's completion, and a person's close of its issue.
 const (
 	stepModelsEndedByAgent = "agent"
-	stepModelsEndedByStop  = "TaskStopped"
+	stepModelsEndedByStop  = "DispatchIssue"
 )
 
 // stepModelsTask is the one task of each issue's plan (planOf), whose two steps are the
@@ -1473,6 +1474,7 @@ func (r *stepModelsLive) seed() {
 		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 			Token: issue.architect, Project: r.project, Tree: issue.key, Issue: issue.key, Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
 		}
@@ -1624,9 +1626,8 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 // ---- the chain ------------------------------------------------------------------------------------
 
 // driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
-// implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand held for that task and for each record to reach Dispatch ended. Whatever it reached, it
-// keeps the run's evidence.
+// implementer. It drives the turns until a person closes each issue, then waits for each step's
+// end record to reach Dispatch. Whatever it reached, it keeps the run's evidence.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
 	for _, issue := range r.issues {
@@ -1637,11 +1638,10 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
-			got := r.d.state().Issues[issue.key]
-			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
+		r.await(issue.key+" to be closed by the person", stepModelsWait, func() bool {
+			return r.d.state().Issues[issue.key].Phase == phase.Done
 		})
-		r.note("read back: %s stands held for its stopped task", issue.key)
+		r.note("read back: %s stands done", issue.key)
 	}
 	for _, issue := range r.issues {
 		r.readSteps(issue)
@@ -1722,7 +1722,7 @@ func (r *stepModelsLive) driveTurns() {
 				event.report <- r.stepReport(issue, event)
 				continue
 			}
-			r.stopTask(issue, event)
+			r.closeIssue(issue, event)
 			stopped[issue.name] = true
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
@@ -1771,14 +1771,11 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	return string(headBody(issue.key, word, issue.head))
 }
 
-// stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has settled for three seconds (settled): no
-// request held, no answer ended in that time and no subagent's report still to come. So the end
-// read is more than the comparator's two seconds from the claim's last response. That includes the
-// turn either harness starts of its own when the step's background subagent reports, after the
-// claim has gone idle. If the pane never settles, the failure names the claim's state and the
-// pane's subagents not reported (where).
-func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
+// closeIssue asks Dispatch to end the live step without an agent completion, after the worker's
+// transcript has settled. The comparison reads the end more than two seconds from its last reply.
+// If the pane never settles, the failure names the claim's state and the pane's subagents not
+// reported (where).
+func (r *stepModelsLive) closeIssue(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
 	var state string
@@ -1792,16 +1789,16 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		return idle && pane.settled(stepModelsAnswerDelay)
 	})
 	if !settled {
-		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+		r.fails("close the issue", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
 			stepModelsWait, event.token, state, pane.where())
 	}
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
-		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
+	status, body := dispatchAnswerAs(r.t, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue.key,
+		map[string]string{"status": "done"}, asPerson)
 	if status != http.StatusOK {
-		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
+		r.fails("close the issue", "person closing %s = %d %s, want 200", issue.key, status, body)
 	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.note("%s's step %d ended its turn, and its stand-in settled for %s: a person closed %s",
+		event.token, event.step+1, stepModelsAnswerDelay, issue.key)
 }
 
 // readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,

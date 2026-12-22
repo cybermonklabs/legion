@@ -426,6 +426,7 @@ func TestRunStopsInsideAPodGraceWhileItRelaunchesAnUnfinishedLaunch(t *testing.T
 			putClaim(t, cfg, supervise.Claim{
 				Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-4", Role: claim.RoleReviewer,
 				Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+				LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 			})
 			writePrompt(t, cfg, token)
 			rt := newStallingRuntime(t, fake.NewRuntime(), tc.ignoresContext)
@@ -727,8 +728,8 @@ func TestRunRecordsAnOperatorStopWhoseProcessExitsWithinTheDrain(t *testing.T) {
 // has that clean stop land: the read is answered after the halt, the delete reaches the listener
 // naming the stopped process's client instance and the moment its stop returned, and run returns
 // only after it. The suspension here is the daemon's own, made by the operator's fresh session,
-// which stops the agent's process before it starts the claim in a new session; a linger's, a
-// backlog move's and a step stop's are the same suspension, decided on serve's context, so one
+// which stops the agent's process before it starts the claim in a new session; a linger's and a
+// backlog move's are the same suspension, decided on serve's context, so one
 // whose runtime stop returned just before the halt is in this same place. Cut short at the halt,
 // the clean stop would leave the registration standing and a message to the role stored with no
 // wake raised (sessionStop.send).

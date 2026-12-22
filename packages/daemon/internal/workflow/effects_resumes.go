@@ -44,12 +44,19 @@ import (
 // role's step where the task stands raised (entryRunIn); a role whose runs raised none there hands
 // no entry, and no run keeps the retry's task.
 //
-// restart sends the held task's work again, using the pull request already read for its retry.
+// restart sends the held task's work again, using the pull request already read for its retry. A
+// step whose role or model the deployment no longer defines is sent nothing again: its retry is a
+// start of the step handed to the workflow core (start, handOff), as every start the core did not
+// owe is, and the core's door refuses it (StartHandedStep, refuseLostStart), so the start stays
+// owed, the controller is told once and no task is held.
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
 	issue, w := s.issue, s.walk
+	if _, _, lost := w.lostWork(w.Place, e.cfg.Deployment); lost {
+		return e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.workPhase()}, pull)
+	}
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -61,11 +68,11 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if err != nil {
 		return err
 	}
+	work := told(at)
 	entry, err := e.entryRunOn(ctx, tx, issue, w, role)
 	if err != nil {
 		return err
 	}
-	work := told(at)
 	if entry.Entry.Entry != 0 {
 		if err := e.store.GiveRunTask(ctx, tx, entry.Ref, work, pull.snapshot()); err != nil {
 			return err
@@ -99,8 +106,15 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // back into a phase is a transition with a task of its own. Its start carries no mark, which is
 // what a sweep's and a ready's start carry; a door that marks its start calls sendOwedEntry. The
 // worker another role's open merge holds is held with the work (holdSentWorker), as a worker a
-// move starts is; the ready of a launch holds it itself and sends through sendOwedEntry.
+// move starts is; the ready of a launch holds it itself and sends through sendOwedEntry. A claim of
+// a step whose role or model the deployment no longer defines is sent nothing, so the sweep
+// launches no agent of a lost role: its start is refused (refuseLostStart), which owes no
+// obligation here, so it is logged and tells nobody.
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
+	step := s.of(role)
+	if why, named, lost := step.walk.lostWork(step.walk.Place, e.cfg.Deployment); lost {
+		return e.refuseLostStart(ctx, tx, step.issue, step.walk.Task, step, why, named, record.ObligationRef{}, 0)
+	}
 	if err := e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{}); err != nil {
 		return err
 	}
@@ -108,11 +122,11 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 }
 
 // sendOwedEntry is the send SendOwedEntry makes before its hold, and the one the ready of a launch
-// (readyWorkerTask), which holds the worker itself, the builder of the boot's resume by rule
-// (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share, with the marks
-// of the door the start comes through (startMarks). A mark names that door and not the task's
-// text, so what a claim behind its entry is sent is composed in one place however the start is
-// made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
+// (readyWorkerTask), which holds the worker itself, the builder of the boot's or project's resume
+// by rule (resume.go's startQueuedOwner) and the silence repair (silence.go's repairSilence) share,
+// with the marks of the door the start comes through (startMarks). A mark names that door and not
+// the task's text, so what a claim behind its entry is sent is composed in one place however the
+// start is made, and a resume by rule of a queued owner tells the outbox whose
 // launch budget is at risk. run is the run whose entry the claim is behind. rows is the issue's
 // phases rows where the caller read them in this fact (the ready's), nil for none, which the resume
 // task of a run that stores no task is composed from (resumeTaskFrom), so the ready reads the rows

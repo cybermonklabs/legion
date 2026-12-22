@@ -442,11 +442,13 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	whyWords := []WhyState{"claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
+	// Include the two owner-stop words the reader accepts from earlier daemons.
+	// Neither word is a state a current producer writes.
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
 		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", record.HeldChildrenBeforeRetro,
-		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
-	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
+		"task_stopped", record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
+	holdWords := []record.HoldReason{record.HoldEscalated, "task-stopped", record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
@@ -1710,6 +1712,10 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261222043509): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
+	{answer: AnswerState, path: "issues.*.tasks.*.stoppedReason"}: "task-stop-removed (20261221081412): no task stops; every reader since " +
+		"tasksContract takes the key as optional (legionTaskView's stoppedReason: nonEmptyString.optional())",
+	{answer: AnswerIssueRecord, path: "tasks.*.stoppedReason"}: "task-stop-removed (20261221081412): no task stops; every reader since " +
+		"tasksContract takes the key as optional (legionTaskView's stoppedReason: nonEmptyString.optional())",
 }
 
 // Each row of optionalKeysNoLongerWritten is a key path a record describes and no body carries,

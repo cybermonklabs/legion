@@ -45,12 +45,14 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 }
 
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
-// the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the lookup
-// the engine's own lost-role stop reads, so the check and the start cannot disagree on which roles
-// and models exist). The daemon still runs (design row 3: one dropped role must not
-// stop a whole project): no start is queued and nothing is stopped or held, so the step's
-// obligation stays open and the owner can give the step another role (row 2). The refusal, naming
-// the role or the model and the deployment's setting, is recorded against the step's owed start
+// the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the one
+// lookup every door of a step's start reads: StartStep, EnterStep, StartWaitedStep and
+// StartHandedStep, which a retry of a held step (restart) and the boot's start of a queued owner
+// (startQueuedOwners) reach too, and admission's owed-entry sweep (SendOwedEntry), so no start of
+// a lost role reaches a launch). The daemon still runs (design row 3: one dropped role must not stop
+// a whole project): no start is queued and nothing is stopped or held, so the step's obligation
+// stays open and the owner can give the step another role (row 2). The refusal, naming the role or
+// the model and the deployment's setting, is recorded against the step's owed start
 // (record.Store.RecordRefusedStart, the start error StartFailure reads), and the controller is told
 // once, in a core obligation notice that names the obligation: a refusal already recorded for the
 // owed start tells nothing again. A start that owes no step obligation records and tells nothing,
@@ -112,44 +114,57 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // the wait kept on the task's row, whole (record.PlanTask.WaitedStart: its report, reason, mark,
 // task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
-// a step waits for its agent, so the role is the role of a step place.
+// a step waits for its agent, so the role is the role of a step place. It answers whether it
+// started the step: a step whose role or model the deployment no longer defines starts nothing
+// (refuseLostStart), and its obligation stays open, as StartStep's does.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64,
-) error {
+) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return err
+		return false, err
 	}
 	row, ok := s.plan.TaskOf(id)
 	if !ok {
-		return fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+		return false, fmt.Errorf("start the waited step of task %s of %s: its plan holds no such task", id, issue.Key)
+	}
+	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
+		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, named, owed, obligationGeneration)
 	}
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+	return true, e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
 }
 
 // StartHandedStep starts role's step of task id of issue that the engine handed the workflow core
 // (CoreEvents.Start) and the core owed at once because the step's agent was free, with the marks of
 // owed, that owe_task, and its opening generation: the start whole, as the engine made it in the
 // fact this settle ends (handOff: its begun, its caller's marks and the pull request it selected,
-// which the start reads no second time), the hand-off giveStarts gives the core on ctx.
+// which the start reads no second time), the hand-off giveStarts gives the core on ctx. Every start
+// the engine makes that the core did not owe comes here or to StartWaitedStep — a ready task's first
+// step (startReady), the gate's opening (StartFirstPhase), a promotion (StartPromotedWorker) — so a
+// step whose role or model the deployment no longer defines starts nothing here either
+// (refuseLostStart): the hand-off is dropped, the obligation stays open, and it answers false.
 func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
 	owed record.ObligationRef, obligationGeneration uint64,
-) error {
+) (bool, error) {
 	h, ok := ctx.Value(givenStartKey{}).(handOff)
 	if !ok || h.issue != issue.Key || h.task != id {
-		return fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
+		return false, fmt.Errorf("start the step of task %s of %s the workflow core owed at once: no start of it is handed to the core", id, issue.Key)
 	}
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
+		dropHandOffs(ctx, issue.Key, id)
+		return false, e.refuseLostStart(ctx, tx, issue, id, s, why, named, owed, obligationGeneration)
 	}
 	owedMarks := owedStartMarks(owed, obligationGeneration)
 	marks := h.marks
 	marks.owedEffect, marks.obligation, marks.obligationGeneration = owedMarks.owedEffect, owedMarks.obligation, owedMarks.obligationGeneration
-	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
+	return true, e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
 // TreeWaits says whether issue's tree runs nothing yet for a cause other than its linger, as its

@@ -764,6 +764,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
+	if observation.AncestorInBacklog != nil && *observation.AncestorInBacklog {
+		a.refreshHeldSummary(observation)
+		return a.issuePass(ctx, tx, reparents)
+	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
 	// (observation.LabelSetter, read from the issue's event log when the fact was prepared): a
@@ -1833,6 +1837,9 @@ const (
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
 	handed := summary.HandedOver
 	if stored == nil {
+		if summary.AncestorInBacklog != nil && *summary.AncestorInBacklog {
+			return nil
+		}
 		// An unrecorded root the listing shows in triage with the label is queued as its event
 		// would be (applyFact) when a person set the label, which the listing's preparation read
 		// from the issue's event log: the person's label fell while the daemon was down, or on a
@@ -1893,6 +1900,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// (intake.DispatchIssue.PreparedAgainst), so a summary whose record a correction moved since, a
 	// held one's among them, writes nothing and owes the issue a follow.
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
+		return err
+	}
+	if handled, err := a.engine.ObserveBacklog(ctx, tx, *stored, summary); err != nil || handled {
 		return err
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
@@ -2771,6 +2781,9 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 	inUse := len(own)
 	var released []string
 	for _, issue := range own {
+		if issue.BacklogAt != nil && !issue.BacklogStopped {
+			continue
+		}
 		// A slotted issue whose root the live records do not hold belongs to a tree that has
 		// finished: LiveRoots does not name it either, so the predicate releases it.
 		_, running := live[issue.Tree]
@@ -2926,7 +2939,7 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	}
 	wrote := false
 	for _, parent := range parents {
-		if parent.Project != a.project || !record.InWorkflow(parent) || held(parent.Key) {
+		if parent.Project != a.project || !record.WantsAgents(parent) || held(parent.Key) {
 			continue
 		}
 		if _, runs := running[parent.Tree]; !runs {
@@ -3684,6 +3697,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			switch candidate.Kind {
 			case record.LineReturning:
+				if issue.ReturnsFromBacklog() {
+					if err := a.engine.ReturnFromBacklog(ctx, tx, issue); err != nil {
+						return admitted, released, err
+					}
+					resumed = true
+				}
 				// The transition that sent this issue's work back wrote its worker's task in its
 				// own transaction and left it unclaimable until a slot row of this issue existed
 				// (record.SuperviseRequest.NeedsSlot). The slot above is the whole promotion:
@@ -4180,7 +4199,7 @@ func (a *Admission) waitsForChildren(waits map[string]record.ChildWait, issue re
 // (workflow's sessionStatusWrite). A root in todo without the label is not one: taking the label
 // off is a pause the label ends.
 func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, waits map[string]record.ChildWait) bool {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.WantsAgents(issue) || issue.AwaitingPerson() {
 		return false
 	}
 	// An issue whose close waits in verifying, and one whose next change runs, wait by design:
@@ -4250,7 +4269,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 // this root may come back at all, which its label and its Dispatch claim decide, and the root
 // keeps its row through the whole wait either way (record.KeepsSlot).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.InWorkflow(issue) || !issue.AwaitingPerson() {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.WantsAgents(issue) || !issue.AwaitingPerson() {
 		return "", false, nil
 	}
 	reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
@@ -4611,9 +4630,7 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // worker's, which carries that phase's task (workflow.StartOrOwe), and the live sessions of a
 // member's other roles are exactly what the design keeps so that a person can still talk to any of
 // them. Those rows carry no task and wait for no slot, so each is claimable at once and a role
-// with nothing to do comes back and is told nothing. The role of a held member's stopped task's
-// step is queued with them, and its start finishes at the outbox, where every start of a role is
-// run (workflow.StoppedStepRole): that role starts again only when its task does.
+// with nothing to do comes back and is told nothing.
 //
 // Such a role comes back only where it holds a claim row, which is the durable record that the
 // role has run: a re-admission clears the generation's facts — record.Store.ClearTreeGeneration
@@ -4834,7 +4851,7 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		// still open goes on and gets no second start — the merge step of a member held from
 		// merging, which the linger left open and the hold's retry goes on with. No step starts for
 		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
-		// member its plan holds, a stopped task or a parent held for its children.
+		// member its plan holds or a parent held for its children.
 		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
 			return err
 		}
@@ -5191,7 +5208,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	for _, issue := range issues {
-		if !facts.InSlotlessPhase(issue) || !record.InWorkflow(issue) {
+		if !facts.InSlotlessPhase(issue) || !record.WantsAgents(issue) {
 			continue
 		}
 		root, rooted := byKey[issue.Tree]
@@ -5201,7 +5218,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		take(issue, time.Time{})
 	}
 	for _, issue := range issues {
-		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
+		if issue.ReleasedForWaitAt == nil || !record.WantsAgents(issue) {
 			continue
 		}
 		if _, already := seen[issue.Key]; already {

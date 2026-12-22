@@ -107,6 +107,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 	case MergeRead:
 		return validMergeRead(issue, value)
+	case BacklogStop:
+		if value.Tree == "" || value.Generation == 0 || value.At.IsZero() {
+			return fmt.Errorf("backlog stop requires its tree, workflow generation and stop episode")
+		}
 	case IssueSuspend:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
@@ -197,9 +201,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
 			return err
 		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
-			return err
-		}
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
@@ -265,9 +266,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 		if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-			return err
-		}
-		if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 			return err
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
@@ -777,17 +775,6 @@ func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps 
 	return nil
 }
 
-// validateNoticeStopper holds the claim of the architect that stopped a task to the one notice
-// that carries it: the task-stopped notice of its owner's stop_task (workflow's taskStopped),
-// which the daemon's executor publishes only to an architect that is not that claim. Both arms
-// of the switch above call it, as they call validateNoticeFailure and for the same reason.
-func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
-	if stoppedBy != "" && kind != "task-stopped" {
-		return fmt.Errorf("a %s notice names the architect that stopped its task; only a task-stopped notice does", kind)
-	}
-	return nil
-}
-
 // namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
 // or is a claim of another issue, so such a row is never written; a row that names none passes. The
 // claim's project is the executor's to check (SuperviseRequest.ClaimOf).
@@ -808,7 +795,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

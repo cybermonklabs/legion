@@ -309,7 +309,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 		}
 		rolledBack := errors.New("the caller's transaction fails after the claim write")
 		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.putClaim(ctx, tx, forgotten(holderClaim(supervise.StateQueued, "ses-1"))); err != nil {
+			if _, err := s.putClaim(ctx, tx, forgotten(holderClaim(supervise.StateQueued, "ses-1"))); err != nil {
 				return err
 			}
 			return rolledBack

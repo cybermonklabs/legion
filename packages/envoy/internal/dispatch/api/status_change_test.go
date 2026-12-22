@@ -585,21 +585,27 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 		}
 	}
 
+	// Out of work to icebox, not backlog: a move to backlog is a person's or the project controller's
+	// alone (refuseStopWriter), judged for each issue it writes in that issue's own project, and no
+	// credential scoped to ALPHA can be either for BETA's child: a token that names a project holds
+	// no person scope (brokerTokenActor), and is the controller of no project but the one it names
+	// (canUseControllerRole). A writer that may stop BETA's child names no project, or names BETA,
+	// so it is not the case this test is about.
 	t.Run("include_children out of work moves the child before the parent", func(t *testing.T) {
-		named, child := family(t, "Put back on the backlog", true)
+		named, child := family(t, "Put on ice", true)
 		seq := issueLastSeqs(t, rig.database, named, child)
-		label := "a scoped include_children moving a child of another project to backlog"
-		body := map[string]any{"status": "backlog", optionIncludeChildren: true}
+		label := "a scoped include_children moving a child of another project to icebox"
+		body := map[string]any{"status": "icebox", optionIncludeChildren: true}
 		dryRun(t, label, named, child, body, map[string]any{
 			"issue":   wantChange{named, "in_progress", "", 0, seq[named]}.issue(),
-			"changed": entries([]wantChange{{child, "backlog", named, seq[child], -1}, {named, "backlog", "", seq[named], -1}}),
+			"changed": entries([]wantChange{{child, "icebox", named, seq[child], -1}, {named, "icebox", "", seq[named], -1}}),
 		})
 		requireStatusChange(t, label, scoped(t, named, body), http.StatusOK, wantAnswer(
-			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
-			wantChange{child, "backlog", named, seq[child], seq[child] + 2},
-			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
+			wantChange{named, "icebox", "", seq[named] + 1, seq[named] + 2},
+			wantChange{child, "icebox", named, seq[child], seq[child] + 2},
+			wantChange{named, "icebox", "", seq[named] + 1, seq[named] + 2},
 		))
-		ruleRig{database: rig.database}.requireIssue(t, child, "backlog", named)
+		ruleRig{database: rig.database}.requireIssue(t, child, "icebox", named)
 	})
 
 	t.Run("include_children into work moves the child after the parent", func(t *testing.T) {

@@ -737,8 +737,8 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 // implementation agent, which names no task, is the role's one worker. A repeated settlement that
 // changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
 // no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
-// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
+// a closed tree where it stood (record.TreeLingers), so the settlement is recorded and nobody is
+// told, even where a check or retro is spared. A parent waiting in awaiting_children is told
 // nothing either, and neither is the architect that owns it: no role works the parent while it
 // waits, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
@@ -854,15 +854,6 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			continue
 		}
 		if err := tell(step.Task, step.Role); err != nil {
-			return err
-		}
-	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
-	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
 			return err
 		}
 	}
@@ -2109,7 +2100,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 		return false, nil, err
 	}
 	issue := &s.issue
-	if !record.InWorkflow(*issue) {
+	if !record.WantsAgents(*issue) {
 		return false, issue, nil
 	}
 	if cause == causeMove {

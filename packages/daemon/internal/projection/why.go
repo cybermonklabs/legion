@@ -113,7 +113,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 	}
 	for _, issue := range own {
 		view, projected := state.Issues[issue.Key]
-		if !projected || !record.InWorkflow(issue) {
+		if !projected || !record.WantsAgents(issue) {
 			continue
 		}
 		_, waiting := inLine[issue.Key]
@@ -420,10 +420,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 	record.HeldChildrenBeforeRetro: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +
 			"while these issues beneath it are still in the workflow: " + heldBy + ". Its retro does not start while one of them is."
-	}},
-	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
-		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

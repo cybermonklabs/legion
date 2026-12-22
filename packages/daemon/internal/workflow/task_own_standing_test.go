@@ -145,39 +145,6 @@ func TestAConflictOfALinkIsToldWhereTheTaskThatMergesStands(t *testing.T) {
 	}
 }
 
-// While the parent waits in awaiting_children for the start of b, the wait's owner, and no task
-// runs, the owner's stop of a, a waiting task that is not the owner, stops a and leaves the wait
-// standing; the stop of b, the owner, is still refused WAITING_ON_CHILDREN, since the wait holds
-// it and no hold is from awaiting_children. The fault: the stop read the parent's phase, and
-// refused every task's stop with a reason false for a (its control: taskStopped refusing every
-// stop while issue.Phase is awaiting_children).
-func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
-	seedTaskPRs(t, pool, root.Key, "b")
-	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
-	apply := applyFacts(t, pool, engine)
-
-	mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
-	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskStopped {
-		t.Fatalf("task a after its stop is %s, want stopped", a.State)
-	}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.AwaitingChildren || !sameOwnedWait(issue.ChildrenWait, &wait) {
-		t.Fatalf("%s after a's stop stands in %s with the wait %+v, want awaiting_children with b's wait %+v", root.Key, issue.Phase, issue.ChildrenWait, wait)
-	}
-	refusedWith(t, apply("stop-b", ownersStop(t, root, "b")), waitingOnChildren)
-	if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskRunning {
-		t.Fatalf("task b after its refused stop is %s, want running", b.State)
-	}
-}
-
 // The expiry of a deferred review on task b's reviewer step tells the architect of b's stuck round
 // while task a, behind it, implements and keeps the issue in implementing: the due rows are read
 // of every issue of the project, and each row's task is judged where it stands. The fault: the

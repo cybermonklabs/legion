@@ -35,8 +35,7 @@ const (
 	// case where a row of that branch stands: its number and head.
 	nextChangeDiagnosisOwnPull = 44
 	nextChangeDiagnosisOwnHead = "a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4"
-	// nextChangeDiagnosisTaskText is the text of the one task of the owner's plan of the new change,
-	// default, which is the task stopTheTask stops.
+	// nextChangeDiagnosisTaskText is the text of the new change's one task.
 	nextChangeDiagnosisTaskText = "Split the guides into documents of their own."
 )
 
@@ -49,10 +48,8 @@ type nextChangeDiagnosisPlan int
 const (
 	// nextChangeDiagnosisNoPlanRows is no plan rows at the change's generation.
 	nextChangeDiagnosisNoPlanRows nextChangeDiagnosisPlan = iota
-	// nextChangeDiagnosisStoppedTask is the owner's plan, its one task stopped by the owner.
+	// The current plan has a running step parked in Dispatch, either left in backlog or resumed.
 	nextChangeDiagnosisStoppedTask
-	// nextChangeDiagnosisRestartedTask is that stopped task, which a later version of the plan starts
-	// again after the merge and before the passes.
 	nextChangeDiagnosisRestartedTask
 )
 
@@ -75,8 +72,8 @@ func TestAPullRequestOfAnotherBranchKeepsNoNextChangeOpen(t *testing.T) {
 		plan   nextChangeDiagnosisPlan
 		ownRow bool
 	}{
-		{name: "plan rows: the owner's task stays stopped across the foreign merge", plan: nextChangeDiagnosisStoppedTask},
-		{name: "plan rows: a later plan starts the stopped task again after the foreign merge", plan: nextChangeDiagnosisRestartedTask},
+		{name: "plan rows: the owner's work stays in backlog across the foreign merge", plan: nextChangeDiagnosisStoppedTask},
+		{name: "plan rows: the owner returns to todo after the foreign merge", plan: nextChangeDiagnosisRestartedTask},
 		{name: "no plan rows: the generation rose after its plan rows were written", plan: nextChangeDiagnosisNoPlanRows},
 		{name: "no plan rows: the change's own pull request on the issue's branch keeps it open beside the foreign one", plan: nextChangeDiagnosisNoPlanRows, ownRow: true},
 	} {
@@ -282,9 +279,10 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 			}
 			return nil
 		})
-		stopTheTask(r.stepRecordsRig)
-		r.awaitIssue(key, "the owner's stop of its task", inPhase(phase.Held))
-		owner.holds(key, record.HoldTaskStopped)
+		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+		testwait.Eventually(t, "the change's writer stop to finish", func() bool {
+			return r.issueRow(key).BacklogStopped
+		})
 	}
 	subjects := []string{nextChangeDiagnosisForeignHead}
 	if ownRow {
@@ -298,8 +296,8 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 		t.Fatalf("the change held before its first step holds a plan: %+v", before.plan)
 	case plan != nextChangeDiagnosisNoPlanRows && (before.plan == nil || len(before.plan.Tasks) != 1 || before.plan.Tasks[0].Task != planmodel.DefaultTask):
 		t.Fatalf("the change does not hold its owner's plan of task %s: %+v", planmodel.DefaultTask, before.plan)
-	case plan != nextChangeDiagnosisNoPlanRows && before.plan.Tasks[0].State != record.TaskStopped:
-		t.Fatalf("the owner's task is not stopped: %+v", before.plan.Tasks[0])
+	case plan != nextChangeDiagnosisNoPlanRows && (before.plan.Tasks[0].State != record.TaskRunning || before.issue.DispatchStatus != "backlog"):
+		t.Fatalf("the owner's step and Dispatch backlog do not agree: %+v", before)
 	case ownRow && !slices.ContainsFunc(before.pulls, func(pull string) bool {
 		return strings.Contains(pull, fmt.Sprintf("#%d from %s,", nextChangeDiagnosisOwnPull, claim.IssueBranch(key)))
 	}):
@@ -334,15 +332,9 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 		t.FailNow()
 	}
 	if plan == nextChangeDiagnosisRestartedTask {
-		revised := owner.upload("plan.md", textPlan(planmodel.DefaultTask, "implementer tester", nextChangeDiagnosisTaskText), owner.live(document.id).Token)
-		if revised.id != document.id || revised.version <= document.version {
-			t.Fatalf("the revised plan = %+v, want a later version of %+v", revised, document)
-		}
-		if status, body := owner.registerPlan(revised.id, revised.version); status != http.StatusOK {
-			t.Fatalf("register_plan of the revised plan = %d %s, want 200", status, body)
-		}
-		r.awaitIssue(key, "the stopped task's restart", func(issue api.Issue) error {
-			if issue.Generation != change || issue.Phase != phase.Implementing {
+		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "todo"}, http.StatusOK, nil)
+		r.awaitIssue(key, "the parked task's return", func(issue api.Issue) error {
+			if issue.Generation != change || issue.Phase != phase.Implementing || r.issueRow(key).BacklogAt != nil {
 				return fmt.Errorf("generation/phase = %d/%s, want %d/implementing", issue.Generation, issue.Phase, change)
 			}
 			return nil

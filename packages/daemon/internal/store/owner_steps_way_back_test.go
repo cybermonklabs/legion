@@ -77,44 +77,40 @@ var (
 // DecodeOutboxPayload, DisallowUnknownFields), so it refuses a kind not on its list, a notice naming
 // the architect that stopped a task (stoppedBy, a field it does not hold) and an op not on its list,
 // and it is no permanent refusal of those kinds, so it fails such a row at every attempt.
+// Read the historical payload fields directly; the current decoder refuses some of those shapes.
 func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
-	if row.Kind == record.OutboxKindControllerNotice {
-		// Use the historical kind list, not the current controller's class table.
-		var notice record.ControllerNotice
-		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			t.Fatalf("decode controller notice %d: %v", row.ID, err)
-		}
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) && !slices.Contains(controllerKindsBeforeOwnerSteps, notice.Kind) {
-			return fmt.Sprintf("unknown controller notice kind %q", notice.Kind)
-		}
-		if notice.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
-		return ""
+	var fields struct {
+		Kind      record.NoticeKind  `json:"kind"`
+		Op        record.SuperviseOp `json:"op"`
+		StoppedBy json.RawMessage    `json:"stoppedBy"`
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
+	if err := json.Unmarshal(row.Payload, &fields); err != nil {
+		t.Fatalf("decode row %d: %v", row.ID, err)
 	}
-	switch value := payload.(type) {
-	case record.Notice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown notice kind %q", value.Kind)
+	switch row.Kind {
+	case record.OutboxKindControllerNotice:
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, fields.Kind) && !slices.Contains(controllerKindsBeforeOwnerSteps, fields.Kind) {
+			return fmt.Sprintf("unknown controller notice kind %q", fields.Kind)
 		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
+	case record.OutboxKindNotice:
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, fields.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", fields.Kind)
 		}
-	case record.SuperviseRequest:
+	case record.OutboxKindSupervise:
 		// A rollback to that release runs the claim suspension removal's way back before this one
 		// (newest first), and it names each end_session row suspend again, the op that release reads.
-		op := value.Op
+		op := fields.Op
 		if op == "end_session" {
 			op = "suspend"
 		}
 		if !slices.Contains(superviseOpsBeforeOwnerSteps, op) {
-			return fmt.Sprintf("unknown supervise operation %q", value.Op)
+			return fmt.Sprintf("unknown supervise operation %q", fields.Op)
 		}
+		return ""
+	}
+	if len(fields.StoppedBy) != 0 {
+		return `unknown field "stoppedBy"`
 	}
 	return ""
 }
@@ -136,33 +132,37 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 	t.Parallel()
 	ctx := context.Background()
 	queuedAt := time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
-	rowsOf := func(project string) []struct {
+	type queuedPayload struct {
 		name    string
-		payload record.OutboxPayload
+		kind    record.OutboxKind
+		payload any
 		newKind bool
-	} {
+	}
+	rowsOf := func(project string) []queuedPayload {
 		key, tree := project+"-208", project+"-208"
 		stopper := claim.Token(strings.ToLower(project) + "-" + strings.ToLower(project) + "-" + strings.ToLower(key) + "-architect")
-		return []struct {
-			name    string
-			payload record.OutboxPayload
-			newKind bool
-		}{
-			{name: "the notice of an owner's stop", newKind: true, payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
-				StoppedBy: stopper, Reason: "task a of " + key + " was stopped by its owner"}},
-			{name: "the notice of a stop no step could return from", newKind: true, payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester,
-				Phase: phase.Testing, Reason: "task a of " + key + " was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work"}},
-			{name: "the notice of a retro held for the issues beneath", newKind: true, payload: record.Notice{Kind: "retro-held",
+		// The rows the rollback deletes are of shapes this release's record no longer holds, so
+		// each is the payload the release that queued it wrote, by its JSON keys.
+		return []queuedPayload{
+			{name: "the notice of an owner's stop", kind: record.OutboxKindNotice, newKind: true, payload: map[string]any{"kind": "task-stopped",
+				"role": claim.RoleTester, "phase": phase.Testing, "stoppedBy": stopper, "reason": "task a of " + key + " was stopped by its owner"}},
+			{name: "the notice of a stop no step could return from", kind: record.OutboxKindNotice, newKind: true, payload: map[string]any{
+				"kind": "task-stopped", "role": claim.RoleTester, "phase": phase.Testing,
+				"reason": "task a of " + key + " was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work"}},
+			{name: "the notice of a retro held for the issues beneath", kind: record.OutboxKindNotice, newKind: true, payload: record.Notice{Kind: "retro-held",
 				Role: claim.RoleImplementer, Phase: phase.Retro, Reason: key + " passed its last step"}},
-			{name: "a stored controller notice from before notice classification", newKind: true, payload: record.ControllerNotice{Kind: "task-stopped",
-				Role: claim.RoleTester, Phase: phase.Testing, StoppedBy: stopper}},
-			{name: "the notice of a plan not taken", newKind: true, payload: record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
+			{name: "a stored controller notice from before notice classification", kind: record.OutboxKindControllerNotice, newKind: true,
+				payload: map[string]any{"kind": "task-stopped", "role": claim.RoleTester, "phase": phase.Testing, "stoppedBy": stopper}},
+			{name: "the notice of a plan not taken", kind: record.OutboxKindNotice, newKind: true, payload: record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect,
 				Reason: "The first step of " + key + " took no plan of an earlier owner"}},
-			{name: "the stop of a stopped task's step", newKind: true, payload: record.SuperviseRequest{Op: "step_stop", Tree: tree,
-				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
-			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "an end of a session", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "the stop of a stopped task's step", kind: record.OutboxKindSupervise, newKind: true,
+				payload: map[string]any{"op": "step_stop", "tree": tree, "role": claim.RoleTester, "generation": 1, "reason": "task a of " + key + " was stopped by its owner"}},
+			{name: "a phase-finished notice", kind: record.OutboxKindNotice,
+				payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
+			{name: "a held notice for the controller", kind: record.OutboxKindControllerNotice,
+				payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
+			{name: "an end of a session", kind: record.OutboxKindSupervise,
+				payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
@@ -182,9 +182,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 					ownerStepsProjectPredicate)
 			}
 			store := emptyStore(t)
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			migrateThrough(t, store, legacyOwnerStopBacklogVersion-1)
 			type queuedRow struct {
 				project, name string
 				newKind       bool
@@ -193,19 +191,11 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 			var queued []queuedRow
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
-					var row record.OutboxRow
-					var err error
-					switch q.payload.(type) {
-					case record.ControllerNotice:
-						// A rollback can find controller rows that the current writer refuses.
-						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
-						row.Payload, err = json.Marshal(q.payload)
-					default:
-						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
-					}
+					payload, err := json.Marshal(q.payload)
 					if err != nil {
 						t.Fatalf("queue %s of %s: %v", q.name, project, err)
 					}
+					row := record.OutboxRow{Kind: q.kind, Issue: project + "-208", NextAt: queuedAt, Payload: payload}
 					var id int64
 					if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 						values ($1, $2, $3, 0, $4, '') returning id`, string(row.Kind), row.Issue, row.Payload, row.NextAt).Scan(&id); err != nil {
@@ -264,14 +254,13 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
 	unscoped := strings.ReplaceAll(scoped, issuePredicate, "")
 	holds := []struct {
-		key    string
-		reason record.Hold
+		key, from, reason string
 	}{
-		{"LEGION-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
-		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
-		{"LEGION-210", record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
-		{"OTHER-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
-		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
+		{"LEGION-208", "testing", "task-stopped"},
+		{"LEGION-209", "reviewing", "children"},
+		{"LEGION-210", "testing", "escalated"},
+		{"OTHER-208", "testing", "task-stopped"},
+		{"OTHER-209", "reviewing", "children"},
 	}
 	for _, tc := range []struct {
 		name      string
@@ -286,14 +275,14 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				t.Fatalf("the way back of %s holds no %q: no update names the project that rolls back", ownerStepsMigration, issuePredicate)
 			}
 			store := emptyStore(t)
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			migrateThrough(t, store, legacyOwnerStopBacklogVersion-1)
 			for _, h := range holds {
-				hold := h.reason
-				project := strings.SplitN(h.key, "-", 2)[0]
-				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
-					Generation: 1, Status: "testing", Rank: "U"})
+				_, err := store.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, held_from, hold_reason,
+					generation, status, rank, last_dispatch_seq) values ($1, $1, split_part($1, '-', 1), $1, 'held', $2, $3, 1, 'testing', 'U', 1)`,
+					h.key, h.from, h.reason)
+				if err != nil {
+					t.Fatalf("seed the historical hold of %s: %v", h.key, err)
+				}
 			}
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)
@@ -305,14 +294,14 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				if err := store.Pool().QueryRow(ctx, "select hold_reason, held_from from issues where key = $1", h.key).Scan(&reason, &from); err != nil {
 					t.Fatalf("read %s: %v", h.key, err)
 				}
-				cleared := h.reason.Reason != record.HoldEscalated && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
+				cleared := h.reason != "escalated" && (strings.HasPrefix(h.key, "LEGION-") || !tc.otherKept)
 				switch {
-				case from == nil || *from != string(h.reason.From):
-					t.Errorf("%s is held from %v after the way back, want it still held from %s", h.key, from, h.reason.From)
+				case from == nil || *from != h.from:
+					t.Errorf("%s is held from %v after the way back, want it still held from %s", h.key, from, h.from)
 				case cleared && reason != nil:
 					t.Errorf("%s keeps the hold reason %q, want it cleared to a plain hold", h.key, *reason)
-				case !cleared && (reason == nil || *reason != string(h.reason.Reason)):
-					t.Errorf("%s holds the reason %v after the way back, want %q kept", h.key, reason, h.reason.Reason)
+				case !cleared && (reason == nil || *reason != h.reason):
+					t.Errorf("%s holds the reason %v after the way back, want %q kept", h.key, reason, h.reason)
 				}
 			}
 		})

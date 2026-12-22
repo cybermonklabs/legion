@@ -203,20 +203,22 @@ func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	return r, root
 }
 
-// stopAtTheMerge is retroAtTheMerge, then the owner's stop, which holds LEGION-208 from merging
-// with task a stopped at its merge and the retro still open.
-func stopAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
+// heldAtTheMerge is retroAtTheMerge, then the merger's failed claim, which holds LEGION-208 from
+// merging with task a at its merge and the retro still open: a hold moves no work back, so it ends
+// no retro (only a move back out of merging does, endRetroBesideMerge).
+func heldAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
 	t.Helper()
 	r, root := retroAtTheMerge(t)
 	key := root.Key
-	if result := r.apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of task a at its merge was refused: %+v", result.Refusal)
+	mustTake(t, "the merger's failed claim", r.apply("merger-failed", failedClaim(key, claim.RoleMerger)))
+	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Merging {
+		t.Fatalf("%s after the merger's failed claim stands in %s with hold %+v, want held from merging", key, held.Phase, held.Hold)
 	}
-	if stopped := issueRecord(t, r.pool, key); stopped.Phase != phase.Held || stopped.Hold == nil || stopped.Hold.From != phase.Merging {
-		t.Fatalf("%s after the stop stands in %s with hold %+v, want held from merging", key, stopped.Phase, stopped.Hold)
+	if task := taskOf(t, r.pool, r.engine, key); task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+		t.Fatalf("task a after the merger's failed claim stands at %+v, want it at its merge", task.Place)
 	}
 	if row, _ := runRetroOf(t, r.pool, key, root.Generation); !row.open() {
-		t.Fatalf("the run_retros row after the stop = %+v, want the retro still open: a stop at the merge moves no work back", row)
+		t.Fatalf("the run_retros row after the hold = %+v, want the retro still open: a hold at the merge moves no work back", row)
 	}
 	return r, root
 }
@@ -327,87 +329,6 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 	return relaunched
 }
 
-// A task of one run stopped by its owner at its merge while the retro beside the merge is open,
-// and started again at its first step by a later version of the plan (startAtFirstStep), leaves
-// its merge: the retro beside the merge ends stopped by the restart (endRetroBesideMerge,
-// record.RetroEndRestart), and nothing of it stays queued. Version 2 (`implementer tester`) starts
-// task a again in implementing. Its control: startAtFirstStep without its call of
-// endRetroBesideMerge, under which the retro stays open after the restart.
-func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
-	t.Parallel()
-	r, root := stopAtTheMerge(t)
-	key, gen := root.Key, root.Generation
-
-	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "tester"))))
-	issueStandsIn(t, r.pool, key, phase.Implementing)
-	if task := taskOf(t, r.pool, r.engine, key); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a after version 2 = %+v, want it running at step 1", task)
-	}
-	row, found := runRetroOf(t, r.pool, key, gen)
-	if !found || row.open() || row.outcome != record.RetroOutcomeStopped || row.endedBy != record.RetroEndRestart {
-		t.Fatalf("the run_retros row after the restart = %+v (found %t), want the retro beside the merge ended stopped by %q",
-			row, found, record.RetroEndRestart)
-	}
-	if starts := retroStartsOf(supervisesSince(t, r.pool, key, 0)); len(starts) != 0 {
-		t.Fatalf("starts of the retro queued after the restart = %+v, want none", starts)
-	}
-}
-
-// A task stopped at its merge that a later version restarts while a task it needs is not done
-// waits at no act (startAtFirstStep, waitAtNoAct), and leaves its merge all the same: its retro
-// beside the merge ends stopped by the restart (endRetroBesideMerge, record.RetroEndRestart),
-// before its needs are read, so no open run of a retro stands under a task that has not started.
-// Version 2 adds task c and makes a
-// need it: a waits for c at no act. A relaunch of the retro's agent then starts no retro again,
-// and the retro's late report is refused RETRO_NOT_OPEN and writes nothing (leftItsMerge).
-//
-// The fault it catches is the retro left open by the restart that waits (its control:
-// startAtFirstStep ending the retro only after its read of the needs, under which the retro stays
-// open, the relaunch starts a's retro again, and the late report is taken and rates the plan on
-// a's retro record).
-func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing.T) {
-	t.Parallel()
-	r, root := stopAtTheMerge(t)
-	key, gen := root.Key, root.Generation
-
-	needing := givenTask(t, "Build the widget.", "implementer", "reviewer")
-	needing.Needs = []string{"c"}
-	needed := plan.Task{ID: "c", Text: "Build the base.", Steps: []plan.Step{{Role: "implementer", Key: "c"}}}
-	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, needed, needing)))
-	if a := tasksOf(t, r.pool, r.engine, key)["a"]; a.State != record.TaskWaiting || a.Place != (record.TaskPlace{}) {
-		t.Fatalf("task a after version 2 = %+v, want it waiting at no act for c", a)
-	}
-	leftItsMerge(t, r, key, gen, record.RetroEndRestart, "the restart that waits for c")
-}
-
-// A later version that removes the task stopped at its merge (writeVersion, DeleteTasks) takes
-// that task out of its merge, and its retro beside the merge ends stopped by the move of the merge
-// (endRetroBesideMerge, record.RetroEndMergeMoved), in the version's own fact: no run of a retro
-// stays open under the id of a task the plan no longer holds. Version 2 replaces a with task b,
-// which starts again at its first
-// step in a's place. A relaunch of the retro's agent on another role profile then starts no run of
-// a again, while it starts b's step again, the run of a task the plan holds (the control in the
-// same fact), and the retro's late report is refused RETRO_NOT_OPEN and writes nothing
-// (leftItsMerge).
-//
-// The fault it catches is the retro left open by the removal (its control: writeVersion without its
-// end of the retro, under which the retro stays open, the relaunch starts a's retro again by its
-// old id, and the late report is taken and rates the plan).
-func TestALaterVersionRemovingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
-	t.Parallel()
-	r, root := stopAtTheMerge(t)
-	key, gen := root.Key, root.Generation
-
-	replacing := plan.Task{ID: "b", Text: "Build the widget again.", Steps: []plan.Step{{Role: "implementer", Key: "b"}, {Role: "reviewer"}}}
-	mustTake(t, "version 2", r.apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, replacing)))
-	if tasks := tasksOf(t, r.pool, r.engine, key); len(tasks) != 1 || tasks["b"].State != record.TaskRunning {
-		t.Fatalf("the tasks after version 2 = %+v, want b alone, running", tasks)
-	}
-	if relaunched := leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the removal of a"); relaunched["b/"+record.PlaceStep] != 1 {
-		t.Errorf("the relaunch of %s's implementer started the runs %v, want b's step started again once: the control, a run of a task the plan holds, did not relaunch", key, relaunched)
-	}
-}
-
 // mergeMoved is version 2 of LEGION-208's plan: task a as version 1 gave it, and task d, which
 // needs it, so d is the task that merges and a merges no more.
 func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
@@ -415,28 +336,6 @@ func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
 	needing := plan.Task{ID: "d", Text: "Document the widget.", Needs: []string{"a"}, Steps: []plan.Step{{Role: "implementer", Key: "d"}}}
 	return ownersPlan(t, key, gen, 2, kept, needing)
-}
-
-// A later version that keeps the task stopped at its merge, unchanged, and makes a new task need
-// it moves the merge away from it (writeVersion): a stays stopped where it stood, and no longer
-// merges, so its retro beside the merge ends stopped by the move of the merge
-// (endRetroBesideMerge, record.RetroEndMergeMoved), in the version's own fact. A relaunch of the
-// retro's agent then starts no retro again, and the retro's
-// late report is refused RETRO_NOT_OPEN and writes nothing (leftItsMerge).
-//
-// The fault it catches is the retro left open under a task that no longer merges (its control:
-// writeVersion ending the retro only for a removed task, under which the retro stays open, the
-// relaunch starts a's retro again, and the late report rates the plan on d's retro record).
-func TestALaterVersionMovingTheMergeFromATaskStoppedInMergingEndsItsRetro(t *testing.T) {
-	t.Parallel()
-	r, root := stopAtTheMerge(t)
-	key, gen := root.Key, root.Generation
-
-	mustTake(t, "version 2", r.apply(planID(key, gen, 2), mergeMoved(t, key, gen)))
-	if tasks := tasksOf(t, r.pool, r.engine, key); tasks["a"].State != record.TaskStopped || tasks["d"].State != record.TaskWaiting {
-		t.Fatalf("the tasks after version 2 = %+v, want a still stopped and d waiting for it", tasks)
-	}
-	leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the move of the merge from a to d")
 }
 
 // The retro beside the merge goes on while its issue verifies, and a later version given then that
@@ -471,8 +370,8 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 // earlier release wrote can hold it past a version that removed that task or made a new task need
 // it, is the retro of that task still: its report is taken, ends the retro's own run passed and
 // writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no record of
-// the task that merges now. Each case writes the version's rows by hand, past writeVersion, which
-// ends such a retro.
+// the task that merges now. Each case holds task a at its merge (heldAtTheMerge) and writes the
+// version's rows by hand, past writeVersion, which ends such a retro.
 //
 // The fault it catches is a report rated on the record of the plan's task that merges (its
 // control: retroReported rating and naming the end of the retro of retroScope's task, under which
@@ -489,7 +388,7 @@ func TestTheReportOfARetroLeftOpenPastAMoveOfTheMergeRatesItsOwnRun(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, root := stopAtTheMerge(t)
+			r, root := heldAtTheMerge(t)
 			key, gen := root.Key, root.Generation
 			task := tc.task
 			task.Issue, task.Generation, task.PlanVersion = key, gen, 2

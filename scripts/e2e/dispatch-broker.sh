@@ -50,6 +50,14 @@
 #     its broker token. Only the current controller's proven token can set P0. Replacements,
 #     revocation and boot use the outbox. A daemon using dispatch_token_file publishes nothing.
 #     LEGION_E2E_CONTROLLER=1 runs only this test, overriding the other selectors.
+#   - The boot's conversion of an earlier release's task stops (broker_legacy_stop_live_test.go):
+#     TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop converts only a current owner stop to
+#     Dispatch backlog with the daemon's marked broker write, launches nothing of that issue, resumes
+#     an automatic stop once at its entry and tells the controller once of a due step whose role is
+#     gone; TestBrokerBootKeepsAPersonsTodoThatCameAfterAChildsStop keeps a person's later todo;
+#     TestBrokerBootTellsTheOperatorOnceOfAConversionDispatchRefuses boots on past a refusal and
+#     alerts once. They run no bun client. LEGION_E2E_LEGACY_STOP=1 runs only these three,
+#     overriding the other selectors.
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
@@ -109,7 +117,9 @@ export_broker_database_url() {
 }
 export_broker_database_url
 # The tests the mode selects, and go test's -run for them.
-tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestARoleOpensADocumentWithItsOwnToken TestBrokerDaemonPublishesProjectController)
+tests=(TestTheDaemonWritesAsItselfOnlyInItsProject TestARoleWritesEveryKindWithItsOwnToken TestARoleOpensADocumentWithItsOwnToken TestBrokerDaemonPublishesProjectController
+  TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop TestBrokerBootKeepsAPersonsTodoThatCameAfterAChildsStop
+  TestBrokerBootTellsTheOperatorOnceOfAConversionDispatchRefuses)
 if [ "${LEGION_E2E_TOKEN_RENEWAL:-}" = 1 ]; then
   tests=(TestEveryClientRenewsAndStopsOnARefusal)
 fi
@@ -118,6 +128,10 @@ if [ "${LEGION_E2E_PROXY:-}" = 1 ]; then
 fi
 if [ "${LEGION_E2E_CONTROLLER:-}" = 1 ]; then
   tests=(TestBrokerDaemonPublishesProjectController)
+fi
+if [ "${LEGION_E2E_LEGACY_STOP:-}" = 1 ]; then
+  tests=(TestBrokerBootConvertsOnlyTheLegacyOwnersLatestStop TestBrokerBootKeepsAPersonsTodoThatCameAfterAChildsStop
+    TestBrokerBootTellsTheOperatorOnceOfAConversionDispatchRefuses)
 fi
 run="^($(IFS='|'; echo "${tests[*]}"))\$"
 log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")

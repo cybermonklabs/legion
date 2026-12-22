@@ -1,0 +1,147 @@
+package workflow
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// ObserveBacklog preserves the open work. Dispatch, not the local tree that owns the issue's
+// running sessions, determines whether the issue or any ancestor is in backlog.
+func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+	ancestor := issue.AncestorInBacklog
+	if fact.AncestorInBacklog != nil {
+		ancestor = *fact.AncestorInBacklog
+	}
+	wanted := fact.Status == "backlog" || ancestor
+	if !wanted && issue.BacklogAt == nil && !issue.AncestorInBacklog {
+		return false, nil
+	}
+	if fact.Status != "backlog" && record.OutOfWorkflow(fact.Status) {
+		// Done, icebox and triage keep their normal transition. A pending writer stop still
+		// runs, but a completed one needs no return through the admission line.
+		if issue.BacklogStopped {
+			_, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key)
+			if err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	}
+	if ancestor != issue.AncestorInBacklog {
+		if _, err := tx.Exec(ctx, `update issues set ancestor_in_backlog = $2 where key = $1`, issue.Key, ancestor); err != nil {
+			return true, err
+		}
+	}
+	if issue.Phase == phase.Done && issue.BacklogAt == nil && !ancestor {
+		return false, nil
+	}
+	observed, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return true, err
+	}
+	if err := e.WriteIssue(ctx, tx, observed); err != nil {
+		return true, err
+	}
+	if !wanted || issue.BacklogAt != nil {
+		return true, nil
+	}
+	return true, e.stopForBacklog(ctx, tx, issue)
+}
+
+func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	at := e.now().UTC().Truncate(time.Microsecond)
+	if _, err := tx.Exec(ctx, `update issues set backlog_at = $2, backlog_stopped = false where key = $1`, issue.Key, at); err != nil {
+		return err
+	}
+	if err := e.store.DropStatusWrites(ctx, tx, issue.Key); err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.BacklogStop{Tree: issue.Tree, Generation: issue.Generation, At: at})
+}
+
+// ReturnFromBacklog is reached only from admission, after the previous processes have ended. It
+// ends the backlog episode and sends Dispatch what the stop left unsaid: the stop dropped the
+// issue's queued status writes (stopForBacklog), so where Dispatch shows another status of the
+// workflow than the issue's own, the return writes the issue's own over it; and a version of the
+// plan taken during backlog published no plan node (afterVersion), so the return queues the plan
+// node of the run before it starts anything of the plan. Dispatch takes a plan node of a version at
+// or below the one it holds as no change, so a return after no version writes nothing new there.
+// It then starts the issue's architect, each ready task, each start the engine refused for a lost
+// role or model that a version taken during backlog now lets start (CoreEvents.HandBack: afterVersion
+// hands back nothing during backlog), and the owner of each open step again, each once.
+func (e *Engine) ReturnFromBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
+		return err
+	}
+	if issue.Status != issue.DispatchStatus && !record.OutOfWorkflow(issue.Status) && !record.OutOfWorkflow(issue.DispatchStatus) {
+		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, issue.DispatchStatus, "")); err != nil {
+			return err
+		}
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
+	if err != nil {
+		return err
+	}
+	for _, current := range claims {
+		if current.Role != claim.RoleArchitect {
+			continue // The open steps' owners come back through startQueuedOwners.
+		}
+		run, err := e.store.RoleRun(ctx, tx, current.Token, issue, current.Role)
+		if err != nil {
+			return err
+		}
+		if run.StartQueued() {
+			continue
+		}
+		token, err := record.SuperviseClaimNamed(project, issue.Key, current.Role, current.Token)
+		if err != nil {
+			return err
+		}
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: current.Role,
+			Claim: token, Generation: issue.GenerationOf("start", current.Role)}); err != nil {
+			return err
+		}
+	}
+	issue.BacklogAt, issue.BacklogStopped = nil, false
+	if !beforeItsWork(issue) {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if err := e.writePlanOn(ctx, tx, issue, walksOf(issue.Key, stored)); err != nil {
+			return err
+		}
+		if err := e.startReady(ctx, tx, issue, stored, "", "the issue returned from Dispatch backlog"); err != nil {
+			return err
+		}
+		if err := e.coreEvents.HandBack(ctx, tx, issue.Key); err != nil {
+			return err
+		}
+	}
+	issues := []record.Issue{issue}
+	if issue.Tree != issue.Key {
+		root, err := e.store.Issue(ctx, tx, issue.Tree)
+		if err != nil {
+			return err
+		}
+		if root != nil {
+			issues = append(issues, *root)
+		}
+	}
+	owners, err := e.queuedPhaseOwnersOf(ctx, tx, issues, issue.Key)
+	if err != nil {
+		return err
+	}
+	return e.startQueuedOwners(ctx, tx, owners, "backlog return")
+}

@@ -31,8 +31,8 @@
 // later pass (keep). The day's spend is kept per project and UTC day; over
 // answers.bounds.daily_usd a question gets the daemon's reply in the agent's name and is passed on.
 //
-// An agent whose claim the daemon released (an idle release of its issue pod, or a project's
-// pause: Gate.Released) is answered for as any stopped agent, and given everything else that
+// An agent whose claim the daemon released (a project's pause, which ends its session and leaves
+// it queued: Gate.Released) is answered for as any stopped agent, and given everything else that
 // reached it through one outbox row that wakes it (Wakes): a person's decision on its ask, every
 // other hand-off that asks it nothing and is its own (a Dispatch message, comment or reply, an
 // edit or resolution of one, the answer to, a reply on, or the resolution or edit of an ask it
@@ -41,7 +41,7 @@
 // that asks nothing), which is then not posted, and the loop's own answer to it as an asker. The
 // controller and the architect are told none of these. A question the loop answered wakes
 // nothing; one that came with a decision is answered and posted first, and the decision's row
-// then says where. A row that carries a decision and finds the claim failed or retired before it
+// then says where. A row that carries a decision and finds the claim failed or over before it
 // can wake it passes that decision on as an unreleased agent's decision goes (Wake.Decision), by
 // whether the parked-decision relay carries the decision as Receive read it, once, at the hand-off
 // (Decisions.Relayed and Pass), and never reads the relay again.
@@ -116,8 +116,8 @@ type Envoy interface {
 // while the claim cannot start, unless Running: then it runs nothing and answers false; a start
 // that comes meanwhile ends the answer first (answer.Engine.End), which then posts nothing
 // (answer.Ended). Released is whether session's conversation is its claim's current one and the
-// daemon released the claim (supervise.Claim.Released: an idle release of its issue pod, or a
-// project's pause), which runs nothing and is not starting: the loop answers such an agent's
+// daemon released the claim (a project's pause, which ends its session and leaves it queued),
+// which runs nothing and is not starting: the loop answers such an agent's
 // questions as any stopped agent's, and gives it everything else it does not answer through
 // Wakes.
 type Gate interface {
@@ -262,7 +262,7 @@ type Decisions interface {
 // for a stopped asker (keepForAsker). A question that also carries a decision is asked for once
 // its answer is posted, so the woken agent finds the answer in its conversation, where the
 // engine's Oh My Pi wrote it. A message that carries a
-// decision names it (Wake.Decision), and an implementation that finds the claim failed or retired
+// decision names it (Wake.Decision), and an implementation that finds the claim failed or over
 // before the woken session takes the message passes that decision on in its place, by the relay's
 // answer the wake carries (Decisions.Pass): no session of the claim takes it again, and the
 // decision would reach nobody.
@@ -553,7 +553,7 @@ func (l *Loop) work(ctx context.Context, session string) {
 // and that is the agent's own: the loop's answer to it as an asker, in place of the send that
 // keeps it for a stopped asker; a person's decision on its ask that asks nothing besides, in place
 // of Decisions, which the wake names (Wake.Decision) so that it still reaches someone if the claim
-// fails or retires before it wakes; and every other hand-off that is no question and no decision
+// fails or is over before it wakes; and every other hand-off that is no question and no decision
 // and that the verdict says wakes the agent (wakesAgent): each Dispatch event that reached it,
 // such as a message, comment or reply that asks nothing or the resolution, answer or edit of an
 // ask it follows, and a message of a source no agent answers. A reply on, or an answer to, an ask

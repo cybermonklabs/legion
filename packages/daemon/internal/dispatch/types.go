@@ -365,12 +365,13 @@ func CarriesLegionLabel(labels []string) bool {
 // client boundary, from the raw labels Dispatch's list route answers, and every decision acts on
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
-	Key        string
-	Title      string
-	Status     string
-	Parent     *string
-	Rank       string
-	HandedOver bool
+	Key               string
+	Title             string
+	Status            string
+	AncestorInBacklog *bool
+	Parent            *string
+	Rank              string
+	HandedOver        bool
 	// Priority is the issue's own priority as Dispatch serves it: 0 for P0 to 3 for P3, nil for
 	// none. The workflow record keeps it as record.Priority (intake's ListedIssue).
 	Priority *int
@@ -408,7 +409,8 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread,
+		AncestorInBacklog: s.AncestorInBacklog}
 }
 
 // Issue is the workflow data from Dispatch's issue-detail route. HandedOver is resolved here, at
@@ -420,6 +422,7 @@ type Issue struct {
 	Title             string
 	Status            string
 	Parent            *string
+	AncestorInBacklog *bool
 	Rank              string
 	Labels            []string
 	HandedOver        bool

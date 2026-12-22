@@ -50,7 +50,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 			h.rt.ScriptSpawn(fake.SpawnResult{Err: refused})
 		}
 
-		err := h.handle(RequestSpawn{Claim: h.token})
+		err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		if got := runtime.LeakCheckCause(err); got != leakCheckSentence {
 			t.Fatalf("the spawn returned %v, carrying the leak-check cause %q; want the runtime's refusal", err, got)
 		}
@@ -120,7 +120,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		for range limit {
 			h.rt.ScriptSpawn(fake.SpawnResult{Err: refused})
 		}
-		if err := h.handle(RequestSpawn{Claim: h.token}); runtime.LeakCheckCause(err) == "" {
+		if err := h.handle(RequestSpawn{Claim: h.token, From: AutomaticLaunch()}); runtime.LeakCheckCause(err) == "" {
 			t.Fatalf("the spawn returned %v, want the runtime's refusal", err)
 		}
 		h.wantState(StateFailed)
@@ -130,7 +130,7 @@ func TestALaunchTheLeakCheckRefusedCarriesItsCause(t *testing.T) {
 		// (Claim.LaunchFailureTimes), which the refused tries filled, so it comes after that hour.
 		h.advance(time.Hour)
 		h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom})
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: AskedLaunch()})
 
 		h.wantState(StateLaunching)
 		tries := launchingWrites(h)[before:]

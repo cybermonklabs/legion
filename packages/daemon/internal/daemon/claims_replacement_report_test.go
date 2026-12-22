@@ -49,7 +49,7 @@ func TestARetriedClaimIsNamedInTheRecoveredReplacementsReport(t *testing.T) {
 	if !ok {
 		t.Fatalf("the restarted daemon holds no machine of %s", token)
 	}
-	if err := machine.Handle(next.ctx, supervise.RequestRetry{Claim: token}); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
+	if err := machine.Handle(next.ctx, supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()}); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		t.Fatalf("retry the reviewer: %v", err)
 	}
 	machine.Wait()

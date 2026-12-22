@@ -90,7 +90,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
 		Labels: summary.Labels, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq, ResolvedRepo: summary.ResolvedRepo,
-		Links: slices.Clone(d.links[key]), LinksKnown: true}, nil
+		Links: slices.Clone(d.links[key]), LinksKnown: true, AncestorInBacklog: summary.AncestorInBacklog}, nil
 }
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
@@ -325,8 +325,9 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 }
 
 // reconcileView is what the reconcile's tests read of an issue: where its record stands, the
-// Dispatch status and sequence it last took, its label, whether it lingers and whether it holds
-// an admission slot.
+// Dispatch status and sequence it last took, its label, whether it lingers, whether it holds an
+// admission slot, whether a Dispatch backlog parks it (record.Issue.BacklogAt), and how many
+// backlog stops (record.BacklogStop) the outbox holds for it.
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -336,6 +337,8 @@ type reconcileView struct {
 	HandedOver      bool
 	Lingers         bool
 	Slot            bool
+	Parked          bool
+	BacklogStops    int
 }
 
 func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
@@ -347,10 +350,13 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 			return err
 		}
 		view = reconcileView{Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus, LastDispatchSeq: issue.LastDispatchSeq,
-			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil}
+			OwnState: issue.OwnState, HandedOver: issue.HandedOver, Lingers: issue.LingerUntil != nil, Parked: issue.BacklogAt != nil}
 		slots, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
 		view.Slot = slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key })
-		return err
+		return tx.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`, key, string(record.OutboxKindBacklogStop)).Scan(&view.BacklogStops)
 	})
 	return view
 }
@@ -389,10 +395,8 @@ func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issu
 	return view
 }
 
-// A person's backlog of a running root whose event the intake gave up stops the root at once: the
-// give-up's wake has the refresher read that issue alone from Dispatch, and the root leaves the
-// workflow and gives back its slot, exactly as the delivered event leaves it, the repair logged
-// naming the issue and the field, and counted. The other issue is not read, nor is the listing.
+// The refresher sends a lost backlog move to the same effect as a delivered event: the issue keeps
+// its step and slot, Dispatch's backlog parks it, and one backlog stop is queued for it.
 func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T) {
 	t.Parallel()
 	backlog := func(summary *dispatch.IssueSummary) { summary.Status = "backlog" }
@@ -400,8 +404,8 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	want := eventPath(t, "the delivered backlog", reconcileRunning, func(t *testing.T, delivered *issueReconcileRig) {
 		delivered.deliver(t, "backlog", delivered.client.move(t, reconcileRunning, "status", backlog))
 	})
-	if want.Slot || want.DispatchStatus != "backlog" || want.Phase == phase.Implementing {
-		t.Fatalf("the delivered backlog leaves %s at %+v, want it out of implementing with Dispatch's backlog and no slot", reconcileRunning, want)
+	if !want.Slot || want.DispatchStatus != "backlog" || want.Phase != phase.Implementing || !want.Parked || want.BacklogStops != 1 {
+		t.Fatalf("the delivered backlog leaves %s at %+v, want its step and slot kept until its one queued backlog stop runs", reconcileRunning, want)
 	}
 
 	rig := newIssueReconcileRig(t)
@@ -418,6 +422,79 @@ func TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent(t *testing.T)
 	}
 	rig.assertRepaired(t, reconcileRunning, "status", "in_progress", "backlog")
 	rig.client.assertNoWrite(t)
+}
+
+func TestALostAncestorBacklogEventStillQueuesTheChildsStop(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	queued := func() int {
+		t.Helper()
+		var pending int
+		if err := rig.w.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'backlog_stop'`, reconcileRunning).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		return pending
+	}
+	if got := queued(); got != 0 {
+		t.Fatalf("fixture has %d stops before any Dispatch event", got)
+	}
+	before := viewOf(t, rig.w.pool, reconcileRunning)
+	rig.client.move(t, reconcileRunning, "ancestor_in_backlog", func(summary *dispatch.IssueSummary) {
+		backlogged := true
+		summary.AncestorInBacklog = &backlogged
+	})
+	stop := rig.refresh(t)
+	rig.w.wakeIssueReconcile(reconcileRunning)
+	testwait.Eventually(t, "the child's backlog stop to be queued", func() bool { return queued() == 1 })
+	stop()
+	if got := viewOf(t, rig.w.pool, reconcileRunning); got.DispatchStatus != before.DispatchStatus || got.Phase != before.Phase {
+		t.Fatalf("recovered ancestry changes the stop, not the child's status or step: before %+v, after %+v", before, got)
+	}
+	if listings, rows, _ := rig.client.reads(); listings != 0 || !maps.Equal(rows, map[string]int{reconcileRunning: 1}) {
+		t.Fatalf("the child recovery read %d listings and rows %v, want only the child's row", listings, rows)
+	}
+}
+
+// The ancestor bit of an issue in the workflow is compared at the record's own sequence too: an
+// event the engine consumes before it observes the backlog (ownNextChangeWrite,
+// rejectStaleHandover) moves the record's sequence without the bit, so a record level with the
+// reading by sequence can still lack it, and the reconcile applies such a reading (owesApply). A
+// reading older than the record changes nothing of it, a closed issue takes no stop, and a reading
+// that names the bit the record holds, or no bit, is level.
+func TestIssueStaleComparesTheAncestorBitAtTheRecordsOwnSequence(t *testing.T) {
+	t.Parallel()
+	inBacklog, notInBacklog := true, false
+	running := record.Issue{Key: reconcileRunning, Tree: reconcileRunning, Project: "CAPTURE", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, LastDispatchSeq: 7}
+	stopped := running
+	stopped.AncestorInBacklog = true
+	closed := running
+	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, record.DoneStatus, record.DoneStatus
+	reading := func(seq int64, ancestor *bool, status string) dispatch.IssueSummary {
+		return dispatch.IssueSummary{Key: reconcileRunning, Title: reconcileRunning, Status: status, HandedOver: true, LastSeq: seq,
+			AncestorInBacklog: ancestor}
+	}
+	for _, tc := range []struct {
+		name           string
+		recorded       record.Issue
+		summary        dispatch.IssueSummary
+		stale, applies bool
+	}{
+		{"an ancestor moved to backlog at the record's sequence", running, reading(7, &inBacklog, "in_progress"), true, true},
+		{"an ancestor returned at the record's sequence", stopped, reading(7, &notInBacklog, "in_progress"), true, true},
+		{"the bit the record holds, at its sequence", stopped, reading(7, &inBacklog, "in_progress"), false, false},
+		{"a reading that names no bit, at the record's sequence", running, reading(7, nil, "in_progress"), false, false},
+		{"a reading older than the record", running, reading(6, &inBacklog, "in_progress"), false, false},
+		{"a closed issue", closed, reading(7, &inBacklog, record.DoneStatus), false, false},
+		{"a level reading past the record", running, reading(8, &notInBacklog, "in_progress"), false, true},
+	} {
+		if got := issueStale(tc.recorded, tc.summary); got != tc.stale {
+			t.Errorf("%s: issueStale = %t, want %t", tc.name, got, tc.stale)
+		}
+		if got := owesApply(tc.recorded, tc.summary); got != tc.applies {
+			t.Errorf("%s: owesApply = %t, want %t", tc.name, got, tc.applies)
+		}
+	}
 }
 
 // A person's removal of the legion label from a root waiting in the line, whose event the Dispatch

@@ -109,7 +109,11 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		ServingRetroRun:  3,
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
-		Start: supervise.StartWork{Phase: phase.Implementing, Generation: 3},
+		Start: supervise.StartWork{Generation: 3, Fence: supervise.StartFence{
+			Role: claim.RoleImplementer, Special: supervise.StartCheckLook,
+			CheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt}, LookID: "unfinished-look",
+		}},
+		LaunchFrom: supervise.LaunchFrom{Origin: "started", StartRow: 807},
 		Locator: &runtime.Locator{
 			Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 5),
 			Sandbox: &runtime.SandboxLocator{
@@ -139,7 +143,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		Compacting:      true, ProcessGone: true, DeathCharged: true, EndKeptTask: true,
 		ProcessEnded: supervise.EndedProcess{At: at.Add(-6 * time.Minute), Generation: 5, TurnStart: at.Add(-2 * time.Minute),
 			TurnClosedAt: at.Add(-6 * time.Minute), TurnEndBefore: at.Add(-3 * time.Minute)},
-		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5,
+		StartOwedSince: at.Add(-6 * time.Minute), StartOwedGeneration: 5, RelaunchOwedAt: at.Add(-5 * time.Minute), StoppedStartRow: 809,
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: runtime.SandboxIncarnation(podUID, 5), PodUID: podUID},
 		MessageMarkAt:  at.Add(-90 * time.Second), SignOffMarkRow: 811, SignOffMarkAt: at.Add(-80 * time.Second), SignOffMarkEntry: 7,
 		AwaitsPod: &runtime.Locator{
@@ -214,6 +218,12 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	current := claimWithEveryFieldSet(t)
 	document := wireOf(t, operatorView(current, current.Step))
+	if valueAt(wireOf(t, current), "LaunchFrom") {
+		t.Fatal("the raw claim exposes its unfinished launch provenance")
+	}
+	if valueAt(wireOf(t, current), "Start.Fence") {
+		t.Fatal("the raw claim exposes the exact work of its unfinished launch")
+	}
 
 	decided := make(map[string]RecordFieldDecision, len(ClaimRecordFields))
 	for _, entry := range ClaimRecordFields {

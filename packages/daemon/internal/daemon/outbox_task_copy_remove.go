@@ -16,7 +16,7 @@ import (
 
 // removeTaskCopy removes the working copy of a task that a later version of the plan of the row's
 // issue removed (record.TaskCopyRemove): the jj workspace on the task's branch beside the issue's
-// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Four fences
+// own working copy on the daemon's host (workspace.TaskLocation), and nothing else. Three fences
 // come first.
 //
 // A runtime that provisions each claim's workspace in its pod made the copy on the issue's pod
@@ -27,12 +27,10 @@ import (
 // works in that copy: a generation gives a name to one task, but a later generation gives the
 // names of an earlier one again, so a late row finishes without acting.
 //
-// The process of the removed task's step may still work in the copy: the row waits while a
-// step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
-// outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
-// issue's later rows back. It waits too while a claim of the issue that is not over holds a pending
-// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, its send adopts
-// the copy, which makes it again where it is gone, or its next start delivers there. A queued claim keeps its delivery past the end of its session, and its next start delivers it,
+// While a claim holds a pending delivery on the branch (supervise.Delivery.Branch), its turn
+// may still work in the copy, its send may adopt the copy, which makes it again where it is gone,
+// or its next start may deliver there.
+// A queued claim keeps its delivery past the end of its session, and its next start delivers it,
 // so it holds the removal back too. An over claim (the store's mark claims.over, read with the
 // issue's claims, record.Store.IssueClaims, after the machines) is queued with its issue out of the
 // workflow for good, which no start will want again, so its delivery holds nothing back, as a
@@ -59,13 +57,9 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}
 	var stored *record.StoredPlan
-	var stopping bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return err
-		}
-		stopping, err = r.records.StepStopQueued(ctx, tx, issue.Key, row.ID)
+		stored, err = r.records.Plan(ctx, tx, issue.Key, issue.Generation)
 		return err
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s for the removal of task %s's working copy: %w", issue.Key, payload.Task, err)
@@ -82,9 +76,6 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 				"issue", issue.Key, "task", payload.Task, "branch", payload.Branch, "holder", holder, "generation", issue.Generation)
 			return nil
 		}
-	}
-	if stopping {
-		return wait.Errorf("the removal of task %s's working copy of %s waits for the stop of the step a stopped task ran, which is still queued", payload.Task, issue.Key)
 	}
 	var delivering []supervise.Claim
 	for _, machine := range r.supervisor.supervised() {

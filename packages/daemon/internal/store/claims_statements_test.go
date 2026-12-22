@@ -453,6 +453,10 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.ReadClaim(ctx, planToken)
 			return err
 		}),
+		one("internal/store Store.AdmitTry 1", byToken(), func(ctx context.Context, f *planFixture) error {
+			_, err := f.st.AdmitTry(ctx, planToken)
+			return err
+		}),
 		one("internal/store Store.StoredClaimMayRun 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.StoredClaimMayRun(ctx, planToken, 0)
 			return err
@@ -701,7 +705,7 @@ func writeRows() []planRow {
 				return err
 			}
 			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return upsertClaim(ctx, tx, written) })
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err })
 		}
 	}
 	existing := func(ctx context.Context, f *planFixture) (supervise.Claim, error) {
@@ -825,7 +829,7 @@ func TestTheUpsertOfAClaimFindsItsConflictByItsTokenAlone(t *testing.T) {
 		written := tmuxClaim(c.token)
 		written.Tree, written.Issue = "LEGION-5", "LEGION-8"
 		f.meter.Reset()
-		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return upsertClaim(ctx, tx, written) }); err != nil {
+		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err }); err != nil {
 			t.Fatalf("upsert %s: %v", c.token, err)
 		}
 		statements := f.meter.Statements()

@@ -12,9 +12,9 @@ import (
 // refused, naming that task, and changes nothing. Of a, `implementer:a`, and c, `implementer:c`,
 // which needs a and so is the task that merges, version 2 removes c, which leaves a the one task
 // no task needs:
-//   - a passed its steps and waits for its attestation, and c was stopped by its owner: refused,
+//   - a passed its steps and waits for its attestation, and c waits again: refused,
 //     naming a, and c stays;
-//   - a is done and c was stopped: refused the same way;
+//   - a is done and c waits again: refused the same way;
 //   - a runs at its step and c waits: taken, since a's walk reads the plan in force and goes on to
 //     its merge after its step.
 //
@@ -30,8 +30,8 @@ func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 		cPlace  record.TaskPlace
 		refused bool
 	}{
-		{name: "a passed task", a: record.TaskPassed, c: record.TaskStopped, cPlace: stepPlace(1), refused: true},
-		{name: "a done task", a: record.TaskDone, c: record.TaskStopped, cPlace: stepPlace(1), refused: true},
+		{name: "a passed task", a: record.TaskPassed, c: record.TaskWaiting, refused: true},
+		{name: "a done task", a: record.TaskDone, c: record.TaskWaiting, refused: true},
 		{name: "a running task", a: record.TaskRunning, c: record.TaskWaiting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -207,7 +207,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 // STALE_GENERATION, each unspent with nothing changed and none of the hold's words; the control,
 // the owning architect's request of the generation the issue stands at, with the open run its
 // route read (record.Store.OpenStep), answers 409 PLAN_SINKS_HELD. Each route's fact is built as
-// the route builds it (api's signOff, phaseBackward, phaseRetry and stopTask). close_root, whose
+// the route builds it (api's signOff, phaseBackward and phaseRetry). close_root, whose
 // route sends it for a tree's root alone, is TestACloseOfAHeldRootIsJudgedOnTheRecordBeforeTheHold.
 func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testing.T) {
 	t.Parallel()
@@ -224,9 +224,6 @@ func TestAnArchitectsRequestOnAHeldPlanIsJudgedOnTheRecordBeforeTheHold(t *testi
 		}},
 		{"retry_or_escalate", func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
 			return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
-		}},
-		{"stop_task", func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
-			return intake.TaskStopped{Issue: read.Key, Task: "a", By: by, Generation: read.Generation}
 		}},
 	}
 	windows := []struct {

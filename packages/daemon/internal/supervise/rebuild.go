@@ -196,9 +196,10 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 // in each probe interval, and a
 // launch in the window starts no process, since a launch's first step is its launching write and
 // the launch ends where that write fails (writeTry). No launch is dropped for it: one whose
-// launching write the window held is tried again at the probe interval, a request's whose admission
-// it would hold is made at the window's end (reviveAfterWindow), and a release of an unfinished
-// launch waits for that end (ReleaseUnfinishedLaunch), which the boot's sweep tries again. No act of
+// launching write the window held is tried again at the probe interval, a request's revive the
+// window holds answers its wait to its requester, who asks again at the window's end (revive), and
+// a release of an unfinished launch waits for that end (ReleaseUnfinishedLaunch), which the boot's
+// sweep tries again. No act of
 // a decision is dropped either: one whose write the window held and left owed keeps its acts and
 // its report on the owed mark, and the window's end makes that write (TimerWindowEnd,
 // armWindowEnd).
@@ -348,16 +349,13 @@ func (m *Machine) giveBackHeld() {
 //     unlock against the rebuilt claim (giveBackHeld, endLoggedWake).
 //   - askDelivered: a publish of an update round's ask that happened and whose mark the store
 //     refused (PublishUpdateAsk), which the row read again does not hold.
-//   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
-//     decided, which the row read again does not hold; that relaunch's decision clears it.
+//   - bootRelaunching: whether the decision in flight is one of the boot's relaunch, set and
+//     cleared by that decision's handle (endBootRelaunch), as launchWritten is.
 //   - committing: the answer of the launch of the generation it names and the phase entry of the
 //     task it was read for (roleCommits), which the launch's spec gave or a read of it made. The
 //     row records that launch's process where it names that generation, and that process's task of
 //     that entry is judged by the definition in force at the entry; a row of another generation, or
 //     a task of another entry, is fenced off, and the next decision that asks reads again.
-//   - bootReleaseRefused: whether the boot's release of the claim's unfinished launch met a
-//     refused write, so the boot, not this machine, launches the claim (below); the release that
-//     stands clears it.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
@@ -408,9 +406,15 @@ func (m *Machine) giveBackHeld() {
 // shape a daemon start repairs as unfinished — is left to be launched
 // again at the probe interval (relaunchLater), uncharged and paced, since nothing else would
 // relaunch it; the launch's first step is its own claim write (writeTry), so a store that refuses
-// every write starts no process. A claim whose boot release the store refused is the exception
-// (Machine.bootReleaseRefused): the boot holds its place in the pacing and tries the release again
-// at each orphan sweep, and launches it once the release stands, so the rebuild arms nothing.
+// every write starts no process. That relaunch waits for the boot's proof that no process of a
+// launch the previous daemon left unfinished still runs (Deps.BootReconciled): before it, the row
+// may be such a launch, which the boot alone releases and launches once its orphan
+// reconciliation succeeds. The proof is the daemon's, set once and never cleared, so no row the
+// rebuild reads can contradict it, and a boot release the store refused leaves the claim's
+// relaunch to the machine, which the boot's next sweep finds waiting (ReleaseUnfinishedLaunch). A
+// row queued with the boot's relaunch owed (Claim.OwedBootRelaunch) has its retry armed the same
+// way (armBootRelaunch): no process carries it either, and the mark is the row's, so the rebuild
+// reads who owes the launch from the store, not from what the refused decision held.
 func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
 	m.keepRowsProcess(row)
@@ -433,8 +437,13 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 				"incarnation", process.Incarnation, "error", err)
 		}
 	}
-	if row.UnfinishedLaunch() && !m.bootReleaseRefused {
-		m.relaunchLater(m.deps.Timeouts.Probe, WakeLaunch, m.launchFromTop(launchTry{}))
+	switch {
+	case !m.bootReconciled():
+	case row.UnfinishedLaunch():
+		m.relaunchAtProbe(launchTry{from: row.LaunchFrom})
+		m.publish()
+	case row.OwedBootRelaunch():
+		m.armBootRelaunch(nil)
 		m.publish()
 	}
 }

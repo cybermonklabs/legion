@@ -145,7 +145,6 @@ function recordingDaemon(options: {
     "childRerun",
     "reviewAssign",
     "planRegister",
-    "taskStop",
     "issueStatus",
     "freshSession",
     "compact",
@@ -809,10 +808,6 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     [
       { op: "register_plan", issue: "LEGION-209", artifactId: "plan", version: 1, step: "spec" },
       'register_plan does not accept field "step"; it takes issue, artifactId, version',
-    ],
-    [
-      { op: "stop_task", issue: "LEGION-209", task: "a", reason: "the plan changed" },
-      'stop_task does not accept field "reason"; it takes issue, task',
     ],
   ] as const;
   for (const [parameters, text] of refusals) {
@@ -1688,7 +1683,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
 // and the plan with the tasks its version added (the contract entry 20261204223640,
 // several-tasks), all of which the real client keeps for the agent; each refusal of the call itself
 // comes before any lookup, grant or request, and the daemon's refusal reaches the agent with its
-// code. stop_task names the task to stop by its block's id.
+// code.
 test("register_plan takes the document reference the Dispatch tools take and answers the plan Legion took", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   const taken = {
@@ -1833,52 +1828,6 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
   expect(result.isError).toBe(true);
   expect(JSON.stringify(result.content)).toContain("409 PLAN_REFUSED");
   expect(JSON.stringify(result.content)).toContain("task a names the step prober");
-});
-
-test("stop_task stops the task its block names, and is the architect's alone", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const run = (session: LegionToolSession, parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => session,
-    }).execute("", { op: "stop_task", ...parameters }, undefined, undefined, context());
-  const architect = claimSession("architect");
-
-  await expect(run(architect, { issue: "LEGION-209", task: "default" })).resolves.toEqual({
-    content: [{ type: "text", text: "{}" }],
-    details: {},
-  });
-  expect(calls).toEqual([
-    [
-      "grant",
-      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
-    ],
-    ["taskStop", { grantId: "grant-208", issue: "LEGION-209", task: "default" }],
-  ]);
-
-  for (const [session, parameters, text] of [
-    [architect, { issue: "LEGION-209" }, "stop_task requires task"],
-    [architect, { issue: "LEGION-209", task: " " }, "stop_task requires task"],
-    [architect, { task: "a" }, "stop_task requires issue"],
-    [
-      claimSession("implementer"),
-      { issue: "LEGION-208", task: "a" },
-      "stop_task is not available to a phase-worker session",
-    ],
-  ] as const) {
-    await expect(run(session, parameters)).resolves.toEqual({
-      content: [{ type: "text", text }],
-      details: {},
-      isError: true,
-    });
-  }
-  expect(calls).toHaveLength(2);
 });
 
 /** The pane a completion runs in: its workspace and issue. */
@@ -3362,7 +3311,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   // The status write names the last_seq of the reading it was decided on, which the request
   // carries as expectedSequence: the daemon writes the status at that sequence.
   await expect(
-    run({ op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 })
+    run({ op: "set_status", issue: "LEGION-208", status: "icebox", sequence: 10 })
   ).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
@@ -3370,7 +3319,7 @@ test("the controller reads the state without a grant and sets an issue's status 
   expect(minted).toEqual(["ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "issueStatus",
-    { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
+    { grantId: "controller-grant-1", issue: "LEGION-208", status: "icebox", expectedSequence: 10 },
   ]);
 
   // fresh_session names the claim by its issue and role, and mints the controller's grant as
@@ -3405,16 +3354,21 @@ test("the controller reads the state without a grant and sets an issue's status 
     "freshSession",
     { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
   ]);
-  // Refused before any mint: a status the board does not have, a missing issue, a missing
-  // sequence or one below 1, a role no claim is on — the controller's own among them — and every
-  // operation of a claim.
+  // Refused before any mint: a status the board does not have, backlog, which Dispatch takes only
+  // from a person or the project's controller under its own credential and so the controller moves
+  // in Dispatch itself, a missing issue, a missing sequence or one below 1, a role no claim is on —
+  // the controller's own among them — and every operation of a claim.
   const before = calls.length;
   const noSequence =
     "set_status requires sequence, the last_seq of your newest reading of the issue";
   const refusals = [
     [
       { op: "set_status", issue: "LEGION-208", status: "done", sequence: 10 },
-      "todo, backlog, icebox",
+      "todo, icebox",
+    ],
+    [
+      { op: "set_status", issue: "LEGION-208", status: "backlog", sequence: 10 },
+      "dispatch issue-update --issue LEGION-208 --status backlog",
     ],
     [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
     [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
@@ -3769,7 +3723,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
-      "stop_task",
       "release_children",
       "request_backward_move",
       "retry_or_escalate",

@@ -641,6 +641,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Role: claim.RoleController, Generation: 1,
 		State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("cut-short-" + randomSuffix(t)),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	rt := fake.NewRuntime()
 	o := fakeRuntime(rt, &built{})

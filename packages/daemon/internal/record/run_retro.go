@@ -7,10 +7,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record/runfence"
 )
 
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
@@ -27,10 +29,10 @@ const (
 
 // RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
 // (RetroEndBound), the issue's return to `todo` (RetroEndTodo), a move of its task out of its merge
-// (RetroEndReturn, RetroEndRestart, RetroEndMergeMoved), or the start of a next change of the
-// issue, which takes it into a new generation while an earlier run's retro, beside the merge or
-// after the close, is open (RetroEndNextChange). It is "" exactly where the outcome is, while the
-// retro is open.
+// (RetroEndReturn, RetroEndMergeMoved; RetroEndRestart on rows an earlier release wrote), or the
+// start of a next change of the issue, which takes it into a new generation while an earlier run's
+// retro, beside the merge or after the close, is open (RetroEndNextChange). It is "" exactly where
+// the outcome is, while the retro is open.
 type RetroEndCause string
 
 const (
@@ -41,8 +43,9 @@ const (
 	// out of merging into its steps (workflow's transition).
 	RetroEndReturn RetroEndCause = "return"
 	// RetroEndRestart is the end of a retro beside the merge when its task, stopped at its merge,
-	// starts again at its first step, or waits at no act for a need, at a person's todo or a later
-	// version of the plan (workflow's startAtFirstStep).
+	// started again: a release that kept task stops wrote it (workflow's startAtFirstStep, removed
+	// with the stop). No writer is left; it stays so the rows it ended read back (EndedHow) and
+	// run_retros_ended_by_check (migration 20261221020000) admits them.
 	RetroEndRestart RetroEndCause = "restart"
 	// RetroEndMergeMoved is the end of a retro beside the merge when a later version of the plan
 	// moves the merge away from its task, by removing that task or by making another task need it
@@ -294,6 +297,21 @@ func (s *Postgres) RunRetro(ctx context.Context, tx pgx.Tx, issue string, genera
 	}
 	return &row, nil
 }
+
+// RetainedRetroStands reads the decision of an open retro that outlived its phase.
+// A false decided value means the caller must instead check the ordinary phase run.
+func (s *Postgres) RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error) {
+	var holds pgtype.Bool
+	if err := tx.QueryRow(ctx, retainedRetroSQL, scope.Issue, int64(scope.Generation),
+		string(scope.Claim), scope.PlanTask, string(scope.Role), scope.Entry).Scan(&holds); err != nil {
+		return false, false, fmt.Errorf("read the retained retro of %s at generation %d: %w", scope.Issue, scope.Generation, err)
+	}
+	return holds.Bool, holds.Valid, nil
+}
+
+var retainedRetroSQL = `select ` + runfence.RetainedRetroSQL(runfence.SQLScope{
+	Issue: "$1", Generation: "$2", Claim: "$3", PlanTask: "$4", Role: "$5", Entry: "$6",
+})
 
 // NewestRunRetro is the issue's row of its newest run, nil for none: the run a close owes or keeps
 // the retro of.

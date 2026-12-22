@@ -124,11 +124,9 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	}
 }
 
-// After the issue-plan way back clears task-stopped or children and drops the plan, a roll
-// forward gives the held issue the default plan with a plain hold. The retry releases a stopped
-// root into the phase it is held from, a person's todo on it starts that phase's role, and the
-// last child's leave of a parent held for its children applies and starts no retro. Each control
-// keeps its plan rows and the reason of the hold, which its plan holds.
+// After the way back clears a parent's children hold and drops the plan, a roll forward gives
+// it the default plan with a plain hold. The last child can leave, but cannot start the retro.
+// The control keeps the plan and the children wait.
 func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -136,52 +134,6 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 		if dropped {
 			suffix = ": rows dropped by the way back"
 		}
-		t.Run("a retry of a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || got.Phase != phase.Held {
-					t.Fatalf("the retry = %+v, %s in %s; want TASK_STOPPED and the hold kept", result.Refusal, root.Key, got.Phase)
-				}
-				return
-			}
-			if result.Refusal != nil || got.Phase != phase.Testing {
-				t.Fatalf("the retry = %+v, %s in %s; want the plain hold released into testing", result.Refusal, root.Key, got.Phase)
-			}
-		})
-
-		t.Run("a person's todo on a stopped root"+suffix, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if dropped {
-				rollForwardWithoutPlan(t, pool, root.Key)
-			}
-			statuses := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus)))
-			if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-				t.Fatalf("the todo = %+v, want it taken", result.Refusal)
-			}
-			got := issueOf(t, pool, engine, root.Key)
-			if !dropped {
-				if got.Phase != phase.Implementing {
-					t.Fatalf("%s stands in %s after the todo, want the stopped task started again at its first step", root.Key, got.Phase)
-				}
-				return
-			}
-			// The release of a plain hold starts the phase's role again and queues that phase's
-			// status (releaseHeldRoot's retryPhase); the stop's own path, which takes a task back to
-			// its first step, writes none.
-			if now := len(issueOutboxOf(t, pool, root.Key, string(record.OutboxKindDispatchStatus))); got.Phase != phase.Testing || got.Hold != nil || now != statuses+1 {
-				t.Fatalf("%s stands in %s (hold %+v) with %d status writes after the todo (before %d), want testing released with its status written", root.Key, got.Phase, got.Hold, now, statuses)
-			}
-		})
-
 		t.Run("the last child's leave of a parent held for its children"+suffix, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -214,5 +166,59 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 				t.Fatalf("%s stands in %s after its last child left, want it still held: a plain hold starts no retro", root.Key, parent.Phase)
 			}
 		})
+	}
+}
+
+// An older issue held from merging by a failed merger receives the default plan at the upgrade
+// (rollForwardWithoutPlan). Its merge takes it into verifying, as the merge of a task that merges
+// does: a hold from merging awaits that merge (awaitsMerge), so the hold goes and the architect is
+// told no merge outside merging (no pr-merged notice).
+func TestAnUpgradedIssueHeldFromMergingTakesItsMergeIntoVerifying(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	pool := migratedPool(t)
+	held := stepRoot(t, pool, phase.Held)
+	held.Hold = &record.Hold{From: phase.Merging}
+	seedAt(t, pool, held, phase.Held)
+	rollForwardWithoutPlan(t, pool, held.Key)
+
+	if result := applyFacts(t, pool, engine)("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
+		t.Fatalf("the merge of the upgraded issue's default task was refused: %+v", result.Refusal)
+	}
+	if issue := issueOf(t, pool, engine, held.Key); issue.Phase != phase.Verifying || issue.Hold != nil {
+		t.Fatalf("%s on the upgraded default plan stands in %s (hold %+v) after its merge, want verifying", held.Key, issue.Phase, issue.Hold)
+	}
+	if notices := noticesOf(t, pool, held.Key, "pr-merged"); len(notices) != 0 {
+		t.Fatalf("the pr-merged notices = %+v, want none: the merge was taken from the hold from merging", notices)
+	}
+}
+
+// An older issue receives the default plan at the upgrade (rollForwardWithoutPlan), and its task
+// leaves the workflow with it: a person's move of the root out of the workflow leaves the task
+// default left, and the root done and lingering.
+func TestAnUpgradedIssuesDefaultTaskLeavesWithIt(t *testing.T) {
+	t.Parallel()
+	engine := returnEngine()
+	pool := migratedPool(t)
+	bare := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, bare, phase.Implementing)
+	rollForwardWithoutPlan(t, pool, bare.Key)
+
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, bare.Key)
+		if err != nil {
+			return err
+		}
+		return engine.leave(ctx, tx, *issue, "icebox", "a test")
+	})
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := engine.store.Plan(ctx, tx, bare.Key, bare.Generation)
+		if err == nil && (stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].State != record.TaskLeft) {
+			t.Errorf("the upgraded issue has the plan %+v after it left, want its default task left", stored)
+		}
+		return err
+	})
+	if issue := issueOf(t, pool, engine, bare.Key); issue.Phase != phase.Done || issue.LingerUntil == nil {
+		t.Fatalf("%s on the upgraded default plan stands in %s (linger %v) after it left, want done and lingering", bare.Key, issue.Phase, issue.LingerUntil)
 	}
 }

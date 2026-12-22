@@ -901,11 +901,11 @@ func TestReleaseAdoptsAParkedTreesMemberWithTheRecordsBeneathIt(t *testing.T) {
 //     change, no merge and no pull request row, since none was ever its own.
 //   - The open pull request stays, open, across both generations the release gives its issue.
 //
-// The architect then stops the merged member's first task and withdraws the request, which is
-// the change's one reason, since the merged pull request already holds the whole change. At the
-// next read of the checks the change ends with no pull request (workflow's endChange): the member
-// stands in verifying again at the same generation with its merge kept, and nothing queues a new
-// branch or an implementer's start for it.
+// The architect then withdraws the request, which is the change's one reason, since the merged
+// pull request already holds the whole change. At the next read of the checks the change ends with
+// no pull request (workflow's endChange), with its first step still at planning: the member stands
+// in verifying again at the same generation with its merge kept, and nothing queues a new branch or
+// an implementer's start for it.
 func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *testing.T) {
 	const parked, member, sibling, open = "LEGION-700", "LEGION-701", "LEGION-703", "LEGION-704"
 	const mergedPR, openPR = 42, 43
@@ -1015,13 +1015,7 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("%s holds %d open rows of #%d among %d rows after the release, want its open pull request kept, alone", open, n, openPR, pullRows(open))
 	}
 
-	// The architect stops the change's first task before it acts, and withdraws the request.
-	if stopped := stopTask(a.harness, a.architect.grant(t), member, plan.DefaultTask); stopped.Code != http.StatusOK {
-		t.Fatalf("stop the first task of %s = %d %s, want 200", member, stopped.Code, stopped.Body)
-	}
-	if got := a.record(member); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Planning {
-		t.Fatalf("%s after its task's stop = %#v, want it held from planning", member, got)
-	}
+	// The architect withdraws the request while the change's first task stands at planning.
 	branchRows := a.count(`select count(*) from outbox where issue = $1 and kind = $2`, member, string(record.OutboxKindIssueBranch))
 	withdrawn := withdrawDefectAs(a.harness, a.architect.grant(t), member, strconv.FormatInt(request.ID, 10),
 		fmt.Sprintf("The release asked for no new work: #%d, merged, holds the whole change.", mergedPR))

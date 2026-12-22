@@ -95,7 +95,7 @@ type TreeQuiet struct {
 // must be made of exactly the issues whose stillness was measured, which is what one predicate
 // gives.
 func TreeMember(issue Issue) bool {
-	return claim.IsTreeRoot(issue.Key, issue.Tree) || InWorkflow(issue)
+	return claim.IsTreeRoot(issue.Key, issue.Tree) || WantsAgents(issue)
 }
 
 // QuietTrees measures, for every tree the given records name, how long that tree has been still
@@ -133,7 +133,7 @@ func TreeMember(issue Issue) bool {
 // and a tree that has just moved is quiet for no time rather than for a negative one.
 //
 // AtWork is true while any claim of the tree is in a state that is work under way (restingStates
-// names the four that are not). It is the second question because the first cannot answer it: an
+// names the three that are not). It is the second question because the first cannot answer it: an
 // agent in a long turn that makes no tool call steps nothing, and its tree's quiet time grows
 // while the work is going on.
 func QuietTrees(issues []Issue, claims []TreeClaim, now time.Time) map[string]TreeQuiet {

@@ -60,8 +60,12 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 		[]string{"CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT over)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade claims_live is %q, want %q", got, want)
 	}
-	// This release's read of claims names end_kept_task, which the migration after this one adds.
+	// Apply the later columns the current claim reader names.
 	applyVersion(t, st, endKeptTaskVersion)
+	applyVersion(t, st, relaunchOwedVersion)
+	applyVersion(t, st, stoppedStartRowVersion)
+	applyVersion(t, st, launchFromVersion)
+	applyVersion(t, st, startFenceVersion)
 	live, err := st.LiveClaims(ctx, "legion")
 	if err != nil {
 		t.Fatal(err)

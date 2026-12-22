@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -38,12 +39,21 @@ func ownerDoesAStepWayBack(t *testing.T) string {
 }
 
 // refusedBeforeOwnerDoesAStep is why the release before the one whose owner does a step refuses
-// row, "" where it takes it. That release decodes every payload this release decodes, strictly,
-// but for the notice kind owner-step this release adds, and it fails such a row at every attempt.
-// This is a hand-written stand-in for that release's decode, since its code is not in the tree:
-// it reads each row with this release's decoder and names what that release lacks.
+// row, "" where it takes it. The current decoder still reads the supported shapes. The saved
+// task-stopped notice is an earlier release's shape and is read by its historical kind alone.
 func refusedBeforeOwnerDoesAStep(t *testing.T, row record.OutboxRow) string {
 	t.Helper()
+	if row.Kind == record.OutboxKindNotice {
+		var fields struct {
+			Kind string `json:"kind"`
+		}
+		if err := json.Unmarshal(row.Payload, &fields); err != nil {
+			t.Fatalf("read the historical notice on row %d: %v", row.ID, err)
+		}
+		if fields.Kind == "task-stopped" {
+			return ""
+		}
+	}
 	if notice, ok := decodedRow(t, row).(record.Notice); ok && notice.Kind == record.OwnerStepNotice {
 		return fmt.Sprintf("unknown notice kind %q", notice.Kind)
 	}
@@ -64,12 +74,9 @@ func decodedRow(t *testing.T, row record.OutboxRow) record.OutboxPayload {
 // the project whose daemon rolls back only queued rows the release before reads: it deletes its
 // owner-step notices. Another project's owner-step rows stand as they are, and so does every row
 // the release before reads, of either project: a phase-finished notice, a task-stopped notice and
-// a suspend. The rows are queued for LEGION, which rolls back, and OTHER, which does not, and the
-// block runs as the migration's header gives it (block A of its way back), as one exec, with <PROJECT> LEGION.
-// Then each row of LEGION left takes the release before's decode, and each row left, of either
-// project, takes this release's decode with the payload it was queued with. The test queues outbox
-// rows alone, for each project: an owner-step notice beside a task-stopped notice, a
-// phase-finished notice and a suspend.
+// a suspend. Block A runs as the migration's header gives it, with <PROJECT> LEGION. Each kept
+// row of LEGION takes the release before's decode. Kept rows of both projects retain their contents,
+// including the historical stop notice the current decoder cannot read.
 //
 // Two controls. Before the block, the release before's decode refuses each owner-step row and
 // takes each other row, so the test sees the rows the statement exists for. And the same block
@@ -82,9 +89,10 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 	ctx := context.Background()
 	queuedAt := time.Date(2026, 11, 28, 3, 0, 0, 0, time.UTC)
 	type queued struct {
-		name    string
-		payload record.OutboxPayload
-		deletes bool
+		name         string
+		payload      record.OutboxPayload
+		legacyNotice json.RawMessage
+		deletes      bool
 	}
 	rowsOf := func(project string) []queued {
 		key, tree := project+"-208", project+"-208"
@@ -96,8 +104,9 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 			{name: "an owner-step", deletes: true, payload: record.Notice{Kind: record.OwnerStepNotice, Role: "acceptance",
 				Phase: phase.Accepting, Reason: "Continue root. Issue: " + key + ". Phase: accepting.",
 				OwnerStep: &record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}}},
-			{name: "a task-stopped notice", payload: record.Notice{Kind: "task-stopped", Role: claim.RoleTester, Phase: phase.Testing,
-				StoppedBy: token, Reason: "task a of " + key + " was stopped by its owner"}},
+			{name: "a task-stopped notice", legacyNotice: json.RawMessage(fmt.Sprintf(
+				`{"kind":"task-stopped","role":"tester","phase":"testing","stoppedBy":%q,"reason":%q}`,
+				token, "task a of "+key+" was stopped by its owner"))},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleReviewer, Phase: phase.Reviewing}},
 			{name: "a suspend", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
@@ -119,20 +128,24 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 					ownerStepsProjectPredicate)
 			}
 			store := emptyStore(t)
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			migrateThrough(t, store, legacyOwnerStopBacklogVersion-1)
 			type queuedRow struct {
 				project string
 				queued
-				id int64
+				original record.OutboxRow
+				id       int64
 			}
 			var rows []queuedRow
 			for _, project := range []string{"LEGION", "OTHER"} {
 				for _, q := range rowsOf(project) {
-					row, err := record.NewOutboxRow(project+"-208", q.payload, queuedAt)
-					if err != nil {
-						t.Fatalf("queue %s of %s: %v", q.name, project, err)
+					issue := project + "-208"
+					row := record.OutboxRow{Issue: issue, NextAt: queuedAt, Kind: record.OutboxKindNotice, Payload: q.legacyNotice}
+					if q.legacyNotice == nil {
+						var err error
+						row, err = record.NewOutboxRow(issue, q.payload, queuedAt)
+						if err != nil {
+							t.Fatalf("queue %s of %s: %v", q.name, project, err)
+						}
 					}
 					var id int64
 					if err := store.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
@@ -144,7 +157,7 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 						t.Fatalf("the release before's decode of %s of %s refuses it with %q; the control wants it to refuse the owner-step rows alone, "+
 							"or this test cannot see the rows the statement exists for", q.name, project, refused)
 					}
-					rows = append(rows, queuedRow{project: project, queued: q, id: id})
+					rows = append(rows, queuedRow{project: project, queued: q, original: row, id: id})
 				}
 			}
 
@@ -156,7 +169,9 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 				rolledBack := q.project == "LEGION" || !tc.otherKept
 				var kind string
 				var payload []byte
-				err := store.Pool().QueryRow(ctx, `select kind, payload from outbox where id = $1`, q.id).Scan(&kind, &payload)
+				var samePayload bool
+				err := store.Pool().QueryRow(ctx, `select kind, payload, payload = $2::jsonb from outbox where id = $1`,
+					q.id, q.original.Payload).Scan(&kind, &payload, &samePayload)
 				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 					t.Fatalf("read row %d: %v", q.id, err)
 				}
@@ -168,12 +183,12 @@ func TestTheOwnersAcceptanceWayBackLeavesTheReleaseBeforeRowsItReads(t *testing.
 					continue
 				}
 				row := record.OutboxRow{ID: q.id, Kind: record.OutboxKind(kind), Issue: q.project + "-208", Payload: payload}
-				queuedAs, err := record.NewOutboxRow(row.Issue, q.payload, queuedAt)
-				if err != nil {
-					t.Fatalf("queue %+v of %s: %v", q.payload, row.Issue, err)
+				if row.Kind != q.original.Kind || !samePayload {
+					t.Errorf("after the block %s of %s (row %d) holds %s %s, want %s %s",
+						q.name, q.project, q.id, row.Kind, payload, q.original.Kind, q.original.Payload)
 				}
-				if !reflect.DeepEqual(decodedRow(t, row), decodedRow(t, queuedAs)) {
-					t.Errorf("after the block %s of %s (row %d) holds %s, want the payload %+v", q.name, q.project, q.id, payload, q.payload)
+				if q.legacyNotice == nil && !reflect.DeepEqual(decodedRow(t, row), decodedRow(t, q.original)) {
+					t.Errorf("after the block %s of %s (row %d) decodes differently from the original", q.name, q.project, q.id)
 				}
 				if refused := refusedBeforeOwnerDoesAStep(t, row); rolledBack && refused != "" {
 					t.Errorf("after the block the release before refuses %s of %s (row %d) with %q, want it read", q.name, q.project, q.id, refused)

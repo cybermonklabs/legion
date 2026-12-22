@@ -1021,8 +1021,12 @@ type Issue struct {
 	Rank             string   `json:"rank"`
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
-	BlockedBy        []string `json:"blocked_by"`
-	Needs            []string `json:"needs"`
+	// AncestorInBacklog is whether an issue above this one by Dispatch's parent links, in any
+	// project, is in backlog (refs.AncestorInBacklogTerm), so the issue stands stopped (R36 of
+	// dispatch://INFRA-3570/spec). Every issue read answers it, at a cut too; nil leaves it out.
+	AncestorInBacklog *bool    `json:"ancestor_in_backlog,omitempty"`
+	BlockedBy         []string `json:"blocked_by"`
+	Needs             []string `json:"needs"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1174,6 +1178,7 @@ type IssueSummary struct {
 	PrimaryArtifactID string        `json:"primary_artifact_id"`
 	OpenAsks          int           `json:"open_asks"`
 	Progress          IssueProgress `json:"progress"`
+	AncestorInBacklog *bool         `json:"ancestor_in_backlog,omitempty"`
 }
 
 // IssueSummaryPage is one page of GET /api/v1/issues?limit=&offset=: the issues at [offset,
@@ -3004,8 +3009,10 @@ type AskAnsweredEventPayload struct {
 // An issue.updated whose Changed names only resolved_priority, priority_from or both is the quiet
 // event of J3 (dispatch://INFRA-5793): a write of an issue's own priority or of its parent that
 // moves what the issue passes down appends one on each issue under it that takes its priority
-// from it (api's queueInheritedPriorityEvents). events.Quiet answers true for it, and no other
-// issue.updated names only those two fields.
+// from it (api's queueInheritedEvents). So is one whose Changed names only ancestor_in_backlog: a
+// write that starts or stops what stands under an issue (R36) appends one on each issue under it
+// in the workflow whose stop it moves. events.Quiet answers true for both, and no other
+// issue.updated names only those fields.
 //
 // Forced is on an `issue.created` alone, and only when the create went in with `force` and the
 // near-copy refusal would have stopped it: Past names the issues that refusal named, and is the

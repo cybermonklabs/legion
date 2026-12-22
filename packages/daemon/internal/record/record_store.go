@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -107,10 +106,10 @@ type Store interface {
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
 	// replacing the time of any hold before it. It is the one writer of that row, and its callers
-	// are the engine's four moves into held (workflow's holdBegan): a failed claim's hold
-	// (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
-	// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
-	// (arrive), each in the transaction that writes the hold. A write that keeps an issue already
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), a parent's hold before its retro (holdBeforeRetro) and the move of a task
+	// that leaves the issue held for another task's hold (arrive), each in the transaction that
+	// writes the hold. A write that keeps an issue already
 	// held in held does not call it, so the hold keeps the moment it began. PutStanding names the row
 	// nowhere, so no copy of an issue read before the hold can write its time away.
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
@@ -1106,10 +1105,11 @@ type Store interface {
 	// once each in byte order (Postgres.TasksOfClaim): several where a keyed agent's claim ran the
 	// steps of several tasks.
 	TasksOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) ([]string, error)
-	// StepStands says whether token runs an open run of issue at generation whose place's phase is
-	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
-	// start queued for at on that run is still its claim's work.
-	StepStands(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error)
+	// StandingRun returns the scope's sole matching open run if its work still stands.
+	StandingRun(ctx context.Context, tx pgx.Tx, scope RunScope) (Run, bool, error)
+	// RetainedRetroStands reads the open retro's decision for work of the retro phase;
+	// when undecided, the caller checks the ordinary phase run.
+	RetainedRetroStands(ctx context.Context, tx pgx.Tx, scope RunScope) (stands, decided bool, err error)
 	// MarkOwnerStepTold records whom the owner-step of the run step names reached, told: the
 	// daemon's outbox writes it as the listener takes the notice (Postgres.MarkOwnerStepTold). A
 	// new run has reached nobody, and no notice of it has ended.
@@ -1154,13 +1154,13 @@ type Store interface {
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// DropLateCount drops the late count kept under the record id.
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
-	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
+	// StepAgentClaims is each claim not over whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it
 	// gives and their steps. The same version given twice is refused, and so is a step of a task
 	// it does not give. A task the generation holds already takes the version's text and
-	// attributes and keeps where it stands (MoveTask, StopTask, PutReturnCounts); the steps of
+	// attributes and keeps where it stands and its counts; the steps of
 	// each task it gives are its steps alone.
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
 	// PutPlanRoles writes the roles version of the plan of issue at generation defines over every
@@ -1215,17 +1215,8 @@ type Store interface {
 	// read from its plan rows with issue standing where stands says (RunningOf): the caller's
 	// standing, never issue's copy of its phase and hold.
 	RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) ([]RunningStep, error)
-	// StoppedStep is the step the stop of task, a task of issue's run, ended, read from its plan
-	// rows as a running step is read; for task "" the step of the first stopped task while a stop
-	// holds the issue. ok is false for a task that is not stopped, and for any other issue.
-	StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error)
-	// MoveTask writes where task stands and its state, which is not stopped (StopTask) or held
-	// (HoldTask), clears a stop's reason and ends a hold's reason, its step's wait and what its
-	// start kept for after that wait, and clears the hold's unknown-origin mark.
+	// MoveTask writes the new place and clears the previous hold and wait.
 	MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error
-	// StopTask writes task stopped for reason, at the place it stands, ending a hold's reason, its
-	// step's wait and what its start kept for after that wait.
-	StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason string) error
 	// HoldTask writes a running or held task held at the place it stands, for reason: "" for a
 	// failed claim, HoldEscalated or HoldForChildren.
 	HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error
@@ -1642,10 +1633,6 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
-	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
-	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
-	// stopped task's step may still run.
-	StepStopQueued(ctx context.Context, tx pgx.Tx, issue string, before int64) (bool, error)
 	// OutboxQueued says whether the outbox still holds a row of kind for issue, whatever its lease
 	// or its next_at, the row a lane runs now among them.
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)

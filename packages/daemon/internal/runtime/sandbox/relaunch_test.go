@@ -1957,7 +1957,7 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	spec := workerSpec(t)
 	machine, store, _ := supervisedSandboxMachine(t, g, spec)
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2006,7 +2006,7 @@ func startSupervisedSandboxRole(
 	t.Helper()
 
 	g.launcher(spec.Claim)
-	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}); err != nil {
+	if err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("initial Spawn: %v", err)
 	}
 	first := machine.Claim().Locator
@@ -2333,12 +2333,23 @@ type supervisedSandboxStore struct {
 	supervisetest.Holds
 }
 
-func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
-	s.claim = c
+// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
+// store does (store.AdmitClaim).
+func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	c.MessageMarkAt = s.claim.MessageMarkAt
 	return c, nil
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this store keeps no issue record.
+func (s *supervisedSandboxStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
+	return supervise.TryFactsOf(row), err
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
@@ -2358,12 +2369,16 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
+// PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
+// only for the locator it was taken for, and keeps or ends the row's message mark by the store's
+// rule, never setting it from c (supervisetest.WrittenMark).
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if held.Matches(c.Locator) {
 		c.PodReplacement = held
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(s.claim, s.claim.Token == c.Token, c)
 	s.claim = c
 	return nil
 }

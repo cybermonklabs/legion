@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldRoot is LEGION-208 held from implementing for its task a, which its owner stopped before
-// its implementer began a turn, with no pull request: the shape of the root of
+// heldRoot is LEGION-208 held from implementing for its task a, whose implementer's claim failed
+// before its implementer began a turn, with no pull request: the shape of the root of
 // dispatch://INFRA-3570, whose person answered "Close it". The implementer's claim stands,
-// launched and never in a turn; the
-// tree's architect, whose turns are the architect's and no worker's, has had one.
+// launched and never in a turn; the tree's architect, whose turns are the architect's and no
+// worker's, has had one.
 func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -27,10 +27,10 @@ func heldRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedTreeLifecycle(t, pool, root.Key)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	mustTake(t, "the owner's stop of task a", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
+	applyRefusingNothing(t, pool, engine, failedClaim(root.Key, claim.RoleImplementer))
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || !record.HeldFor(held, record.HoldTaskStopped) || held.Hold.From != phase.Implementing {
-		t.Fatalf("the premise: %s stands in %s with hold %+v, want held from implementing for its stopped task", root.Key, held.Phase, held.Hold)
+	if held.Phase != phase.Held || held.Hold == nil || held.Hold.Reason != "" || held.Hold.From != phase.Implementing {
+		t.Fatalf("the premise: %s stands in %s with hold %+v, want held from implementing for its implementer's failed claim", root.Key, held.Phase, held.Hold)
 	}
 	seedClaimTurn(t, pool, root.Key, claim.RoleArchitect, "last_turn_start")
 	seedClaimTurn(t, pool, root.Key, claim.RoleImplementer, "")
@@ -67,8 +67,8 @@ func branchesRead(branches ...string) *intake.HeldRead {
 	return read
 }
 
-// A person decided to end a root held for a task its owner stopped before its implementer began a
-// turn (dispatch://INFRA-3570: the person's "Close it", a session's done set back by the daemon,
+// A person decided to end a root held for a task whose implementer's claim failed before it began
+// a turn (dispatch://INFRA-3570: the person's "Close it", a session's done set back by the daemon,
 // and the architect's close_root refused 409 CLOSE_AFTER_PHASE_STARTED). Its architect's close_root
 // now ends the tree, as for a root that started no phase: no worker of the root ever began a turn,
 // the route's read of GitHub shows no branch of its plan holding a commit main lacks and no open

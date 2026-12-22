@@ -181,6 +181,9 @@ func (r *outbox) Run(ctx context.Context) {
 		r.permits = newLanePermits(laneBound(r.pool))
 		r.permits.observe = r.laneCount
 	}
+	if r.backlogPermits == nil {
+		r.backlogPermits = newLanePermits(laneBound(r.pool))
+	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
@@ -286,18 +289,25 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		r.nudgeLaneLocked(lane)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permits.ask()}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permitsFor(key.Lane).ask()}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
 	go r.runLane(r.laneCtx, lane)
 }
 
+func (r *outbox) permitsFor(lane record.OutboxLane) *lanePermits {
+	if lane == record.LaneBacklog {
+		return r.backlogPermits
+	}
+	return r.permits
+}
+
 // nudgeLaneLocked reserves a place when an idle lane wakes, before another
 // wake can pass it. A running lane already has a permit; its wake is coalesced.
 func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
 	if lane.waiting {
-		lane.permit = r.permits.ask()
+		lane.permit = r.permitsFor(lane.key.Lane).ask()
 		lane.waiting = false
 	}
 	nudge(lane.wake)
@@ -342,7 +352,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.permits.cancel(lane.permit)
+			r.permitsFor(lane.key.Lane).cancel(lane.permit)
 			return
 		case <-lane.permit:
 		}
@@ -353,7 +363,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		r.mu.Lock()
 		select {
 		case <-lane.wake:
-			lane.permit = r.permits.ask()
+			lane.permit = r.permitsFor(lane.key.Lane).ask()
 			r.mu.Unlock()
 			continue
 		default:
@@ -369,7 +379,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		case <-ctx.Done():
 			r.mu.Lock()
 			if !lane.waiting {
-				r.permits.cancel(lane.permit)
+				r.permitsFor(lane.key.Lane).cancel(lane.permit)
 			}
 			r.mu.Unlock()
 			return
@@ -384,7 +394,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 // the drain finished and whether a later row is now armed, and whether the lane goroutine must
 // stop because ctx ended; next holds the armed timer across the loop's iterations.
 func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
-	defer r.permits.release()
+	defer r.permitsFor(lane.key.Lane).release()
 	if ctx.Err() != nil {
 		return false, false, true
 	}
@@ -687,7 +697,7 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
-//   - any other row found gone, the idle release's check included, which never finishes its own
+//   - any other row found gone, a release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
 	var held, gone bool
@@ -725,8 +735,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 // finishesItsOwnRow is whether row's own effect finishes the row inside its run: a left pod's close
 // check (record.IssueWorkspaceCheck.LeftPodClose: CloseRoles, or the launcher's check with Close
 // where no role runs in the pod), which finishes its row in the transaction that records what it
-// decided (checkLeftPodWorkspace). The idle release's check, and the launcher's check of a pod no
-// claim owns, are the same kind and never do.
+// decided (checkLeftPodWorkspace). The launcher's check of a pod no claim owns is the same kind
+// and never does.
 func finishesItsOwnRow(row record.OutboxRow) bool {
 	if row.Kind != record.OutboxKindIssueBundle {
 		return false

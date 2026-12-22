@@ -1315,7 +1315,7 @@ func TestALetGoTakesARestoredDoubtBack(t *testing.T) {
 			t.Fatalf("after the end the store holds %+v, want the task unconfirmed: the let-go took the confirmation back", stored)
 		}
 		before := len(h.prompts())
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
+		h.must(RequestSpawn{Claim: h.token, From: AskedLaunch(), Exempt: true})
 		h.relaunched()
 
 		wantTaskSentToTheNextProcess(h, doubt, deliver.Task, before)
@@ -1865,7 +1865,7 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		// After the resume the task goes out under the stored id, with no second resend line.
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.relaunched()
 
 		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != stored.ID || !strings.HasSuffix(sent.Message, deliver.Task) {
@@ -2344,7 +2344,7 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		before := len(h.prompts())
 		next := RequestDeliver{Claim: testToken, Task: "carry the implementation on", Phase: phase.Implementing, Generation: run + 1}
 		h.must(next)
-		h.must(RequestSpawn{Claim: testToken})
+		h.must(RequestSpawn{Claim: testToken, From: AutomaticLaunch()})
 		h.relaunched()
 
 		if sent, want := h.wantPrompts(before + 1)[before], relaunchSentence(ended.inFrontOf(Delivery{}), true)+"\n\n"+next.Task; sent.Message != want {
@@ -2386,7 +2386,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		if p := h.claim().Pending; !ok || p == nil || p.ID != doubt || !stored.ConfirmedAt.IsZero() {
 			t.Fatalf("after RequestStop the claim holds %+v and store %+v (held %t), want %s kept unconfirmed", p, stored, ok, doubt)
 		}
-		h.must(RequestRetry{Claim: h.token})
+		h.must(RequestRetry{Claim: h.token, From: AskedLaunch()})
 		h.wantState(StateLaunching)
 		return h, doubt
 	}

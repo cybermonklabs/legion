@@ -58,7 +58,7 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 		t.Fatal(err)
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
@@ -138,7 +138,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
-	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
+	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
 	if got := machine.Claim().State; got != supervise.StateFailed {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
@@ -183,7 +183,7 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -357,7 +357,7 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	generation := machine.Claim().Generation
@@ -458,7 +458,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 		}
 		conn := fake.NewConn()
 		sup.deps.Conns.(*fake.Conns).Register(token, conn)
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatalf("spawn the %s: %v", role, err)
 		}
 		generation := machine.Claim().Generation
@@ -577,7 +577,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(planner, conn)
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	boot := func() {
@@ -902,8 +902,10 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 
 	// The implementer works on its retro.
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
-		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)); err != nil {
+	retroStart := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+		Generation: 1, Phase: phase.Retro, Task: "Continue Workflow. Issue: LEGION-208. Phase: retro."}, clock)
+	retroStart.ID = nextOutboxID(t, pool)
+	if err := runner.execute(ctx, retroStart); err != nil {
 		t.Fatalf("start the implementer's retro: %v", err)
 	}
 	boot()
@@ -969,7 +971,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatal(err)
 	}
 	generation := machine.Claim().Generation
@@ -1068,7 +1070,7 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 			t.Fatal(err)
 		}
 		generation := machine.Claim().Generation
@@ -1251,6 +1253,23 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 			replacing := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 				Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: t-mechanism.", Phase: phase.Implementing,
 				Generation: issue.Generation, Entry: 2, PlanTask: "t-mechanism"}
+			// The version that gave t-mechanism in t-pr-b's place started t-mechanism's step: the
+			// entry into implementing raised the implementer's entry 2 on that step's run, on this
+			// claim, and the start names that task and that entry (workflow's enter, then its
+			// startRequest). The outbox holds a start to that exact run (outboxStartStands).
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				v := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "plan-artifact",
+					Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now()}
+				tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: replacing.PlanTask, PlanVersion: 1,
+					BlockText: "Build the mechanism.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}}
+				steps := record.NameAgents(nil, nil, nil, []record.PlanStep{{Issue: issue.Key, Generation: issue.Generation,
+					Task: replacing.PlanTask, Position: 1, Role: "implementer", Type: "implementation"}})
+				return seedRunningPlan(ctx, tx, records, v, tasks, steps,
+					map[string]record.RunEntry{replacing.PlanTask: {Entry: replacing.Entry, Task: replacing.Task, Given: replacing.Task}},
+					map[string]claim.Token{replacing.PlanTask: token})
+			}); err != nil {
+				t.Fatalf("give t-mechanism in t-pr-b's place and start its step: %v", err)
+			}
 			row := mustOutboxRow(t, issue.Key, replacing, time.Now())
 			row.ID = 93
 			conn := fake.NewConn()
@@ -1601,7 +1620,8 @@ func cancelSharedClaimTask(t *testing.T, pool *store.Pool, issue record.Issue, t
 		if _, _, err := records.EndRun(ctx, tx, cancelledRun.Ref, ""); err != nil {
 			return err
 		}
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, cancelled), "cancel task"); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, cancelled),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskLeft); err != nil {
 			return err
 		}
 		live, found, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, token)

@@ -351,8 +351,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // or beside the merge, runs in the agent of the task's last step of the type implementation, and a
 // claim that records another agent's session begins a session of its own for it. The outbox fences
 // it on the run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds),
-// resumes a suspended claim, relaunches a queued one in its kept session and creates one that
-// never launched. The start of the retro beside the merge of a run with plan rows names, as the
+// relaunches a queued claim in its kept session and creates one that never launched. The start of
+// the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
 // not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
@@ -498,7 +498,7 @@ func retroStep(w Walk, issue record.Issue) (standing, bool) {
 // retro's place too, so the phase its task names is the retro's (Walk.workPhase). The close moved
 // the task done (or left), which record.PhaseAt reads as done whatever its place, so the retro's
 // walk stands its task running at the retro: the retro is the work its worker does there. A held
-// or stopped task keeps its state, which PhaseAt reads at its place. The walk names the place its
+// task keeps its state, which PhaseAt reads at its place. The walk names the place its
 // task stands at, the retro, so no unknown origin of a hold at no act (Walk.HoldOriginUnknown)
 // stands beside it: a hold there is from the retro.
 func retroWalk(w Walk) Walk {
@@ -805,11 +805,10 @@ func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue
 // endRetroBesideMerge ends issue's open retro beside the merge of its current run as stopped by
 // cause, with no rating, as a todo ends an open retro (EndOpenRetro, through stopRetro): every move
 // of the task that merges out of its merge ends that retro then, each naming itself — the merger's
-// move back into its steps (transition, record.RetroEndReturn), the restart of that task stopped
-// there, whether it starts or waits for a need (startAtFirstStep, record.RetroEndRestart), and a
-// later version that moves the merge away from it, by removing it or by making another task need
-// it (writeVersion, record.RetroEndMergeMoved) — so an open retro run's task is the plan's task
-// that merges, and in the workflow it stands at its merge. A retro that has not reported ends there
+// move back into its steps (transition, record.RetroEndReturn), and a later version that moves the
+// merge away from it, by removing it or by making another task need it (writeVersion,
+// record.RetroEndMergeMoved) — so an open retro run's task is the plan's task that merges, and in
+// the workflow it stands at its merge. A retro that has not reported ends there
 // with no rating, and the run gets no other (giveRetroBesideMerge). Its step row ends stopped at
 // the fact's settle, and any queued retro_bound or retro start row of that run is dropped from the
 // outbox. A run with no open retro on this generation changes nothing.
@@ -997,17 +996,17 @@ func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root
 // agent, and the pod of a child whose retro ended, are stopIssueAfterRetro's.
 //
 // The tree's root architect, which a message to its role topic woke while a retro after a close
-// of the tree was open, is the daemon's to suspend again once no such retro is open and the
+// of the tree was open, is the daemon's to end the session of again once no such retro is open and the
 // root has left the workflow or lingers, and the root's pod goes with it where no check of
 // the root is open (suspendRootPod), unless the retro that ended is the root's own, whose end
 // took the root's pod itself. One that a retro's wake is queued for, or whose claim holds the task
-// of one (retroWakeOwed), is not suspended: the retro's agent publishes its finding and then
+// of one (retroWakeOwed), does not have its session ended: the retro's agent publishes its finding and then
 // reports, so that wake can stand behind the very report that ends the tree's last open retro, and
-// a suspension written now would stand above its start and stop the architect before it took the
-// task. While the tree takes a retro's wake, its idle release stops it once its turn on the finding
-// ends (pods.IdleView.RetroHolds); the root's IssueSuspend still goes, and waits while the
+// an end_session written now would stand above its start and stop the architect before it took the
+// task. While the tree takes a retro's wake, the architect runs on after its turn on the finding
+// (pods.IdleView.RetroHolds keeps its pod); the root's IssueSuspend still goes, and waits while the
 // architect's process runs (store.IssueSuspension). That hold ends an hour after this end, and a
-// wake within that hour can bring an architect suspended here back too, so in a tree inside its
+// wake within that hour can bring an architect whose session ended here back too, so in a tree inside its
 // linger the end, whichever of the two it took, also queues the stop of the root architect for the
 // end of that hour (endArchitectAfterRetrosLater). A tree past its linger closes again once the hour
 // after its last retro's end has passed (closeTreeAfterRetros). A tree that runs, its root in the
@@ -1059,8 +1058,8 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 // endArchitectAfterRetrosLater leaves the stop of root's architect, in a tree inside its linger, to
 // the hour after the end of its last open retro after a close, at ended, as the record holds it.
 // For that hour the tree takes a retro's wake (RetroWakeStands), and the root's pod is the
-// architect's (pods.IdleView.RetroHolds): a wake can bring the architect back, and its idle release
-// stops it once its turn ends. After that hour the idle rule keeps the root's pod for the linger's
+// architect's (pods.IdleView.RetroHolds): a wake can bring the architect back, and it runs on
+// after its turn. After that hour the idle rule keeps the root's pod for the linger's
 // close (LeftPodClose), and an architect whose turn ended after the hour would keep its pod until
 // the linger's end. So the end queues a linger_close row that names it (record.LingerClose with
 // RetrosEnded), due once the hour has passed, which ends the architect's session then
@@ -1079,7 +1078,7 @@ func (e *Engine) endArchitectAfterRetrosLater(ctx context.Context, tx pgx.Tx, ro
 
 // endArchitectAfterRetros is the stop of root's architect coming due, in a tree inside its
 // linger, the hour after its last retro after a close ended, at ended (endArchitectAfterRetrosLater). P7 holds
-// after that hour as at the end: the architect is suspended for the daemon, its session kept, and
+// after that hour as at the end: the architect's session is ended for the daemon, the session kept, and
 // the root's pod goes with it where no production check of the root is open (suspendRootPod).
 // Nothing is stopped while a retro of the tree is open again, since its end decides again, nor
 // for an end that a later one followed, since the later end queued its own stop. The stop waits

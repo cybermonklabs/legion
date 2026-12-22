@@ -74,6 +74,16 @@ func IssueAncestorsTerm(parent string) string {
 		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
+// AncestorInBacklogTerm reads across projects in the same snapshot as the issue's sequence.
+func AncestorInBacklogTerm(parent string) string {
+	return `(with recursive ancestry(parent, status, depth) as (
+		select p.parent_key, p.status, 1 from issues p where p.key = ` + parent + `
+		union all
+		select p.parent_key, p.status, a.depth + 1 from ancestry a join issues p on p.key = a.parent
+		where a.depth < ` + issueDepthCapSQL + ` and a.status <> 'backlog'
+	) select exists(select 1 from ancestry where status = 'backlog'))`
+}
+
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
 // q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor walk
 // above, so the query terminates even if a raced reparent ever commits a cycle. The key itself is

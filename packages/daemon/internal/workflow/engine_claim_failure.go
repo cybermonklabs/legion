@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,11 +21,11 @@ import (
 
 // phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other three moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
-// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
-// a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
-// which names the phase the issue stands in beside the task's (issuePhase).
+// tree, the phase it was held from, the role and the reason. The other two moves into held write
+// lines of their own: a parent's hold before its retro `workflow: a parent is held before its
+// retro` (holdBeforeRetro), and the move of a task that leaves the issue held for another task's
+// hold `workflow: phase changed` (arrive), which names the phase the issue stands in beside the
+// task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
@@ -86,7 +87,7 @@ const phaseHeldLine = "workflow: a phase is held"
 // is told in a worker-died of that role, its reason saying the role does not work the issue's phase,
 // and nothing is held, since the phase is not that role's. A later start of the role relaunches its
 // session (the outbox executor's retry of a failed claim). An issue that left the workflow
-// suspended its claims (a parked child) or closed them (a child closed as done), and a lingering
+// ended its claims' sessions (a parked child) or closed them (a child closed as done), and a lingering
 // tree holds its members where they stood, so neither tells anyone.
 //
 // The checking role of a closed issue failing inside a look of its production check ends that look
@@ -131,7 +132,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 	}
 	if fact.Role == claim.RoleArchitect {
-		if !record.InWorkflow(*issue) {
+		if !record.WantsAgents(*issue) {
 			return intake.Result{}, nil
 		}
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -139,15 +140,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
 		restart, err := e.restartFailedOwner(ctx, tx, *issue)
-		switch {
-		case err != nil:
+		if err != nil {
 			return intake.Result{}, err
-		case restart == ownerStopped:
-			// The architect above stopped the child's task at its acceptance (stop_task), which is
-			// how it stops an owner that fails at each start: a later failure starts nothing and
-			// tells nothing.
-			e.logOnCommit(ctx, "workflow: the owner of a stopped acceptance failed; nothing starts it", "issue", issue.Key, "tree", issue.Tree)
-			return intake.Result{}, nil
 		}
 		failed.Reason = childRestartReason(*issue, restart)
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
@@ -211,11 +205,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	working := s.standsAt()
 	failure := noticeFailure(fact)
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !works {
+	if !slices.Contains(s.issue.RolesAt(working), fact.Role) {
 		// A merge owed to the role whose claim failed is asked again at the ready of that role's
 		// next launch (askAgainAtLaunch), and the notice its failure sends says so (owedAskClause),
 		// after the role's own clauses, and only for the claim that failed.
@@ -271,10 +261,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	// A hold that puts the issue in held records the moment it began (record.Hold.Since), as at
-	// each of the four moves into held (holdBegan): this failed claim's hold, the stop of a task, a
-	// parent's hold before its retro and the move of a task that leaves the issue held for another
-	// task's hold, unless the issue stood held already (left). A hold left on one task while
-	// another runs holds no issue and dates none.
+	// each of the three moves into held (holdBegan): this failed claim's hold, a parent's hold
+	// before its retro and the move of a task that leaves the issue held for another task's hold,
+	// unless the issue stood held already (left). A hold left on one task while another runs holds
+	// no issue and dates none.
 	if heldAsWritten(written) {
 		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return intake.Result{}, err
@@ -322,8 +312,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 			if err != nil {
 				return nil, err
 			}
-			works, err := e.worksAt(ctx, tx, s, s.standsAt(), fact.Role)
-			if err == nil && works {
+			works := slices.Contains(s.issue.RolesAt(s.standsAt()), fact.Role)
+			if works {
 				works, err = e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim)
 			}
 			if err != nil {

@@ -109,6 +109,10 @@ func (s *switchStore) CheckLaunch(ctx context.Context, c supervise.Claim) error 
 	return s.now().CheckLaunch(ctx, c)
 }
 
+func (s *switchStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	return s.now().AdmitTry(ctx, token)
+}
+
 func (s *switchStore) PutClaim(ctx context.Context, c supervise.Claim) error {
 	return s.now().PutClaim(ctx, c)
 }

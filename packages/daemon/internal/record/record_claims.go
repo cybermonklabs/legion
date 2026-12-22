@@ -202,7 +202,8 @@ type QueuedSupervise struct {
 // (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
 // turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
-	State supervise.ClaimState
+	State        supervise.ClaimState
+	FailureCause supervise.FailureCause
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
 	// is the move into merging, which tells the merger's launch the merge forward it owes
 	// (workflow's askMergerAtEntry).
@@ -385,8 +386,8 @@ func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue
 
 // OwnerRule is which architects own an issue for an architect's request on it, the rule the
 // request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
-// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
-// stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
+// OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan; or
+// OwnerAbove, of those the issue's own architect or one above it in its tree
 // (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
 // register_gate.
 type OwnerRule int

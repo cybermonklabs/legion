@@ -743,8 +743,8 @@ type Admission struct {
 	// issue key. It is the other half of the three lists above — a reader that has `active`,
 	// `waiting` and this one has every issue of the workflow and what each is doing — so the
 	// list names no issue `active` or `waiting` names. `heldBy` is absent where no issue holds
-	// the one that waits: a root whose Legion label is off, a task that was stopped
-	// (`task_stopped`), an issue none of the other words is true of, or an issue in accepting, retro or merging
+	// the one that waits: a root whose Legion label is off, an issue none of the other words is true of,
+	// or an issue in accepting, retro or merging
 	// under `at_work`, which no other issue holds (record.HeldAtWork says which issues read it).
 	// Never null; empty when every issue of the workflow runs or waits in the line.
 	Held []HeldIssue `json:"held,omitzero"`
@@ -895,15 +895,13 @@ type Issue struct {
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
-	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
-	// the first is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
-	// of those holds it. A caller below the contract a reason arrived at is served no reason for it
-	// (withoutUnadmittedHoldReason).
+	// sent it to the controller (record.HoldEscalated), `children` while a parent whose task's last
+	// step is not the owner's acceptance waits, before its retro, for the issues beneath it, the roots
+	// that rest on its approval or its open Dispatch children (record.HoldForChildren), and
+	// `plan-sinks` while its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold
+	// of either of the last two is no architect's to retry or escalate: a later version of the plan
+	// ends a plan-sinks hold, and a parent's retro starts once none of those holds it. A caller below
+	// the contract a reason arrived at is served no reason for it (withoutUnadmittedHoldReason).
 	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
@@ -1242,7 +1240,6 @@ type TaskView struct {
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`
 	HoldReason     string           `json:"holdReason,omitempty"`
-	StoppedReason  string           `json:"stoppedReason,omitempty"`
 	Wait           string           `json:"wait,omitempty"`
 	WaitsFor       *AgentStepView   `json:"waitsFor,omitempty"`
 	PullRequest    *PullRequestView `json:"pullRequest,omitempty"`
@@ -2561,11 +2558,11 @@ type PendingStatusWrite struct {
 
 // HeldOutboxRow is a due lifecycle effect its issue's lifecycle lane cannot run yet, because
 // another lifecycle row of the issue is running: the lane runs an issue's lifecycle rows one at a
-// time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
-// earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
-// became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
-// sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's
-// branch row, that branch row while it runs.
+// time, in the order they were queued, so a start, an end_session or a workspace removal waits
+// while an earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the
+// row became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on
+// its sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its
+// issue's branch row, that branch row while it runs.
 type HeldOutboxRow struct {
 	ID            int64  `json:"id"`
 	Kind          string `json:"kind"`
@@ -2773,7 +2770,7 @@ func observedOf(state State) ObservedState {
 // state's own `wakesWaiting` row (WakeWaiting) and reports the same wake. For a launch held out of
 // the pacing for the claim's failed launches, kind `launch-held`, it is the moment the hold ends,
 // and no row of `wakesWaiting` names it (PacedWakes). A claim view that carries this and whose
-// state is `queued` or `suspended` is a process the daemon has still to start, which is the
+// state is `queued` is a process the daemon has still to start, which is the
 // reading a reader of `updateState` alone cannot reach.
 type WakeView struct {
 	Kind  supervise.WakeKind `json:"kind"`

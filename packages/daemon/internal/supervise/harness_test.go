@@ -276,16 +276,68 @@ type memStore struct {
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
+	// issueStatus is the status each issue's record holds (the issues table's status), by issue
+	// key; an issue it holds none of has no record.
+	issueStatus map[string]string
+	// backlogged is each issue Dispatch backlog stops (TryFacts.Backlogged), by issue key.
+	backlogged map[string]bool
+	tryToken   claim.Token
+	tryFacts   TryFacts
 }
 
 func newMemStore() *memStore {
 	return &memStore{
-		claims:     map[claim.Token]Claim{},
-		deliveries: map[claim.Token]Delivery{},
-		confirmed:  map[claim.Token]Delivery{},
-		failures:   map[string]error{},
-		holds:      map[Hold]claim.Token{},
+		claims:      map[claim.Token]Claim{},
+		deliveries:  map[claim.Token]Delivery{},
+		confirmed:   map[claim.Token]Delivery{},
+		failures:    map[string]error{},
+		holds:       map[Hold]claim.Token{},
+		issueStatus: map[string]string{},
+		backlogged:  map[string]bool{},
 	}
+}
+
+// setIssueStatus writes status as issue's record's status, as a person's move of the issue in
+// Dispatch reaches the record.
+func (s *memStore) setIssueStatus(issue, status string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issueStatus[issue] = status
+}
+
+// setIssueBacklogged has Dispatch backlog stop issue, as a person's move of it into backlog
+// reaches the record: its status stays as it was.
+func (s *memStore) setIssueBacklogged(issue string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.backlogged[issue] = true
+}
+
+// AdmitTry answers the row held for token and the status and backlog of that row's issue, or the
+// error a test injected (fail("AdmitTry")).
+func (s *memStore) AdmitTry(_ context.Context, token claim.Token) (TryFacts, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["AdmitTry"]; err != nil {
+		return TryFacts{}, err
+	}
+	row := s.claims[token]
+	facts := TryFactsOf(row)
+	facts.IssueStatus, facts.Backlogged = s.issueStatus[row.Issue], s.backlogged[row.Issue]
+	s.tryToken, s.tryFacts = token, facts
+	return facts, nil
+}
+
+func (s *memStore) lastTry(token claim.Token) (TryFacts, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tryFacts, s.tryToken == token
+}
+
+// leftWorkflow is the harness's Deps.LeftWorkflow: the four statuses that take an issue out of
+// the workflow (record.OutOfWorkflowStatuses, which this package does not import).
+func leftWorkflow(status string) bool {
+	return slices.Contains([]string{"triage", "icebox", "backlog", "done"}, status)
 }
 
 // HoldSessions is the store's: the first claim to record a name holds it, all of one call's names
@@ -502,11 +554,28 @@ func (h *harness) markMessage(m *Machine, at time.Time) {
 	}
 }
 
+// AdmitClaim writes c and answers it as written, with the message mark its row holds after the
+// write, as the store does (store.AdmitClaim): the write keeps or ends the row's mark by its own
+// rule (PutClaim) and never sets it from c.
 func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	s.mu.Lock()
+	err := s.failures["AdmitClaim"]
+	s.mu.Unlock()
+	if err != nil {
+		return Claim{}, err
+	}
+	if err := s.PutClaim(ctx, c); err != nil {
+		return Claim{}, err
+	}
+	c.MessageMarkAt = s.load(c.Token).MessageMarkAt
+	return c, nil
 }
 
-func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+func (s *memStore) CheckLaunch(context.Context, Claim) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.failures["CheckLaunch"]
+}
 
 func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
 	s.mu.Lock()
@@ -1134,6 +1203,8 @@ func newBareHarness(t *testing.T) *harness {
 		// one and none is nil, and a test that wants the lane bounded builds its own
 		// (NewRefreshGate, gatedHarness).
 		RefreshGate: NewRefreshGate(0),
+		// The launch gate reads the issue's status through it (admitTry).
+		LeftWorkflow: leftWorkflow,
 	}
 	return h
 }
@@ -1410,7 +1481,7 @@ func (h *harness) wantCalls(method string, n int) []fake.Call {
 // launch spawns the queued claim.
 func (h *harness) launch() {
 	h.t.Helper()
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantState(StateLaunching)
 }
 

@@ -408,6 +408,7 @@ func (r *rolePromptRuleLive) seed() {
 			Token: token, Project: r.project, Tree: r.issue, Issue: seeded.issue, Role: seeded.role,
 			Generation: 1, State: supervise.StateLaunching,
 			BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1,
+			LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 		}); err != nil {
 			t.Fatalf("record the unfinished launch of %s: %v", token, err)
 		}

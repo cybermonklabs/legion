@@ -20,10 +20,10 @@ import (
 // an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's four moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
-// parent's hold before its retro and the move of a task that leaves the issue held for another
-// task's hold. PutStanding never writes it: a hold that began before the release that keeps the time,
+// Since is read from issue_holds, which each of the engine's three moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, a parent's hold before its
+// retro and the move of a task that leaves the issue held for another task's hold. PutStanding
+// never writes it: a hold that began before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
 // hold's, and the read takes none where the copy names no origin (issueColumns).
@@ -38,13 +38,6 @@ type HoldReason string
 
 // HoldEscalated is a hold its architect sent to the controller.
 const HoldEscalated HoldReason = "escalated"
-
-// HoldTaskStopped is a hold whose issue's owner stopped the task it ran (workflow's taskStopped):
-// the task keeps its place and the reason it was stopped for (PlanTask.StoppedReason, StopTask).
-// A later version of the plan that changes the task, or a person's todo on a root, ends the hold:
-// a task whose work ran starts again at its first step, and a task stopped before its first step
-// (TaskPlace.Started) waits for that step again, as a task never stopped does.
-const HoldTaskStopped HoldReason = "task-stopped"
 
 // HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
 // is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
@@ -197,22 +190,13 @@ const PlanSinksWorkerCallInstruction = "This call changed nothing, and sending i
 	"stands: keep your work, end this turn, and wait for the architect to register the version of the plan that ends the hold."
 
 // PlanSinksArchitectCallInstruction is what a PLAN_SINKS_HELD refusal of an architect's call tells
-// it after the hold's words (a sign-off, a stop of a task, a report or withdrawal of a defect, a
-// close of a root, a move back from the acceptance): the call changed nothing, sending it again
-// changes nothing while the hold stands, and the one thing that ends the hold is the version its
-// architect registers.
+// it after the hold's words (a sign-off, a report or withdrawal of a defect, a close of a root, a
+// move back from the acceptance): the call changed nothing, sending it again changes nothing while
+// the hold stands, and the one thing that ends the hold is the version its architect registers.
 const PlanSinksArchitectCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
 	"stands: the issue's architect registers the version of the plan that ends the hold first (register_plan)."
 
-// TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
-// and whose state is state: at itself, and for a held task held from at for its hold's reason
-// (reason, PlanTask.HoldReason), or for a stopped task held from at for its stop
-// (HoldTaskStopped). originUnknown is PlanTask.HoldOriginUnknown: a held or stopped task whose
-// hold came from no phase the record knows is held from no phase (Hold.From ""), for the same
-// reason, never from the admitted its place at no act derives. It is the one reading of a task's
-// own standing: where one task stands starts from it (StandingOfTask), which keeps the issue's own
-// states in the cases it lists; and the derivation of an issue's phase from its tasks ranks it
-// (workflow's issuePhaseOfTasks).
+// TaskStanding overlays the task's recorded hold on the phase of its current place.
 func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnknown bool) (phase.Phase, *Hold) {
 	from := at
 	if originUnknown {
@@ -221,8 +205,6 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 	switch state {
 	case TaskHeld:
 		return phase.Held, &Hold{From: from, Reason: reason}
-	case TaskStopped:
-		return phase.Held, &Hold{From: from, Reason: HoldTaskStopped}
 	}
 	return at, nil
 }
@@ -250,7 +232,7 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 //     leftItsPhase, api's handoffPosition) and a pull request opened from its branch after the
 //     merge (workflow's pullRequestOpened).
 //
-// A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
+// A held task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
 // waits. It is the one rule of where a task stands: the workflow's scope of one task
 // (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
@@ -270,23 +252,15 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 	return at, hold
 }
 
-// HeldTask is a task of an issue's plan that stands held (HeldTasks): its id, the phase its
-// hold is from, the reason of that hold (HoldTaskStopped for a stopped task), the role that works
-// the place it stands at (PlaceRole over the plan step there, the role a retry of it starts, which
-// is never the architect's at admitted: no hold is from admitted), and whether it is stopped,
-// whose hold its stop is.
+// HeldTask is a held task of an issue's plan and the role that works its current place.
 type HeldTask struct {
-	Task    string
-	From    phase.Phase
-	Reason  HoldReason
-	Role    claim.Role
-	Stopped bool
+	Task   string
+	From   phase.Phase
+	Reason HoldReason
+	Role   claim.Role
 }
 
-// HeldTasks is each task of stored, the plan of issue's run, in task id order, that stands held
-// (StandingOfTask, on Line): a held task and a stopped task. It is the one rule of which tasks an
-// owner's decision on a hold is of (the workflow's heldScope) and of which held task a retry of a
-// claim is of (api's heldTaskOfClaim). None where stored is nil.
+// HeldTasks returns the plan tasks that stand held, in task ID order.
 func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 	if stored == nil {
 		return nil
@@ -299,8 +273,7 @@ func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
 		if at != phase.Held || hold == nil {
 			continue
 		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
-			Stopped: task.State == TaskStopped})
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place)})
 	}
 	return held
 }
@@ -451,8 +424,8 @@ type ChildrenWait struct {
 // store's read of the row writes the wait it reads here (scanIssue), the move into
 // awaiting_children sets it (the workflow's awaitChildren), a child a later admission pass finds
 // open under the waiting parent keeps it with the children added (KeepWaitChildren), and the
-// return out of awaiting_children (goBack), the owner's stop by its architect (the workflow's
-// taskStopped), a re-admission (admit's readmit), an adoption (the workflow's moveIntoTree), a
+// return out of awaiting_children (goBack), a re-admission (admit's readmit), an adoption (the
+// workflow's moveIntoTree), a
 // leave (endTaskWithLeave) and a next change's start and end (StartNextChange, endChange) clear
 // it, owner and all. A wait written where i holds none is a move into it, so it begins there:
 // ChildrenWaitedAt takes the wait's moment (ChildrenWait.Since) and outlives the wait (the

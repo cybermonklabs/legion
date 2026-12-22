@@ -214,13 +214,14 @@ var FailureCauses = []FailureCause{
 // place is the place the caller already took for this relaunch in the wake pacing, as launchAfter
 // takes it, and nil for every caller but the boot's replay of a recorded death
 // (RecordedDeath.Place). The retry of a refused relaunch passes nil: it is raised anew, so it
-// takes a place afresh.
+// takes a place afresh. It is the machine's own launch (launchAutomatic).
 func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, ending string, place *wakepace.Place) error {
+	from := AutomaticLaunch()
 	if !Charges(o) {
-		return m.launchAfter(ctx, false, false, false, place, ending)
+		return m.launchAfter(ctx, false, false, false, place, ending, from)
 	}
 	if err := m.checkLaunch(ctx); err != nil {
-		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), func(ctx context.Context) error {
+		return m.relaunchRefused(ctx, m.pluginRelaunch.waitsUnder(), from, func(ctx context.Context) error {
 			return m.relaunchAfterFailure(ctx, o, ending, nil)
 		}, err)
 	}
@@ -242,9 +243,9 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	// charge with it. A write the store would not take is owed and logged where it fails, and the
 	// launch goes on under it, as died's write of the decision does.
 	if charging && Charges(o) && m.awaitingRecord.empty() {
-		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
+		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending, from))
 	}
-	return m.launchAfter(ctx, true, false, false, place, ending)
+	return m.launchAfter(ctx, true, false, false, place, ending, from)
 }
 
 // chargeRelaunch counts o, an outcome the policy charges (Charges), against the launch budget,
@@ -421,7 +422,7 @@ func (c *Claim) lastLaunchFailureCause() string {
 // it arrives (endSession), and a stop or a close, whose let-go takes the retry with it
 // (letGo). A restart forgets the retry, and the boot's launch of the claim it finds launching with
 // no process meets the window again, which the store keeps.
-func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool) error {
+func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, cause string, charged, exempt bool, from LaunchFrom) error {
 	m.takePluginRelaunch()
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
@@ -432,9 +433,7 @@ func (m *Machine) waitOutLaunchFailures(ctx context.Context, until time.Time, ca
 		"limit", m.deps.Limits.LaunchFailures, "window", launchFailureWindow, "until", until,
 		"cause", m.claim.lastLaunchFailureCause(), "pendingCause", string(m.claim.PendingCause),
 		"launchFailures", m.claim.Budgets.LaunchFailures)
-	m.relaunchLater(until.Sub(m.deps.Clock.Now()), WakeLaunch, func(ctx context.Context) error {
-		return m.launchAfter(ctx, charged, exempt, false, nil, noEnd)
-	})
+	m.relaunchAfter(launchTry{charged: charged, exempt: exempt, from: from}, until.Sub(m.deps.Clock.Now()))
 	m.relaunch.until = until
 	m.awaitRecord(after)
 	return m.persist(ctx)
@@ -450,7 +449,7 @@ func (m *Machine) waitsOutLaunchFailures() bool {
 // held for its failed launches over no process (waitOutLaunchFailures): one a person or the
 // controller asks (RequestAskedRetry), and the start of a person's re-admission
 // (RequestRetry.Readmission), which reaches a held claim where the re-admission fenced off the old
-// generation's suspends of its park (internal/daemon's outbox). The table answers a launching
+// generation's end_session rows of its park (internal/daemon's outbox). The table answers a launching
 // claim's retry "the claim has not failed", but this claim launches nothing only because its
 // launches failed, and such a retry is the reset of that count: so it is made here
 // as it is made of a failed claim (askedRetry, retry), which starts the budget and the window over
@@ -639,10 +638,14 @@ func (m *Machine) endLaunchFailureHold() {
 //     nothing then (RunsNothingState, no process recorded): one that started between the caller's
 //     read and this lock is refused (RefusedError), with nothing changed.
 //
-// A claim with no failed launch counted and no session to leave is written nowhere. by is who
-// asked, the source of a person's or the controller's retry or the architect's claim, which the
-// lines and the abandoned record name. It is a locked section of its own and ends in unlock, as
-// Retree is.
+// If the claim's writes are held after a refused write, preparation answers the window's wait
+// (writesHeld) even when it would write nothing, so the asker can retry after the window rather
+// than record a restart while the claim's writes are held. Outside the window a claim with no
+// failed launch counted and no session to leave is written nowhere.
+//
+// by is who asked, the source of a person's or the controller's
+// retry or the architect's claim, which the lines and the abandoned record name. It is a locked
+// section of its own and ends in unlock, as Retree is.
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -654,27 +657,30 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		return "", &RefusedError{State: m.claim.State, Request: "retry in a new session",
 			Reason: "the claim runs a process now, so its session is not left behind before a retry"}
 	}
-	changed := false
-	if len(m.claim.LaunchFailureTimes) > 0 {
+	if until, waits := m.writesWait(); waits {
+		return "", m.writesHeld(until)
+	}
+	launches, session := len(m.claim.LaunchFailureTimes) > 0, fresh && m.claim.Session != ""
+	if !launches && !session {
+		return "", nil
+	}
+	var why string
+	if session {
+		if why, err = forgottenBy(by); err != nil {
+			return "", err
+		}
+	}
+	if launches {
 		m.log.Info("supervise: a retry a person or the controller asked starts the hour of the claim's failed launches over before the workflow's start reaches the claim",
 			"by", string(by), "failedLaunches", len(m.claim.LaunchFailureTimes), "state", m.claim.State)
 		m.clearLaunchFailures()
 		m.endLaunchFailureHold()
-		changed = true
 	}
-	if fresh && m.claim.Session != "" {
-		why, err := forgottenBy(by)
-		if err != nil {
-			return "", err
-		}
+	if session {
 		forgot = m.claim.Session
 		m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
 			"by", string(by), "session", forgot, "state", m.claim.State)
 		m.forgetSession(why)
-		changed = true
-	}
-	if !changed {
-		return "", nil
 	}
 	if err := m.persist(ctx); err != nil {
 		return "", err
@@ -765,7 +771,7 @@ func (m *Machine) turnOpen() bool {
 }
 
 // chargePrompt counts one prompt failure where the policy charges o (Charges), and charges
-// nothing where it does not. At the limit the process is retired — suspended, the session kept —
+// nothing where it does not. At the limit the process is retired — stopped, the session kept —
 // and the same session relaunched, or, once retirements run out too, the claim fails with its
 // prompt count left at the limit, under the prompt budget's own word: what ran out is the
 // retirements, whichever event spent the last of them (CausePromptRetiresExhausted).
@@ -774,7 +780,7 @@ func (m *Machine) turnOpen() bool {
 // relaunch the tree lifecycle refuses is checked before the retirement so the process is kept
 // (checkLaunch): it asks whether the tree may launch at all. And the last retirement fails the claim (fail)
 // rather than relaunching it, which is the budget running out, not an event's charge. A retirement
-// that relaunches and whose suspension fails charges nothing: the next failure reaches the limit
+// that relaunches and whose stop fails charges nothing: the next failure reaches the limit
 // again and tries the retirement again. The last retirement writes the claim failed first, and a
 // stop the runtime then refuses is logged at Error (stopRefusedLine) and sets stopUnconfirmed: the
 // claim stays failed, and nothing tries the stop again (stopRecorded).

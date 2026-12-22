@@ -80,7 +80,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
-// member's queued idle release, its suspension and its design-news credits, and leaves the tree's
+// member's queued pod release, its suspension and its design-news credits, and leaves the tree's
 // architect's run standing. It touches no other issue's record, phase row, pull request, gate or
 // claim.
 //
@@ -470,9 +470,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // the change's own pull request carries too. The change's start deletes that merge's row with every
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
-// it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
-// owning architect's done (stoppedMergeVerifies).
+// it back, so such a row is no pull request of the change. It is the rule of an open change's end
+// with no pull request (changeOpenedNoPullRequest).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)

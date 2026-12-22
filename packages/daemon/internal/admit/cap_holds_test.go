@@ -46,15 +46,18 @@ func acceptingRoot(t *testing.T, pool *pgxpool.Pool, key string) {
 }
 
 // oweMemberStart queues the start of key's worker in the phase it stands in, as the transition
-// into that phase does (workflow.StartOrOwe): the one row that carries the task, which the
-// outbox holds unclaimable until key holds a row. stands is the phase the row names, which is
-// the issue's own except where a case is about a row the issue has moved past.
+// into that phase does: the entry into the phase raises the worker's entry on its run
+// (raiseOwedEntry), and the start names that entry (workflow.StartOrOwe): the one row that carries
+// the task, which the outbox holds unclaimable until key holds a row. stands is the phase the row
+// names, which is the issue's own except where a case is about a row the issue has moved past,
+// whose worker works no run there and so raises no entry.
 func oweMemberStart(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase) {
 	t.Helper()
+	role, task := recordtest.LineRole(stands), "Continue "+key+"."
 	inTx(t, pool, func(tx pgx.Tx) {
+		entry := raiseOwedEntry(t, tx, key, role, 1, task)
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start",
-			Tree: root, Role: recordtest.LineRole(stands), Generation: 1, Phase: stands, Task: "Continue " + key + ".",
-			Entry: 1}, fixedNow); err != nil {
+			Tree: root, Role: role, Generation: 1, Phase: stands, Task: task, Entry: entry}, fixedNow); err != nil {
 			t.Fatalf("owe %s a start: %v", key, err)
 		}
 	})

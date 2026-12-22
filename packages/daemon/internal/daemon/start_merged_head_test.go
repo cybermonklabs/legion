@@ -250,12 +250,17 @@ func nextChangeWorkspaceNotices(t *testing.T, r *adoptionRig, issue string) int 
 }
 
 // callerStartRow enqueues a next change's supervise start row for issue's implementer, carrying
-// StartAt at, as the outbox's supervise reads one (record.SuperviseRequest.StartAt).
+// StartAt at, as the outbox's supervise reads one (record.SuperviseRequest.StartAt). The change's
+// first start raised the implementer's entry on the run of its step, as the entry into a phase
+// does (workflow's enter), and the row names that run's task and entry (workflow's startRequest):
+// the outbox holds a start to that exact run (outboxStartStands).
 func callerStartRow(t *testing.T, r *adoptionRig, issue string, at *record.StartAt) {
 	t.Helper()
+	const task = "implement the next change"
+	run := seedEntryRun(t, r.pool, issue, claim.RoleImplementer, record.RunEntry{Entry: 1, Task: task, Given: task}, time.Time{})
 	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue, record.SuperviseRequest{Op: "start", Tree: issue,
-		Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1, Task: "implement the next change", StartAt: at},
-		time.Now().UTC()))
+		Role: claim.RoleImplementer, Generation: run.Ref.Generation(), Phase: phase.Implementing, PlanTask: run.Ref.Task().String(),
+		Entry: run.Entry.Entry, Task: task, StartAt: at}, time.Now().UTC()))
 }
 
 // callerIssue is a root of its own tree in implementing, with the merge snapshot merge, as a next

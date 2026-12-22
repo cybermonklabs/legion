@@ -178,7 +178,7 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 			shown := childOfStatusRoot(fencedIssue, "todo", 10)
 			statuses.issues[fencedIssue] = shown
 			recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
-				"grantId": h.controllerSession(), "issue": fencedIssue, "status": "backlog", "expectedSequence": row.sequence,
+				"grantId": h.controllerSession(), "issue": fencedIssue, "status": "icebox", "expectedSequence": row.sequence,
 			}, nil)
 			refusedSaying(t, recorder, http.StatusConflict, "ISSUE_CHANGED", row.says)
 			if len(statuses.writes) != 0 {
@@ -209,7 +209,7 @@ func TestASetStatusWithNoSequenceWritesNothing(t *testing.T) {
 		}{{"no sequence", nil}, {"sequence 0", 0}, {"sequence -3", -3}} {
 			t.Run(grant.name+", "+sequence.name, func(t *testing.T) {
 				h, _, statuses := statusHarness(t)
-				body := map[string]any{"grantId": grant.mint(t, h), "issue": statusChild, "status": "backlog"}
+				body := map[string]any{"grantId": grant.mint(t, h), "issue": statusChild, "status": "icebox"}
 				if sequence.value != nil {
 					body["expectedSequence"] = sequence.value
 				}
@@ -260,7 +260,7 @@ func TestAStatusWriteWithNoSequenceIsRefusedUnfenced(t *testing.T) {
 		want     statusCall
 	}{
 		{name: "set_status's write at sequence 0", route: setStatusRoute, grant: credential.Grant{Controller: true, Session: controllerSession}, asker: claim.RoleController,
-			want: statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: "controller session " + controllerSession}},
+			want: statusCall{route: "set_status", issue: statusChild, status: "icebox", caller: "controller session " + controllerSession}},
 		{name: "rerun_child's write at sequence -2", route: rerunChildRoute, grant: credential.Grant{Role: claim.RoleArchitect, Claim: "architect-token"}, asker: claim.RoleArchitect,
 			sequence: -2, want: statusCall{route: "rerun_child", issue: statusChild, status: "todo", caller: "architect claim architect-token", sequence: -2}},
 	} {

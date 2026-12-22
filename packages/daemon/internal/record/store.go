@@ -172,9 +172,9 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
-// issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); the lookup runs only where the copy names the phase the
+// issue_holds, which only the engine's three moves into held write (MarkHoldBegan: a failed claim's
+// hold, a parent's hold before its retro and the move of a task that leaves the issue held for
+// another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
 // (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
@@ -192,7 +192,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), ` +
+	`issues.ancestor_in_backlog, issues.backlog_at, issues.backlog_stopped`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -508,7 +509,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits,
+		&issue.AncestorInBacklog, &issue.BacklogAt, &issue.BacklogStopped); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -639,12 +641,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and
-// the step its stop ended, from its plan rows alone (RunningSteps, StoppedStep).
-var (
-	runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
-	stoppedStepSQL  = builtSQL("select " + pods.StoppedColumn("$1::text", "$2::bigint"))
-)
+var runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
@@ -663,7 +660,7 @@ func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, sta
 }
 
 // readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
-// (runningStepsSQL, stoppedStepSQL), decoded as pods.DecodeRunning reads it; what names what the
+// (runningStepsSQL), decoded as pods.DecodeRunning reads it; what names what the
 // read is of in its error. query is one of the SQL texts built at init.
 func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, issue Issue) ([]pods.RunningRow, bool, error) {
 	var raw []byte
@@ -675,50 +672,6 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
 	return rows, planned, nil
-}
-
-// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
-// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
-// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
-// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
-// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
-// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
-// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
-// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
-// first step first (workflow's stopTask); for task "" such a run walks the one task default on
-// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
-// task's step at the phase the hold is from. A stopped task's step is no running step
-// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
-// and that starts again only with its task, and the role a late report, a failed claim and an
-// operator's retry of that step each meet the stop with. ok is false for a task that is not
-// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
-// a run with no plan rows.
-func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
-	if task == "" && !HeldFor(issue, HoldTaskStopped) {
-		return RunningStep{}, false, nil
-	}
-	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
-	if err != nil {
-		return RunningStep{}, false, err
-	}
-	if !planned {
-		if task != "" {
-			return RunningStep{}, false, nil
-		}
-		standing := RunningOf(PhaseCopy{Phase: issue.Hold.From}, false, nil)
-		if len(standing) == 0 {
-			return RunningStep{}, false, nil
-		}
-		return standing[0], true, nil
-	}
-	for _, row := range rows {
-		step := stepOfRow(row)
-		if task == "" && step.Phase == issue.Hold.From || task != "" && step.Task == task {
-			return step, true, nil
-		}
-	}
-	return RunningStep{}, false, nil
 }
 
 // TaskActsOf reads the current task places in one statement.
@@ -755,25 +708,6 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
 	}
 	return acts, nil
-}
-
-// WorkingRoles reads the roles of the issue's running steps and any step its stop ended.
-func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
-	roles := issue.RolesAt(p)
-	if StandsAt(issue) != p {
-		return roles, nil
-	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue, "")
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
-}
-
-// WorksAt says whether role works a step of issue at p (WorkingRoles).
-func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := WorkingRoles(ctx, s, tx, issue, p)
-	return slices.Contains(roles, role), err
 }
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
@@ -1295,7 +1229,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
 // it is where the cap is applied (startWaitsForSlot). The store repeats this last rule (its
 // slotWaitingStart, which TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this
-// one), so the idle release keeps no pod for such a start. A start carrying work also waits behind
+// one), so no release keeps a pod for such a start. A start carrying work also waits behind
 // an earlier first-message start of that claim and generation (SuperviseRequest.FirstMessage)
 // while that row stands: the outbox finishes it once that message starts a turn, or once the
 // message's keep has ended and no turn can start from it. Supervise
@@ -1337,7 +1271,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 //
 // None of these rules holds back a row other than the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
-// worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
+// worker start waits for a slot still runs its close's end_session, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
 // The publish kind is written in as an SQL literal, as the pause rule's kinds are
 // (pauseFreeClause), so no statement's parameters move.
@@ -1385,8 +1319,8 @@ func supervisedClaimSQL(alias string) string {
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
-// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, a
-// suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
+// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, an
+// end_session stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
 // SQL, no daemon runs one of an issue's lifecycle rows beside another's lease of one — a daemon of

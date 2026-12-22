@@ -239,11 +239,12 @@ func TestTheRetroDescriptorSurvivesAClaimWithNoTaskOfItsPlan(t *testing.T) {
 	// The claim worked task a, which a later plan version removed while its retro stayed open.
 	// writeVersion never leaves that state, since it ends the retro of a task a version removes,
 	// so the test writes it by hand. Its stored run, not a phases row or the remaining merge
-	// task, keeps that completion outside the current plan.
+	// task, keeps that completion outside the current plan. record.Store.DeleteTasks removes only
+	// a waiting task, so task a is moved back to waiting at no act first.
 	ranStep(t, h, worker.issue, "a", 1, worker.token, false)
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, worker.issue, 1, "a"), "task replaced"); err != nil {
+		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, worker.issue, 1, "a"), record.TaskPlace{}, record.TaskWaiting); err != nil {
 			return err
 		}
 		if err := records.DeleteTasks(ctx, tx, worker.issue, 1, []string{"a"}); err != nil {

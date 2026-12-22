@@ -3,70 +3,24 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// stepStands answers supervise's Deps.StepStands from the record, in one read-only transaction: a
-// task carries the phase and the run (generation) it was queued for, and it is still the work of
-// its claim while the claim runs an open run of the issue at that phase and run whose task is
-// neither held nor stopped (stepStandsIn, over record.Store.StepStands). Once that run ended — its
-// task moved to another step, or a stop ended it — or its task is held, or the issue is on another
-// run, a delivery still queued for it is finished work and is dropped rather than sent. The step
-// is read by the run, never by the issue's phase: one role runs several phases — the implementer
-// runs implementing and retro, and the role the project's `production_check` named at the open
-// (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third; two tasks of one plan stand at two phases at once, each of its own
-// run. The run is compared too, against the issue's, because a re-admission can restart the
-// issue in the phase it stood in: a suspension that keeps a claim's queued task (supervise's
-// settle) would, without it, send the run that is over's task into the new run at the claim's next
-// start, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
-// A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
-// the one its claim's run stands on now (record.Store.RunOfClaim, the run the claim runs or last ran
-// at the task's generation, as the outbox's start fence reads it, startEntry) is work a later entry
-// has superseded, so it is dropped, which closes the window between the outbox's start fence and
-// the delivery. Such a task, and one that names a plan task (Delivery.PlanTask), is dropped too
-// where the claim ran no run at that generation, or that run is of another task or role than the
-// task names.
+// stepStands checks a delivery or start against its own task and entry, not the issue's phase
+// or the latest work of its claim. A delivery with generation zero uses the current generation.
+// An unrecorded issue is not workflow work, so the workflow does not refuse a start on it.
 // A task that names no plan task, as a release before deliveries named one queued it, is held to
 // the run it is provably of (unnamedTaskOf): the run its entry raised for its role where it keeps
 // an entry, else the one task whose steps its claim ran at the generation. A keyed agent's claim
 // that ran several tasks binds it to none, and it is dropped rather than sent to the task its
 // claim runs now: neither the issue's phase nor the role's newest run says whose work it was.
-//
-// A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
-// by hand through the API is not dropped for the step its issue stands at: the operator asked for
-// it, was answered 200, and dropping it would make the work silently not happen. An architect's
-// task belongs to no phase and names none for the same reason. This predicate is not the only
-// way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
-// is ending (supervise's settle).
-//
-// Nothing else on the delivery would answer this: the id names the task entry and nothing of the
-// step, and the task text is the workflow's prose. The phase is typed data, persisted with the
-// delivery, and no path rewrites it.
-//
-// The steps of a join stand at the phase of its first step, `testing` for tester+reviewer, so the
-// issue stays in it while a step that has reported waits for the other. So a task of the tester or
-// the reviewer is judged by the claim's own run too, never by the issue's phase: a task queued for
-// a step whose run has ended, one a provider error took back among them, holds no longer, since the
-// ladder would hand its agent the work it has reported. A start names no task (supervise's
-// startHolds, a delivery with no id), and is judged by the same read of its claim's run.
-//
-// A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
-// so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all.
-//
-// A marked merger (supervise.Claim.SignOffMarked) is held to its work's entry too, read in the same
-// transaction (signOffEntryHolds). A task or launch of an earlier entry no longer holds after
-// the task moves back out of merging and enters it again.
 func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	stands := true
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -82,14 +36,16 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
-			return err
+		entry := d.Entry
+		if entry == 0 {
+			entry = d.PhaseAssignmentEntry
 		}
-		if !stands && d.ID == "" {
-			stands, err = reportedJoinedStartStands(ctx, tx, w.records, *issue, generation, c, d)
-		}
-		if err != nil || !stands {
-			return err
+		role := d.Role
+		reportedJoin := d.ID == "" && d.ReportedJoin
+		if d.ID == "" && role == "" && d.Task == "" && entry == 0 && !d.NewsOnly &&
+			(c.Role == claim.RoleTester || c.Role == claim.RoleReviewer) {
+			// A legacy work-free start can only bring back the claim's own joined role.
+			role, reportedJoin = c.Role, true
 		}
 		if d.ID != "" && d.Phase != "" && d.PlanTask == "" {
 			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
@@ -99,30 +55,11 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			}
 			d.PlanTask = task
 		}
-		// A task of an entry its claim's run has left is dropped rather than sent, the rule the
-		// outbox's start fence judges a start of that entry by (entryHolds), under the same guard the
-		// fence reads it at (the outbox's start): only a task that carries an entry or a plan task and
-		// names a phase is held to it, against the run the claim runs or last ran at the generation,
-		// read as the fence reads it (startEntry, record.Store.RunOfClaim). It closes the window
-		// between that fence's read and the delivery: a move that raises the entry between them
-		// leaves the task dropped.
-		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
-			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
-			if err != nil {
-				return err
-			}
-			if !found || run.Ref.Generation() != generation ||
-				d.PlanTask != "" && run.Ref.Task().String() != d.PlanTask ||
-				d.Role != "" && run.Role != d.Role {
-				stands = false
-				return nil
-			}
-			if d.Entry > 0 {
-				stands = entryHolds(d.Entry, run.Entry.Entry)
-			}
-		}
-		if stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
-			stands, err = signOffEntryHolds(ctx, w.records, tx, *issue, c.SignOffMarkEntry)
+		run, holds, err := stepStandsIn(ctx, tx, w.records, record.RunScope{Issue: c.Issue, Generation: generation,
+			Claim: c.Token, Phase: d.Phase, PlanTask: d.PlanTask, Role: role, Entry: entry, ReportedJoin: reportedJoin})
+		stands = holds
+		if err == nil && stands && c.Role == claim.RoleMerger && d.Phase == phase.Merging && c.SignOffMarked() {
+			stands = signOffRunHolds(run, c.SignOffMarkEntry)
 		}
 		return err
 	}); err != nil {
@@ -154,96 +91,21 @@ func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c superv
 	return tasks[0], true, nil
 }
 
-// reportedJoinedStartStands preserves a start that brings a reported joined worker back while its
-// task still stands at that join. It never admits a queued task: those must not repeat the report.
-func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if c.Role != claim.RoleTester && c.Role != claim.RoleReviewer {
-		return false, nil
-	}
-	run, found, err := records.RunOfClaim(ctx, tx, issue.Key, generation, c.Token)
-	if err != nil || !found {
-		return false, err
-	}
-	if run.Mark != record.RunOpen || run.Role != c.Role || run.Ref.Kind() != record.PlaceStep ||
-		d.PlanTask != "" && d.PlanTask != run.Ref.Task().String() || d.Role != "" && d.Role != run.Role {
-		return false, nil
-	}
-	stored, err := records.Plan(ctx, tx, issue.Key, generation)
-	if err != nil || stored == nil {
-		return false, err
-	}
-	task, found := stored.TaskOf(run.Ref.Task().String())
-	if !found || task.State != record.TaskRunning || task.Place.Kind != record.PlaceStep ||
-		!slices.Contains(task.JoinReported, run.Ref.Position()) {
-		return false, nil
-	}
-	steps := stored.Steps[task.Task]
-	lead := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Position == task.Place.Position })
-	if lead < 0 || lead+1 >= len(steps) || !steps[lead+1].Together {
-		return false, nil
-	}
-	end := lead + 1
-	for end+1 < len(steps) && steps[end+1].Together {
-		end++
-	}
-	if run.Ref.Position() < steps[lead].Position || run.Ref.Position() > steps[end].Position {
-		return false, nil
-	}
-	leadRole := claim.Role(steps[lead].Role)
-	leadRun, found, err := records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	if err != nil {
-		return false, err
-	}
-	if found && leadRun.Ref.Generation() == generation &&
-		(leadRun.Mark == record.RunOpen || slices.Contains(task.JoinReported, task.Place.Position)) {
-		leadRole = leadRun.Role
-	}
-	at, ok := pods.RunPhase(record.PlaceStep, leadRole)
-	return ok && at == d.Phase, nil
-}
-
-// stepStandsIn is the one rule of whether the step a task or a start of token's claim was queued
-// for, at phase at on run generation of issue, still stands, read in tx: the claim runs an open
-// run there whose task is not held (record.Store.StepStands). Its two judges are
-// the supervisor's, of a delivery and of a start under the machine's lock (workflowRuntime's
-// stepStands, supervise.Deps.StepStands), and the outbox's, of a start row before it acts
-// (outbox's supervise).
-//
-// The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
-// its run open while the issue has left its phases, and decides a task of the retro phase on its
-// own: such a task stands where that retro was running at the close (its Entry set). The close
-// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so
-// this task is the retro's whole work: one the claim holds and no turn
-// has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
-// send's backoff, and one a provider error took back from the turn that had it, which goes again
-// on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its
-// turn's completion is the retro's report (api's servedRetroRun, on the record's entry). A retro
-// the close or the move into merging opened instead (Entry 0) is sent its own task of no phase,
-// and a task of the retro phase does not stand, though that retro's run is open, so the agent is
-// not handed the retro twice.
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
-	if at == phase.Retro {
-		retro, err := records.RunRetro(ctx, tx, issue, generation)
-		if err != nil {
-			return false, err
-		}
-		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+// stepStandsIn reads the exact run for ordinary phase work. A retro already running at the
+// close keeps its worker on the entry the close recorded, even after leaving the issue's
+// phases. A retro opened after the close (entry zero) gets a separate task of no phase.
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, scope record.RunScope) (record.Run, bool, error) {
+	if scope.Phase == phase.Retro {
+		stands, decided, err := records.RetainedRetroStands(ctx, tx, scope)
+		if err != nil || decided {
+			return record.Run{}, stands, err
 		}
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	return records.StandingRun(ctx, tx, scope)
 }
 
-// signOffEntryHolds is whether the merger of issue, read in tx, still stands on entry, given in the
-// issue's generation: the entry of the merger's start a sign-off mark was written for
-// (supervise.Claim.SignOffMarkEntry). A move back out of merging and each later entry into it
-// leave it.
-func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {
-	now, merger, err := roleEntryTx(ctx, tx, records, issue.Key, claim.RoleMerger)
-	if err != nil {
-		return false, err
-	}
-	return entry != 0 && now == entry && merger.Entry.Given != "" && merger.Ref.Generation() == issue.Generation, nil
+func signOffRunHolds(run record.Run, entry int64) bool {
+	return entry != 0 && run.Entry.Entry == entry && run.Entry.Given != ""
 }
 
 // lookHolds answers supervise's Deps.LookHolds from the issue and production check records in one
@@ -268,11 +130,22 @@ func (w *workflowRuntime) lookHolds(ctx context.Context, key string, look superv
 // daemon's clock. A root the record does not hold holds the task, as stepStands holds a task of an
 // issue it does not record.
 func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool, error) {
-	stands := true
+	return w.readRetroWake(ctx, key, nil)
+}
+
+func (w *workflowRuntime) readRetroWake(ctx context.Context, key string, generation *uint64) (bool, error) {
+	stands := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		root, err := w.records.Issue(ctx, tx, key)
-		if err != nil || root == nil {
+		if err != nil {
 			return err
+		}
+		if root == nil {
+			stands = generation == nil
+			return nil
+		}
+		if generation != nil && root.GenerationOf("start", claim.RoleArchitect) != *generation {
+			return nil
 		}
 		why, err := workflow.RetroWakeStands(ctx, w.records, tx, *root, w.clockNow())
 		stands = why == ""
@@ -296,19 +169,57 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // the record does not hold holds the task, as stepStands holds a task of an issue it does not
 // record.
 func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, run supervise.RetroRun) (bool, error) {
-	open := true
+	return w.readRetroAfterClose(ctx, key, run, "")
+}
+
+func (w *workflowRuntime) readRetroAfterClose(ctx context.Context, key string, run supervise.RetroRun, agent claim.Token) (bool, error) {
+	open := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
-		if err != nil || issue == nil {
+		if err != nil {
 			return err
+		}
+		if issue == nil {
+			open = agent == ""
+			return nil
 		}
 		retro, err := w.records.RunRetro(ctx, tx, key, uint64(run))
 		open = retro != nil && retro.Open() && record.RetroTaskHolds(*issue, uint64(run))
+		if open && agent != "" {
+			open = retro.AfterClose() && retro.Agent == agent
+		}
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read whether the retro of no phase, after the close or beside the merge, of run %d of %s is open: %w", run, key, err)
 	}
 	return open, nil
+}
+
+// specialStartHolds adds the accepted launch's identity to the existing workflow checks.
+func (w *workflowRuntime) specialStartHolds(ctx context.Context, key string, token claim.Token, start supervise.StartWork) (bool, error) {
+	switch fence := start.Fence; fence.Special {
+	case supervise.StartRetro:
+		return w.readRetroAfterClose(ctx, key, fence.RetroRun, token)
+	case supervise.StartRetroWake:
+		return w.readRetroWake(ctx, key, &start.Generation)
+	case supervise.StartCheckWake:
+		var holds bool
+		err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			issue, err := w.records.Issue(ctx, tx, key)
+			if err != nil || issue == nil {
+				return err
+			}
+			check, err := workflow.CheckWakeOf(ctx, w.records, tx, *issue, token, fence.CheckLook.OpenedAt)
+			holds = check != nil && check.Role == fence.Role
+			return err
+		})
+		if err != nil {
+			return false, fmt.Errorf("read the check between looks for claim %s: %w", token, err)
+		}
+		return holds, nil
+	default:
+		return false, nil
+	}
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -338,6 +249,23 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
 	}
 	return hears, nil
+}
+
+// rootRun answers supervise's Deps.RootRun from the issue record: the run the root's architect of
+// c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which is the run a root
+// architect's task is stamped with (the workflow's start of it, record.Issue.GenerationOf), and
+// which such a task held by a launch that waited across the tree's close and reopen must be of to
+// launch the claim. A root's next change raises the root's own generation and leaves this run. A
+// tree no issue backs stands in no run, and answers 0.
+func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
+	root, err := w.recordedIssue(ctx, c.Tree)
+	if err != nil {
+		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+	}
+	if root == nil {
+		return 0, nil
+	}
+	return root.ArchitectGeneration(), nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
@@ -402,12 +330,12 @@ func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim
 
 // openStepRun is the run token's claim works at an open step of issue's run generation, and that
 // step's phase: the run the claim runs or last ran there (record.Store.RunOfClaim) is open and of
-// that run, its kind and role name a phase, and its step still stands at that phase
-// (record.Store.StepStands). works is false for a claim that works no such step: one whose step
-// has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
-// the one statement of that rule for the reader that asks whether a claim works its issue now:
-// the background hold of another claim's adoption of the issue's working copy
-// (workflowRuntime.worksCurrentRun).
+// that run, its kind and role name a phase, and it still stands at that phase as the one open run
+// of its task and role there (record.Store.StandingRun). works is false for a claim that works no
+// such step: one whose step has ended, one whose run is of an earlier run of the issue, and one
+// that ran no step of it. It is the one statement of that rule for the reader that asks whether a
+// claim works its issue now: the background hold of another claim's adoption of the issue's
+// working copy (workflowRuntime.worksCurrentRun).
 func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
 	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)
@@ -418,7 +346,8 @@ func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue str
 	if !known {
 		return record.Run{}, "", false, nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue, generation, token, at)
+	_, stands, err := records.StandingRun(ctx, tx, record.RunScope{Issue: issue, Generation: generation, Claim: token,
+		Phase: at, PlanTask: run.Ref.Task().String(), Role: run.Role})
 	if err != nil || !stands {
 		return record.Run{}, "", false, err
 	}

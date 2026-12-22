@@ -62,28 +62,26 @@ func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx conte
 	}
 }
 
-// laterVersionDropsC is the store writes of the owner's stop of task d (taskStopped's StopTask)
-// and of a later version that changes d's needs to a alone (planGiven: givenRows through PutPlan,
-// then the move of the changed stopped task to its first step, whose step waits for the join of its
-// needs again, one attempt after the last).
+// laterVersionDropsC sets up a replacement join of a waiting task with changed prerequisites.
 func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) error {
 	issue := taskBranchIssue
-	v2 := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+	now := time.Now()
+	version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: now}
 	rows, steps := plannedRows(2, []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a"}}})
 	task, err := recordtest.TaskOf(ctx, tx, rig.records, issue.Key, issue.Generation, "d")
 	if err != nil {
 		return err
 	}
-	if err := rig.records.StopTask(ctx, tx, task, "task d of LEGION-208 was stopped by its owner"); err != nil {
+	if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{}, record.TaskWaiting); err != nil {
 		return err
 	}
-	if err := rig.records.PutPlan(ctx, tx, v2, rows, steps); err != nil {
+	if err := rig.records.PutPlan(ctx, tx, version, rows, steps); err != nil {
 		return err
 	}
 	if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 		return err
 	}
-	_, err = rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "d", time.Now())
+	_, err = rig.records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "d", now)
 	return err
 }
 
@@ -227,12 +225,15 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 	})
 }
 
-// The end of the join applies under the lock every fact applies under, not merely again: a later
-// version whose fact holds that lock when the row comes to apply it is the version the end of the
-// join reads, so the row waits for the fact's commit, and its end changes nothing, since the task
-// no longer waits for that join; the row of the task's next join joins the needs the task holds
-// then. An end read beside the lock would read the version the fact has
-// not committed yet, and write c's conflict onto a task that no longer needs c.
+// The end of the join applies under the lock every fact applies under, not merely again: a
+// re-admission whose fact holds that lock when the row comes to apply its end is the record the end
+// reads, so the row waits for the fact's commit, and its end, of the generation the issue left,
+// changes nothing at either generation; the row of the join the carried task waits for at the new
+// generation then records what that join finds. An end read beside the lock would read the
+// generation the fact has not left yet, and write c's conflict onto task d there. The fact is a
+// re-admission because a later version cannot change the needs of a running task
+// (plan.RunningChange), so a re-admission is the fact that can land while such a task's join row
+// is out.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	held := make(chan pgx.Tx, 1)
@@ -240,14 +241,14 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		ctx := context.Background()
 		tx, err := rig.pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 		if err != nil {
-			t.Errorf("begin the later version's fact: %v", err)
+			t.Errorf("begin the re-admission's fact: %v", err)
 			return
 		}
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			t.Errorf("take the fact lock: %v", err)
 		}
-		if err := laterVersionDropsC(ctx, rig, tx); err != nil {
-			t.Errorf("give the later version that drops c from d's needs: %v", err)
+		if err := readmitted(ctx, rig, tx, true); err != nil {
+			t.Errorf("re-admit the orphan with its run: %v", err)
 		}
 		held <- tx
 	}, twoNeeds...)
@@ -262,7 +263,7 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	select {
 	case fact = <-held:
 	case err := <-done:
-		t.Fatalf("the row answered %v before the later version's fact held the lock", err)
+		t.Fatalf("the row answered %v before the re-admission's fact held the lock", err)
 	}
 	testwait.Eventually(t, "the row's write to wait for the fact that holds the lock", func() bool {
 		var waiting int
@@ -273,19 +274,32 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		return waiting == 1
 	})
 	if err := fact.Commit(context.Background()); err != nil {
-		t.Fatalf("commit the later version's fact: %v", err)
+		t.Fatalf("commit the re-admission's fact: %v", err)
 	}
 
 	err = <-done
 
-	holdsOnlyItsNeeds(t, rig)
 	if err != nil {
-		t.Errorf("the row whose task a fact changed while it waited to apply its end answered %v, want it run: its end changes nothing", err)
+		t.Errorf("the row whose issue a fact re-admitted while it waited to apply its end answered %v, want it run: its end changes nothing", err)
 	}
-	rig.run(t, "d")
-	d := rig.task(t, "d")
-	if d.PlanVersion != 2 || !slices.Equal(d.Needs, []string{"a"}) || len(d.JoinConflicts) != 0 {
-		t.Fatalf("task d after the row's next run = version %d, needs %v, join conflicts %v; want version 2, needs [a], none", d.PlanVersion, d.Needs, d.JoinConflicts)
+	for _, generation := range []uint64{taskBranchIssue.Generation, taskBranchIssue.Generation + 1} {
+		if got := rig.taskAt(t, generation, "d").JoinConflicts; len(got) != 0 {
+			t.Errorf("task d at generation %d holds join conflicts %v after the row of generation %d, want none: that join ended at a generation the issue left",
+				generation, got, taskBranchIssue.Generation)
+		}
+	}
+	next := taskBranchIssue.Generation + 1
+	row, err = rig.queueAt(next, "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("execute the branch row of task d at generation %d: %v", next, err)
+	}
+	d := rig.taskAt(t, next, "d")
+	if !slices.Equal(d.Needs, []string{"a", "c"}) || !slices.Equal(d.JoinConflicts, []string{"c"}) {
+		t.Fatalf("task d at generation %d after its own row = needs %v, join conflicts %v; want needs [a c] and the conflict of c, whose work its branch lacks",
+			next, d.Needs, d.JoinConflicts)
 	}
 	if head := rig.github.Head(t, d.BranchOf(taskBranchIssue.Key)); head != a {
 		t.Fatalf("task d's branch stands at %q, want task a's head %s", head, a)

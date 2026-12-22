@@ -104,7 +104,7 @@ func wakeReason(c *Claim) WakeReason {
 
 // placeFor is the place a paced launch of this claim waits in. A saved position from an earlier
 // boot replaces a still-waiting carried place. Otherwise the caller's carried place wins, or the
-// unspent position a stop or a fresh session's suspension kept (Machine.keptPlace) is rejoined when
+// unspent position a stop or a fresh session's end kept (Machine.keptPlace) is rejoined when
 // the caller carried none. The kept position returns in First where it was kept there or the
 // claim's current reason names First, and in Second otherwise. A position
 // spent before Rejoin joins afresh, as does a launch with no position. A carried place that waits

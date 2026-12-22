@@ -63,11 +63,12 @@ import (
 // for the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging. A role a start
 // already covers (StartFor) gets no second.
 //
-// The sweep marks closed trees before the boot reads them. The boot stops only the
-// task starts whose role or model is still missing, holds each issue not at done whose plan of
-// two or more tasks records no needs (holdSinksAtBoot), so it starts no role of one and its line
-// counts it, hands back refused starts the deployment can now satisfy, and then reads the queued
-// owners for status repair.
+// The sweep marks closed trees before the boot reads them. The boot stops no task for a role or a
+// model the deployment no longer defines: a step already at work goes on in its own session, and a
+// step that comes due later is refused at its start (refuseLostStart). It holds each issue not at
+// done whose plan of two or more tasks records no needs (holdSinksAtBoot), so it starts no role of
+// one and its line counts it, hands back refused starts the deployment can now satisfy, and then
+// reads the queued owners for status repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -75,7 +76,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.sweepMerged(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.stopLostRoles(ctx, tx); err != nil {
+	if err := e.reportPlanRoleShadows(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
@@ -124,10 +125,16 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 // claim the boot's own relaunch takes up (Config.BootRelaunches) is passed over: the boot released
 // a launch the previous daemon left unfinished to queued, and relaunches it itself
 // (internal/daemon's launchUnfinished), so a start row beside that relaunch would be a second start
-// of the one launch. That row waits on the relaunch's decision under the claim's lock while it
+// of one launch. That row waits on the relaunch's decision under the claim's lock while it
 // holds a lane of the outbox, and until it runs it covers the role, so the claim's ready gives the
 // worker no phase task (queuedRowCovers). The ready of the relaunched claim gives it that task
-// (readyWorkerTask), and a claim whose relaunch was decided and left it queued is started here.
+// (readyWorkerTask), and a claim whose relaunch was decided and left it queued is started here. A
+// claim of a step whose role or model the deployment no longer defines is started neither: the
+// step's start is handed to the workflow core (start, handOff), as every start the core did not owe
+// is, and the core's door refuses it (StartHandedStep, refuseLostStart), so no agent launches, the
+// start stays owed and the controller is told once. A step whose start the core already owes
+// refused (CoreEvents.Refused) was told once already, and the boot's hand-back judged it before
+// this (handBackRefusedStarts), so it is handed nothing again.
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()
@@ -137,6 +144,19 @@ func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseO
 			continue
 		}
 		if !StartFor(owner.run, owner.root, issue.Generation, at) {
+			continue
+		}
+		step := owner.scope.of(owner.role)
+		if _, _, lost := step.walk.lostWork(step.walk.Place, e.cfg.Deployment); lost {
+			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, step.walk.Task, step.walk.Place)
+			if err != nil {
+				return err
+			}
+			if !refused {
+				if err := e.start(ctx, tx, step, owner.role, record.WaitedStart{StepWaitFrom: at}, taskPull{}); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)
@@ -164,7 +184,7 @@ func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseO
 // deployment is set when the engine is built, so a boot is where a role or a model comes back. Each
 // starts once, on the refused start's own obligation, where this deployment defines its role or
 // lists its model; the pass over the runs no start counted opened none for it
-// (OpenUncountedRuns). A start stopLostRoles stopped before it stands stopped, and starts nothing.
+// (OpenUncountedRuns). A start the deployment still refuses starts nothing and tells nothing again.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core
@@ -432,7 +452,7 @@ func (e *Engine) queuedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwners,
 }
 
 // queuedPhaseOwnersOf is queuedPhaseOwners over issues, every issue the store holds.
-func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue) (phaseOwners, error) {
+func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []record.Issue, only ...string) (phaseOwners, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
@@ -443,7 +463,10 @@ func (e *Engine) queuedPhaseOwnersOf(ctx context.Context, tx pgx.Tx, issues []re
 	}
 	owners := phaseOwners{issues: issues, running: record.RunningRoots(issues, facts)}
 	for _, issue := range issues {
-		if len(OpenStepsOf(issue)) == 0 || record.OutOfWorkflow(issue.Status) {
+		if len(only) != 0 && issue.Key != only[0] {
+			continue
+		}
+		if len(OpenStepsOf(issue)) == 0 || !record.WantsAgents(issue) || issue.BacklogAt != nil {
 			continue
 		}
 		root, ok := byKey[issue.Tree]

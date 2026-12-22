@@ -118,7 +118,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 			branch := claim.IssueBranch(tc.key)
 			h, facts := newHandoffHarness(t, branchGitHub(t, branch, tc.listed...), nil, nil)
 			seedIssueAt(t, h, tc.key, phase.Implementing)
-			seedTaskPlan(t, h, tc.key, taskStanding{task: "a", state: record.TaskRunning, place: 1})
+			seedTaskPlan(t, h, tc.key, taskStanding{task: "a", place: 1})
 			if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				records := record.NewStore()
 				for _, pr := range tc.recorded {

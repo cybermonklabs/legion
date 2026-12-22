@@ -55,7 +55,6 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 			t.Fatalf("the identities of the three tasks a are %+v, want three different ones", ids)
 		}
 		step2 := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-		const why = "stopped through its own identity"
 		for _, op := range []struct {
 			name  string
 			write func(record.TaskID) error
@@ -67,8 +66,6 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskHeld, record.HoldEscalated }},
 			{"ReleaseTask", func(id record.TaskID) error { return records.ReleaseTask(ctx, tx, id) },
 				func(row *record.PlanTask) { row.State, row.HoldReason = record.TaskRunning, "" }},
-			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why) },
-				func(row *record.PlanTask) { row.State, row.StoppedReason, row.HoldReason = record.TaskStopped, why, "" }},
 		} {
 			for named, by := range targets {
 				must(t, op.write(ids[named]))
@@ -243,14 +240,10 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		version, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		tasks[0].State = record.TaskRunning
-		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "b", PlanVersion: 1,
-			BlockText: "A task stopped before its first run.", State: record.TaskWaiting})
 		putPlan(t, tx, version, tasks, steps)
 		a, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "a")
 		must(t, err)
 		branch, err := records.AssignTaskBranch(ctx, tx, a)
-		must(t, err)
-		b, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "b")
 		must(t, err)
 		pr := record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 41, Branch: branch,
 			HeadSHA: "head", State: record.PullRequestOpen, MergeState: record.MergeStateClean, Failing: []string{}}
@@ -280,10 +273,6 @@ func TestTaskOpsWorkBeforeAnyRunAndFirstStartIssuesAStepRef(t *testing.T) {
 		}
 		if got, err := records.PullRequestRowOfTask(ctx, tx, a); err != nil || got == nil || got.Number != pr.Number {
 			t.Fatalf("PullRequestRowOfTask before a run = %+v, %v; want #%d", got, err, pr.Number)
-		}
-		must(t, records.StopTask(ctx, tx, b, "stopped before its first run"))
-		if stopped := taskOf(t, tx, issue.Key, issue.Generation, "b"); stopped.State != record.TaskStopped || stopped.Place.Started() {
-			t.Fatalf("the pre-run stop reads %+v, want stopped at no act", stopped)
 		}
 		noRuns()
 

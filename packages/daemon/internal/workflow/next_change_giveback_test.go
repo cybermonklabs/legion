@@ -15,8 +15,8 @@ import (
 
 // On an open next change that has not passed its last step, a defect a version gives back joins
 // that same change (D7): the change carries c-after's fail, and its task a, which needs task b,
-// done, returns out of its retro carrying the defect its implementer reported there. The owner
-// stops a, and a version that removes a and keeps b gives the defect back (record.DeleteTasks), so
+// done, returns out of its retro carrying the defect its implementer reported there. When its
+// attempt is canceled and version 2 removes a, the defect returns (record.DeleteTasks), so
 // no generation carries it. The change stands in implementing, and the controller's tick, the
 // change's next judge (judgeEachOnChecks, judgeOpenChange), joins the defect to the change
 // (joinReasons): the change's generation carries it, the owning architect's next-change notice
@@ -64,7 +64,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	if row := defect("after the return"); row.carriedBy != changeGeneration || row.merged {
 		t.Fatalf("defect %d after the return = %+v, want it carried by the change, generation %d, for a", id, row, changeGeneration)
 	}
-	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
+	endAttemptBeforeReplan(t, rig, changeGeneration, "a")
 	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), block("c", "", "b"))))
 	if row := defect("after version 2 removed a"); row.carriedBy != 0 || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after version 2 = %+v, want it given back: open and carried by no generation", id, row)
@@ -99,4 +99,23 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	if row := defect("after the change merged"); row.carriedBy != changeGeneration || !row.merged {
 		t.Fatalf("defect %d after the change merged = %+v, want it carried by generation %d and merged", id, row, changeGeneration)
 	}
+}
+
+func endAttemptBeforeReplan(t *testing.T, rig *waitRig, generation uint64, task string) {
+	t.Helper()
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		runs, err := records.OpenRuns(t.Context(), tx, []string{waitRoot})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Generation() == generation && run.Ref.Place().Task == task {
+				if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, waitRoot, generation, task), record.TaskPlace{}, record.TaskWaiting)
+	})
 }

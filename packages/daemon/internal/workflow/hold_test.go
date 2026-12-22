@@ -681,11 +681,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // implementing. The release writes the status of the phase it ends in, in_progress over the todo
 // Dispatch shows, beside the move's own row, which observes the record's needs_review.
 //
-// A todo on a root held for its stopped task is no such release either (planHold), and it takes
-// one of two roads. A task whose work ran starts again at its first step and raises its pass
-// (startAtFirstStep; TestATodoOnAStoppedRootStartsItsTaskAtStepOne). A task stopped before its first
-// step went out waits for that step again and raises nothing (waitForFirstStep;
-// TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
+// A todo on a root held before its retro (record.HoldForChildren) is no such release either
+// (planHold): the hold stays until nothing holds the root, and nothing is raised. A todo on a root
+// held before its task's first act went out ends the hold into the wait for that act and raises
+// nothing (retryPhase, waitAtNoAct).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -854,7 +853,7 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
 			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 				Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
+					"If it keeps failing to start, ask a person or the project controller whether to move LEGION-209 to backlog."}},
 		},
 		{
 			// The second failure finds the start the first queued still queued, and its notice says
@@ -863,10 +862,10 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: the daemon starts it again now, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"If it keeps failing to start, ask a person or the project controller whether to move LEGION-209 to backlog."},
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
 					Reason: "LEGION-209's own architect failed at its acceptance, which only it is told: a start of it is queued already, and its notices come to you until it runs again. " +
-						"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"},
+						"If it keeps failing to start, ask a person or the project controller whether to move LEGION-209 to backlog."},
 			},
 		},
 	} {

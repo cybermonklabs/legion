@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
     A lost-session notice tells the issue and its architect which keyed agent lost its session.
-    Workspace decline notices track the claim, not just its role. Pod close, task stop, and
-    production check retirement target the claims they affect. An empty claim in a workspace
+    Workspace decline notices track the claim, not just its role. Pod close and production check
+    retirement target the claims they affect. An empty claim in a workspace
     decline means the role's own claim. A read of the same work for the role's own claim after
     the upgrade does not repeat a standing decline's notice. Stop every daemon that uses the
     database before running either migration's rollback block. The historical backstop rollback

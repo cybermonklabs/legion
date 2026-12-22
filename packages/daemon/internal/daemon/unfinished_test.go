@@ -35,6 +35,7 @@ func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Rol
 	putClaim(t, cfg, supervise.Claim{
 		Token: token, Project: project, Tree: "LEGION-1", Issue: issue, Role: role,
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken(bootToken),
+		LaunchFrom: supervise.LaunchFrom{Origin: "automatic"},
 	})
 	writePrompt(t, cfg, token)
 	return token, bootToken
@@ -354,17 +355,20 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 // lives, and the relaunch ends that process before it starts the next generation, so the next
 // generation's hello is admitted and registers, and the old process's token is refused as stale.
 // The store refuses the release at first, which holds the window open: a successful boot
-// reconciliation, restoration closed, the release retried at each orphan sweep.
+// reconciliation, restoration closed, and the claim launching with no process until the machine
+// rebuilt over its row relaunches it at the probe interval, which the test lets come only after
+// its reads of the claim (relaunchClock, relaunch).
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}
 	var record built
 	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 20 * time.Millisecond
+	clock := relaunchClock()
+	o.clock = clock
 	d := startDaemon(t, cfg, o)
 
 	old := dialShim(t, record.address, oldBootToken)
@@ -384,8 +388,13 @@ func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocks
 	rt.earlier[token] = old.conn
 	rt.mu.Unlock()
 
+	// The refusal rebuilt the machine over the row, and the rebuild armed its relaunch: only then is
+	// the trigger removed, so the release the test lets through is the one the refusal left waiting.
+	testwait.Eventually(t, "the machine rebuilt over the refused release to arm its relaunch", func() bool {
+		return clock.liveOfKind(supervise.TimerRelaunch) > 0
+	})
 	letRelease()
-	testwait.Eventually(t, "the claim to relaunch once the store takes its release", func() bool {
+	relaunch(t, clock, cfg.ProbeInterval, "the claim to relaunch once the store takes its release", func() bool {
 		c := d.claim(token)
 		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})

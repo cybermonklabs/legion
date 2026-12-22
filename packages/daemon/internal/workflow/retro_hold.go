@@ -212,7 +212,7 @@ func (w heldParentWait) reason() string {
 // daemon's mirror of Dispatch alone, which no settle of the engine reads. The release itself is
 // releaseHeld.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
-	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
+	if !record.HeldForChildren(parent) || !record.WantsAgents(parent) {
 		return false, nil
 	}
 	root, err := e.store.Issue(ctx, tx, parent.Tree)

@@ -47,8 +47,10 @@
 //   - Told, by (Kind, Key): each message the attestation sends once already sent, from
 //     processed_events (record.Store.MarkProcessed) under the source the Kind names: an input's head
 //     told to the tasks that need it, and a rejection that returns nothing told to the reviewer.
-//   - OutOfWorkflow: the issue is out of the workflow, record.InWorkflow false: its Dispatch status
-//     (issues.status) is one record.OutOfWorkflow names, or its phase is done.
+//   - OutOfWorkflow: the issue takes no agents, record.WantsAgents false: its Dispatch status
+//     (issues.status) is one record.OutOfWorkflow names, its phase is done, or Dispatch parks it in
+//     backlog, itself or through an ancestor (record.Issue.WantsBacklogStop), which keeps its work,
+//     its claims and its evidence in the workflow while it takes no agents.
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,

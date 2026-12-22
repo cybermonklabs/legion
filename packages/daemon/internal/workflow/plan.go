@@ -86,8 +86,8 @@ func (e *Engine) groupOf(ctx context.Context, tx pgx.Tx, issue string) (record.A
 // takesNoPlan says whether group, an issue's row of groupOf, sets how the issue is done: the arm
 // runs the project's default steps, and the issue takes from its owner no plan but a version that
 // changes nothing but the text of its running task default (versionRefusal). It is the one answer
-// the three readers of the group read — the first step (planFirstStep), register_plan (planGiven)
-// and stop_task (taskStopped) —
+// the two readers of the group read — the first step (planFirstStep) and register_plan
+// (planGiven) —
 // and it holds only the word this release carries out: the loader refuses `owner-alone`
 // (config's readVariants), so no draw of this release writes it.
 func takesNoPlan(group record.Assignment) bool {
@@ -159,8 +159,7 @@ func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue re
 // generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
 // none (defaultRows), a plan of another generation carried from its start (CarryPlan without
 // carried), and the generation's own rows kept as they are. It gives no task its branch: each task
-// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
-// (taskStopped) take the first plan through it.
+// takes its own at its start (startTaskCopy). planFirstStep takes the first plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -308,8 +307,8 @@ func namedOnce(versions []record.PlanVersion) string {
 		// order, but its issue's group takes no plan. That group is drawn in the transaction that
 		// records the issue (drawExperiments). From then on versionRefusal takes only a version it
 		// stores with the source default (one that changes nothing but the text of the running task
-		// default, and that version given again, retakesDefault), refuses every other give
-		// PLAN_NOT_TAKEN, and taskStopped refuses every stop_task. Both lists are read from
+		// default, and that version given again, retakesDefault) and refuses every other give
+		// PLAN_NOT_TAKEN. Both lists are read from
 		// PlansInForce, which reads only versions of the source owner (record's inForce), so no
 		// version taken after the record is in them. So an owner's plan of such an issue was given
 		// before the record, at generation 0, and nothing carries it: its first step passes it over
@@ -431,14 +430,7 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
-// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
-// acceptance, it waits in place of its retro while a hold on its acceptance holds it
-// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
-// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
-// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
-// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
-// run with no plan rows holds no task, so no plan holds it.
+// planHold reports a plan task waiting on the issue's children, not a failed claim.
 //
 // The hold of an issue for its plan's unrecorded needs (record.HoldPlanSinks) is not one:
 // it is the issue's, and each task of it stands at its step with its run open, its worker keeping
@@ -453,30 +445,22 @@ func planHold(s TaskScope) bool {
 		return false
 	}
 	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
+	return record.HeldForOf(at, hold, record.HoldForChildren)
 }
 
-// planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
-// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it,
-// and nil for any other hold. A retry would start the role of the phase the hold is from and an
-// escalation would overwrite the reason, so each is refused with what starts the work again: for a
-// stopped task a later version of its plan (RetryOfStoppedTask), and for a parent held for its
-// children why it still waits (heldParentWait's refusal). An issue held for its plan's unrecorded
-// needs never reaches it: each caller refuses that hold first (sinksHeldCall,
-// restartPhase).
+// planHoldRefusal explains the children's wait; retrying a claim will not complete it. An issue
+// held for its plan's unrecorded needs never reaches it: each caller refuses that hold first
+// (sinksHeldCall, restartPhase).
 func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
+	issue := s.issue
 	if !planHold(s) {
 		return nil, nil
 	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
+	wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
+	if err != nil {
+		return nil, err
 	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return wait.refusal(), nil
 }
 
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting

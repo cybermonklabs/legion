@@ -136,6 +136,7 @@ func firstRequest(r *http.Request) *http.Request {
 func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("project", project)
+	query.Set("ancestor_in_backlog", "true")
 	return c.listIssues(ctx, query, statuses)
 }
 
@@ -144,6 +145,7 @@ func (c *HTTPClient) ListIssues(ctx context.Context, project string, statuses []
 func (c *HTTPClient) ListChildren(ctx context.Context, parent string) ([]IssueSummary, error) {
 	query := url.Values{}
 	query.Set("parent", parent)
+	query.Set("ancestor_in_backlog", "true")
 	return c.listIssues(ctx, query, nil)
 }
 
@@ -532,11 +534,26 @@ type ProjectControllerRecord struct {
 // A nil session revokes the binding. Only a workflow with a broker credential calls this method.
 // Dispatch can retain a different binding or revision when it ignores a stale publication.
 func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+	return c.putProjectController(ctx, project, session, revision)
+}
+
+func (c *HTTPClient) PutStopOnlyController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+	if session == nil {
+		return c.PutProjectController(ctx, project, nil, revision)
+	}
+	// An old server rejects this same request when it parses session as a string.
+	return c.putProjectController(ctx, project, struct {
+		ID        string `json:"id"`
+		P0Enabled bool   `json:"p0_enabled"`
+	}{ID: *session}, revision)
+}
+
+func (c *HTTPClient) putProjectController(ctx context.Context, project string, session any, revision int64) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  *string `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
+		Session  any   `json:"session"`
+		Revision int64 `json:"revision"`
+		Actor    actor `json:"actor"`
 	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}

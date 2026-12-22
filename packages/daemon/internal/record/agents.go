@@ -77,7 +77,7 @@ type KeyName struct {
 // recorded is one with no key that was given a key's name in a later version, the name stays the
 // key's only while the key's earlier row, or its lasting record, stands. A name only agents with
 // no key held is free for their role, a numbered one as
-// much as the role's own: a new task's agent with no key takes the name of a stopped task's agent
+// much as the role's own: a new task's agent with no key takes the name of a replaced task's agent
 // of its role, and the claim of that name starts it in a session of its own
 // (supervise.Claim.SessionAgent), so each later agent with no key of a role needs no new number,
 // and so no new slot of its pod.

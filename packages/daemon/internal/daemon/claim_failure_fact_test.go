@@ -71,7 +71,7 @@ func TestTheHeldNoticeNamesTheFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(planner, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: planner, From: supervise.AutomaticLaunch()}); err != nil {
 		t.Fatalf("spawn the planner: %v", err)
 	}
 	// The first stale registration is relaunched uncharged, the second charges one launch

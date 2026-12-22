@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -27,8 +28,8 @@ import (
 // start this writes, and each start it leaves to a later fact, whose wait keeps the re-admission:
 // the return out of awaiting_children of a root whose open children hold the retried phase
 // (record.ChildrenWait.Readmission), a step that waits for its agent (record.WaitedStart), and the
-// first step of a stopped task left waiting at no act, which admission or a need's completion
-// starts (waitAtNoAct, startReady).
+// first step of a task held before that step went out, left waiting at no act, which admission or
+// a need's completion starts (waitAtNoAct, startReady).
 //
 // The observation is taken into the value the retry writes (observedIssue), so the one row this
 // transaction writes for the issue carries both: the recorded status kept, which stops
@@ -52,11 +53,7 @@ import (
 // would have written is the one the record already held it was dropped at the queue and there is
 // no row at all. The row this line queues names the todo, so it is the one that writes.
 //
-// A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held for
-// its stopped task ends the stop: a task whose work ran starts again at its first step
-// (startAtFirstStep), and a task stopped before its first step went out waits for that step again
-// (waitForFirstStep). Where a step of that task names a role the deployment no longer defines,
-// the stop stands instead and the owner is told again (keepLostStop). A todo on a root held before
+// A hold of the root's plan (planHold) is not a failure a retry answers. A todo on a root held before
 // its retro (record.HoldForChildren) leaves the hold, since the retro starts by itself once nothing
 // holds the root, keeps the observation, and logs why. It queues the status the record keeps, the
 // last step's, over the todo, with the reason the hold still stands posted beside it
@@ -66,12 +63,12 @@ import (
 // them (StartHeldRetro), and finds the board at it only once this row has put it back.
 //
 // A todo on a root held before its task's first act went out, from admitted or from no phase the
-// record knows (record.PlanTask.HoldOriginUnknown), ends the hold into the wait for that act, as a
-// task stopped there waits (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
+// record knows (record.PlanTask.HoldOriginUnknown), ends the hold into the wait for that act
+// (retryPhase, waitAtNoAct): nothing ran to start again, the todo's
 // re-admission waits on the task for its first step, and admitted has no status to queue.
 //
-// A root whose plan holds several tasks is held where no task runs and one is held or stopped
-// (issuePhaseOfTasks), so its hold is that of its held and stopped tasks together. The todo names
+// A root whose plan holds several tasks is held where no task runs and one is held
+// (issuePhaseOfTasks), so its hold is that of its held tasks together. The todo names
 // no task, so each is released in task id order on its scope, by the rule above, as the one task
 // of a plan of one is released. Each scope holds the observed issue; after the first release it
 // is read again from the record the preceding release wrote, with the observation (scopeAgain),
@@ -136,7 +133,7 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 		switch {
 		case !planHold(s) && w.Stored && !w.Place.Started():
 			// A task held before its first act went out has nothing of it to start again: it goes
-			// back into the wait for that act, as a task stopped there does (retryPhase, waitAtNoAct),
+			// back into the wait for that act (retryPhase, waitAtNoAct),
 			// and admitted, where its issue then stands, has no status of its own to write over the
 			// todo. A hold whose origin is unknown ends so too, and recovers none.
 			if _, err := e.retryPhase(ctx, tx, s, releaseReason, false, ""); err != nil {
@@ -167,19 +164,6 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 			if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, wait.reason())); err != nil {
 				return err
 			}
-		default:
-			lost, isLost := w.lostFrom(1, e.cfg.Deployment)
-			switch {
-			case isLost:
-				err = e.keepLostStop(ctx, tx, s, lost, fact)
-			case !w.Place.Started():
-				err = e.waitForFirstStep(ctx, tx, s, restartReason)
-			default:
-				err = e.startAtFirstStep(ctx, tx, s, restartReason)
-			}
-			if err != nil {
-				return err
-			}
 		}
 	}
 	switch {
@@ -202,15 +186,10 @@ const releaseReason = "the issue was set to todo while its phase was held"
 // restarted role's task and the log line of the retry carry.
 const operatorRetryReason = "the operator retried this phase's worker"
 
-// restartReason is the daemon's own reason for a todo's end of a stopped task's stop, which the task
-// of its first step's worker and the log line of the restart carry, for the same reason, and the log
-// line of a task stopped before its first step that waits for that step again.
-const restartReason = "the issue was set to todo while its task was stopped"
-
 // retryOrEscalate is the architect's decision on a held issue: a retry restores the phase the
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
 // `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
-// stopped task or a parent held for its children, is neither one's to release, and both are
+// parent held for its children, is neither one's to release, and is
 // refused (planHoldRefusal) with nothing changed. The decision is of one held task (heldScope),
 // read on its scope with the stored issue, whatever the plan's count of tasks: the task it
 // names, else the one held task of the run. A decision that names no task while two or more are
@@ -239,10 +218,7 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		// The role the hold is from is the role of the step that works the held task there
 		// (heldStepRole), read once: the refusal compares the claim of that role's step, and
 		// retryHold starts that role again.
-		role, err := heldStepRole(ctx, e.store, tx, s)
-		if err != nil {
-			return intake.Result{}, err
-		}
+		role := heldStepRole(s)
 		if refusal, err := e.stepMovedRefusal(ctx, tx, s, role, fact.Claim); err != nil || refusal != nil {
 			return intake.Result{Refusal: refusal}, err
 		}
@@ -270,10 +246,7 @@ func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why s
 	// The escalation is a line of its own once the fact commits, as the hold's beginning is
 	// (claimFailed): it is the moment the hold became the controller's to act on. The role is
 	// the held phase's, as the held notice names it (heldNoticeOf).
-	held, err := heldNoticeOf(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
+	held := heldNoticeOf(s)
 	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
 		"role", held.Role, "reason", held.Reason)
 	// The architect's own words where it named any, beside the cause the hold already names: the
@@ -335,11 +308,10 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // is read (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named; any other issue
 // its plan holds is refused as the architect's retry is (planHoldRefusal). The phase is that of
 // the step the restart's claim runs (scopeOfRole: the claim's step, else the step the role runs),
-// or of the held or stopped task whose step is the role's, read for that step's task, so the
-// restart releases and starts that task alone; a role that runs no step of the plan and stands at
-// no held or stopped one is read on the task that stands where the issue stands, whose phase the
-// role works or not. scopeOfRole reads all three on one read of the plan, the last through
-// standingScopeOn.
+// or of the held task whose step is the role's, read for that step's task, so the restart releases
+// and starts that task alone; a role that runs no step of the plan and stands at no held one is
+// read on the task that stands where the issue stands, whose phase the role works or not.
+// scopeOfRole reads all three on one read of the plan, the last through standingScopeOn.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -362,11 +334,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 		return intake.Result{}, err
 	}
 	working := s.standsAt()
-	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !InWorkflow(*issue) || !works {
+	if !InWorkflow(*issue) || !slices.Contains(s.issue.RolesAt(working), fact.Role) {
 		return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s does not work %s's phase %s, so nothing restarted it",
 			fact.Role, issue.Key, working)), nil
 	}
@@ -444,11 +412,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason string, freshSession bool, only claim.Role) (phase.Phase, error) {
 	// The role of the step that works the task at the phase it stands at (heldStepRole), read
 	// before any hold is cleared.
-	role, err := heldStepRole(ctx, e.store, tx, s)
-	if err != nil {
-		return "", err
-	}
-	return e.retryPhaseAs(ctx, tx, s, role, reason, freshSession, only)
+	return e.retryPhaseAs(ctx, tx, s, heldStepRole(s), reason, freshSession, only)
 }
 
 // retryPhaseAs is retryPhase that starts role, the role of the step that works s's task at the
@@ -456,8 +420,8 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 // (heldStepRole), and at a join each step of it only names, or each one, as retryPhase says.
 //
 // A task held at no act, whose first act never went out, has no step to start again: its release
-// takes it back into the wait for that act that a task never held stands in (waitAtNoAct, as a
-// task stopped there takes it, waitForFirstStep), and the design gate, the waiting line and
+// takes it back into the wait for that act that a task never held stands in (waitAtNoAct), and
+// the design gate, the waiting line and
 // admission start its first step (StartFirstPhase), so no role is started here and the issue
 // stands at admitted, which has no Dispatch status of its own. That holds for a hold from admitted
 // and for a hold whose origin is unknown (record.PlanTask.HoldOriginUnknown) alike: the release

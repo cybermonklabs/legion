@@ -689,7 +689,10 @@ func readRecorded(database *store.Store, err error) (bool, error) {
 // payload holds the fields the daemon's decodeDispatchEvent reads (packages/daemon/internal/intake/
 // decode.go): the key, which is the event's issue, the status, the parent and what changed. An
 // unlink also appends child.removed on the done parent it leaves, and a move of an issue that
-// has a parent appends child.status on that parent, as the PATCH's write does.
+// has a parent appends child.status on that parent, as the PATCH's write does. A move out of
+// backlog starts again the work under the moved issue (R36): it appends an issue.updated naming
+// ancestor_in_backlog on each issue in the workflow under it with no issue in backlog between
+// them (fixStarted), as every write out of backlog does.
 func TestTheFixWritesEventsTheDaemonReads(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
@@ -710,6 +713,10 @@ func TestTheFixWritesEventsTheDaemonReads(t *testing.T) {
 		want = append(want, fmt.Sprintf(`issue.updated %s key="%s" status="in_progress" parent=%s changed=["status"]`, move.key, move.key, parent))
 		if above := fixed[move.key].Parent; above != nil {
 			want = append(want, fmt.Sprintf(`child.status %s child_key="%s" from="%s" to="in_progress"`, *above, move.key, move.from))
+		}
+		for _, started := range fixStarted[move.key] {
+			want = append(want, fmt.Sprintf(`issue.updated %s key="%s" status="%s" parent=%s changed=["ancestor_in_backlog"]`,
+				started, started, rig.loaded[started].Status, strconv.Quote(*fixed[started].Parent)))
 		}
 	}
 
@@ -759,4 +766,17 @@ func TestTheFixWritesEventsTheDaemonReads(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the fix's events are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// fixStarted is, for each issue of fixMoves that the fix moves out of backlog, the issues in the
+// workflow under it, with no issue in backlog between them, whose work the move starts again, in
+// the order of the descent (refs.IssueDescendantRows): nearest first, then by project and number.
+// The captured chains hold each of them, and the issues beside them under the moved issue are
+// done, in backlog or in icebox.
+var fixStarted = map[string][]string{
+	"ACME-79":   {"ACME-469"},
+	"ZETA-1638": {"ZETA-1672"},
+	"ZETA-1694": {"ZETA-1789", "ZETA-1921", "ZETA-1943"},
+	"ZETA-1788": {"ZETA-1938"},
+	"ACME-913":  {"ACME-914"},
 }

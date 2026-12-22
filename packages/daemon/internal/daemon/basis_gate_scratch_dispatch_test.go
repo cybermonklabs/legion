@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -19,11 +23,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -2041,4 +2048,289 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		}
 	}
 	t.Logf("the changes request on %s reached %s's architect at the next tick and nothing was keyed by %s: %s", ancestor.Key, root.Key, ancestor.Key, told[0].Reason)
+}
+
+func TestDispatchBacklogStopsTheLinkedTree(t *testing.T) {
+	testDispatchStopsTheLinkedTree(t, false)
+}
+
+func TestDispatchLabelRemovalStopsTheLinkedTreeDuringATurn(t *testing.T) {
+	testDispatchStopsTheLinkedTree(t, true)
+}
+
+func testDispatchStopsTheLinkedTree(t *testing.T, removeLabel bool) {
+	t.Helper()
+	rootProject, childProject := crossProjectRigs(t, 4)
+	const queueToken = "TheStopTestQueuedPR"
+	const queueQuery = `query { repository(owner:"acme",name:"widgets"){ pullRequest(number:184){ isInMergeQueue } } }`
+	const dequeue = `mutation { dequeuePullRequest(input:{pullRequestId:"TheStopTestQueuedPR"}){ clientMutationId } }`
+	const enqueue = `mutation { enqueuePullRequest(input:{pullRequestId:"TheStopTestQueuedPR"}){ clientMutationId } }`
+	upstream, err := url.Parse(rootProject.github)
+	if err != nil {
+		t.Fatal(err)
+	}
+	githubProxy := httputil.NewSingleHostReverseProxy(upstream)
+	var queued atomic.Bool
+	var queueWrites atomic.Int32
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" {
+			githubProxy.ServeHTTP(w, r)
+			return
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "unreadable query", http.StatusBadRequest)
+			return
+		}
+		var request struct {
+			Query string `json:"query"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			http.Error(w, "invalid query", http.StatusBadRequest)
+			return
+		}
+		switch {
+		case strings.Contains(request.Query, "dequeuePullRequest"):
+			queueWrites.Add(1)
+			queued.Store(false)
+			_, _ = io.WriteString(w, `{"data":{"dequeuePullRequest":{"clientMutationId":"`+queueToken+`"}}}`)
+		case strings.Contains(request.Query, "enqueuePullRequest"):
+			queueWrites.Add(1)
+			queued.Store(true)
+			_, _ = io.WriteString(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"`+queueToken+`"}}}`)
+		case request.Query == queueQuery:
+			_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"isInMergeQueue":%t}}}}`, queued.Load())
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			githubProxy.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(github.Close)
+	rootProject.github = github.URL
+	queryGitHub := func(query string) []byte {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, github.URL+"/graphql", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := github.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("GitHub GraphQL answered %d %s (%v)", response.StatusCode, answer, err)
+		}
+		return answer
+	}
+	queryGitHub(enqueue)
+	queryGitHub(dequeue)
+	if got := queryGitHub(queueQuery); !bytes.Contains(got, []byte(`"isInMergeQueue":false`)) {
+		t.Fatalf("positive control: the GitHub queue read missed a dequeue: %s", got)
+	}
+	queryGitHub(enqueue)
+	rootProject.boot()
+	childProject.boot()
+
+	start := func(r *personHandoverRig, title string) string {
+		t.Helper()
+		issue := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		r.admit(issue.Key)
+		r.ready(issue.Key)
+		return issue.Key
+	}
+	root := start(rootProject, "Restore woodland")
+	if err := store.Transact(t.Context(), rootProject.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: root, Repo: "acme/widgets", Number: 184, Branch: claim.IssueBranch(root), Base: "main",
+			HeadSHA: stepRecordsHead, State: record.PullRequestOpen,
+		})
+	}); err != nil {
+		t.Fatalf("record the queued PR before stopping its issue: %v", err)
+	}
+	plan := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer"))
+	architect := rootProject.architects[root]
+	grant := sessionGrants(t, rootProject.d, architect.session, architect.secret, root)
+	if code, body := rootProject.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: root, ArtifactID: plan, Version: 1,
+	}, false); code != http.StatusOK {
+		t.Fatalf("register the plan before stopping %s: %d %s", root, code, body)
+	}
+	for _, tc := range []struct {
+		name   string
+		writer scratchIdentity
+		body   map[string]any
+		want   int
+	}{
+		{"session backlog", asSession, map[string]any{"status": "backlog"}, http.StatusForbidden},
+		{"session label removal", asSession, map[string]any{"labels": []string{}}, http.StatusForbidden},
+		{"person removes label and sets todo", asPerson, map[string]any{"labels": []string{}, "status": "todo"}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := rootProject.issue(root)
+			body := tc.body
+			if tc.writer == asSession {
+				body = withSessionActor(t, body)
+			}
+			status, answer := dispatchAnswerAs(t, rootProject.baseURL, http.MethodPatch, "/api/v1/issues/"+root, body, tc.writer)
+			if status != tc.want {
+				t.Fatalf("PATCH answered %d %s, want %d", status, answer, tc.want)
+			}
+			after := rootProject.issue(root)
+			if after.Status != before.Status || after.LastSeq != before.LastSeq || !slices.Equal(after.Labels, before.Labels) {
+				t.Fatalf("refused PATCH changed Dispatch: before %+v, after %+v", before, after)
+			}
+		})
+	}
+	child := start(childProject, "Survey reefs")
+	grandchild := start(rootProject, "Verify records")
+	unrelated := start(childProject, "Calibrate clocks")
+	// An already-admitted issue can still stand under another project in Dispatch.
+	childProject.mustLinkAcross(child, root)
+	rootProject.mustLinkAcross(grandchild, child)
+	for key, parent := range map[string]string{child: root, grandchild: child} {
+		issue := rootProject.issue(key)
+		if issue.Parent == nil || *issue.Parent != parent {
+			t.Fatalf("Dispatch parent of %s = %v, want %s", key, issue.Parent, parent)
+		}
+	}
+	type member struct {
+		rig    *personHandoverRig
+		key    string
+		before record.Issue
+	}
+	tree := []member{
+		{childProject, child, childProject.record(child)},
+		{rootProject, grandchild, rootProject.record(grandchild)},
+		{rootProject, root, rootProject.record(root)},
+	}
+	for _, m := range tree {
+		if m.before.Tree != m.key || !slotHeld(t, m.rig.pool, m.key) {
+			t.Fatalf("fixture: %s does not run as its own admitted tree: %+v", m.key, m.before)
+		}
+	}
+	stopped := func(m member) bool {
+		token := m.rig.architectToken(m.key)
+		for _, call := range m.rig.rt.Calls() {
+			if call.Method == "Stop" && call.Locator.Claim == token ||
+				call.Method == "Release" && call.Released.Claim == token && call.Released.Locator != nil {
+				return true
+			}
+		}
+		return false
+	}
+	pause := func(edit func()) {
+		t.Helper()
+		writes := queueWrites.Load()
+		rootCalls, childCalls := len(rootProject.rt.Calls()), len(childProject.rt.Calls())
+		began := time.Now()
+		edit()
+		var running []string
+		if !testwait.Holds(10*time.Second-time.Since(began), 20*time.Millisecond, func() bool {
+			running = nil
+			for _, m := range tree {
+				if !stopped(m) {
+					running = append(running, m.key)
+				}
+			}
+			return len(running) == 0
+		}) {
+			t.Fatalf("Dispatch stop did not reach %v within 10 seconds", running)
+		}
+		for _, m := range tree {
+			testwait.Eventually(t, m.key+" to give its admission slot back", func() bool {
+				return !slotHeld(t, m.rig.pool, m.key)
+			})
+			got := m.rig.record(m.key)
+			if got.Phase != m.before.Phase || got.Generation != m.before.Generation || got.Tree != m.before.Tree {
+				t.Errorf("%s lost its place when stopped: got %s at generation %d in tree %s; want %s at generation %d in tree %s",
+					m.key, got.Phase, got.Generation, got.Tree, m.before.Phase, m.before.Generation, m.before.Tree)
+			}
+		}
+		if got := queryGitHub(queueQuery); !bytes.Contains(got, []byte(`"isInMergeQueue":true`)) || queueWrites.Load() != writes {
+			t.Errorf("stopping %s changed its GitHub queue entry: observed %d more writes, read %s", root, queueWrites.Load()-writes, got)
+		}
+		for _, call := range append(rootProject.rt.Calls()[rootCalls:], childProject.rt.Calls()[childCalls:]...) {
+			switch call.Method {
+			case "WorkspaceWork", "PodWorkspaceWork", "SaveWorkspaceWork":
+				t.Errorf("stopping the tree must not scan or save a workspace: %s for %s", call.Method, call.Issue)
+			}
+		}
+		if stopped(member{rig: childProject, key: unrelated}) || !slotHeld(t, childProject.pool, unrelated) {
+			t.Fatalf("the unrelated issue %s lost its process or admission slot", unrelated)
+		}
+	}
+	if removeLabel {
+		for _, m := range tree {
+			architect := m.rig.architects[m.key]
+			sh := dialShim(t, waveStreamAddress(t, m.rig.logs), architect.launch.BootToken)
+			sh.send(shimwire.AgentStart{})
+			testwait.Eventually(t, m.key+" to be in its turn", func() bool {
+				return storedClaimState(t, m.rig.pool, architect.launch.Claim) == supervise.StateWorking
+			})
+		}
+		pause(func() { rootProject.patch(root, asPerson, map[string]any{"labels": []string{}}) })
+		if got := rootProject.issue(root); got.Status != "backlog" || slices.Contains(got.Labels, "legion") {
+			t.Fatalf("label removal left %s at %+v, want backlog without legion", root, got)
+		}
+	} else {
+		pause(func() { rootProject.setStatus(root, "backlog") })
+	}
+	planToken := rootProject.documentToken(root, "plan.md")
+	if updated := rootProject.writeDocument(root, "plan.md", deploymentPlanOf("implementer", "tester")); updated != plan ||
+		rootProject.documentToken(root, "plan.md") == planToken {
+		t.Fatalf("the plan edit did not record a new document version for %s", root)
+	}
+	if got := rootProject.issue(root); got.Status != "backlog" || slotHeld(t, rootProject.pool, root) {
+		t.Fatalf("editing the plan restarted %s: Dispatch shows %s", root, got.Status)
+	}
+	childProject.setStatus(child, "backlog")
+	for _, action := range []string{"pause", "resume"} {
+		var body any
+		if action == "pause" {
+			body = api.OperatorPauseRequest{Reason: "Restart the deployment"}
+		}
+		if code, answer := rootProject.d.request(http.MethodPost, "/legion/v1/operator/project/"+action, body, true); code != http.StatusOK {
+			t.Fatalf("project %s returned %d: %s", action, code, answer)
+		}
+	}
+	for _, m := range tree {
+		if slotHeld(t, m.rig.pool, m.key) {
+			t.Fatalf("project resume admitted %s while a Dispatch backlog stop still stands", m.key)
+		}
+	}
+
+	called := []int{len(childProject.rt.Calls()), len(rootProject.rt.Calls()), len(rootProject.rt.Calls())}
+	rootProject.setStatus(root, "todo")
+	returned := func(i int, m member) {
+		t.Helper()
+		architect := m.rig.architects[m.key]
+		testwait.Eventually(t, m.key+" to resume the same session through admission", func() bool {
+			for _, call := range launchesSince(m.rig.rt, architect.launch.Claim, called[i]) {
+				if call.Method == "Resume" && call.Spec.Tree == m.before.Tree &&
+					(call.Spec.ResumeSessionID == architect.session || call.Spec.ResumeSession == architect.session) && slotHeld(t, m.rig.pool, m.key) {
+					return true
+				}
+			}
+			return false
+		})
+	}
+	returned(2, tree[2])
+	if removeLabel && slices.Contains(rootProject.issue(root).Labels, "legion") {
+		t.Fatal("returning to todo unexpectedly restored the removed legion label")
+	}
+	for i, m := range tree[:2] {
+		if slotHeld(t, m.rig.pool, m.key) || len(launchesSince(m.rig.rt, m.rig.architectToken(m.key), called[i])) != 0 {
+			t.Fatalf("parent's return bypassed %s's own backlog move", child)
+		}
+	}
+	childProject.setStatus(child, "todo")
+	for i, m := range tree[:2] {
+		returned(i, m)
+	}
 }

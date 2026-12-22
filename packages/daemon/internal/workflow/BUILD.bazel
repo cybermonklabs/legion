@@ -15,6 +15,7 @@ go_library(
         "awaiting_children.go",
         "awaiting_person.go",
         "awaiting_reconcile.go",
+        "backlog.go",
         "base_push.go",
         "catch_up.go",
         "check.go",
@@ -58,6 +59,7 @@ go_library(
         "forward_merge.go",
         "gate.go",
         "gate_basis.go",
+        "held_task_retry.go",
         "hold_began.go",
         "hooks.go",
         "idle.go",
@@ -77,7 +79,6 @@ go_library(
         "plan.go",
         "plan_given.go",
         "plan_sinks.go",
-        "plan_stop.go",
         "pullrequest.go",
         "repository.go",
         "request.go",
@@ -173,6 +174,7 @@ go_test(
         "awaiting_reconcile_test.go",
         "awaiting_slot_rule_test.go",
         "backfill_readers_test.go",
+        "backlog_return_test.go",
         "backward_entry_test.go",
         "backward_pair_counts_test.go",
         "backward_reason_test.go",
@@ -278,11 +280,11 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "held_for_children_lines_test.go",
-        "held_merge_close_test.go",
         "held_release_points_test.go",
         "held_release_test.go",
         "held_start_order_decided_test.go",
         "held_start_order_test.go",
+        "held_step_join_test.go",
         "held_task_test.go",
         "held_work_test.go",
         "helpers_test.go",
@@ -304,7 +306,6 @@ go_test(
         "late_pull_request_test.go",
         "late_redelivery_test.go",
         "late_report_merged_input_test.go",
-        "late_report_place_test.go",
         "late_report_taken_test.go",
         "late_report_test.go",
         "late_synchronize_test.go",
@@ -530,10 +531,7 @@ go_test(
         "steps_return_test.go",
         "steps_test.go",
         "steps_walk_test.go",
-        "stop_before_first_step_test.go",
         "stop_for_wait_test.go",
-        "stop_task_test.go",
-        "stop_waiting_step_test.go",
         "stream_facts_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
@@ -590,7 +588,7 @@ go_test(
         "working_copy_name_test.go",
         "working_copy_shell_test.go",
     ],
-    # After its tests pass, check the held-merge-close and workflow-regression cases.
+    # After its tests pass, check the merged-child close and workflow-regression cases.
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -677,8 +675,8 @@ go_test(
     ],
 )
 
-# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
-# cases and the workflow-regression cases for joining failed checks to an open change.
+# The check runs over workflow_test's test.xml. The declaration holds the merged-child close cases
+# and the workflow-regression cases for joining failed checks to an open change.
 # keep
 required_cases_check(
     name = "held_merge_close_check",

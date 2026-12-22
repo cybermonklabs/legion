@@ -42,7 +42,7 @@ type agentStartRig struct {
 
 // newAgentStartRig spawns the claim for earlierAgent, which records that agent as the agent of
 // the session the claim begins, and brings it up to ready in ses-earlier; suspended, the claim is
-// then suspended by the daemon, as the stop of its task suspends it.
+// then suspended by the daemon.
 func newAgentStartRig(t *testing.T, suspended bool) *agentStartRig {
 	t.Helper()
 	return newAgentStartRigOf(t, suspended, earlierAgent)
@@ -81,7 +81,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 			}},
 			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		}}
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Exempt: true, Start: supervise.StartWork{Agent: agent}}); err != nil {
+	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(1), Exempt: true, Start: supervise.StartWork{Agent: agent}}); err != nil {
 		t.Fatalf("spawn the earlier agent: %v", err)
 	}
 	r.comesUp("ses-earlier")
@@ -110,11 +110,12 @@ func (r *agentStartRig) comesUp(session string) {
 }
 
 // start is the start row id of step 1 of the plan in force, for agent, at generation, as the
-// workflow's entry queues it.
+// workflow's entry queues it: at entry 2, the entry the rig's run stands on (seedEntryRun), since
+// the outbox holds a start to the exact run its row names, entry included (outboxStartStands).
 func (r *agentStartRig) start(id int64, agent stepplan.AgentID, generation uint64) record.OutboxRow {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer, Phase: phase.Implementing,
-		Entry: 3, Task: "Build the manual.", Generation: generation, Agent: agent}, time.Now())
+		Entry: 2, Task: "Build the manual.", Generation: generation, Agent: agent}, time.Now())
 	row.ID = id
 	return row
 }
@@ -308,6 +309,9 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 				t.Fatalf("the first start made %d spawns and %d resumes, want its task given to the running process", nowSpawns-spawns, nowResumes-resumes)
 			}
 
+			// The second start is of entry 4, which the workflow raises on the role's run before it
+			// queues the start (seedEntryRun): the outbox holds a start to its run's exact entry.
+			seedEntryRun(t, r.runner.pool, r.issue.Key, claim.RoleImplementer, record.RunEntry{Entry: 4}, time.Time{})
 			second := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
 				Phase: phase.Implementing, Entry: 4, Task: tc.task, Generation: 1, Agent: tc.agent}, time.Now())
 			second.ID = 82
@@ -594,7 +598,7 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 		// step, whose agent (step:1:p) is not the session's (step:1:a). The row — a phase and no agent —
 		// is a shape started never writes (it sets Agent from the step), built for this test.
 		start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
-			Phase: phase.Implementing, Entry: 3, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
+			Phase: phase.Implementing, Entry: 2, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
 		start.ID = 81
 		if err := r.runner.execute(r.ctx, start); !errors.Is(err, wait.ErrWaiting) {
 			t.Fatalf("the owner step = %v, want it waiting while the issue stands at the implementer's step", err)

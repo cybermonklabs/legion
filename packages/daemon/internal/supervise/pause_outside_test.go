@@ -112,7 +112,7 @@ func TestAPausedRolesPodEndedFromOutsideIsNotLaunchedUntilTheResume(t *testing.T
 			h.must(ResumePause{Claim: h.token, Pause: 7})
 			// The desired state's start of the queued claim runs once the resume lets the role
 			// run again (the daemon's project resume).
-			h.must(RequestSpawn{Claim: h.token})
+			h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 			launchedOnceAfterThePause(t, h, ended)
 		})

@@ -20,7 +20,7 @@ import (
 // step runs), the phase the task stands at being its standing (TaskScope.at).
 func (e *Engine) technicalReviewReadOwed(s TaskScope, reviewer record.PhaseRow, pr *record.PullRequest) bool {
 	issue, at := s.issue, s.at()
-	if reviewer.Role != claim.RoleReviewer || e.cfg.ReadMergeState == nil || !s.reviewOpen() || !record.InWorkflow(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
+	if reviewer.Role != claim.RoleReviewer || e.cfg.ReadMergeState == nil || !s.reviewOpen() || !record.WantsAgents(issue) || !classify.ReviewedConflictingHead(&reviewer, pr) {
 		return false
 	}
 	_, owed := record.OwedMergeForward(*pr, issue, nil, at)
@@ -93,7 +93,7 @@ func (e *Engine) clearDeferredReview(ctx context.Context, tx pgx.Tx, row record.
 // and the phase its reviewer's step stands at is that task's standing (TaskScope.at).
 func (e *Engine) finishDeferredReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by string) error {
 	issue, at := s.issue, s.at()
-	if !record.InWorkflow(issue) {
+	if !record.WantsAgents(issue) {
 		return nil
 	}
 	if _, owed := record.OwedMergeForward(*pr, issue, nil, at); owed {
@@ -188,7 +188,7 @@ func dueWaits(ctx context.Context, tx pgx.Tx, records record.Store, project stri
 	for i := range due {
 		row := &due[i]
 		wait := dueWait{row: row, issue: byKey[row.Issue]}
-		if issue := wait.issue; issue != nil && record.InWorkflow(*issue) {
+		if issue := wait.issue; issue != nil && record.WantsAgents(*issue) {
 			stored, seen := plans[row.Issue]
 			if !seen {
 				if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {

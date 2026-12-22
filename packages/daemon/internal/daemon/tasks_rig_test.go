@@ -265,10 +265,11 @@ func newTasksPodRig(t *testing.T, proof *liveProof, conflicting bool) *tasksRig 
 // on a timer of that clock, and the next role of the pod starts only then. Every agent of the pod
 // is the rig's, which loads no session, so the load ends tasksRigLoadSettle after its agent
 // registers rather than the gate's own 30 s (overrides.podLoadSettle): the next start still waits
-// for that registration. The outbox sweeps its lanes every second, as the idle rig's does. The
-// first boot makes the pod; a boot after a restart (restartAttestation) keeps it, so each issue's
-// pod, its disk and the runtime's record of each launch outlive the daemon, as a deployment's
-// restart leaves them.
+// for that registration. The outbox sweeps its lanes every second, as the idle rig's does, and
+// leaves unrun each row the rig's heldOutbox holds, as the step records' rig does; its zero value
+// holds none. The first boot makes the pod; a boot after a restart (restartAttestation) keeps it,
+// so each issue's pod, its disk and the runtime's record of each launch outlive the daemon, as a
+// deployment's restart leaves them.
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -287,6 +288,7 @@ func (r *tasksRig) boot() {
 	o.githubAPI = r.githubURL
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
+	o.holdOutbox = r.heldOutbox.holds
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
@@ -296,16 +298,21 @@ func (r *tasksRig) boot() {
 // session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
 const tasksRigLoadSettle = time.Millisecond
 
-// planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes.
+// planText is the plan.md of p on the walk's issue (tasksPlanText).
 func (r *tasksRig) planText(p tasksPlan) string {
+	return tasksPlanText(r.key, p)
+}
+
+// tasksPlanText is the plan.md of p on the issue key, each task's needs as references to the blocks
+// of that issue's own plan.md, each task's text naming the file its work writes.
+func tasksPlanText(key string, p tasksPlan) string {
 	var text strings.Builder
 	for _, task := range p.order {
 		needs := ""
 		if refs := p.needs[task]; len(refs) > 0 {
 			named := make([]string, len(refs))
 			for i, need := range refs {
-				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
+				named[i] = "dispatch://" + key + "/artifact/plan-md#b-" + need
 			}
 			needs = ` needs="` + strings.Join(named, " ") + `"`
 		}
@@ -1083,13 +1090,14 @@ func (r *tasksRig) taskRows() map[string]taskRow {
 	return tasks
 }
 
-// joinConflicts is each need of task that GitHub refused to join, as the store holds it now.
-func (r *tasksRig) joinConflicts(task string) []string {
+// joinConflicts is each need of task of issue that GitHub refused to join, as the store holds it
+// now.
+func (r *tasksRig) joinConflicts(issue, task string) []string {
 	r.t.Helper()
 	var conflicts []string
 	if err := r.st.Pool().QueryRow(context.Background(), `select join_conflicts from plan_tasks where issue = $1 and task = $2
-		and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).Scan(&conflicts); err != nil {
-		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, r.key, err)
+		and generation = (select max(generation) from plan_tasks where issue = $1)`, issue, task).Scan(&conflicts); err != nil {
+		r.t.Fatalf("read the join conflicts of task %s of %s: %v", task, issue, err)
 	}
 	return conflicts
 }
@@ -1110,7 +1118,7 @@ func (r *tasksRig) observe() {
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
 // then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
-// to join for it then (conflictsAtStart).
+// to join for it then (conflictsAtStart), read on the issue c works, the walk's own or a child's.
 func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1123,7 +1131,7 @@ func (r *tasksRig) take(c *stepClaimant, prompt shimwire.Prompt, step taskStep) 
 	if step.place == 1 && step.phase != string(phase.Retro) && step.phase != string(phase.Merging) {
 		if _, ok := r.told[step.task]; !ok {
 			r.told[step.task] = step.copy()
-			r.conflictsAtStart[step.task] = r.joinConflicts(step.task)
+			r.conflictsAtStart[step.task] = r.joinConflicts(c.issue, step.task)
 		}
 	}
 }

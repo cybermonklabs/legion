@@ -38,10 +38,10 @@ func copyRemovals(t *testing.T, pool *pgxpool.Pool) []record.TaskCopyRemove {
 // version's transaction, names the branch it held. Task k runs its tester's step on
 // its own branch, and z, the task that merges, waits on it and on the others, so it is each
 // version's one task that no task needs, as intake requires (record.HoldPlanSinks); a, an
-// implementer's task, stopped on the issue's own branch, b, a reviewer's, stopped on its own
-// branch, and w waits, never started, with no branch. Version 2 removes a, b and w: one row
-// removes b's working copy, and none names a's or w's. a held the issue's own branch, whose working
-// copy is the issue's own and goes only with the issue's removal; w never started, so it has none.
+// implementer's task, waits on the issue's own branch, b, a reviewer's, waits on its own branch,
+// and w waits, never started, with no branch. Version 2 removes a, b and w: one row removes b's
+// working copy, and none names a's or w's. a held the issue's own branch, whose working copy is
+// the issue's own and goes only with the issue's removal; w never started, so it has none.
 // Version 3 adds b back, which z needs again: b starts on a second branch of its own, and its start
 // queues no removal.
 //
@@ -55,8 +55,8 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskStopped, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskStopped, place: stepPlace(1)},
+		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"reviewer:b"}, agents: []claim.Agent{"rev-b"}, state: record.TaskWaiting},
 		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "w", steps: []string{"implementer:w"}, agents: []claim.Agent{"impl-w"}, state: record.TaskWaiting},
 		planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b", "k", "w"}, state: record.TaskWaiting})
@@ -93,21 +93,16 @@ func TestARemovedTaskQueuesTheRemovalOfItsWorkingCopy(t *testing.T) {
 
 // A plan of one task queues no removal of a working copy when a later version replaces that task:
 // the one task of a plan holds the issue's own branch, whose working copy is the issue's own. Task
-// x, an implementer's, runs on the issue's branch and its owner stops it; version 2 gives task y in
-// its place.
+// x, an implementer's, waits on the issue's branch; version 2 gives task y in its place.
 func TestAPlanOfOneTaskQueuesNoRemovalOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "x", "legion/LEGION-208")
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
-	}
-
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
 	if _, ok := tasksOf(t, pool, engine, root.Key)["x"]; ok {
 		t.Fatalf("the plan of %s holds x after version 2 replaced it", root.Key)

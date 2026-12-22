@@ -28,9 +28,12 @@ type IssueStatusResponse struct{}
 // blank too (400 MISSING_FIELD); the grant (redeem's GRANT_* refusals); a grant that is not a
 // controller grant (403 CONTROLLER_REQUIRED); the project step (issueOfOwnProject: 400
 // INVALID_ISSUE, 403 ISSUE_OF_ANOTHER_PROJECT), which makes no Dispatch call; then a status other
-// than todo, backlog or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch,
+// than todo or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch,
 // fenced on the caller's reading of the issue at expectedSequence (setDispatchStatus), for the
-// controller session or the operator that minted the grant.
+// controller session or the operator that minted the grant. Backlog is refused with words of its
+// own (backlogInDispatch): the daemon writes as itself, and Dispatch takes a move to backlog only
+// from a person or the project's controller under its own credential (R36 of
+// dispatch://INFRA-3570/spec), so the controller makes that move in Dispatch.
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {
@@ -51,8 +54,12 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.issueOfOwnProject(w, r, req.Issue) {
 		return
 	}
-	if req.Status != "todo" && req.Status != "backlog" && req.Status != "icebox" {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STATUS", "status must be todo, backlog, or icebox")
+	if req.Status == "backlog" {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STATUS", backlogInDispatch(req.Issue))
+		return
+	}
+	if req.Status != "todo" && req.Status != "icebox" {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_STATUS", "status must be todo or icebox")
 		return
 	}
 	reading := dispatch.Issue{Key: req.Issue, LastSeq: req.ExpectedSequence}
@@ -60,4 +67,11 @@ func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	if written, ok := s.setDispatchStatus(w, r, setStatusRoute, callerOf(grant), reading, req.Status, requester, person); ok && s.applyOwnStatusWrite(w, r, written, requester, person) {
 		s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, IssueStatusResponse{})
 	}
+}
+
+// backlogInDispatch is set_status's refusal of backlog for issue: what the controller does instead.
+func backlogInDispatch(issue string) string {
+	return "set_status writes todo or icebox, not backlog: Dispatch takes a move to backlog, which stops the issue and every issue under it, " +
+		"only from a person or the project's controller under its own credential, not from the daemon. " +
+		"Move it in Dispatch yourself: dispatch issue-update --issue " + issue + " --status backlog"
 }

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"maps"
 	"testing"
 	"time"
 
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -30,12 +28,11 @@ import (
 // working takes none of them. This drives the durable workflow and outbox through phase changes,
 // an awaiting-person hand-back and answer, a child's re-entry and a merged child's next change,
 // boot/tick reconciliation, and a pass of the idle tick with release on: no suspend, no
-// issue-suspend, no step stop and no idle release may appear at any layer. The release
-// and the owner's stop of a task are the two exceptions that act on an issue still in the
-// workflow, so they are the ones this case has to keep out, and each is told from every other stop
-// by its own kind and op: an `issue_release` row and `supervise` rows whose op is `release`, and a
-// `supervise` row whose op is `step_stop`, against the `issue_suspend` row and the `suspend` op of
-// a stop that ends a claim's phase.
+// issue-suspend, no backlog stop and no idle release may appear at any layer. The release and the
+// Dispatch backlog stop are the two exceptions that act on an issue still in the workflow, so they
+// are the ones this case has to keep out, and each is told from every other stop by its own kind
+// and op: an `issue_release` row and `supervise` rows whose op is `release`, and a `backlog_stop`
+// row, against the `issue_suspend` row and the `suspend` op of a stop that ends a claim's phase.
 func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	t.Parallel()
 	const (
@@ -177,7 +174,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		}
 		var stopping int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = any($1)
-			and (kind = 'issue_suspend' or (kind = 'supervise' and payload->>'op' in ('end_session', 'step_stop')))`,
+			and (kind in ('issue_suspend', 'backlog_stop') or (kind = 'supervise' and payload->>'op' = 'end_session'))`,
 			[]string{root, forward, backward, running, checking}).Scan(&stopping); err != nil {
 			t.Fatalf("%s: count stopping rows: %v", stage, err)
 		}
@@ -276,10 +273,11 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 }
 
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
-// may take: the tree move that carries a child, the three statuses that take an issue out of the
-// workflow, and the owner's stop of a task. The stop of a task leaves the issue in the workflow:
-// the stopped task's issue stays held until a later version of its plan starts the task again.
-// Each is told from the others by the kind and op it writes.
+// may take: the tree move that carries a child, the done and icebox that take an issue out of the
+// workflow, and the Dispatch backlog that stops the issue's work while it stays in the workflow.
+// The backlog stop writes one `backlog_stop` row of the issue's tree and generation and no other
+// stop: its issue keeps its phase, and an explicit todo restores the same run. Each is told from
+// the others by the kind and op it writes.
 // TestAnOpenIssueThatIsWorkingHasNoClaimStopped shows that an open issue whose pod is working takes
 // none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
@@ -291,111 +289,83 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 		}, false)
 	})
 
-	for _, status := range []string{"done", "backlog", "icebox"} {
+	// moved seeds a root implementing with a child implementing under it, the root holding the
+	// tree's slot, and applies a person's move of the child to status through the workflow. It
+	// answers the pool and the child.
+	moved := func(t *testing.T, status string) (*store.Pool, record.Issue) {
+		t.Helper()
+		ctx := context.Background()
+		pool := isolatedOutboxPool(t)
+		records := record.NewStore()
+		root := record.Issue{Key: "LEGION-820", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-820", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true}
+		parent := root.Key
+		child := record.Issue{Key: "LEGION-821", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}
+		putOutboxIssue(t, pool, records, root)
+		putOutboxIssue(t, pool, records, child)
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+		if _, err := intake.ApplyFact(ctx, pool, "test", "move-"+status, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 2, Type: "issue.updated", Status: status, Title: child.Title, Parent: root.Key, Rank: child.Rank}, engine); err != nil {
+			t.Fatalf("move %s to %s: %v", child.Key, status, err)
+		}
+		return pool, child
+	}
+
+	for _, status := range []string{"done", "icebox"} {
 		t.Run("leave "+status, func(t *testing.T) {
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-820", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-820", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true}
-			parent := root.Key
-			child := record.Issue{Key: "LEGION-821", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}
-			putOutboxIssue(t, pool, records, root)
-			putOutboxIssue(t, pool, records, child)
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			if _, err := intake.ApplyFact(ctx, pool, "test", "leave-"+status, intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 2, Type: "issue.updated", Status: status, Title: child.Title, Parent: root.Key, Rank: child.Rank}, engine); err != nil {
-				t.Fatalf("leave %s: %v", status, err)
-			}
+			pool, child := moved(t, status)
 			var rows int
 			op := "end_session"
 			if status == "done" {
 				op = "issue_close"
 			}
-			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = $2`, child.Key, op).Scan(&rows); err != nil || rows == 0 {
+			if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = $2`, child.Key, op).Scan(&rows); err != nil || rows == 0 {
 				t.Fatalf("leave %s rows = %d, %v; want %s", status, rows, err, op)
 			}
 		})
 	}
 
-	// The owner's stop of a task stops the process of the step it ran and keeps the session, in
-	// one op of its own, step_stop, so it is told from the suspend of an issue the workflow takes
-	// out: the issue stays in the workflow, held from the step's phase for the stopped task. An
-	// issue with no plan rows has no task to stop, so the same stop writes nothing.
-	for _, planned := range []bool{true, false} {
-		name := "a stopped task"
-		if !planned {
-			name = "a stop of an issue with no plan rows"
+	t.Run("backlog stop", func(t *testing.T) {
+		pool, child := moved(t, "backlog")
+		ctx := context.Background()
+		rows, err := pool.Query(ctx, `select payload->>'tree', (payload->>'generation')::bigint from outbox where issue = $1 and kind = 'backlog_stop'`, child.Key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			root := record.Issue{Key: "LEGION-830", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-830", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true}
-			putOutboxIssue(t, pool, records, root)
-			architect, err := claim.NewToken("legion", root.Key, claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil || !planned {
-					return err
-				}
-				// Task a needs the issue seed's default task, so a is the plan's one task that no task
-				// needs, as intake requires (record.HoldPlanSinks): a plan of two such tasks holds
-				// the issue, and its owner's stop of a task is refused for the hold.
-				v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
-				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{stepplan.DefaultTask}}
-				steps := []record.PlanStep{
-					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-				}
-				return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			result, err := intake.ApplyFact(ctx, pool, "test", "stop-task", intake.TaskStopped{Issue: root.Key, Task: "a", By: architect, Generation: root.Generation}, engine)
-			if err != nil {
-				t.Fatalf("stop task a: %v", err)
-			}
-			if planned == (result.Refusal != nil) {
-				t.Fatalf("the stop's refusal = %+v, want one only where the issue has no plan rows", result.Refusal)
-			}
-			ops := map[string]int{}
-			rows, err := pool.Query(ctx, `select case when kind = 'supervise' then 'supervise:' || (payload->>'op') else kind end from outbox where issue = $1
-				and (kind in ('issue_suspend', 'issue_release') or kind = 'supervise')`, root.Key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for rows.Next() {
-				var op string
-				if err := rows.Scan(&op); err != nil {
-					t.Fatal(err)
-				}
-				ops[op]++
-			}
-			if err := rows.Err(); err != nil {
-				t.Fatal(err)
-			}
-			want := map[string]int{}
-			if planned {
-				want["supervise:step_stop"] = 1
-			}
-			if !maps.Equal(ops, want) {
-				t.Fatalf("the stop's stopping rows = %v, want %v: a step_stop of the step's role where a task stopped, and no suspend, issue_close or release", ops, want)
-			}
-			var status string
-			if err := pool.QueryRow(ctx, `select status from issues where key = $1`, root.Key).Scan(&status); err != nil {
-				t.Fatalf("read the stopped issue: %v", err)
-			}
-			if record.OutOfWorkflow(status) {
-				t.Fatalf("the stopped issue is %q, want the stop to have left it in the workflow", status)
-			}
+		type stop struct {
+			tree       string
+			generation int64
+		}
+		stops, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (stop, error) {
+			var s stop
+			return s, row.Scan(&s.tree, &s.generation)
 		})
-	}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stops) != 1 || stops[0].tree != "LEGION-820" || stops[0].generation != int64(child.Generation) {
+			t.Fatalf("backlog_stop rows of %s = %+v, want one of tree LEGION-820 at generation %d", child.Key, stops, child.Generation)
+		}
+		var others int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and (kind in ('issue_suspend', 'issue_release')
+			or (kind = 'supervise' and payload->>'op' in ('end_session', 'suspend', 'release', 'issue_close')))`, child.Key).Scan(&others); err != nil {
+			t.Fatal(err)
+		}
+		if others != 0 {
+			t.Fatalf("the backlog of %s queued %d other stopping rows, want none: the backlog stop is its one stop", child.Key, others)
+		}
+		var status, dispatchStatus, at string
+		var parked bool
+		if err := pool.QueryRow(ctx, `select status, dispatch_status, phase, backlog_at is not null from issues where key = $1`, child.Key).
+			Scan(&status, &dispatchStatus, &at, &parked); err != nil {
+			t.Fatal(err)
+		}
+		if record.OutOfWorkflow(status) || dispatchStatus != "backlog" || at != string(phase.Implementing) || !parked {
+			t.Fatalf("%s after its backlog = status %q, Dispatch status %q, phase %s, backlog_at set %t; want it in the workflow at implementing, parked in Dispatch backlog",
+				child.Key, status, dispatchStatus, at, parked)
+		}
+	})
 }

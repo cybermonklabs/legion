@@ -507,55 +507,6 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 	}
 }
 
-// The route and the state events name one step role for an issue whose task its owner stopped at
-// a step, though a stopped task has no running step (record.Issue.Running): the route serves the
-// role of the run the stop ended (record.Issue.ObservedStepRole, stepRoleSQL), which is the
-// value the issue's write recorded and the event compares (issues.observed_step_role). The
-// checker's step 2 of `implementer checker linter` runs, and the route names the checker; the stop
-// ends its run and holds the issue, task-stopped, from step, and the one transaction that writes it
-// queues a change of the phase alone, while the route still names the checker after it.
-func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
-	r := newChangeRig(t)
-	issue := changeIssue("LEGION-51", phase.Step)
-	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-	var open record.Run
-	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
-		t.Helper()
-		r.put(t, issue)(ctx, tx)
-		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
-			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
-		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
-			State: record.TaskRunning, Place: checkerStep}}
-		var steps []record.PlanStep
-		for position, role := range []string{"implementer", "checker", "linter"} {
-			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
-		}
-		steps[0].Type = "implementation"
-		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
-			t.Fatalf("put the plan of %s: %v", issue.Key, err)
-		}
-		open = startStep(t, ctx, tx, issue, checkerStep, "checker")
-		r.put(t, issue)(ctx, tx)
-	})
-	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
-		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
-	}
-
-	stop := func(ctx context.Context, tx pgx.Tx) {
-		t.Helper()
-		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it"); err != nil {
-			t.Fatalf("stop the task of %s: %v", issue.Key, err)
-		}
-		endStep(t, ctx, tx, open)
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
-		r.put(t, issue)(ctx, tx)
-	}
-	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
-	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
-		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
-	}
-}
-
 // startStep opens the run of the step at place of task a of issue, by the claim of role, as the
 // delivered start of that step opens it (record.Store.StartRun): the runs the step role the route
 // serves and the state events compare are read from (stepRoleSQL). It writes through a store
@@ -572,7 +523,7 @@ func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return run
 }
 
-// endStep ends run, as the move or the stop of its task ends it (record.Store.EndRun), through a
+// endStep ends run, as the move of its task ends it (record.Store.EndRun), through a
 // store whose state events are off.
 func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
 	t.Helper()

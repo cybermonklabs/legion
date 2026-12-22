@@ -78,6 +78,11 @@ type supervisor struct {
 	// terminal facts runs before the pump starts, and a mark asked then would hold each replayed
 	// fact to its bound.
 	pumping atomic.Bool
+	// bootReconciled is the boot's proof that no process runs for a launch the previous daemon
+	// left unfinished: set once, when reconcileBootOrphans succeeds, before the boot's first
+	// release of such a launch, and never cleared. Every machine reads it
+	// (supervise.Deps.BootReconciled).
+	bootReconciled atomic.Bool
 
 	mu                  sync.RWMutex
 	stopped             bool
@@ -666,7 +671,9 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if unfinishedLaunch {
+		// A claim the boot before released and never relaunched (supervise.Claim.OwedBootRelaunch)
+		// is the boot's to relaunch too: its release answers released with nothing written.
+		if unfinishedLaunch || c.OwedBootRelaunch() {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -737,7 +744,7 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
-// (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
+// (supervise.StartLeftAlone), which left the claim queued with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
 // a project's resume letting out a launch its pause held), or unless an operator's or the
 // controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It

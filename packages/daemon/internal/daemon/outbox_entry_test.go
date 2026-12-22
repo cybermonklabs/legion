@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -176,6 +178,25 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 		t.Fatalf("the start rows after the promotion = %+v, want the leased row of entry 1 and a second row of entry 2", rows)
 	}
 	second := rows[1]
+	// Dispatch stopped this issue after entry 2 was owed. The old row still has no work
+	// to do; the current row stays queued rather than being delivered or withdrawn.
+	if _, err := rig.pool.Exec(ctx, `update issues set dispatch_status = 'backlog', backlog_at = now()
+		where key = $1`, rig.issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	var waiting routineWaiting
+	answered := rig.runner.execute(ctx, second.row)
+	if !errors.As(answered, &waiting) {
+		t.Fatal("the still-current ordinary start did not wait for the issue to return from backlog")
+	}
+	// settle retries a wait on its backoff and logs it as a wait; any other error is logged as a
+	// failure at every attempt for as long as the backlog lasts.
+	if !errors.Is(answered, wait.ErrWaiting) {
+		t.Fatalf("the backlog start answered %v, want a wait (wait.ErrWaiting)", answered)
+	}
+	if pending := entryStartRows(t, rig.pool, rig.issue.Key); len(pending) != 2 || pending[1].row.ID != second.row.ID || !reflect.DeepEqual(pending[1].request, second.request) {
+		t.Fatalf("backlog changed the owed start: got rows %+v, want the unchanged entry 2 row %+v", pending, second)
+	}
 	if run := roleEntryRun(t, rig.pool, rig.issue.Key, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != second.request.Task {
 		t.Fatalf("the implementer's run = entry %d with task %q, want entry 2 with the second start's task %q",
 			run.Entry.Entry, run.Entry.Task, second.request.Task)
@@ -192,6 +213,10 @@ func TestAnAppendOnlyStartRowBelowItsRolesEntryDeliversNothingAndStartsNoRole(t 
 	if *rig.provisioned != 0 || len(rig.rt.CallsOf("Spawn")) != 0 {
 		t.Fatalf("the row of entry 1 provisioned %d workspaces and made %d spawns, want none of either: it delivers nothing and starts no role",
 			*rig.provisioned, len(rig.rt.CallsOf("Spawn")))
+	}
+	if _, err := rig.pool.Exec(ctx, `update issues set dispatch_status = 'todo', backlog_at = null
+		where key = $1`, rig.issue.Key); err != nil {
+		t.Fatal(err)
 	}
 
 	// The row of the entry the record names does the start the superseded row did not, which is
@@ -939,6 +964,7 @@ func runTaskStart(t *testing.T, rig oneStartRig, task string, role claim.Role, a
 	token := mustClaimToken(t, rig.issue.Key, agent)
 	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree,
 		Role: role, Claim: token, Generation: 1, Phase: at, PlanTask: task, Entry: entry, Task: "Work on task " + task + "."}, time.Now())
+	row.ID = nextOutboxID(t, rig.pool)
 	if err := rig.runner.execute(t.Context(), row); err != nil {
 		t.Fatalf("execute %s start for task %s: %v", at, task, err)
 	}
@@ -1099,7 +1125,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 				if err != nil {
 					t.Fatalf("create claim for %s: %v", task, err)
 				}
-				return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, Start: supervise.StartWork{
+				return m, m.Handle(t.Context(), supervise.RequestSpawn{Claim: token, From: supervise.WorkflowLaunch(b.row.ID), Start: supervise.StartWork{
 					Phase: at, Generation: b.request.Generation, PlanTask: task,
 				}})
 			}

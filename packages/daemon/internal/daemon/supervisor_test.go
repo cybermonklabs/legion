@@ -223,14 +223,18 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
+// PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
+// only for the locator it was taken for, and keeps or ends the row's message mark by the store's
+// rule, never setting it from c (supervisetest.WrittenMark).
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.current.PodReplacement
+	row := s.current
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, row.Token == c.Token, c)
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return nil
@@ -240,11 +244,25 @@ func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, 
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
+// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
+// store does (store.AdmitClaim).
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.MessageMarkAt = s.current.MessageMarkAt
+	return c, nil
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// AdmitTry is the launch gate's read of the row ReadClaim answers; this fake keeps no issue record.
+func (s *relaunchingStore) AdmitTry(ctx context.Context, token claim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
+	return supervise.TryFactsOf(row), err
+}
 
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
@@ -502,7 +520,9 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	m, _ := first.Machine(token)
 	stopping, stop := context.WithCancel(context.Background())
 	launched := make(chan error, 1)
-	go func() { launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token}) }()
+	go func() {
+		launched <- m.Handle(stopping, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()})
+	}()
 	select {
 	case <-launches.entered:
 	case <-time.After(5 * time.Second):
@@ -575,6 +595,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
 			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
+				LaunchFrom:     supervise.LaunchFrom{Origin: "automatic"},
 				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
 			claims := []supervise.Claim{stored}
 
@@ -609,7 +630,7 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			}
 
 			s := &supervision{log: quietLogger(), supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
-			if refused := s.launchUnfinished(context.Background(), waitingLaunches(unfinished)); len(refused) != 0 {
+			if refused := s.launchUnfinished(context.Background(), unfinished); len(refused) != 0 {
 				t.Fatalf("the relaunch refused %v", refused)
 			}
 
@@ -710,7 +731,7 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 		r.t.Fatalf("create %s: %v", token, err)
 	}
 	r.conns.Register(token, conn)
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AutomaticLaunch()}); err != nil {
 		r.t.Fatalf("spawn %s: %v", token, err)
 	}
 	r.sayReady(token, machine)

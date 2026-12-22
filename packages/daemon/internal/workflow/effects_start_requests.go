@@ -178,11 +178,10 @@ type startMarks struct {
 	// (sendOwedEntry). An owed run with no stored task composes its own round from its entry and
 	// step row. NamesTheRound limits the mark to roles whose tasks can carry these sentences.
 	roundNamed bool
-	// ruleResume says the start is the boot's start of a claim the daemon itself suspended, so the
-	// outbox finishes the row rather than retrying the claim it resumed when that claim spends its
-	// launch budget (record.SuperviseRequest.RuleResume). The boot sets it on its resume by rule
-	// (booted), whether it sends the work of the entry or the phase's resume task
-	// (startQueuedOwner).
+	// ruleResume marks a start of a queued owner by the boot or a project's resume, so the
+	// outbox finishes the row rather than retrying the claim when it spends its launch budget
+	// (record.SuperviseRequest.RuleResume). Both set it whether the start sends the work of the
+	// entry or the phase's resume task (startQueuedOwner).
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
@@ -268,7 +267,7 @@ type startMarks struct {
 // admission calls through SendOwedEntry for the claims it sweeps and for the slot it repairs
 // (admit's owedEntryRoles and resumeSlottedWorkers), which readyWorkerTask calls for a worker
 // whose agent has just reported ready while its claim stands below the entry its run
-// names (catch_up.go), which the boot's resume by rule calls for a suspended claim standing below
+// names (catch_up.go), which the boot's resume by rule calls for a queued claim standing below
 // it (startQueuedOwner), and which the silence repair calls for a silent claim standing below it
 // (repairSilence). A ready worker level with that row is given the phase's
 // resume task instead, and that one start is enqueued directly rather than through startOrOwe, for
@@ -295,14 +294,14 @@ type readmissionKey struct{}
 
 // withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
 // a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
-// of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
-// start of a review round the retry settles and the restart of a stopped task at its first step
-// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
+// of r's issue written on the answered ctx names r (started): the held phase's retry (restart) and
+// the start of a review round the retry settles, each a start of that one move, so each claim it
+// reaches starts the hour of its
 // failed launches over once for it. A start the move leaves to a later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
-// step of a stopped task left waiting at no act (waitAtNoAct, startReady). The re-admission the
+// step of a task held before that step went out, left waiting at no act (waitAtNoAct, startReady). The re-admission the
 // record keeps for a generation one opened (record.Issue.Readmitted) is read where that generation's
 // first phase starts instead, since those starts come in later facts.
 func withReadmission(ctx context.Context, r record.Readmission) context.Context {
@@ -425,30 +424,29 @@ const (
 // start its worker twice for one piece of work, and no fence of the outbox's ends the second.
 // That pair is what the held phase's retry writes (restart, which sends the entry its row
 // already names), while the first start is still queued. The one row is claimable the moment it
-// commits, since no slot holds it back, and the outbox's own phase, generation and entry fences
-// still end a stale one.
+// commits, since no slot holds it back, and the outbox's own generation and run fences still end
+// a stale one.
 //
 // A start that waits for a slot and one that waits for none take each other out nowhere, and
-// need not: the phase, generation and entry fences end a stale row. If a binding ends without a
+// need not: the outbox's generation and run fences end a stale row. If a binding ends without a
 // phase change, ClearSlotBinding removes the mark from every queued start of the issue in
 // accepting, retro and merging.
 // What keeping the two waits apart keeps is the waiting line, whose place belongs to the row
 // that waits and is not an unmarked row's to hand over, and the lane's own order behind a row
-// that waits, a close's suspend among it (admit's promotion of a re-admitted tree queues its start
-// behind that suspend, so the
-// worker comes back after the stop rather than before it).
+// that waits, a close's end_session among it (admit's promotion of a re-admitted tree queues its
+// start behind that end_session, so the worker comes back after the stop rather than before it).
 //
 // A start with no task or no phase is refused here, before the mark. The two guards that would
 // otherwise catch it both read the mark or the phase: record.validateOutboxPayload asks a task
-// and a phase of a marked row alone, and the outbox's phase fence holds a row that names a phase
-// alone (daemon's outbox, "serves a phase the issue has left"). While every start was marked,
-// validation refused such a row; an unmarked one would now reach a worker with no work and no
-// phase to fence it on. Every start the daemon writes here is built by Engine.started, which
-// writes the phase the issue stands in and a task its caller composed, so the refusal rejects no
-// start the daemon writes today. The task and the phase are also what tells a phase worker's
-// start from the issue's other supervise starts, which is how Store.EnqueueStart finds the one
-// row an issue holds for a wait (record's pendingPhaseStart), so a start written without them
-// would stand beside that row rather than in its place.
+// and a phase of a marked row alone, and the outbox's run fence holds only a row that names a
+// phase to its run (daemon's outboxStartStands, "outbox start's run no longer stands"). While
+// every start was marked, validation refused such a row; an unmarked one would now reach a worker
+// with no work and no phase to fence it on. Every start the daemon writes here is built by
+// Engine.started, which writes the phase the issue stands in and a task its caller composed, so
+// the refusal rejects no start the daemon writes today. The task and the phase are also what tells
+// a phase worker's start from the issue's other supervise starts, which is how Store.EnqueueStart
+// finds the one row an issue holds for a wait (record's pendingPhaseStart), so a start written
+// without them would stand beside that row rather than in its place.
 //
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
 // issue already owes the same task and writes this one in its place: a start of a run with plan
@@ -473,10 +471,10 @@ const (
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row
 // the cap counts is its root's, the production check's look (check.go), the pod wake (wake.go),
-// the resume of a cancelled idle release (the daemon's outbox), the roles admission brings back
-// beside a member's phase worker (admit's startMidPhaseMembers) and the phase's resume task a
-// ready worker level with the entry its run names is given (catch_up.go's
-// readyWorkerTask) are enqueued directly and stay claimable at once. None of the first five puts
+// the roles admission brings back beside a member's phase worker (admit's startMidPhaseMembers)
+// and the phase's resume task a ready worker level with the entry its run names is given
+// (catch_up.go's readyWorkerTask) are enqueued directly and stay claimable at once. None of the
+// first four puts
 // a worker to work on a phase, so none of them is the cap's to hold, and a slot they waited for
 // might never be offered. The last is sent to a worker already at work on the phase it is in —
 // its agent has just reported ready — so in a phase that keeps a slot the issue holds the row the

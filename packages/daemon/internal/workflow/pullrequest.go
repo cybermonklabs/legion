@@ -931,7 +931,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the task whose branch it is on (pullRequestScope), so the merge is taken on that task, where it
 // stands (TaskScope.standsAt; closeMerged), which only the task that merges walks to merging: one
 // in merging, where the merger merges and the merge is what ends that phase, and one held from
-// merging, by a failed merger's claim, an escalation, its owner's stop of its task at its merge
+// merging, by a failed merger's claim, an escalation
 // or the upgrade's data move, since the merge is the one fact GitHub never sends again. A merge
 // before merging is the architect's to act on, as the shipped daemon routes it: it is told, and
 // the merge is taken once the issue reaches merging
@@ -1698,7 +1698,7 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // closeMerged takes the merge of s's task, the task that merges (Walk.Merges), which awaits it in
 // merging (or is held from merging, a hold the move clears: a failed merger's claim, an
-// escalation, a stopped task's or the upgrade's data move's), on its merged pull request pr, the
+// escalation or the upgrade's data move's), on its merged pull request pr, the
 // issue's merge. Only that task walks a merge (plan.Line), so a pull request of a task another
 // task needs never reaches it: that task never stands in merging.
 //
@@ -1746,8 +1746,8 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // again, so one that lands while the tree lingers, where no transition runs, still stands the
 // member in verifying: it writes what the move would that a lingering tree allows — the task done
 // at its merge, the issue's own state, the status testing, the stored wait, its document's row
-// and the first read — and tells nobody child-closed, since the member has not closed. It retires
-// nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
+// and the first read — and tells nobody child-closed, since the member has not closed. It closes
+// no claim and ends no session: the linger's own rows already did. Its next change, if one comes,
 // waits while the root lingers, until a re-admission or a request on the root clears the linger
 // (D10, startChangeIfDue; a request that waits for its merge read clears it only when the read
 // answers), and its close on its checks comes from the judge, as in a running tree
@@ -1757,9 +1757,7 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
-// it stands. The take itself is takeMerge's, which the owning architect's done on a child held
-// with its task stopped also makes (stoppedMergeVerifies): such a child does not await its merge,
-// so its merge moved it nowhere.
+// it stands. The take itself is takeMerge's.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
 	// on from merging itself, so every row takeMerge writes reads one shape.
@@ -1776,7 +1774,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 // will read.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
-	// merging keeps and stoppedMergeVerifies sets on the walk, and the move below writes the move to
+	// merging keeps, and the move below writes the move to
 	// verifying or done, which ends the hold on the task's row (moveTask, record.Store.MoveTask), its
 	// reason and any unknown origin with it.
 	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = record.TaskRunning, "", false

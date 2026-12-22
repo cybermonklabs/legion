@@ -73,7 +73,7 @@ var holdings = []holding{
 func bringUp(h *harness) {
 	h.t.Helper()
 	if h.state() == StateQueued {
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	}
 	h.relaunched()
 }
@@ -272,7 +272,7 @@ func TestAStartReleasesTheHeldTaskUnlessItsOwnTaskSupersedesIt(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, held)
-			if err := h.m.StartedBy(h.ctx, 15, c.task); err != nil {
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: 15, Task: c.task}); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			h.m.Wait()
@@ -349,7 +349,7 @@ func TestAStartSendsAHeldWakeTaskBeforeItsOwnTask(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := unheardRootTask(t, wake)
-			if err := h.m.StartedBy(h.ctx, c.task.Row, &c.task); err != nil {
+			if err := h.m.StartedBy(h.ctx, StartRow{ID: c.task.Row, Task: &c.task}); err != nil {
 				t.Fatalf("record the start: %v", err)
 			}
 			h.m.Wait()

@@ -478,8 +478,8 @@ func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKi
 }
 
 // nameEnd names end as the end of the run of step, the step issue stands in, which the fact's
-// settle writes (settleRuns): a move of the table's (nameMoveEnd), and the stop of a task, which
-// ends its step as the stop says (stopTask).
+// settle writes (settleRuns): a move of the table's (nameMoveEnd), each step of a join by its own
+// report (nameJoinEnds), and a retro's end that no report makes (nameRetroEnd).
 func (e *Engine) nameEnd(ctx context.Context, issue record.Issue, step standing, end StepEnd) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -633,13 +633,10 @@ func (e *Engine) planOfRun(ctx context.Context, tx pgx.Tx, plans map[runGenerati
 }
 
 // EndRun ends row, an open run of issue the workflow core's settle found over (the core's
-// endOverRuns), with the end the fact named for it (nameEnd: a move of the table's, a stop's) and
-// stopped where it named none (endOpenRun): the core decides that the run is over, and the engine
-// writes its end as it writes every end of a run. In any phase of issue, the settle judges the
-// start of its next change again once the core has settled it (changeAfterRunEnds), except for
-// the run a stop ends through the core (endStoppedRun, stoppedRun): a stop's end judges no next
-// change, since a next change started at the owner's stop would put the issue on a generation the
-// owner's next version of it is not for.
+// endOverRuns), with the end the fact named for it (nameEnd: a move of the table's) and stopped
+// where it named none (endOpenRun): the core decides that the run is over, and the engine writes
+// its end as it writes every end of a run. In any phase of issue, the settle judges the start of
+// its next change again once the core has settled it (changeAfterRunEnds).
 func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.Run) error {
 	runs, err := factRunsOf(ctx)
 	if err != nil {
@@ -652,21 +649,9 @@ func (e *Engine) EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, row 
 	if err := e.endOpenRun(ctx, tx, runs, row, &issue, ranPlan); err != nil {
 		return err
 	}
-	if stopped, ok := ctx.Value(stoppedRunKey{}).(stoppedRun); !ok || stopped != (stoppedRun{issue: issue.Key, place: row.Ref.Place()}) {
-		runs.endedRuns[issue.Key] = true
-	}
+	runs.endedRuns[issue.Key] = true
 	return nil
 }
-
-// stoppedRun is the issue and the place of the run a stop ends through the workflow core
-// (endStoppedRun), whose end EndRun does not count as a run end that judges the next change.
-type stoppedRun struct {
-	issue string
-	place record.StepPlace
-}
-
-// stoppedRunKey is the context key of the stoppedRun endStoppedRun names.
-type stoppedRunKey struct{}
 
 // changeAfterRunEnds judges again whether key's next change starts (startChangeIfDue) where the
 // workflow core's settle of key, just over, ended a run of it (EndRun), in any phase: the next
@@ -683,23 +668,6 @@ func (e *Engine) changeAfterRunEnds(ctx context.Context, tx pgx.Tx, runs *factRu
 	delete(runs.endedRuns, key)
 	_, err := e.startChangeIfDue(ctx, tx, key)
 	return err
-}
-
-// endStoppedRun ends the open run of step, the step s's task stands in, with the end the stop
-// named for it (nameEnd), where the record holds one open. The stop of a task is the one end of a
-// run of the loaded issue the workflow core's end rule cannot find: the core keeps no stopped state,
-// so it reads a task the record holds stopped as held (workflowcore's line.go), and a held task
-// stands in its step still, which its end rule keeps open (the core's runOver and stepStanding). So
-// the stop names that place to the core as the place of a start does (settleStart): the core ends
-// the run of that place, withdrawing, as run end, the step obligation of the task still owed for it
-// (its endOverRuns), and the engine writes its end with the end the stop named (EndRun). An end the
-// engine wrote behind the core would leave that obligation owed, and the core would read it as the
-// live start of the task's start again at that place, which it then makes no second time (its
-// awaitAgent). The route the agents slice deletes takes this with it.
-func (e *Engine) endStoppedRun(ctx context.Context, tx pgx.Tx, s TaskScope, step standing) error {
-	place := step.place.TaskPlace()
-	ctx = context.WithValue(ctx, stoppedRunKey{}, stoppedRun{issue: s.issue.Key, place: place.StepPlace(s.taskID.String())})
-	return e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), place, 0, "")
 }
 
 // endOpenRun ends row, an open run that is over, with the end the fact named for it or stopped

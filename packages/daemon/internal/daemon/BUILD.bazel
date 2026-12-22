@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -705,4 +706,14 @@ go_srcs(
     deps = [
         "//packages/daemon/cmd/legion",
     ],
+)
+
+# Job test-arm64: the control patch of backlog-freeze-kind.sh, which takes the backlog freeze out
+# of this package, applied to a copy of it and the copy compiled (bazel/controls.bzl).
+# keep
+go_control_test(
+    name = "control_backlog_freeze_kind_no_freeze",
+    driver = "//scripts:e2e/backlog-freeze-kind.sh",
+    library = ":daemon",
+    patch = "//scripts:e2e/testdata/backlog-freeze-kind-no-freeze.patch",
 )

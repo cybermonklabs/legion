@@ -186,7 +186,7 @@ func countedJoins(h *harness) func() int {
 func TestAPauseEndsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.T) {
 	t.Parallel()
 	h, flag := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
-	h.must(RequestSpawn{Claim: h.token})
+	h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 	h.wantStarts(h.token, 1)
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -247,7 +247,7 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndEndsTheClaimsSession(t *tes
 		h.start(c)
 		flag.set(7)
 
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 		gated(t, h, taken, 0, StateLaunching)
 		if stored := h.store.load(h.token); stored.State != StateLaunching {
@@ -400,7 +400,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		h, _, taken, arm := passed(t)
 		arm()
 
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 		h.wantStarts(h.token, 0)
 		h.wantState(StateLaunching)
@@ -419,7 +419,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 		h, flag, taken, arm := passed(t)
 		arm()
 
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantStarts(h.token, 0)
 		flag.set(0)
 		h.advance(0)
@@ -482,7 +482,7 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 	t.Run("the controller's own pause", func(t *testing.T) {
 		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
 		flag.set(7)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 1)
 		if h.armed(TimerPause) {
@@ -492,7 +492,7 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 	t.Run("an operator's pause", func(t *testing.T) {
 		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
 		flag.setByOperator(7)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantStarts(h.token, 0)
 		if !h.armed(TimerPause) {
 			t.Fatal("the controller's launch under an operator's pause posted no stop for the pause")
@@ -505,7 +505,7 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 	t.Run("the resume of an operator's pause lets the controller's launch out unpaced", func(t *testing.T) {
 		h, flag := pauseHarness(t, controller, pacedDeps(wakeRate))
 		flag.setByOperator(7)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantStarts(h.token, 0)
 
 		flag.set(0)
@@ -514,7 +514,7 @@ func TestAnOperatorsPauseHoldsTheControllersLaunchAndItsOwnPauseDoesNot(t *testi
 		h.wantWakeLine(h.token, "paced=false")
 
 		role := h.machineFor(endedClaim(secondToken))
-		h.mustPostTo(role, RequestSpawn{Claim: secondToken})
+		h.mustPostTo(role, RequestSpawn{Claim: secondToken, From: AutomaticLaunch()})
 		h.wantStarts(secondToken, 1)
 	})
 }
@@ -572,7 +572,7 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 		h, flag := pauseHarness(t, other())
 		flag.set(7)
 
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 0)
@@ -680,7 +680,7 @@ func TestAPausesEndThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) 
 	})
 	spawn.ended = func() { flag.set(0) }
 	launched := make(chan error, 1)
-	go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
+	go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token, From: AutomaticLaunch()}) }()
 	select {
 	case <-spawn.entered:
 	case <-time.After(5 * time.Second):
@@ -770,7 +770,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 		taken := countedJoins(h)
 		h.start(queuedClaim())
 		flag.set(7)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantState(StateLaunching)
 		h.wantStarts(h.token, 0)
 		return h, flag, taken
@@ -881,7 +881,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	// its turn holds it, and its let-out runs it with no second place (wake.paid).
 	t.Run("a wake the pacing parked, met by the pause at its turn", func(t *testing.T) {
 		h, flag, taken := parked(t)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		h.wantStarts(h.token, 0)
 
 		letOutOnce(t, h, flag, taken, 7)
@@ -893,7 +893,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 	t.Run("a let-out the pacing parked, met by a second pause at its turn", func(t *testing.T) {
 		h, flag, taken := parked(t)
 		flag.set(7)
-		h.must(RequestSpawn{Claim: h.token})
+		h.must(RequestSpawn{Claim: h.token, From: AutomaticLaunch()})
 		flag.set(0)
 		h.must(ResumePause{Claim: h.token, Pause: 7})
 		h.wantStarts(h.token, 0)

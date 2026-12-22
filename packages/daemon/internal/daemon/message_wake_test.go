@@ -106,8 +106,9 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	c.State, c.ServingGeneration = state, 1
 	if state == supervise.StateQueued {
 		c.Locator = nil
-	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
+	} else if state == supervise.StateLaunching {
 		c.Locator = nil
+		c.LaunchFrom = supervise.LaunchFrom{Origin: "automatic"}
 	}
 	if _, _, err := createPinnedForTest(r.t, r.sup, r.t.Context(), c, ""); err != nil {
 		r.t.Fatal(err)

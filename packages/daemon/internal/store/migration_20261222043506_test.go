@@ -34,6 +34,11 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 			('legion-legion-legion-2-tester', 'tester', 'ready')) seed(token, role, state)`)
 
 	migrateThrough(t, st, endKeptTaskVersion)
+	// Apply the later columns the current claim reader names.
+	applyVersion(t, st, relaunchOwedVersion)
+	applyVersion(t, st, stoppedStartRowVersion)
+	applyVersion(t, st, launchFromVersion)
+	applyVersion(t, st, startFenceVersion)
 
 	const marks = `select token || ' ' || state || ' ' || (case when end_kept_task then 'kept' else 'retires' end)
 		from claims order by token`

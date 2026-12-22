@@ -132,7 +132,7 @@ func (h *harness) loadEnds(r *podRole) {
 // runs brings an ended r up and through its load: resumed, registered and settled.
 func (h *harness) runs(r *podRole) {
 	h.t.Helper()
-	h.mustPostTo(r.m, RequestSpawn{Claim: r.token, Exempt: true})
+	h.mustPostTo(r.m, RequestSpawn{Claim: r.token, From: AskedLaunch(), Exempt: true})
 	h.loadEnds(r)
 }
 
@@ -457,8 +457,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 		h.clock.Advance(8 * time.Second)
 		h.registered(first)
 		h.wantWaitsForPod(second, 0)
@@ -480,9 +480,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door := h.holdStarts()
 		first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-		firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+		firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 		door.at(t, first)
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 		// The pod comes up 118 s after the second start was asked, and the first role's process
 		// starts in it.
 		h.clock.Advance(118 * time.Second)
@@ -511,9 +511,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 		third := h.podRole(claim.RoleTester, StateQueued)
 
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
-		h.parks(third, RequestSpawn{Claim: third.token}, 0)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
+		h.parks(third, RequestSpawn{Claim: third.token, From: AutomaticLaunch()}, 0)
 		h.clock.Advance(10 * time.Second)
 
 		h.loadEnds(first)
@@ -535,9 +535,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		door := h.holdStarts()
 		first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-		firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+		firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 		door.at(t, first)
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 		h.clock.Advance(118 * time.Second)
 		door.release <- nil
 		receive(t, "the first role's start", firstStarted, false)
@@ -564,8 +564,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		h := podHarness(t, "")
 		first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-		h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+		h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+		h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 
 		// The first role's agent registers 100 s after its process started, inside the bound: its
 		// load ends 30 s later, at +130 s, and the bound no longer runs.
@@ -590,9 +590,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door := h.holdStarts()
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-			firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+			firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 			door.at(t, first)
-			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+			h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 			h.clock.Advance(4 * time.Second)
 			door.release <- errBoom
 			door.at(t, second)
@@ -617,8 +617,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+			h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 			h.clock.Advance(5 * time.Second)
 			relaunched := h.died(first)
 			h.wantGrantedStart(second, 1)
@@ -637,8 +637,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+			h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 			h.clock.Advance(4 * time.Second)
 			h.registered(first)
 			h.clock.Advance(10 * time.Second)
@@ -665,9 +665,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door := h.holdStarts()
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-			firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, Exempt: true})
+			firstStarted := h.postAsync(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
 			door.at(t, first)
-			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+			h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 			h.clock.Advance(6 * time.Second)
 			ended := h.postAsync(first.m, RequestEnd{Claim: first.token, Reason: "a person stops the role while its pod comes up"})
 			door.at(t, second)
@@ -685,8 +685,8 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
-			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, Exempt: true})
-			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
+			h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AskedLaunch(), Exempt: true})
+			h.parks(second, RequestSpawn{Claim: second.token, From: AskedLaunch(), Exempt: true}, 0)
 			h.clock.Advance(3 * time.Second)
 			h.mustPostTo(first.m, RequestStop{Claim: first.token, By: AskedByOperator})
 			h.wantGrantedStart(second, 1)
@@ -708,11 +708,15 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			method string
 		}{
 			{name: "an operator's start, which the wake pacing lets through", paced: true,
-				start: func(token claim.Token) Event { return RequestSpawn{Claim: token, Exempt: true} }, method: "Spawn"},
+				start: func(token claim.Token) Event {
+					return RequestSpawn{Claim: token, From: AskedLaunch(), Exempt: true}
+				}, method: "Spawn"},
 			{name: "a resume in a daemon that sets no wake pace", ended: true,
-				start: func(token claim.Token) Event { return RequestSpawn{Claim: token, Exempt: true} }, method: "Resume"},
+				start: func(token claim.Token) Event {
+					return RequestSpawn{Claim: token, From: AskedLaunch(), Exempt: true}
+				}, method: "Resume"},
 			{name: "a fresh session's start",
-				start: func(token claim.Token) Event { return RequestSpawn{Claim: token} }, method: "Spawn"},
+				start: func(token claim.Token) Event { return RequestSpawn{Claim: token, From: AutomaticLaunch()} }, method: "Spawn"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := podHarness(t, "")
@@ -721,7 +725,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 				}
 				first, second := h.podRole(claim.RoleArchitect, StateQueued), h.podRoleUnder(h.ctx, claim.RoleImplementer, StateQueued, tc.ended)
 
-				h.mustPostTo(first.m, RequestSpawn{Claim: first.token})
+				h.mustPostTo(first.m, RequestSpawn{Claim: first.token, From: AutomaticLaunch()})
 				h.wantStarts(first.token, 1)
 				h.parks(second, tc.start(second.token), 0)
 				h.clock.Advance(2 * time.Second)
@@ -771,13 +775,13 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		planner := h.endedPodRole(claim.RolePlanner)
 		h.runs(reviewer)
 		h.runs(tester)
-		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, Exempt: true})
+		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, From: AskedLaunch(), Exempt: true})
 
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)
 		testerStarted := h.died(tester)
 		h.wantWaitsForPod(tester, 1)
-		plannerStarted := h.postAsync(planner.m, RequestSpawn{Claim: planner.token, Exempt: true})
+		plannerStarted := h.postAsync(planner.m, RequestSpawn{Claim: planner.token, From: AskedLaunch(), Exempt: true})
 		h.wantWaitsForPod(planner, 0)
 
 		h.wantStartOrder(holder, waitingStart{planner, plannerStarted}, waitingStart{reviewer, reviewerStarted},
@@ -790,13 +794,13 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		planner, reviewer := h.endedPodRole(claim.RolePlanner), h.endedPodRole(claim.RoleReviewer)
 		tester := h.endedPodRole(claim.RoleTester)
 		h.runs(reviewer)
-		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, Exempt: true})
+		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, From: AskedLaunch(), Exempt: true})
 
-		plannerStarted := h.postAsync(planner.m, RequestSpawn{Claim: planner.token, Exempt: true})
+		plannerStarted := h.postAsync(planner.m, RequestSpawn{Claim: planner.token, From: AskedLaunch(), Exempt: true})
 		h.wantWaitsForPod(planner, 0)
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)
-		testerStarted := h.postAsync(tester.m, RequestSpawn{Claim: tester.token, Exempt: true})
+		testerStarted := h.postAsync(tester.m, RequestSpawn{Claim: tester.token, From: AskedLaunch(), Exempt: true})
 		h.wantWaitsForPod(tester, 0)
 
 		h.wantStartOrder(holder, waitingStart{planner, plannerStarted}, waitingStart{reviewer, reviewerStarted},
@@ -811,7 +815,7 @@ func TestThePodsStartsGoInTheDesignsOrder(t *testing.T) {
 		h.runs(reviewer)
 		h.runs(tester)
 		h.runs(implementer)
-		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, Exempt: true})
+		h.mustPostTo(holder.m, RequestSpawn{Claim: holder.token, From: AskedLaunch(), Exempt: true})
 
 		reviewerStarted := h.died(reviewer)
 		h.wantWaitsForPod(reviewer, 1)

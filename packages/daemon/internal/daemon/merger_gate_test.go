@@ -52,6 +52,7 @@ func TestTheMergersStartWaitsWhileItsTreesDesignGateIsClosed(t *testing.T) {
 	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleMerger,
 		Generation: issue.Generation, Phase: phase.Merging, Task: "Merge it."}, time.Now())
+	row.ID = 1
 
 	err := runner.execute(context.Background(), row)
 	if !errors.Is(err, wait.ErrWaiting) {
@@ -107,6 +108,7 @@ func TestTheMergersStartRunsOnceItsStepOpensOnABasis(t *testing.T) {
 	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleMerger,
 		Generation: issue.Generation, Phase: phase.Merging, Task: "Merge it."}, time.Now())
+	row.ID = 1
 
 	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the merger's start under the closed step = %v, want it held (wait.ErrWaiting)", err)
@@ -165,6 +167,7 @@ func TestTheMergersStartWaitsWhileItsTreesRegisteredVerificationDocumentIsClosed
 	}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleMerger,
 		Generation: issue.Generation, Phase: phase.Merging, Task: "Merge it."}, time.Now())
+	row.ID = 1
 
 	if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the merger's start under a closed Verification document = %v, want it held (wait.ErrWaiting)", err)

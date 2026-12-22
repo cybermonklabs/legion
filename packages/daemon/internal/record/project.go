@@ -143,8 +143,41 @@ const StatusNotTakenYet = "A status that you wrote and that the daemon has not t
 // The rule itself is pods.Standing.InWorkflow, which the pod gate reads with the issue's linger
 // (pods.InWorkflowNotLingering) and this reads without it: one statement, so a terminal phase
 // added to it moves admission, the linger, the production check and the release gate together.
+//
+// An issue Dispatch parks in backlog, itself or through an ancestor, stays in the workflow: the
+// backlog keeps its place, its claims and its evidence, and its record keeps the status of its
+// phase. Whether it may take agents meanwhile is WantsAgents.
 func InWorkflow(issue Issue) bool {
 	return issue.Standing().InWorkflow(OutOfWorkflow)
+}
+
+// WantsAgents says whether an issue's work may take agents: it is in the workflow (InWorkflow),
+// and Dispatch parks it neither itself nor through an ancestor in backlog (WantsBacklogStop). It
+// is the one statement of what Dispatch backlog cancels: eligibility, not ownership, work or
+// evidence. Every judgement that admits an issue, keeps or grants it a slot, starts, wakes or
+// tells one of its roles, repairs its status, measures it for a stall, or holds another issue on
+// it reads this; a judgement of whether its work is open, closed or named, and the reads of its
+// evidence, read InWorkflow.
+//
+// A stop episode that Dispatch no longer asks for but whose return admission has not run
+// (Issue.BacklogAt) does not count here: the line offers such an issue its slot back
+// (LineReturning, which the grant judges by KeepsSlot), and the starts that must wait for that
+// return read BacklogAt themselves.
+func WantsAgents(issue Issue) bool {
+	return InWorkflow(issue) && !issue.WantsBacklogStop()
+}
+
+// WantsBacklogStop says whether Dispatch parks the issue in backlog, itself or through an
+// ancestor.
+func (issue Issue) WantsBacklogStop() bool {
+	return issue.DispatchStatus == "backlog" || issue.AncestorInBacklog
+}
+
+// ReturnsFromBacklog says whether a stopped backlog episode of the issue ends: its writers have
+// stopped, and Dispatch parks it no longer and shows it at a status in the workflow.
+func (issue Issue) ReturnsFromBacklog() bool {
+	return issue.BacklogAt != nil && issue.BacklogStopped && !issue.WantsBacklogStop() &&
+		!OutOfWorkflow(issue.DispatchStatus)
 }
 
 // RunsAgain says whether an issue's work runs again: it is in the workflow (InWorkflow) and not
@@ -1522,7 +1555,7 @@ func KeepsSlot(issue Issue) bool {
 // the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
 // by no part of this: a gate open or closed changes neither whether the tree runs nor whether
 // the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
-// suspends no claim, moves no phase and writes no Dispatch status.
+// ends no claim's session, moves no phase and writes no Dispatch status.
 //
 // It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the
 // reason KeepsSlot is (20261111214351_issue_released_for_wait's header names it).
@@ -1557,7 +1590,7 @@ func NeedsSlot(issue, root Issue, live bool) bool {
 // row itself. The wait it starts keeps that row, since an issue in awaiting_person is an issue
 // the daemon has started (KeepsSlot).
 func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
-	return slotted && root.Phase == phase.Admitted && !root.Lingers() && InWorkflow(root) && AtWork(root, gate)
+	return slotted && root.Phase == phase.Admitted && !root.Lingers() && WantsAgents(root) && AtWork(root, gate)
 }
 
 // CatchesUp says whether a boot's catch-up reads issue: a tree root, which the records it is read
@@ -1740,6 +1773,24 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// at admitted as often as not, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			// A member returns only into a tree that runs (live, and not waiting for its root's
+			// promotion: inUnopenedTree), as every other member of the line stands in it only then
+			// (NeedsSlot and inUnopenedTree below). A person can take a stopped root out of the
+			// workflow, and Dispatch then shows its members no ancestor in backlog while their tree
+			// lingers. Such a member keeps its stopped episode until its tree is opened again. A
+			// root's own return is its tree's, whatever the tree reads now.
+			_, treeLive := live[issue.Tree]
+			runs := claim.IsTreeRoot(issue.Key, issue.Tree) || treeLive && !inUnopenedTree(issue)
+			if issue.ReturnsFromBacklog() && runs {
+				_, holds := slotted[issue.Key]
+				wait := facts.Waits[issue.Key]
+				returned = append(returned, timed{entry: LineEntry{Issue: issue, Kind: LineReturning,
+					Holds: holds, Waits: wait.Issues, WaitingOn: wait.WaitingOn}, at: *issue.BacklogAt})
+				releasedForWait[issue.Key] = struct{}{}
+			}
+			continue
+		}
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row
@@ -1815,6 +1866,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 
 	var starting []LineEntry
 	for _, issue := range queued {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			continue
+		}
 		if issue.Answered() {
 			hold(issue)
 			continue
@@ -1853,6 +1907,9 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		starting = append(starting, LineEntry{Issue: issue, Kind: LineQueuedRoot, Holds: holds})
 	}
 	for _, issue := range issues {
+		if issue.BacklogAt != nil || issue.WantsBacklogStop() {
+			continue
+		}
 		// An issue the first loop has already put in the line, waiting on another issue, stands
 		// there once: its promotion grants it the row back and nothing else, and the pass that
 		// reads the line after it offers the first phase this branch would. It is passed over
@@ -2075,7 +2132,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // ends any), whatever its lifecycle says. That change keeps the gate the generation before it
 // opened, so the gate says nothing of the change's own generation. A request inside the linger,
 // or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
-// and the root's architect suspended by the linger. Read as running, the tree would start the
+// and the root's architect's session ended by the linger. Read as running, the tree would start the
 // root's first phase and never that architect: only the promotion starts it
 // (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
 // and the opening of the gate it cleared is its new generation's own, so that opening makes the

@@ -193,7 +193,7 @@ func TestAMissedEndAfterAnOwnStartRetriesThePhaseTaskWhenTheAgentIsIdle(t *testi
 		h.wantState(StateQueued)
 
 		// Relaunch with a new connection. The Envoy turn races: the agent is busy.
-		h.must(RequestSpawn{Claim: testToken, Exempt: true})
+		h.must(RequestSpawn{Claim: testToken, From: AskedLaunch(), Exempt: true})
 		h.wantState(StateLaunching)
 		conn2 := fake.NewConn()
 		h.conns.Register(testToken, conn2)

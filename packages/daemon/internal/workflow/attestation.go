@@ -376,6 +376,26 @@ func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	return err
 }
 
+// passTrigger is the trigger of the pass of the step w's task stands at, by the phase that step
+// runs as (Walk.placePhase): the row a failed step that attests its own task goes on by
+// (transitionReporting, R7).
+func passTrigger(w Walk) TriggerKind {
+	switch w.placePhase() {
+	case phase.Implementing:
+		return TriggerImplementationReady
+	case phase.Planning:
+		return TriggerPlannerCompleted
+	case phase.Testing:
+		return TriggerTesterPassed
+	case phase.Reviewing:
+		return TriggerReviewApproved
+	case phase.Accepting:
+		return TriggerSignOff
+	default:
+		return TriggerStepPassed
+	}
+}
+
 // requeueJoin never starts a second session. It uses the normal join/start boundary and carries
 // the waiting start unchanged, including its report. A superseded fact starts nothing.
 func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
@@ -446,7 +466,7 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return err == nil && record.IssueMerged(pr), err
 }
 
-// inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
+// inputDone is whether need counts as done for a task that needs it: it is done, or its steps
 // passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
 // it (core/workflow's inputDone).
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
@@ -766,7 +786,7 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 	for _, id := range tasksWaitingOn(stored, input) {
 		task, _ := stored.TaskOf(id)
 		if !stored.Implements(id) || !task.Place.Started() ||
-			!(task.State.RunningOrHeld() || task.State == record.TaskPassed || task.State == record.TaskStopped) {
+			!(task.State.RunningOrHeld() || task.State == record.TaskPassed) {
 			continue
 		}
 		place := task.Place

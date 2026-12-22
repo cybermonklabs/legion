@@ -68,8 +68,8 @@ func stepDone(key string, role claim.Role, by claim.Token, task string, entry in
 
 // Path (a). Task a of LEGION-208 walks `implementer checker linter`: the checker's step at 2 runs
 // on entry 1 and passes, and a moves on to its linter's step 3. The daemon restarts under a
-// deployment that no longer defines the checker; the boot does not stop a, since its lost step is
-// behind its place (Walk.lostStep). The linter then fails a back to step 2 (returnTo 2): the core
+// deployment that no longer defines the checker; the boot leaves a running at step 3, since no
+// task stops for a lost role. The linter then fails a back to step 2 (returnTo 2): the core
 // owes the checker's start of entry 2 there, and the engine refuses that start, so the record holds
 // no run of entry 2. The checker's claim then completes again, read against its latest run, a's of
 // entry 1 at step 2, under a new key (the route's key is new, a's pass having risen). That
@@ -108,9 +108,8 @@ func TestALostRolesCompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *t
 			}
 			rebooted(t, pool)
 			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
-			if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(3) || task.StoppedReason != "" {
-				t.Fatalf("task a after the boot = %s at %+v stopped for %q, want it running at step 3: its lost step is behind its place",
-					task.State, task.Place, task.StoppedReason)
+			if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(3) {
+				t.Fatalf("task a after the boot = %s at %+v, want it running at step 3", task.State, task.Place)
 			}
 
 			checkers := len(roleStartsOf(t, pool, key, deploymentChecker))

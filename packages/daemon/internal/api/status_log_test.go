@@ -68,13 +68,13 @@ var statusRoutes = []struct {
 	}},
 }
 
-// setStatusCall is set_status of statusChild to backlog under grant, at the sequence 4 Dispatch
+// setStatusCall is set_status of statusChild to icebox under grant, at the sequence 4 Dispatch
 // shows it at, which the route writes for caller.
 func setStatusCall(h *harness, grant, caller string) statusCall {
 	answer := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
-		"grantId": grant, "issue": statusChild, "status": "backlog", "expectedSequence": 4,
+		"grantId": grant, "issue": statusChild, "status": "icebox", "expectedSequence": 4,
 	}, nil)
-	return statusCall{route: "set_status", issue: statusChild, status: "backlog", caller: caller, sequence: 4, grant: grant, answer: answer}
+	return statusCall{route: "set_status", issue: statusChild, status: "icebox", caller: caller, sequence: 4, grant: grant, answer: answer}
 }
 
 // childOfStatusRoot is an issue under statusRoot that Dispatch shows at status and seq.

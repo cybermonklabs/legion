@@ -244,6 +244,7 @@ var budgetResets = map[string]string{
 	"retirePendingWithCompletion": "the task's retirement resets the deaths charged against it, in the same write (Budgets, Deaths)",
 	"retry":                       "an operator's retry of a failed claim starts every budget again from nothing, or with one attempt left of each budget the failure spent (RequestRetry, Budgets.OneAttemptLeft)",
 	"RetireLookTask":              "a recorded production check report proves the role read its look's task and resets the prompt failures and the prompt retirements (Budgets, PromptFailures and PromptRetires)",
+	"admitForOpenRun":             "the admission at the tree's open epoch of a claim whose launch waited from before the close starts every budget again from nothing, since the run its counts were charged against is over (Budgets)",
 }
 
 // The packages this test reads, by import path.

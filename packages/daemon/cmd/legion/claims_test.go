@@ -186,14 +186,18 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 	return s.rows[token].Step, nil
 }
 
+// PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
+// only for the locator it was taken for, and keeps or ends the row's message mark by the store's
+// rule, never setting it from c (supervisetest.WrittenMark).
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
-	held := s.rows[c.Token].PodReplacement
+	row, stored := s.rows[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
+	if row.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = row.PodReplacement
 	}
+	c.MessageMarkAt = supervisetest.WrittenMark(row, stored, c)
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
 	return nil
@@ -203,11 +207,25 @@ func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, hold
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
+// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
+// store does (store.AdmitClaim).
 func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	if err := s.PutClaim(ctx, c); err != nil {
+		return supervise.Claim{}, err
+	}
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c.MessageMarkAt = s.rows[c.Token].MessageMarkAt
+	return c, nil
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+// AdmitTry is the launch gate's read of the row ReadClaim answers; these rows keep no issue record.
+func (s *memoryClaims) AdmitTry(ctx context.Context, token legionclaim.Token) (supervise.TryFacts, error) {
+	row, _, err := s.ReadClaim(ctx, token)
+	return supervise.TryFactsOf(row), err
+}
 
 func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.rowsMu.Lock()

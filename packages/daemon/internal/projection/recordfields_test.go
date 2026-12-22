@@ -273,6 +273,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		LastStartRow:     811, DeliveredRows: []int64{809, 811},
+		LaunchFrom:         supervise.LaunchFrom{Origin: "started", StartRow: 807},
 		Locator:            locator,
 		WorkingRepository:  &working,
 		Enrollment:         &supervise.Enrollment{ID: "enr_42", Incarnation: podUID + "/5"},
@@ -403,7 +404,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,
-			"state":             string(current.State),
+			"state":             "failed to start",
+			"inTurn":            false,
 			"locator":           current.Locator,
 			"servingGeneration": current.ServingGeneration,
 			"pluginContract":    current.PluginContract,

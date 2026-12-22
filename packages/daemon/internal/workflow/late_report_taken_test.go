@@ -7,7 +7,7 @@ package workflow
 // records it, and its report is written onto the ended step (reportEndedStep). The subtests ask
 // of explicitly stored joined rows and of an owner's serial plan
 // `implementer reviewer acceptance:owner`.
-// The controls still refuse: a stopped task, the report of a superseded entry, and a duplicate.
+// The control still refuses a duplicate.
 
 import (
 	"context"
@@ -161,25 +161,6 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		accepting := record.TaskPlace{Kind: record.PlaceStep, Position: 3}
 		assertWalksAt(t, pool, engine, root.Key, phase.Accepting, accepting)
 		assertFirstReportTaken(t, pool, engine, root.Key, reviewer, phase.Accepting, accepting, "a", 2)
-	})
-
-	t.Run("control: a held task's completion is refused and moves nothing", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root, reviewer := ownerAtReviewing(t, pool, engine)
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-		}
-		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
-		result := complete(t, pool, engine, "after-stop", reportOf(claim.RoleReviewer, reviewer, "review-1"))
-		// The core keeps no stopped state and reads the stopped task as held (workflowcore's
-		// line.go), a phase no role works, so the completion is refused for the phase.
-		if result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
-			t.Fatalf("the reviewer's completion of a held task = %+v, want HANDOFF_NOT_CURRENT_PHASE", result.Refusal)
-		}
-		if after := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true); !reflect.DeepEqual(after.issue, before.issue) || !reflect.DeepEqual(after.task, before.task) {
-			t.Fatalf("the refused completion moved %s: before %+v, after %+v", root.Key, before, after)
-		}
 	})
 
 	t.Run("control: a duplicate of a taken completion is refused and attaches no second report", func(t *testing.T) {

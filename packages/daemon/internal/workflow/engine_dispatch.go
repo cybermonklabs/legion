@@ -45,6 +45,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.OutdatedBy != 0 {
 			return intake.Result{}, nil
 		}
+		if fact.AncestorInBacklog != nil && *fact.AncestorInBacklog {
+			return intake.Result{}, nil
+		}
 		return e.recordChildUnderLiveTree(ctx, tx, fact)
 	}
 	// The record's repository is Dispatch's fact, so an event resolving the issue to another moves
@@ -79,6 +82,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
 			return intake.Result{}, err
 		}
+	}
+	// The ancestor bit an event newer than the record carries is recorded here, with the backlog
+	// stop it asks for, before either handler below can consume the event without reaching
+	// ObserveBacklog (observeAncestorInBacklog says why).
+	if issue, err = e.observeAncestorInBacklog(ctx, tx, issue, fact); err != nil || issue == nil {
+		return intake.Result{}, err
 	}
 	// An event of a next change's own todo write is matched by the write's UUID (ownNextChangeWrite).
 	// Its status moves nothing, however far the record has moved on. Its known links still apply.
@@ -196,14 +205,18 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// more of it from the record read before that move. Where it moved nothing, the judge may still
 	// have written the issue's row, the stored wait of an issue in verifying and its merge snapshot
 	// among it (judgeVerifyingSet), so the rest of the event reads the issue again.
+	moved := false
 	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
-		if err != nil || moved {
+		moved, err = e.takeLinks(ctx, tx, *issue, fact.Links, true)
+		if err != nil {
 			return intake.Result{}, err
 		}
 		if issue, err = e.store.Issue(ctx, tx, fact.Key); err != nil || issue == nil {
 			return intake.Result{}, err
 		}
+	}
+	if handled, err := e.ObserveBacklog(ctx, tx, *issue, fact); err != nil || handled || moved {
+		return intake.Result{}, err
 	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
@@ -609,4 +622,33 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+// observeAncestorInBacklog records the ancestor bit fact carries (intake.DispatchIssue
+// .AncestorInBacklog) where fact is newer than issue's record, and queues the issue's backlog stop
+// where the bit says an ancestor entered backlog and no stop episode of the issue is open: the
+// write ObserveBacklog makes for the bit and the stop it decides, under its rule that a fact at a
+// status out of the workflow stops nothing. dispatchIssue runs it before every handler that can
+// consume a fact without reaching ObserveBacklog — a next change's own todo write
+// (ownNextChangeWrite) and a stale hand-over's todo (rejectStaleHandover). Dispatch sends the bit
+// on the event of the change that set it and on no later event of the issue, so a fact consumed
+// there would move the record's sequence past the bit and lose it, and the issue would run on
+// under an ancestor in backlog. A fact the record has applied already carries a bit no newer than
+// the record's, so it records nothing. It answers issue as the record now holds it, so
+// ObserveBacklog, reached by a fact nothing consumes, finds the bit and the stop's episode written
+// and decides no stop a second time.
+func (e *Engine) observeAncestorInBacklog(ctx context.Context, tx pgx.Tx, issue *record.Issue, fact intake.DispatchIssue) (*record.Issue, error) {
+	if fact.AncestorInBacklog == nil || *fact.AncestorInBacklog == issue.AncestorInBacklog || issue.Outdates(record.EventSeq, fact.Seq) {
+		return issue, nil
+	}
+	ancestor := *fact.AncestorInBacklog
+	if _, err := tx.Exec(ctx, `update issues set ancestor_in_backlog = $2 where key = $1`, issue.Key, ancestor); err != nil {
+		return nil, err
+	}
+	if ancestor && issue.BacklogAt == nil && (fact.Status == "backlog" || !record.OutOfWorkflow(fact.Status)) {
+		if err := e.stopForBacklog(ctx, tx, *issue); err != nil {
+			return nil, err
+		}
+	}
+	return e.store.Issue(ctx, tx, issue.Key)
 }

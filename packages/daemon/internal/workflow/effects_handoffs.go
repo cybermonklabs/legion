@@ -195,16 +195,17 @@ func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // phase, which the caller reads of the move it made — a transition's move (phase.MovesBack), the
 // return out of awaiting_children (ReturnFromChildren), which asks for the phase's work to be done
 // again now that the children's work is in, so a completion from before the wait is refused at
-// the same head, and the restart of a stopped task at its first step (startAtFirstStep). The
-// workflow core reads it when it takes a completion: it takes a completion of an earlier entry at
-// the head the record holds and refuses it whatever head it names when the entry standing now
+// the same head, and a failed step that runs again itself because no step before it can take its
+// work (transitionReporting, R7). The workflow core reads it when it takes a completion: it takes
+// a completion of an earlier entry at the head the record holds and refuses it whatever head it
+// names when the entry standing now
 // was raised by a move back, since such an entry asks for the phase's work to be done again
 // (record.RunEntry.MovedBack). It is written here rather than counted anywhere: Pass rises on
 // every move back and a phase is never re-entered without one, so no count tells it.
 //
 // from is written with them too: the phase the move that raises this entry left, "" where no
 // move raises it (StartPromotedWorker, EnterArchitect), which is no move back, and held for the
-// release of a hold that raises one (startAtFirstStep, StartHeldRetro). The admission pass reads it
+// release of a hold that raises one (StartHeldRetro). The admission pass reads it
 // to leave a parent whose entry a role's move back raised out of retro or merging where it stands
 // (record.RunEntry.From, StopForChildren).
 //

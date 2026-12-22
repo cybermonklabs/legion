@@ -344,10 +344,10 @@ type start struct {
 // the start of the step where the task stands (Engine.StartStep), each naming the owe effect; then
 // the check that the run it opened holds the entry owed (raised), unless the engine refused the
 // start of a step whose role or model the deployment no longer defines, which opens no run and
-// leaves the obligation open. An owe_task the core made at once of a start the engine handed it
-// (Events.Start) starts that start whole (Engine.StartHandedStep). An await_agent start owes
-// nothing: its carrier keeps the start whole on the task's row for the start after the wait
-// (KeepWaitedStart), opening no run.
+// leaves the obligation open; each of the four answers so. An owe_task the core made at once of a
+// start the engine handed it (Events.Start) starts that start whole (Engine.StartHandedStep). An
+// await_agent start owes nothing: its carrier keeps the start whole on the task's row for the start
+// after the wait (KeepWaitedStart), opening no run.
 func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	issue, err := c.issue(ctx, tx, s.subject)
 	if err != nil {
@@ -366,9 +366,9 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		err = c.flow.ReleaseHeldStep(ctx, tx, issue, o.Task, identity.ref, identity.generation, since)
 	case s.waited:
 		if _, handed := handedOff(ctx, s.subject, o); handed {
-			err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+			started, err = c.flow.StartHandedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		} else {
-			err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
+			started, err = c.flow.StartWaitedStep(ctx, tx, issue, o.Task, claim.Role(o.Role), identity.ref, identity.generation)
 		}
 	default:
 		started, err = c.flow.StartStep(ctx, tx, issue, o.Task, claim.Role(o.Role), s.handoff, s.from, o.MovedBack, s.reason, identity.ref, identity.generation, since)

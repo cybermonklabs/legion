@@ -140,10 +140,16 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("api: an architect assigned a review", "issue", issue.Key, "repo", assigned.Repo,
 		"pullRequest", assigned.Number, "head", assigned.Head, "architect", assigned.AssignedBy)
-	if stopping := s.retryFailedReviewer(r, issue.Key, grant.Claim); stopping != "" {
+	stopping, held := s.retryFailedReviewer(r, issue.Key, grant.Claim)
+	if stopping != "" {
 		s.writeFailure(w, r, http.StatusServiceUnavailable, "DAEMON_STOPPING", fmt.Sprintf(
 			"%s's assignment of %s#%d at %s is recorded, and its reviewer, which failed on a moved head, was not started again (%s): assign it again once the daemon is back",
 			issue.Key, assigned.Repo, assigned.Number, assigned.Head, stopping))
+		return
+	}
+	if held != nil && s.storeUnavailable(w, r, fmt.Sprintf(
+		"%s's assignment of %s#%d at %s is recorded, and its reviewer %s, which failed on a moved head, was not started again",
+		issue.Key, assigned.Repo, assigned.Number, assigned.Head, held.token), held.token, held.err) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
@@ -195,47 +201,63 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 // its text, since a launch error can quote any text a repository author writes (a role file's
 // mode, which prompts.ParseRepositoryRole quotes). The architect's other retry, retry_or_escalate,
 // reaches only a held issue, which a reviewer outside its issue's phase never holds. A claim that
-// is not failed, a retired one included, and one that failed under any other cause are left as
+// is not failed, an over one included, and one that failed under any other cause are left as
 // they stand: emptying any failed claim's window would let repeated assignments restart a
 // crash-looping reviewer around the hour's limit. The claim's window of failed launches is emptied
-// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
-// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
-// the assignment just recorded. The retry is a start a route asks for, so it is posted as every
-// such start is (startUnderWay): the route goes on once the launch is written rather than once the
-// start has ended, and a daemon that is stopping begins none, which the caller answers. A retry
-// that the machine refuses or that fails is logged and leaves the assignment recorded and the
-// answer as it is.
-func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {
+// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the assignment's retry
+// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end.
+// The architect asked for this launch, but it still takes its turn in the pacing. Like every
+// start from a route (startUnderWay), the route goes on once the launch is written rather than
+// once the start has ended. A daemon that is stopping begins none, which the caller answers. A
+// preparation or a retry that the machine refuses or that fails is logged and leaves the
+// assignment recorded and the answer as it is, but one the window after a refused claim write
+// held, which makes nothing — the preparation's emptying of the window of failed launches
+// included — is answered as the claim and the wait (heldRetry), which the caller answers 503
+// STORE_UNAVAILABLE (storeUnavailable), the assignment recorded, so the architect assigns it again.
+func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string, held *heldRetry) {
 	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer, "")
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the reviewer an assignment retries", "issue", issue)
-		return ""
+		return "", nil
 	}
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
-		return ""
+		return "", nil
 	}
 	if c := m.View().Claim; c.State != supervise.StateFailed || c.FailureCause != supervise.CauseAssignedHeadMoved {
-		return ""
+		return "", nil
 	}
 	ctx, decided := s.decision(r, token)
 	_, err = m.PrepareAskedRetry(ctx, supervise.Asker(architect), false)
 	decided()
 	if err != nil {
 		s.logRequestFailure(r, err, "api: empty the failed launches of the reviewer an assignment retries", "claim", token)
-		return ""
+		if _, waits := supervise.WritesHeld(err); waits {
+			return "", &heldRetry{token: token, err: err}
+		}
+		return "", nil
 	}
-	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token})
+	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestRetry{Claim: token, From: supervise.AskedLaunch()})
 	switch {
 	case stopping != "":
 		s.log.Info("api: the daemon's stop refused the retry of the reviewer an assignment names", "issue", issue, "claim", token, "refusal", stopping)
-		return stopping
+		return stopping, nil
 	case err != nil:
 		s.logRequestFailure(r, err, "api: retry the reviewer an assignment names", "claim", token)
-		return ""
+		if _, waits := supervise.WritesHeld(err); waits {
+			return "", &heldRetry{token: token, err: err}
+		}
+		return "", nil
 	}
 	s.log.Info("api: an assignment retried the issue's failed reviewer", "issue", issue, "claim", token, "architect", architect, "underWay", underWay)
-	return ""
+	return "", nil
+}
+
+// heldRetry is the reviewer retryFailedReviewer could not start again because the window after a
+// refused claim write held its claim's writes: the claim, and the machine's wait (supervise.WritesHeld).
+type heldRetry struct {
+	token claim.Token
+	err   error
 }
 
 // assignmentRefusal is a refusal of an assignment the record answers (assignmentRefusalOf).

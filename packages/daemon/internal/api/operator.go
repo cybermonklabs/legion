@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -157,7 +158,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	// (supervise's reserveWake): one person's spawn is not the wave the pacing exists for, and a
 	// route that answered with a claim parked launching would read as a daemon that did nothing.
 	judged := supervise.Standing(ctx, s.worksStep(req.Issue, req.Role, req.PlanTask, token))
-	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil && !waitsForPodRound(m, err) {
+	if err := m.Handle(judged, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true}); err != nil && !waitsForPodRound(m, err) {
 		if errors.Is(err, supervise.ErrStepLeft) {
 			message := fmt.Sprintf("spawn refused: the step %s was read on is another claim's now (%v). This request launched no agent and sent no task, so ask again.", token, err)
 			if created {
@@ -373,9 +374,9 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // asked nothing of the machine.
 //
 // The decision runs on a context of its own (decision), so the route's answer does not cancel it:
-// it outlives the caller's connection, it ends at the daemon's drain, and a suspension cancels the
-// start it runs, as it cancels every start (supervise's stopStart). It takes a store mark of its
-// own (pg.Worker), because it runs on a goroutine beside the request. The claim
+// it outlives the caller's connection, it ends at the daemon's drain, and an end of the claim's
+// session cancels the start it runs, as it cancels every start (supervise's stopStart). It takes a
+// store mark of its own (pg.Worker), because it runs on a goroutine beside the request. The claim
 // stays recorded as a route's decision (RouteDecisions) until that decision ends, as it stayed
 // while the route waited for it, so the daemon's stop treats the claim as it did before. Where
 // the route answered before the end, the end is logged (logStartEnded), and the claim's state —
@@ -655,7 +656,7 @@ func treeOthers(claims []supervise.Claim, tree string, root claim.Token) []claim
 // `token=<token>`, that claim of the daemon's project or none; `issue=<KEY>`, that issue's claims
 // in any state; or a keyset page, `limit` (1 to store.ClaimsPageLimit) shown claims whose token
 // sorts after `after` in byte order. A page names the next token while more follow. Without a
-// parameter, the route returns all shown claims: live claims and retired claims of open or
+// parameter, the route returns all shown claims: live claims and over claims of open or
 // lingering trees. A token or an issue beside another parameter, or an invalid limit, is
 // refused with 400.
 //
@@ -769,10 +770,11 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 // operationFailure answers an agent action its machine did not take, the operator's or the
 // controller's (by): 409 with the machine's reason when the claim's state does not allow it, 409
 // when the request's first act found the step it read the claim on moved to another claim
-// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, and otherwise a 500 that
-// says what failed — the caller is the one who has to act on a launch the runtime refused. The
-// line it logs names the caller in its `by` field, so the operator's failures are told from the
-// controller's (operatorDone).
+// (supervise.ErrStepLeft, agentDoor), with nothing of the claim changed, 503 STORE_UNAVAILABLE where
+// the claim's writes are held after a claim write the store refused (storeUnavailable), and
+// otherwise a 500 that says what failed — the caller is the one who has to act on a launch the
+// runtime refused. The line it logs names the caller in its `by` field, so the operator's failures
+// are told from the controller's (operatorDone).
 func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.Asker, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
@@ -784,7 +786,45 @@ func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by sup
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
 			"%s refused: the step %s was read on is another claim's now, and nothing of %s changed, so ask again: %v", request, token, token, err))
 		return
+	case s.storeUnavailable(w, r, fmt.Sprintf("%s %s made nothing and wrote nothing", request, token), token, err):
+		return
 	}
 	s.logFailure("api: an agent action failed", "by", string(by), "request", request, "claim", token, "error", err)
 	s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("%s %s: %v", request, token, err))
+}
+
+// storeUnavailable answers a request whose machine answered the wait of a claim whose writes are
+// held after a claim write the store refused (supervise.WritesHeld): 503 STORE_UNAVAILABLE with a
+// Retry-After of what was left of that window, in whole seconds and at least 1, its sentence what
+// the request did (did) and when to ask again. It reports whether it answered: it answers nothing
+// for any other error, and nothing for a caller below storeUnavailableContract
+// (storeUnavailableBelow).
+func (s *server) storeUnavailable(w http.ResponseWriter, r *http.Request, did string, token claim.Token, err error) bool {
+	left, held := supervise.WritesHeld(err)
+	if !held || s.storeUnavailableBelow(r, token) {
+		return false
+	}
+	seconds := max(int(math.Ceil(left.Seconds())), 1)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	s.writeFailure(w, r, http.StatusServiceUnavailable, "STORE_UNAVAILABLE", fmt.Sprintf(
+		"%s: %v; ask again in %ds, once the store takes %s's writes again", did, err, seconds, token))
+	return true
+}
+
+// storeUnavailableBelow is whether the caller of r is placed below storeUnavailableContract
+// (contractsFor), as answersAsBefore places a caller for the claim-start entry, and the line it
+// logs says so. Such a caller is answered no 503: a start or restart the window after a refused
+// claim write held is answered 500 (operationFailure's failed action), where before that entry it
+// was answered 200 and the machine made the launch at the window's end, which this daemon no longer
+// does; and an assignment whose reviewer's retry the window held answers the assignment's success,
+// as before, with that reviewer not started again.
+func (s *server) storeUnavailableBelow(r *http.Request, token claim.Token) bool {
+	at := s.contractsFor(r, s.placingClaims(r))
+	if at.restore >= entryNumber(storeUnavailableContract) {
+		return false
+	}
+	s.log.Info("api: a caller below the store-unavailable entry is answered no 503 for a request the window after a refused claim write held: a start or restart is answered 500, an assignment its success with its reviewer not started again",
+		"caller", r.RemoteAddr, "pod", at.pod, "pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(),
+		"follows", followsRestore, "claim", token)
+	return true
 }

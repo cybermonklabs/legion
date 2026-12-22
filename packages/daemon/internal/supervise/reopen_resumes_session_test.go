@@ -35,7 +35,7 @@ func TestAReopenedClosedClaimResumesTheSessionItKept(t *testing.T) {
 		t.Fatalf("claim %+v after the close, want the session kept for the reopen", kept)
 	}
 
-	h.must(RequestRetry{Claim: testToken})
+	h.must(RequestRetry{Claim: testToken, From: AskedLaunch()})
 	h.wantState(StateLaunching)
 
 	last := h.lastStartCall()

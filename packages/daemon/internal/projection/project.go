@@ -1520,7 +1520,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	}
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
-		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
+		Kind: task.Place.Kind, Position: task.Place.Position,
 		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
 	}
 	if view.Needs == nil {
@@ -1536,7 +1536,7 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		}
 	}
 	switch task.State {
-	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
+	case record.TaskRunning, record.TaskHeld:
 		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
 	}
 	if task.State == record.TaskHeld {

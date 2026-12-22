@@ -109,7 +109,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces every live issue pod of the deployment, so add it when no role of an affected issue is mid-turn. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | An arm's `plan` says how the issues drawn into it are done, `owner` or `default`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. Legion takes from its owner only a version that changes nothing but the text of its running task `default`. Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | `owner` uses the owner's plan from `register_plan`. `default` uses the project's `default_steps`. For a recorded `default` issue, the owner can change the running task's text; other versions are refused with `409 PLAN_NOT_TAKEN`. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.` | This release takes `owner` and `default` alone: write one of them, or take `plan` out of every arm of the experiment. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names no plan: each variant of an experiment that sets plan names how its issues are done` | An experiment that names `plan` in one arm names it in every arm, so that each issue it draws is in a group: write `plan` in each arm, or in none. |
 | `projects.<KEY>.experiments.<NAME> sets plan and is unit <unit>: an experiment that sets how an issue is done draws for each issue, so write unit: issue` | Each issue keeps the group of its own draw for its whole life, so an experiment that sets `plan` draws for each issue: write `unit: issue`. |
@@ -1087,15 +1087,20 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdRe
 `phase` is `held`, `heldFrom` names the phase the hold took the issue out of, and the failed
 claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
-rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
-is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
-for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). A root's
-architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
+controller. A hold whose `holdReason` is `children` (a parent waits, after its last step passed,
+for the issues beneath it, the roots that rest on its approval or its open Dispatch children, and
+the refusal names which) is no failure, and a retry of it is refused with `HELD_FOR_CHILDREN`.
+A hold whose `holdReason` is `plan-sinks` is no failure either: the issue's plan has two or more
+tasks and records no needs for any of them, and only a later version of the plan ends it (see
+`PLAN_SINKS_HELD` under the refused completions below).
+The start of a step whose role the deployment no longer defines, or whose plan role names a model
+the deployment no longer lists, is refused when the step is due and holds nothing: no agent starts,
+no task stops, and the step's start stays owed. The daemon logs
+`workflow: a step's start is refused: the deployment no longer defines its role or model`, and the
+project's controller is told once, in a notice that names the role or the model and the
+deployment's setting. The step starts once that setting defines the role or lists the model again,
+or once the owner gives the step another role.
+A root's architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
@@ -1572,7 +1577,7 @@ The daemon tells the step again once the silence bound passes, unless the archit
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
-Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
+If the child's architect still cannot start, ask a person or the project controller whether to move the child to backlog.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
 
 ## Which role made a commit
@@ -1947,6 +1952,65 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its task; the same relaunch is tried again every `probe_interval_seconds` until the store
   answers, and the agent is handed its task once it is ready. A daemon restart meanwhile launches
   the claim again as an unfinished launch. If the line keeps coming, look at the database.
+- **`supervise: the tree's lifecycle refuses the relaunch of a claim whose process is let go;
+  ending the claim's session`** means a relaunch waiting with no process met the tree's own
+  refusal: its cleanup is reserved, its lifecycle closed or absent, or it reopened at a later epoch
+  than the one the claim is bound to. Such a launch is refused at every try, so the daemon ends the
+  claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
+  launches it until a start of its role reaches it: the workflow's next start of the role, or the
+  daemon's next boot, which starts the queued owners of their issues' phases.
+- **`supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
+  holds a task of the open run; admitting it at the open epoch for that task`** means a start of
+  the reopened tree's run reached a role whose relaunch was still waiting from before the tree
+  closed, and left its task on it: a task of the reopened run's work that the issue's record still
+  holds. The daemon admits the claim at the open epoch and launches it for that task, for the
+  task's own agent and with the budgets of the run before started afresh, instead of ending its
+  session as above. A task of an earlier run, or one no run's record judges, such as an
+  operator's own, is left for the role's next start.
+- **`supervise: the admission at the open epoch waits; trying the relaunch again at the probe
+  interval`** means that admission could not be made yet: the database did not answer, or the
+  role's session must be left for the task's agent while the Envoy listener still names that
+  session as the role's holder. The relaunch is tried again every `probe_interval_seconds` and
+  admits the claim once nothing waits. An admission refused for good ends the claim's session as
+  above, and so does a cleanup of the tree reserved meanwhile: the tree's close retires the claim.
+- **`supervise: the boot's relaunch of a launch the previous daemon left is still owed; trying it
+  again`**, with `wait=`, means the daemon's Postgres did not answer one of these calls of the
+  boot's relaunch of a launch the previous daemon began and never finished: the relaunch's
+  admission, or the write of a taken-back task that goes with it; the tree lifecycle check before
+  the launch; the read of whether the claim holds its session, where the relaunch leaves that
+  session; and, before the relaunch is decided, the read of the production check look that the
+  claim's task names, or the retirement of that task. The claim stays `queued`, and its row records
+  that the boot's relaunch is owed (`relaunch_owed_at`), so the boot writes no start row for it.
+  The relaunch is tried again after `wait`: every `probe_interval_seconds`, or at the end of the
+  window after a refused claim write. A daemon restart reads the same mark and tries the same
+  launch again. It uses the launch's saved origin and workflow start row, not the newest start
+  the claim has seen. A refusal ends the mark and is not retried: the tree's lifecycle refusing
+  the launch, a session another role holds, or work the issue left, even where a later call of
+  the same relaunch gets no answer. A claim write the store refuses does not end the mark: the
+  daemon reads the claim's row again, and the mark it still holds is tried at the probe interval.
+  An end also clears the mark: a stop, a close, or a move out of the workflow, such as to backlog.
+  If the line keeps coming, look at the database.
+- **`503 STORE_UNAVAILABLE`**, with `Retry-After`, from `legion claims spawn`, `legion claims
+  retry`, the controller's `retry` or fresh session, or an architect's `assign_review` (whose
+  assignment is recorded), means the claim's writes are held for the window after a claim write
+  the daemon's Postgres refused, so the request launched nothing and wrote nothing. Ask again after
+  `Retry-After` seconds, once the window is over. A fresh session stops nothing in the window: the
+  agent keeps running. The daemon makes its own launches again at the window's end: the outbox
+  runs a workflow start's row again, and the boot's relaunch is tried again (the line above). If the
+  answer keeps coming, look at the database, and at the refused writes the daemon logs (`supervise:
+  a claim write the store refused`). A caller older than the daemon's store-unavailable contract
+  entry (20261220184055), such as an older plugin, gets `500` with no `Retry-After` for the same
+  wait: ask it again after `probe_interval_seconds`.
+- **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
+  the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
+  daemon makes right before it starts an agent's process: the claim's state, the launch's saved
+  origin and workflow start row, the newest start an end stopped, and the issue's status. The
+  daemon also checks the exact task and entry. Another task on the same claim cannot keep an
+  expired start alive. A retro, retro wake, check look, or checker wake can run outside the
+  workflow only while its own record still permits it.
+  Nothing is started; the claim waits `launching` with no process, and the launch is tried again
+  every `probe_interval_seconds` until the read lands. If the line keeps coming, look at the
+  database.
 - **`supervise: the launch could not be written; trying it again at the probe interval`** means
   the daemon's Postgres did not take a launch's write, after the launch had let the claim's process
   go. The process is stopped and nothing is started; the claim waits `launching` with no process,
@@ -2419,7 +2483,7 @@ These arrive as messages on the Dispatch issue:
   one of those pull requests on GitHub moves that task alone on, done at its merge, and the issue
   stays held, its notice standing, until the version that ends the hold. Every other call of an
   agent that moves the issue's work or records an act of it (a move back, a sign-off, a retro
-  report, a stop of a task, a report or withdrawal of a defect, a close of a root, a declared
+  report, a report or withdrawal of a defect, a close of a root, a declared
   wait, the architect's retry or escalation and an operator's `legion claims retry`) is refused
   the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the call changed
   nothing and that sending it again changes nothing while the hold stands (a worker to keep its
@@ -2485,7 +2549,7 @@ the reviewer, where the merge follows its technical review, or, at `step`, the r
 deployment whose step runs, is told to stop writing the workspace and not to complete its phase at
 the old head, and is then told the new head, and `workflow: the merge forward landed` names both
 heads.
-At `step`, a role the deployment no longer defines is told neither, since its task stays stopped until the role is defined again.
+At `step`, a role the deployment no longer defines is told neither, since its step starts no agent until the role is defined again.
 A hold or a landed queued for such a role before the restart that dropped it is not sent either: the
 restarted daemon logs `outbox merge-forward message finished undelivered: the workflow no longer
 delivers it` with `why` naming `the deployment no longer defines the role <role>`.

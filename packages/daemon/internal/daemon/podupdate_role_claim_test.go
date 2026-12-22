@@ -68,7 +68,7 @@ func (r *podUpdateRig) operatorSpawns() error {
 	if err != nil {
 		r.t.Fatalf("create the checker's claim: %v", err)
 	}
-	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true})
+	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true})
 }
 
 // operatorResumes is a resume the operator asks of the checker's claim, seeded suspended with no
@@ -80,7 +80,7 @@ func (r *podUpdateRig) operatorResumes() error {
 	if !ok {
 		r.t.Fatal("the checker is not supervised")
 	}
-	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[checkerRole], Exempt: true})
+	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: r.tokens[checkerRole], From: supervise.AskedLaunch(), Exempt: true})
 }
 
 // suspendedChecker is the checker's claim suspended by the daemon, with no session and no process:

@@ -62,7 +62,6 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
@@ -414,8 +413,10 @@ export interface LegionDaemonClient {
    * issue's repository at one head, while the issue's own pull request is not open. The daemon
    * records it in place of the issue's last assignment and retries the issue's reviewer where its
    * claim failed under cause `assigned_head_moved`, a moved head of an earlier assignment, answering
-   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry;
-   * a push to that pull request needs another assignment. */
+   * 503 `DAEMON_STOPPING` with the assignment recorded where the daemon's stop refused that retry,
+   * and 503 `STORE_UNAVAILABLE` with the assignment recorded where the claim's writes were held
+   * after a claim write the daemon's store refused (the store-unavailable entry), so assign it
+   * again then; a push to that pull request needs another assignment. */
   readonly reviewAssign: (
     input: z.input<typeof LegionReviewAssignRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -431,12 +432,6 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
-   * and the issue is held `task-stopped` until a later version of the plan changes that task or,
-   * on a root, a person sets the root `todo`. */
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
 }
 
 /** A request was answered with a status that is not success. `refusalShape` says by whom: true
@@ -691,9 +686,9 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and
  * writes nothing; its answer names the same plan, and the act each running task stands at
- * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
- * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
+ * (`running`) as the record holds it at the repeat, which can be a later act), `escalate` (the
+ * daemon queues one notice per architect and `requestId`, which the call keeps across its
+ * attempts, so a repeat queues nothing),
  * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
  * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
  * writes the cell its first attempt wrote). `call` is the whole
@@ -1221,7 +1216,5 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
   };
 }

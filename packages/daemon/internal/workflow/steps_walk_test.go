@@ -99,7 +99,7 @@ func stepStartCounts(t *testing.T, pool *pgxpool.Pool, key string) []string {
 // run have one id, computed from the count of starts of that place (step_starts), which each start
 // raises. A merge GitHub made before any merger started runs no step, so the store holds no run of
 // it, and its record takes the count its place's next start would. A step the plan does not hold
-// has no record. A task its owner stops ends the record of its running step stopped. An issue with
+// has no record. An issue with
 // no plan rows records today's steps under the task default, at their places in today's line, with
 // the ids they always had.
 func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
@@ -150,22 +150,6 @@ func TestTheRecordsOfAnOwnersPlanAreItsTaskAndSteps(t *testing.T) {
 		if got := issueAt(t, pool, root.Key); got != phase.Verifying {
 			t.Fatalf("%s stands at %s, want verifying after its merge: its close waits for its checks", root.Key, got)
 		}
-	})
-
-	t.Run("a stopped task's running record ends stopped", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-		}
-		assertStepWrites(t, pool, root.Key, root.Generation, []walkedWrite{
-			implementer(1), ended(implementer(1), "passed", 0),
-			reviewer(1), ended(reviewer(1), "stopped", 0),
-		})
 	})
 
 	t.Run("the retro's rating reaches the record of the task's retro", func(t *testing.T) {
@@ -355,10 +339,9 @@ func ownersNode(version int) record.PlanRecord {
 // work starts is the node the start writes: the source owner, the document, version 1 and the
 // task a with its steps; a version given before the start writes no node of its own, since the
 // start writes the version then in force. A version 2 taken while a runs writes the node again,
-// whole, at version 2, under the run's one id. A version that replaces the stopped task default
-// with a writes the node of a. An issue whose owner gave no plan writes the source default, with
-// no document and no version, and the project's default_steps as the task default. Each task's
-// needs are written, [] for a task that needs none, so Dispatch records them.
+// whole, at version 2, under the run's one id. An issue whose owner gave no plan writes the source
+// default, with no document and no version, and the project's default_steps as the task default.
+// Each task's needs are written, [] for a task that needs none, so Dispatch records them.
 func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T) {
 	t.Parallel()
 	t.Run("the owner's plan: version 1 at the start, and version 2 again when it is taken", func(t *testing.T) {
@@ -373,23 +356,6 @@ func TestThePlanNodeIsTheOwnersAndIsWrittenAgainAtEachVersionTaken(t *testing.T)
 		assertPlanNodes(t, pool, root.Key, "at the start", ownersNode(1))
 		mustTake(t, "version 2 while a runs, which changes no task", apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2, task)))
 		assertPlanNodes(t, pool, root.Key, "after version 2", ownersNode(1), ownersNode(2))
-	})
-
-	t.Run("a version that replaces the stopped task default writes the node of a", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		apply := applyFacts(t, pool, engine)
-		root := stepRoot(t, pool, phase.Admitted)
-		firstStep(t, pool, engine, root.Key)
-		defaults := record.PlanRecord{ID: PlanID(root.Key, 1), Generation: 1, Source: record.PlanSourceDefault,
-			Tasks: []record.PlanRecordTask{{ID: plan.DefaultTask, Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}
-		assertPlanNodes(t, pool, root.Key, "at the start on the default steps", defaults)
-		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
-			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
-		}
-		mustTake(t, "version 1, which replaces default with a", apply(planID(root.Key, root.Generation, 1),
-			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-		assertPlanNodes(t, pool, root.Key, "after version 1", defaults, ownersNode(1))
 	})
 
 	t.Run("an issue whose owner gave no plan: the source default with the project's default_steps", func(t *testing.T) {

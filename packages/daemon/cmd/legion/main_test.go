@@ -4102,7 +4102,7 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + at + `","status":"` + status + `","tree":"` + tree +
 			`","priority":null,"workers":{},"slot":{"index":0,"admittedAt":"2026-09-23T00:00:00Z"}}`
 	}
-	// A root held from its retro, by the stop of its task or for the issues beneath it.
+	// A root held from its retro, by a failed claim or for the issues beneath it.
 	heldFromRetro := func(key string) string {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"held","status":"needs_review","tree":"` + key +
 			`","priority":null,"workers":{},"heldFrom":"retro"}`
@@ -4140,15 +4140,15 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
+			name:   "the hold of a plan, in the ladder's order",
 			active: `["LEGION-217"]`,
 			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
+				`{"issue":"LEGION-215","reason":"unclassified"},` +
 				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
 			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
 				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+			want: "admission.held: 3 issues — children_before_retro 1, unclassified 2\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",

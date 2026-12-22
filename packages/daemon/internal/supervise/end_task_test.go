@@ -113,7 +113,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			// so the relaunch that follows it is refused over a claim with no process.
 			h.m.deps.Runtime = &reservingSuspend{Runtime: h.rt, store: store}
 			h.advance(testRPC)
-			if lines := h.logs.lines("ending the claim's session for the tree's close"); len(lines) != 1 {
+			if lines := h.logs.lines("the tree's lifecycle refuses the relaunch of a claim whose process is let go; ending the claim's session"); len(lines) != 1 {
 				t.Fatalf("control: the refused relaunch logged %v, want it to end the claim's session once", lines)
 			}
 			return h, held
@@ -130,7 +130,7 @@ func TestEveryEndOfASessionKeepsOrRetiresThePhaseTaskByWhoEndsIt(t *testing.T) {
 			h.start(c)
 			storeDown := fmt.Errorf("resume %s: %w: dial tcp: connection refused", testToken, runtime.ErrSessionStore)
 			h.rt.OnResume = func(context.Context) error { return storeDown }
-			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase}); !errors.Is(err, runtime.ErrSessionStore) {
+			if err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(1)}); !errors.Is(err, runtime.ErrSessionStore) {
 				t.Fatalf("control: the start's resume answered %v, want the store's refusal", err)
 			}
 			h.must(RequestDeliver{Claim: testToken, Task: endTaskText, Phase: startOfPhase.Phase, Generation: startOfPhase.Generation})

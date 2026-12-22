@@ -19,8 +19,10 @@ import (
 // apply, as the boot's replay of a stored claim applies them (the daemon's applyTerminal, under the
 // source and event id it uses), the shape that stopped INFRA's daemon on 2026-12-19 (INFRA-8856's
 // planner and its removed task servers; cybermonklabs/legion#10487 tested it first). Task a runs
-// its tester's step, and b stopped at its planner's step, which the planner's own claim ran and
-// ended. Then b's rows go, as a version that removes b writes them (record.Store.DeleteTasks), so
+// its tester's step, and b waits with a run of its planner's step on record, which the planner's
+// own claim ran and ended: the shape a task stopped by a release before tasks stopped no more is
+// left in (store migration 20261221073241 turns a stopped task with no running step back to
+// waiting). Then b's rows go, as a version that removes b writes them (record.Store.DeleteTasks), so
 // the planner's latest run names a task the plan no longer holds. A version that removes a task
 // also closes its pull request and deletes its row (closeRemovedPullRequests), so nobody owes that
 // task's merge forward: the ready asks and holds nothing and tells nobody, the failure's
@@ -60,7 +62,7 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 			root := stepRoot(t, pool, phase.Testing)
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "b", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskStopped, place: stepPlace(1)})
+				planTask{id: "b", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskWaiting})
 			planner := wakeTokenOf(t, root.Key, claim.RolePlanner)
 			seedRun(t, pool, root.Key, root.Generation, "b", 1, planner, false)
 			seedRecord(t, pool, func(tx pgx.Tx) error {

@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -288,76 +287,6 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			}
 			if after := roleEntryOf(t, pool, engine, root.Key, "checker"); after.Entry.Entry != second.Entry.Entry || after.Entry.Task != second.Entry.Task {
 				t.Fatalf("the refused completion wrote the checker's entry: %+v, want %+v", after.Entry, second.Entry)
-			}
-		})
-	}
-}
-
-// The workflow judges a completion's entry after the generation's and the architect's refusals,
-// before any answer that writes, so a completion of an entry raised after the route's read is
-// refused by the entry fence, and not answered by any rule after it. Here, on the plan
-// `implementer tester`, the route read the tester's entry `first` and passed the completion,
-// which names the handoff record test-1; then, while that turn still ran, a move back
-// the tester did not make sent the work back, the ready transition of implementing
-// (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
-// task at step 2. The workflow core keeps no stopped state and reads a task the record holds
-// stopped as held (workflowcore's line.go), so the issue stands in held, where the tester works
-// no phase, and every one of the three completions is refused HANDOFF_NOT_CURRENT_PHASE. What the
-// entry fence decides is whether the completion is spent: the fence refuses the completion of
-// entry `first` unspent, before the rule of the phase, and the controls, the completion of entry
-// `second` and one of no entry, reach that rule and are spent. None of them writes.
-func TestACompletionOfAnEntryRaisedBeforeItsTaskWasHeldIsUnspent(t *testing.T) {
-	t.Parallel()
-	const held = "the tester does not run phase held of LEGION-208; this completion changed nothing"
-	for _, tc := range []struct {
-		name  string
-		entry func(first, second int64) int64
-		late  bool
-	}{
-		{"the tester's completion of the entry the move back left", func(first, _ int64) int64 { return first }, false},
-		{"the control: the tester's completion of the entry the stop ended", func(_, second int64) int64 { return second }, true},
-		{"the control: a completion of no entry", func(int64, int64) int64 { return 0 }, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine := returnEngine()
-			tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
-			root := stepRoot(t, pool, phase.Admitted)
-			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester")
-			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
-
-			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
-			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
-			apply := applyFacts(t, pool, engine)
-			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-			}
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held ||
-				!reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-				t.Fatalf("%s after the stop stands in %s with hold %+v, want held from testing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
-			}
-			second := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
-			if second <= first {
-				t.Fatalf("the tester stands on entry %d after the re-entry, want one above %d", second, first)
-			}
-
-			before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-			report := reportOf(claim.RoleTester, tester, "test-1")
-			report.Entry = tc.entry(first, second)
-			result := complete(t, pool, engine, "late", report)
-			if tc.late {
-				assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE", held, "test-1", before)
-				if result.Unspent {
-					t.Fatalf("the late report of entry %d, the stop's entry %d, was left unspent, want it spent", report.Entry, second)
-				}
-				return
-			}
-			assertLateReport(t, pool, engine, claim.RoleTester, result, "HANDOFF_NOT_CURRENT_PHASE", held, "", before)
-			if !result.Unspent {
-				t.Fatalf("the refused completion of entry %d, the stop's entry %d, was spent, want it unspent", report.Entry, second)
 			}
 		})
 	}

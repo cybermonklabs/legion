@@ -314,7 +314,7 @@ const (
 	UntoldAdmitted UntoldReason = "admitted"
 	// UntoldAwaitingPerson is a member that waits on a person, whose phase no worker holds.
 	UntoldAwaitingPerson UntoldReason = "awaiting-person"
-	// UntoldHeld is a member that stands in held, whatever holds it (its stopped task, the issues
+	// UntoldHeld is a member that stands in held, whatever holds it (the issues
 	// beneath it or its failed worker): the release that moves it back into a phase carries what it
 	// is owed then.
 	UntoldHeld UntoldReason = "held"
@@ -562,7 +562,7 @@ func untold(member Issue, runs []Run, merged, heldBack, owes, other bool) Untold
 		return UntoldMerged
 	case member.Phase == phase.Done:
 		return UntoldDone
-	case !InWorkflow(member):
+	case !WantsAgents(member):
 		return UntoldOutOfWorkflow
 	case member.Phase == phase.Admitted:
 		return UntoldAdmitted

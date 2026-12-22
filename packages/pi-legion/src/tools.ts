@@ -105,7 +105,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
     "register_gate",
     "register_plan",
-    "stop_task",
     "release_children",
     "request_backward_move",
     "retry_or_escalate",
@@ -156,7 +155,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
 const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_gate: ["issue", "artifactId", "version", "step", "basis", "basisVersion", "reason"],
   register_plan: ["issue", "artifactId", "version"],
-  stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
@@ -179,7 +177,10 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   discard_give_up: ["giveUp", "consumer", "throughSeq", "reason"],
 };
 
-const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
+// The statuses set_status writes. Backlog is not one: Dispatch takes a move to backlog only from a
+// person or the project's controller under its own credential, never from the daemon, so the
+// controller moves an issue to backlog in Dispatch itself.
+const ISSUE_STATUSES = ["todo", "icebox"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -640,7 +641,7 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "The task of the issue's plan the call is of, by the id of its plan_task block, default for the project's default steps: sign_off, retry_or_escalate and request_backward_move take it. retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more tasks stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
@@ -804,7 +805,7 @@ function giveUpSelection(
 
 /** The task of the issue's plan an owner's call names (entry 20261130093045, owner-acts-task),
  * `{}` where it names none: the daemon reads the one task at the act the call answers, and
- * answers TASK_REQUIRED where two or more tasks that are not stopped stand there. For sign_off
+ * answers TASK_REQUIRED where two or more tasks stand there. For sign_off
  * and request_backward_move it also refuses a call naming none where two or more tasks each have
  * a step that started and has not ended. One named is passed on as given; a blank one is refused
  * before any grant. */
@@ -1074,14 +1075,14 @@ export function createLegionTool(deps: {
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
-        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
-        "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
+        "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version can change " +
+        "a running task's text, steps that have not started, and who runs the next attempt of its current step in the same phase. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, " +
-        "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, and " +
+        "a change to a running task's earlier steps, dependencies, or merge ownership. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
@@ -1096,23 +1097,6 @@ export function createLegionTool(deps: {
         "An issue whose experiment's group runs the project's default steps takes only a version that changes just the text of its " +
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
-        "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
-        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
-        "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
-        "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
-        "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
-        "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
-        "of it runs. On an " +
-        "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
-        "current-generation plan or, without one, the project's default steps (task default) for a next change and the newest plan " +
-        "you gave or the default steps for any other run. The daemon refuses a task the plan does not hold " +
-        "(TASK_NOT_FOUND, naming the plan's tasks), one that is done (TASK_DONE), a stop in a tree that lingers after it left the " +
-        "workflow (TREE_LINGERING), every task of an issue whose experiment's group runs the project's default steps, since its owner " +
-        "stops none of its tasks (PLAN_NOT_TAKEN), a stop of a root that waits on a person before its first step " +
-        "(TASK_AWAITING_PERSON: change its task with a later version of the plan, or stop it once the person has answered) and a stop " +
-        "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
-        "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
-        "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
         "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
@@ -1217,7 +1201,10 @@ export function createLegionTool(deps: {
         "(none for one GitHub has not answered yet), one line per recorded issue, and under each issue " +
         "Legion still runs its slot, hold, gate and each claim's state with its last turn times — and with issue, issues, " +
         "phase or settings returns the full records it names; " +
-        "set_status (issue, status, sequence) moves an issue to todo, backlog or icebox. " +
+        "set_status (issue, status, sequence) moves an issue to todo or icebox. It does not write backlog: Dispatch takes a move " +
+        "to backlog, which stops the issue and every issue under it, only from a person or the project's controller under its " +
+        "own credential, never from the daemon, so move an issue to backlog in Dispatch yourself " +
+        "(dispatch issue-update --issue <KEY> --status backlog). " +
         "sequence is the last_seq of your newest reading of the issue: .last_seq of dispatch api --path /api/v1/issues/<KEY>, read " +
         "right before the call and after your own last write on the issue (its legion label, a comment or a message), or, where " +
         "that read fails, the issue's last_seq in dispatch api --path '/api/v1/issues?project=<PROJECT>'. The daemon writes the " +
@@ -1229,9 +1216,9 @@ export function createLegionTool(deps: {
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
-        "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
-        "Set it to todo only when each of those claims is queued or failed to start. Read last_seq again before that write. " +
-        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "To restart a root, move it to backlog in Dispatch yourself. Use read_state on the root to check its architect and worker claims. " +
+        "Set it to todo with set_status only when each of those claims is queued or failed to start. Read last_seq again before that write. " +
+        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog move. " +
         "Start the comment with 'Parked by Legion while it waits on:' and name the reason the restart cannot finish. " +
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
@@ -1330,7 +1317,7 @@ export function createLegionTool(deps: {
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "leaves its claim queued with its session kept on record. Only retry, or a start of its issue's phase, runs " +
         "it again. A stop of a tree's root architect leaves its claim queued like any agent's; to keep the " +
-        "tree's work off, set the root issue to backlog. " +
+        "tree's work off, move the root issue to backlog in Dispatch. " +
         "retry starts an agent that failed to start, or that a stop left queued, again in the session its claim recorded, with " +
         "new launch budgets. A phase worker is started through its issue's current phase, so it has that " +
         "phase's work, and the answer can show it failed to start or queued until that start runs. Where that start waits " +
@@ -1385,7 +1372,7 @@ export function createLegionTool(deps: {
     parameters: toolSchema(pi),
     execute: async (_id, parameters, signal, onUpdate, context) => {
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
-      // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
+      // sign_off, register_gate, register_plan, escalate) wait out its restart until
       // the agent's abort.
       // The retry notice goes out once as a partial result, which Oh My Pi shows in its TUI and
       // RPC event stream; the model sees only the final result.
@@ -1544,6 +1531,12 @@ export function createLegionTool(deps: {
           if (operation !== "set_status")
             throw new Error(`Unsupported legion operation: ${operation}`);
           const issue = requiredString(parameters, operation, "issue");
+          if (parameters.status === "backlog") {
+            throw new Error(
+              "set_status does not write backlog: Dispatch takes a move to backlog only from a person or the project's " +
+                `controller under its own credential. Move it in Dispatch yourself: dispatch issue-update --issue ${issue} --status backlog`
+            );
+          }
           const status = ISSUE_STATUSES.find((candidate) => candidate === parameters.status);
           if (status === undefined) {
             throw new Error(`set_status requires status ${ISSUE_STATUSES.join(", ")}`);
@@ -1668,18 +1661,6 @@ export function createLegionTool(deps: {
               restart
             );
             return jsonSuccess(taken);
-          }
-          case "stop_task": {
-            const issue = requiredString(parameters, operation, "issue");
-            const task = requiredString(parameters, operation, "task");
-            // A repeat after a stop that landed finds the task stopped and changes nothing.
-            await retryWhileDaemonRestarts(
-              "stop_task",
-              async () =>
-                client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
-              restart
-            );
-            return jsonSuccess({});
           }
           case "release_children": {
             const issues = parameters.issues;

@@ -149,7 +149,9 @@ func TestAClaimWhoseRepositoryCacheFailsFailsItsLaunchAndTakesTheEndOfItsRound(t
 		UpdateRound: round, UpdateOpenedAt: &opened,
 	}, io.Discard)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 	name := SandboxName(spec.Claim)
 	g.pendingPod(name, g.initializingNow())
 	g.failCache(spec.Repository)
@@ -425,7 +427,9 @@ func TestAStopOfAClaimWhoseLaunchWaitsOnAProvisioningPodActsAtOnce(t *testing.T)
 		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
 	}, logs)
 	launched := make(chan error, 1)
-	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+	go func() {
+		launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+	}()
 	g.pendingPod(SandboxName(spec.Claim), initializing)
 	select {
 	case err := <-launched:
@@ -494,7 +498,9 @@ func TestAStopThatCannotActCancelsNoStart(t *testing.T) {
 			}
 			machine, _, _ := loggedSandboxMachine(t, g, spec, restored, io.Discard)
 			launched := make(chan error, 1)
-			go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
+			go func() {
+				launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim, From: supervise.AutomaticLaunch()})
+			}()
 			name := SandboxName(spec.Claim)
 			g.pendingPod(name, initializing)
 			select {

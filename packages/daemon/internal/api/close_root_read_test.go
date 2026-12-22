@@ -89,8 +89,9 @@ func (g *heldRootGitHub) paths() []string {
 	return slices.Clone(g.served)
 }
 
-// heldRootHarness is the architect harness of LEGION-208 held from implementing for its stopped
-// task, reading GitHub at github as the close of a held root does, with the root's architect live.
+// heldRootHarness is the architect harness of LEGION-208 held from implementing after its worker's
+// claim failed (a hold with no reason), reading GitHub at github as the close of a held root does,
+// with the root's architect live.
 func heldRootHarness(t *testing.T, github *heldRootGitHub) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
@@ -98,7 +99,7 @@ func heldRootHarness(t *testing.T, github *heldRootGitHub) (*harness, *factRecor
 	})
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
-		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
+		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing},
 	}, phase.Held)
 	return h, facts, statuses, newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 }
@@ -197,8 +198,9 @@ func TestTheCloseOfAHeldRootIsRefusedWhereGitHubDoesNotAnswer(t *testing.T) {
 }
 
 // heldRootWorkflowHarness is heldRootHarness with the workflow as the judgement of the close and
-// the handler of each fact, as the daemon serves the route: LEGION-208 held from implementing for
-// its stopped task, whose in_progress at sequence 7 the record has taken, reading GitHub at github.
+// the handler of each fact, as the daemon serves the route: LEGION-208 held from implementing after
+// its worker's claim failed (a hold with no reason), whose in_progress at sequence 7 the record has
+// taken, reading GitHub at github.
 func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *statusRecorder, liveClaim) {
 	t.Helper()
 	h := newHarness(t)
@@ -207,7 +209,7 @@ func heldRootWorkflowHarness(t *testing.T, github *heldRootGitHub) (*harness, *s
 	statuses := &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "in_progress", LastSeq: 7}}}
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
-		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped},
+		Generation: treeGeneration, Status: "in_progress", Hold: &record.Hold{From: phase.Implementing},
 	}, phase.Held)
 	recordSaw(t, h, "LEGION-208", "in_progress", "in_progress", 7)
 	h.handler = NewServer("127.0.0.1", 8437, Options{

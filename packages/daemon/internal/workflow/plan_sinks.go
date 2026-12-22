@@ -45,18 +45,18 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 
 // sinksHeldCall is the refusal, before any write, of an agent's call on an issue held for its
 // plan's unrecorded needs (record.SinksHold): a worker's move back (BackwardMove), the
-// architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
-// of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
-// close of a root (CloseRoot), a worker's declaration of a wait (WaitDeclared) and a retry or
-// escalation (RetryOrEscalate: the architect's, or the operator's `legion claims retry` of a held
-// issue, which api's claim retry sends with no claim). Each moves the issue's work or records an act
-// of it, and the core steps none of that work: a move would hand a start the core refuses, and the
-// start would wait for the version while the caller read the call as taken. The hold is the
-// issue's, not a task's, so the retry or escalation is answered here, before any held task is
-// chosen: no task of such a plan needs to stand held or stopped for it. An architect's request is
-// judged on the record first (Engine.apply's requestRefusal), so a caller whose generation is stale
-// or who no longer owns the issue is answered that and never the hold's words. So each is answered
-// 409 PLAN_SINKS_HELD, unspent, with the hold's words and what its caller does, and logs one line.
+// architect's sign-off (SignOff), the implementer's retro report (RetroReport), a report or
+// withdrawal of a defect (DefectReport, DefectWithdrawal), the close of a root (CloseRoot), a
+// worker's declaration of a wait (WaitDeclared) and a retry or escalation (RetryOrEscalate: the
+// architect's, or the operator's `legion claims retry` of a held issue, which api's claim retry
+// sends with no claim). Each moves the issue's work or records an act of it, and the core steps
+// none of that work: a move would hand a start the core refuses, and the start would wait for the
+// version while the caller read the call as taken. The hold is the issue's, not a task's, so the
+// retry or escalation is answered here, before any held task is chosen: no task of such a plan
+// needs to stand held for it. An architect's request is judged on the record first (Engine.apply's
+// requestRefusal), so a caller whose generation is stale or who no longer owns the issue is
+// answered that and never the hold's words. So each is answered 409 PLAN_SINKS_HELD, unspent, with
+// the hold's words and what its caller does, and logs one line.
 // A completion's refusal tells the worker to send that completion again (workflowcore's
 // Completion, record.PlanSinksHeldInstruction); these are no completion, so a worker's call is told
 // to keep its work and wait (record.PlanSinksWorkerCallInstruction) and an architect's to register
@@ -115,8 +115,6 @@ func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
 		key, call = fact.Issue, "signoff"
 	case intake.RetroReport:
 		key, call, instruction = fact.Issue, "retro_report", record.PlanSinksWorkerCallInstruction
-	case intake.TaskStopped:
-		key, call = fact.Issue, "stop_task"
 	case intake.DefectReport:
 		key, call = fact.Issue, "report_defect"
 	case intake.DefectWithdrawal:

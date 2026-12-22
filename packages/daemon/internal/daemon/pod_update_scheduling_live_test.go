@@ -241,6 +241,7 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 			token := r.token(issue, role)
 			c := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
 				State: supervise.StateLaunching, Generation: 1, ServingGeneration: 1,
+				LaunchFrom:    supervise.LaunchFrom{Origin: "automatic"},
 				BootTokenHash: supervise.HashBootToken("interrupted-" + string(token))}
 			claims = append(claims, c)
 			writePrompt(t, cfg, token)
@@ -527,7 +528,7 @@ func (r *schedulingRig) start(token claim.Token) {
 	if !ok {
 		r.t.Fatalf("no machine %s", token)
 	}
-	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true}); err != nil {
+	if err := machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token, From: supervise.AskedLaunch(), Exempt: true}); err != nil {
 		r.t.Fatalf("start %s: %v", token, err)
 	}
 }

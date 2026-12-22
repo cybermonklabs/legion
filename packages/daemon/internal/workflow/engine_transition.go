@@ -80,9 +80,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
-	// way (returnsUnnamed).
+	// the step its plan reads (returnOf). A step with no step before it has no row of its fail at
+	// all, and is read the same way (returnsUnnamed): where no step before it can take the work,
+	// it goes on or runs again itself (R7, below).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
@@ -103,29 +103,37 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
-	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
+	row, unreturned, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
-	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
+	// No step of the type implementation comes before the failed step, so none can take its work
+	// (R7). A step that attests its own task (Walk.attestsOwnTask) returns nothing, as R24 says:
+	// the task goes on by the row of that step's pass, the failed step keeps no pass (only a pass
+	// records a head, below), and the next step gets its report (moveReport). Every other such
+	// step runs again itself, at its own place, as one return of its task: the re-run is counted
+	// as a move back is (recordPass), so the deployment's hooks read it, and its start asks for the
+	// work again (record.RunEntry.MovedBack).
+	goesOn := false
+	if unreturned {
+		if w.attestsOwnTask(at) {
+			passed, found := w.row(at, passTrigger(w), record.TaskPlace{}, snapshot)
+			if !found {
+				return fmt.Errorf("go on from the failed step of task %s of %s at %+v: its line %v holds no pass from %s", w.Task, issue.Key, w.Place, w.Line, at)
+			}
+			row, goesOn = passed, true
+		} else {
+			row = Row{From: at, Trigger: trigger, To: at, FromPlace: w.Place, ToPlace: w.Place}
+		}
 	}
-	// A move back out of merging into the task's steps, including one that stops the task at a step
-	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
+	// A move back out of merging into the task's steps ends the open retro beside the merge of its
+	// run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
 	movedBack := w.MovesBack(row)
+	returned := movedBack || unreturned && !goesOn
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
 		}
-	}
-	// A move into a step no role may start (lostAt: its role neither the deployment nor the plan in
-	// force defines, or the plan defines it on a model the deployment no longer lists) starts no
-	// role: the task stops where it stands, naming the step (stopLostRole), and the step it stood
-	// at ends as the move would have ended it. A move to done moves into no step: the last step of a
-	// line with no merge stays the task's place (Row.ToPlace), and nothing starts there.
-	if lost, ok := w.lostAt(row.ToPlace, e.cfg.Deployment); ok && row.To != phase.Done {
-		return e.stopLostRole(ctx, tx, s, lost, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
 	// implementation (record.StepOfPlace of the retro, the step a failed attestation returns to).
@@ -199,14 +207,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// it is the one thing the entry fence cannot read from anywhere else: a phase re-entered by a
 	// move back asks for its work to be done again, and the completion of the entry before it
 	// does not answer for that however its commit reads (record.RunEntry.MovedBack, which the
-	// workflow core reads when it takes a completion). It is
-	// read above (movedBack), where a move back out of merging also ends the retro beside the
-	// merge, and not below, because the task is moved onto row.To a few lines down, which would
-	// leave the start comparing a phase with itself; the start is handed it with the phase the
-	// move left (enter). A move back is one by the order of the walk's task (Walk.MovesBack),
-	// its places for an issue with plan rows, so a task in another order than today's counts its
-	// own moves back, a move from one step that runs as step back to another counts as one, and an
-	// issue with no plan rows counts by today's line.
+	// workflow core reads when it takes a completion). It is read above (movedBack, and returned,
+	// which adds a step that runs again itself), where a move back out of merging also ends the
+	// retro beside the merge, and not below, because the task is moved onto row.To a few lines down,
+	// which would leave the start comparing a phase with itself; the start is handed it with the
+	// phase the move left (enter). A move back is one by the order of the walk's task
+	// (Walk.MovesBack), its places for an issue with plan rows, so a task in another order than
+	// today's counts its own moves back, a move from one step that runs as step back to another
+	// counts as one, and an issue with no plan rows counts by today's line.
 	//
 	// A parent with an open Dispatch child starts no phase of planning through accepting
 	// (dispatch://INFRA-3320 R9): the guard reads its open children after the row is chosen
@@ -222,9 +230,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// A move back out of the retro or the merge is a return for a cause that stays, and it carries
 	// each open defect reported in this generation for the moving task (carryReturn), which the start
 	// task of the phase it reaches names, with each defect an earlier return carried for that task:
-	// the returned work takes them, and this generation's merge ends them (D7).
+	// the returned work takes them, and this generation's merge ends them (D7). A step that runs
+	// again itself is a return too (R7); a step that goes on returns nothing.
 	var carried []record.Defect
-	if movedBack {
+	if returned {
 		if err := e.recordPass(ctx, tx, s, at, row.To, pr, len(open) > 0); err != nil {
 			return err
 		}
@@ -332,7 +341,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	if err := e.startMove(ctx, tx, s, pr, moveStart{into: row.To, role: starting, pull: pull,
 		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(w)),
-			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: movedBack},
+			StartReason: withChangeReasons(withCarried(reason, carried), changing), StepWaitFrom: from, StartMovedBack: returned},
 		notices: endNotices(notice, w, from, reports)}); err != nil {
 		return err
 	}
@@ -438,7 +447,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	// left is the phase the issue's record stood in before this write, which holdBegan reads where
 	// the tasks put the issue in held: s's task stood where that task stood, not where the issue
 	// did, and an issue already held for another task stays held, its hold keeping the moment it
-	// began. So it is read from the record, as stopTask reads it, and only where it is read.
+	// began. So it is read from the record, as claimFailed reads it, and only where it is read.
 	var left phase.Phase
 	if at == phase.Held {
 		stood, err := e.store.Issue(ctx, tx, issue.Key)
@@ -459,10 +468,10 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", record.Issue{}, err
 	}
-	// Two of the four moves into held, each of which dates its hold (holdBegan), are this write
-	// where it puts the issue in held: the hold the move writes, a parent's before its retro
-	// (holdBeforeRetro), and another task's hold where the move leaves no task running, as a task's
-	// move to done does while another task stands stopped. The hold begins now, unless the issue
+	// Two of the three moves into held, each of which dates its hold (holdBegan), are this write
+	// where it puts the issue in held: a parent's hold before its retro (holdBeforeRetro), and
+	// another task's hold where the move leaves no task running, as a task's move to done does
+	// while another task stands held for a failed claim. The hold begins now, unless the issue
 	// stood held already (left): its hold keeps the moment it began. A hold the write leaves on one
 	// task alone, while another task's running phase decides where the issue stands
 	// (tasksStanding), holds no issue and dates none.
@@ -514,7 +523,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // notice drops). The first is its own sign-off, whose only recipient would be the architect that
 // just acted. The second is the merge that closes the issue, whose close tells the architect above
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
+// and ends the session of a root's architect with the rest of its tree. The third is a child's gate opening,
 // the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
 // the architect above the child with a child-status (ChildStartedNotice), and the child's own
 // architect, which the move starts (gateOpened), learns of the child from its catch-up.

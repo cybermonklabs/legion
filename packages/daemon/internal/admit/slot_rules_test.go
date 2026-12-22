@@ -75,16 +75,18 @@ func takeSlot(t *testing.T, pool *pgxpool.Pool, key string) {
 	takeSlotAt(t, pool, key, fixedNow)
 }
 
-// oweStart queues the start of key's worker for the phase it stands in, as a transition does
-// (workflow.StartOrOwe): the one row that carries the task, which the outbox holds unclaimable
-// until key holds a slot. It is what puts an issue whose work came back in the waiting line.
-// tree is the issue's own tree, which a root of its own names by its own key.
+// oweStart queues the start of key's worker for the phase it stands in, as a transition does: the
+// entry into the phase raises the worker's entry on its run (raiseOwedEntry), and the start names
+// that entry (workflow.StartOrOwe): the one row that carries the task, which the outbox holds
+// unclaimable until key holds a slot. It is what puts an issue whose work came back in the waiting
+// line. tree is the issue's own tree, which a root of its own names by its own key.
 func oweStart(t *testing.T, pool *pgxpool.Pool, tree, key string, stands phase.Phase) {
 	t.Helper()
-	role := recordtest.LineRole(stands)
+	role, task := recordtest.LineRole(stands), "Continue "+key+"."
 	inTx(t, pool, func(tx pgx.Tx) {
+		entry := raiseOwedEntry(t, tx, key, role, 1, task)
 		if err := workflow.StartOrOwe(context.Background(), tx, record.NewStore(), key, record.SuperviseRequest{Op: "start", Tree: tree,
-			Role: role, Generation: 1, Phase: stands, Task: "Continue " + key + ".", Entry: 1}, fixedNow); err != nil {
+			Role: role, Generation: 1, Phase: stands, Task: task, Entry: entry}, fixedNow); err != nil {
 			t.Fatalf("owe %s a start: %v", key, err)
 		}
 	})
