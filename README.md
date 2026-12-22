@@ -55,6 +55,11 @@ context was that comment, were remade there with `git diff`, with the same delet
 lines, and both name that check at its new line, `refresh_hold_handoff_endings_test.go:505`. Every
 other patch applies alone to 71be8b46.
 
+The rehearsed merge of the merge train's sg6 head `a6d56b59` (`fb7b93a90aea902d170c99338b918ce346d08691`)
+adds the row `ProductionCheckHeldNotice` above `MergeUnreadNotice` in `record/outbox.go`'s
+controller notice table, so `controller-copy`, whose context was those rows, was remade there with
+`git diff`, with the same inserted lines. Every other patch applies alone to fb7b93a9.
+
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
