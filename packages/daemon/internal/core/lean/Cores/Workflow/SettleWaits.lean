@@ -61,9 +61,10 @@ theorem Waits.whole {a b c : Stepping} (h1 : Waits a b) (h2 : Whole b c) : Waits
 theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (putTask l k u).getD k default = u :=
   getD_set_self h
 
-theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) (k : Nat)
-    (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length) (hget : st.s.tasks.getD k default = t) :
-    ((holdsStart st t mb c ended).2.s.tasks.getD k default).wait = t.wait := by
+theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
+    (hget : st.s.tasks.getD k default = t) :
+    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, hkk]
   split
@@ -105,15 +106,15 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     ((enter st t mb c reason ended).s.tasks.getD k default).wait = t.wait ∨
       ((enter st t mb c reason ended).s.tasks.getD k default).wait = WaitAgent := by
   have hk : Rows.key t = Rows.key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
+  have hf := Rows.holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
     (by rw [Rows.forgetRunningAgent_tasks]; exact hk)
   rw [Rows.forgetRunningAgent_tasks, hkk] at hf
-  have hH := holdsStart_wait (forgetRunningAgent st t.id) t mb c ended k
+  have hH := holdsStart_wait (forgetRunningAgent st t.id) t mb c reason ended k
     (by rw [Rows.forgetRunningAgent_tasks]; exact hkk) (by rw [Rows.forgetRunningAgent_tasks]; exact hkl)
     (by rw [Rows.forgetRunningAgent_tasks]; exact hget)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -131,7 +132,7 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
           simp only [Rows.tellEnded_tasks, Rows.waitAgent_tasks, Rows.mootOwed_tasks]
           rw [hself, putTask_getD hl2]
           exact Or.inr rfl
-      · rw [enterReady_wait _ _ _ _ _ _ _ _ _ _ k hself hl2 rfl]
+      · rw [Rows.afterEntry_tasks, enterReady_wait _ _ _ _ _ _ _ _ _ _ k hself hl2 rfl]
         exact Or.inl hH
 
 /-! ## A pass's moves -/
@@ -212,17 +213,20 @@ theorem passAttested_through_wait (st : Stepping) (j : Nat) (hj : j < st.s.tasks
     simp only [↓reduceIte]
     rw [putTask_getD hj]
 
-/-- A move on leaves the task it moves waiting for its attestation only where the gate held it, as it was. -/
-theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+/-- A move on leaves the task it moves waiting for its attestation only where the gate held it, as it was, whatever
+approval it binds (`moveOnWithApproval`'s `EffectBindApproval` writes no task). -/
+theorem moveOnWithApproval_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (approvedHead : String) (approvedPull : Int64)
     (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
     (hw : (x.s.tasks.getD j default).wait = WaitAttestation) (hs : (x.s.tasks.getD j default).state ≠ TaskPassed) :
-    (((moveOn x j c n w).s.tasks.getD j default).state = TaskRunning →
-      ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation →
-      (moveOn x j c n w).s.tasks.getD j default = x.s.tasks.getD j default) := by
+    (((moveOnWithApproval x j c n w approvedHead approvedPull).s.tasks.getD j default).state = TaskRunning →
+      ((moveOnWithApproval x j c n w approvedHead approvedPull).s.tasks.getD j default).wait = WaitAttestation →
+      (moveOnWithApproval x j c n w approvedHead approvedPull).s.tasks.getD j default =
+        x.s.tasks.getD j default) := by
   have hF := (passAttested_frame x j).1
   intro hrun hwa
   revert hrun hwa
-  unfold moveOn
+  unfold moveOnWithApproval
   dsimp only [Id.run, pure, bind]
   have hheld := passAttested_held_task x j hj hw hs
   have hthru := passAttested_through_wait x j hj hw
@@ -235,43 +239,57 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     have hw1 : (st1.s.tasks.getD j default).wait = "" := hthru rfl
     have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     generalize hT : st1.s.tasks.getD j default = T at hw1
-    have hM := Rows.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
-    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
-    rw [← hM] at hl1 hN1 hT
+    -- The approval's bind, where there is one, emits an effect and writes no task: both branches moot the place's owed
+    -- starts of a stepping with `st1`'s tasks.
     split
-    · intro hrun _
-      have hl3 : j < (forgetRunningAgent st2 T.id).s.tasks.length := by
-        rw [Rows.forgetRunningAgent_tasks]; exact hl1
-      rw [Rows.emit_tasks, Rows.tellEnded_tasks] at hrun
-      dsimp only at hrun
-      rw [putTask_getD hl3] at hrun
-      dsimp only at hrun
-      unfold doneState at hrun
-      split at hrun <;> exact absurd hrun (by decide)
-    · intro _ hwa
-      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
-        rw [putTask, map_id_set (by rw [hT])]; exact hN1
-      have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by simpa [putTask] using hl1
-      have hti : (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
-          ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
-        have := taskIndex_nodup hN2 hl2
-        simp only [putTask, getD_set_self hl1] at this ⊢
-        rw [this]
-      have hE := enter_wait { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n j hti hl2 (putTask_getD hl1)
-      simp only [Rows.emit_tasks] at hwa
-      rcases hE with hE | hE
-      · rw [hE] at hwa
-        rw [hw1] at hwa
-        exact absurd hwa (by decide)
-      · rw [hE] at hwa
-        exact absurd hwa (by decide)
+    all_goals
+      generalize hY : mootOwed _ (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2
+      have hM : st2.s.tasks = st1.s.tasks := by simp only [← hY, Rows.mootOwed_tasks, Rows.emit_tasks]
+      rw [← hM] at hl1 hN1 hT
+      split
+      · intro hrun _
+        have hl3 : j < (forgetRunningAgent st2 T.id).s.tasks.length := by
+          rw [Rows.forgetRunningAgent_tasks]; exact hl1
+        rw [Rows.emit_tasks, Rows.tellEnded_tasks] at hrun
+        dsimp only at hrun
+        rw [putTask_getD hl3] at hrun
+        dsimp only at hrun
+        unfold doneState at hrun
+        split at hrun <;> exact absurd hrun (by decide)
+      · intro _ hwa
+        have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+          rw [putTask, map_id_set (by rw [hT])]; exact hN1
+        have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by simpa [putTask] using hl1
+        have hti : (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
+            ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
+          have := taskIndex_nodup hN2 hl2
+          simp only [putTask, getD_set_self hl1] at this ⊢
+          rw [this]
+        have hE := enter_wait { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n j hti hl2 (putTask_getD hl1)
+        simp only [Rows.emit_tasks] at hwa
+        rcases hE with hE | hE
+        · rw [hE] at hwa
+          rw [hw1] at hwa
+          exact absurd hwa (by decide)
+        · rw [hE] at hwa
+          exact absurd hwa (by decide)
   · simp only [↓reduceIte, hwt, Bool.not_true, Bool.false_eq_true]
     intro _ _
     exact hheld rfl
 
+/-- A move on leaves the task it moves waiting for its attestation only where the gate held it, as it was. -/
+theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hw : (x.s.tasks.getD j default).wait = WaitAttestation) (hs : (x.s.tasks.getD j default).state ≠ TaskPassed) :
+    (((moveOn x j c n w).s.tasks.getD j default).state = TaskRunning →
+      ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation →
+      (moveOn x j c n w).s.tasks.getD j default = x.s.tasks.getD j default) :=
+  moveOnWithApproval_waits x j c n w "" 0 hj hN hw hs
+
 /-- A rejoin preserves the task, emits its join and waits for it, or writes only the verifying wait on a holdable
-task while a task verifies. -/
+task while a task verifies. A task that held an open round obligation rejoins as one that held none does, the
+obligation's moot emitted first (INFRA-6532 spec R7, revised 2026-12-19; `SettleFrame.rejoin_frame`). -/
 theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carried : Bool := false) :
     (rejoinAttester st j carried).s.tasks.getD j default = st.s.tasks.getD j default ∨
       (((rejoinAttester st j carried).s.tasks.getD j default).wait = WaitJoin ∧
@@ -336,7 +354,8 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
       | with_reducible exact hrej _
       | exact ⟨move_step hx.1 hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)⟩
+          hx.2.frame (moveOnWithApproval_frame x n _ _ _ _ _ hxl hxN).1
+            (moveOnWithApproval_waits x n _ _ _ _ _ hxl hxN hxw hxs)⟩
 
 /-- The settle, its pass repeated until a pass changes nothing, leaves each task it holds running and waiting for its
 attestation as its input held it. -/

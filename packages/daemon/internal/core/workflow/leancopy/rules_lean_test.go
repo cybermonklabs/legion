@@ -1331,6 +1331,7 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_off_implementing",
 	"Workflow.PullRequestRules.covers_merge_of_main",
 	"Workflow.PullRequestRules.covers_new_work_resets",
+	"Workflow.PullRequestRules.covers_return_to_approved_head",
 	"Workflow.PullRequestRules.covers_keeps_approval",
 	"Workflow.PullRequestRules.recorded_eq",
 	"Workflow.PullRequestRules.own_iff",
@@ -1389,6 +1390,10 @@ func TestLean_PullRequestRules_covers_merge_of_main(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_new_work_resets(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_new_work_resets")
+}
+
+func TestLean_PullRequestRules_covers_return_to_approved_head(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_return_to_approved_head")
 }
 
 func TestLean_PullRequestRules_covers_keeps_approval(t *testing.T) {

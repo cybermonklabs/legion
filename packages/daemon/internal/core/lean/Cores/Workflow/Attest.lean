@@ -38,6 +38,10 @@ def ToldInputHead : String := "attestation-input-told"
 def ToldFailureOnMain : String := "attestation-failure-on-main"
 /-- The kind of the told record of a linked pull request's rejection that no own decision names a task for. -/
 def ToldLinkedUndecided : String := "linked-rejection-undecided"
+/-- The kind of the told record of a request for changes that names no failed input of a round that reads other than
+one input (`Review.lean`, `tellClarification`; the engine's processed kind of `clarifyAttestationFailure` at 3e5132c7,
+`workflow/attestation.go:649-667`). -/
+def ToldFailureClarification : String := "attestation-failure-clarification"
 
 def MergeForward.asked (m : MergeForward) : String :=
   if m.role == "" then Implementer else m.role
@@ -601,6 +605,9 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
+  -- The read names the entry of the run the completion is of, as the route read it; the claim's own entry may lag it
+  -- only where it stands for an entry of that run (`entryStale`; Go `attestationOf` at S3's 22127c07, which takes
+  -- main's sg4 rule over cf729ac2's dropped claim-entry check).
   if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || entryStale s.runs entry r ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
     return ([], "ATTESTATION_STALE_READ", staleReadWords s.runs t entry r expected)
@@ -1133,4 +1140,8 @@ def firstAttesting (t : Task) : Int64 := Id.run do
     p := p + 1
   return 1
 
+/-- Go's `RoundSubject` (`core/workflow/review.go:560-563` at c2101c3a): the subject of a task's review round in the
+obligation table, `<issue>/<task>/reviewer/round`, the role the reviewer's and the last word the kind
+(`ObligationRound`). -/
+def roundSubject (issue task : String) : String := issue ++ "/" ++ task ++ "/" ++ Reviewer ++ "/" ++ ObligationRound
 end Workflow

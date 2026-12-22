@@ -32,16 +32,21 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
 - `merged_head_passing`: a valid completion at a merged pull request's head, whichever branch it merged into, passes,
   so clause 7 of `valid_report_advances` moves its task on.
 - `AppliesAtOwnHead` states the release over a step function: where the task stands at implementing with its step's
-  row holding a completion at the commit an own pull request event names, and that pull request applies
+  row holding a completion at the commit an own pull request event names, the event no review (S3 sends
+  a review event to the round wherever the task stands) and no fact only the round reads (`roundOnly`, Go 9025f0e6:
+  main raised the gate's event only at opened, reopened, synchronize, merge and close), and that pull request applies
   it (open, or merged into any branch), the task moves on as a report's move does. `applies_at_own_head` proves it of
-  the copy from `pull_request_event_rule`.
+  the copy from `step_implementing`: at implementing every other event, of no cause or S3's widened one, is the
+  implementing gate's (`pull_request_event_rule`). `round_only_keeps` (`RoundOnlyKeeps`) is the companion: a fact only
+  the round reads changes nothing where the task's round neither stands nor is held, at implementing among them.
 - `SettledRefusedRule` states the refusal over a step function: a current completion at implementing that rules 1 to
   14a pass, while its task's pull request is settled against it, is refused 409 HANDOFF_NO_PULL_REQUEST, and the state
   changes in nothing but the effect allocator. `settled_refused_rule` proves it of the copy.
 - `HoldEndsRule` states the end of every hold at a merge or a close over a step function: where an own pull request
-  event names a held task, the tree not lingering, and the pull request is merged or closed, the task is refused where
-  the pull request is settled against the held completion's commit (`PullRequestRules.SettledAt`: closed, or merged
-  at another head; `PullRequestRules.refused`) and moves on otherwise (`PullRequestRules.moved`). `hold_ends_rule`
+  event, no review, names a held task, the tree not lingering, and the pull request is merged or closed, the task is
+  refused where the pull request is settled against the held completion's commit (`PullRequestRules.SettledAt`:
+  closed, or merged at another head; `PullRequestRules.refused`) and moves on otherwise (`PullRequestRules.moved`).
+  `hold_ends_rule`
   proves it of the copy. `refused_entry` states that refusal whole as an entry of the task's place (`Entry`, from
   `Proofs.lean`), and `refused_next_move`, through `enter_nextMove`, that the task then has a next move there
   (`HasNextMove`: its start owed, or held for its agent) with the refusal's words as that start's reason.
@@ -167,7 +172,7 @@ def HeldRule (stepFn : State → Event → State × List Effect) : Prop :=
 theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r = Implementing)
     (hm : appliesImplementation s.pullRequest = false) (ho : s.pullRequest.state ≠ PullRequestOpen) :
     Still s t r := by
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · rintro (h | h | ⟨-, h, -⟩ | ⟨h | h, -⟩ | ⟨h, -⟩)
     · exact absurd (hI.symm.trans h) (by decide)
     · exact absurd (hI.symm.trans h) (by decide)
@@ -182,6 +187,8 @@ theorem still_of {s : State} {t : Core.Time} {r : Report} (hI : Case.stands s r 
     exact absurd (hI.symm.trans h) (by decide)
   · rintro ⟨h, -⟩
     exact absurd (hI.symm.trans h) (by decide)
+  · have hm : (Implementing == Merging) = false := by decide
+    simp only [Case.rerun, hI, hm, Bool.false_and]
 
 /-- The copy holds the completion (clause 16 of `valid_report_advances`). -/
 theorem held_rule : HeldRule step := by
@@ -204,14 +211,40 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 
 /-! ## The release at the completion's own head -/
 
+/-- A pull request event whose named task stands at implementing, of any cause but a review or a fact only the round
+reads (`roundOnly`), has the rule's whole output (`PullRequestRules.outcome`): the implementing gate's own event (no
+cause) by `pull_request_event_rule`, and S3's widened event by `roundEvent`, which hands a change of the pull request of
+a task at implementing to the implementing gate (`pullRequestEvent`, `PullRequestRules.pullRequestEvent_eq`). A review
+event goes to the round (`reviewOn`) wherever the task stands, and a fact only the round reads changes nothing there
+(`round_only_keeps`). Restated for Go 9025f0e6 (old form: no premise `hro`). -/
+theorem step_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hn : PullRequestRules.namedTask s p = some ti) (hI : standing (s.tasks.getD ti default) = Implementing)
+    (hc : p.cause ≠ CauseReview) (hro : roundOnly p.cause = false) :
+    step s (NewPullRequest t p) = PullRequestRules.outcome s t p := by
+  by_cases he : p.cause = ""
+  · exact pull_request_event_rule s (NewPullRequest t p) rfl he
+  · rw [pull_request_round_event s (NewPullRequest t p) rfl he, ← PullRequestRules.pullRequestEvent_eq]
+    show roundEvent s t p = pullRequestEvent s t p
+    have hT : taskIndex s.tasks p.task = (ti, true) := by
+      rw [PullRequestRules.taskIndex_eq]
+      unfold PullRequestRules.namedTask at hn
+      rw [hn]
+    have hb : (p.cause != CauseReview) = true := by simpa using hc
+    unfold roundEvent
+    simp only [hT, hI, hb, hro, Bool.false_and, beq_self_eq_true, Bool.and_self, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte, Id.run_pure]
+
 /-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
 task an own pull request event names (`PullRequestRules.Own`: its pull request is the one the state holds, INFRA-6532's
-slice S1), is judged (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its step's row
-holds a completion) at the event's head, the tree does not linger and the pull request applies it (open, or
-merged, into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner
-phase-finished and ending the row's run (`PullRequestRules.moved`). -/
+slice S1), the event no review (S3's review event goes to the round, `reviewOn`; 878283a5's events had no cause, so
+each is such an event), is judged (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its
+step's row holds a completion; main's 86d67ff9) at the event's head, the tree does not linger and the pull request
+applies it (open, or merged, into any branch), `T` moves on as a report's move does, carrying that row's report,
+telling the owner phase-finished and ending the row's run (`PullRequestRules.moved`). Restated for Go 9025f0e6 (old
+form: no premise `roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
+    roundOnly p.cause = false →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     (stepRow s (s.tasks.getD ti default)).commit = p.pullRequest.head →
@@ -219,10 +252,12 @@ def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop 
     stepFn s (NewPullRequest t p) =
       PullRequestRules.moved s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
 
-/-- The copy releases the held completion at its own head (`pull_request_event_rule`). -/
+/-- The copy releases the held completion at its own head (`step_implementing`, `pull_request_event_rule`). -/
 theorem applies_at_own_head : AppliesAtOwnHead step := by
-  intro s t p ti ho hn hJ hh hl hL
-  rw [pull_request_event_rule s (NewPullRequest t p) rfl]
+  intro s t p ti ho hc hro hn hJ hh hl hL
+  have hI : standing (s.tasks.getD ti default) = Implementing := by
+    rw [CaseRules.standing_rule]; exact hJ.1
+  rw [step_implementing s t p ti hn hI hc hro]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
@@ -235,47 +270,187 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
     · exact hne hh.symm
   rw [RoundRules.ite_f hown]
   simp only [hn]
-  rw [RoundRules.ite_t hJ, RoundRules.ite_f hS, RoundRules.ite_t hh, RoundRules.ite_t hm]
+  rw [RoundRules.ite_f (fun h => h hJ.1), RoundRules.ite_t hJ, RoundRules.ite_f hS, RoundRules.ite_t hh,
+    RoundRules.ite_t hm]
 
 /-! ## A task whose steps passed holds no completion -/
 
 /-- A passed task holds no completion, on main or not (LEGION's ruling on the review of cybermonklabs/legion#11055, F1
-and D1, 2026-12-20): where an own pull request event names `T` whose steps passed (`stepsPassed`: passed, verifying or
-done, whatever role its last step has), nothing changes but the pull request recorded: no move, no end of a hold and
-no notice. -/
+and D1, 2026-12-20): where an own pull request event, no review, names `T` whose steps passed (`stepsPassed`: passed,
+verifying or done, whatever role its last step has) and which stands at implementing, nothing changes but the pull
+request recorded: no move, no end of a hold and no notice. Restated for S3 (old form: any own event, wherever `T`
+stands), as CoreDeletions-2 confirmed at 2026-12-20 12:00Z: a review event goes to the round (`reviewOn`), where a
+step whose pass went stale while the task waits at its merge runs again there and the merger merges once it passes
+again (INFRA-3570 spec R13; `passed_review_on_main`, `passed_review_off_main`); off implementing the merger is told
+what the pull request now reads before the passed task is read (A8; Go `core/workflow/held.go:43-52` at
+CoreDeletions-2's fa84a527; `off_implementing_told`, `change_off_implementing`), and only a task at its merge with a
+merger is told (`tellMerger_told`). Restated for Go 9025f0e6 (old form: no premise `roundOnly p.cause = false`): a fact
+only the round reads changes nothing at implementing, not even the pull request recorded (`round_only_keeps`). -/
 def PassedHolds (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
-    PullRequestRules.namedTask s p = some ti → stepsPassed (s.tasks.getD ti default) = true →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
+    roundOnly p.cause = false →
+    PullRequestRules.namedTask s p = some ti → standing (s.tasks.getD ti default) = Implementing →
+    stepsPassed (s.tasks.getD ti default) = true →
     stepFn s (NewPullRequest t p) = (PullRequestRules.recorded s p, [])
 
-/-- The copy holds every passed task (`pull_request_event_rule`: a passed task is not judged). -/
+/-- The copy holds every passed task at implementing (`step_implementing`: a passed task is not judged). -/
 theorem passed_holds : PassedHolds step := by
-  intro s t p ti ho hn hp
-  rw [pull_request_event_rule s (NewPullRequest t p) rfl]
+  intro s t p ti ho hc hro hn hI hp
+  rw [step_implementing s t p ti hn hI hc hro]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
   have hJ : ¬ PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) := fun h => by
     rw [h.2.1] at hp; exact absurd hp (by decide)
+  have hI' : CaseRules.phaseOf (s.tasks.getD ti default) = Implementing := by
+    rw [← CaseRules.standing_rule]; exact hI
   rw [RoundRules.ite_f hown]
   simp only [hn]
-  rw [RoundRules.ite_f hJ]
+  rw [RoundRules.ite_f (fun h => h hI'), RoundRules.ite_f hJ]
+
+/-! ## What an own event does where `PassedHolds` does not read it (S3)
+
+INFRA-3570 spec R13 and A8 (Go `core/workflow/held.go:43-52` at CoreDeletions-2's fa84a527; the S3 plan line of
+`reports/core-deletions.md:22`, the round rule and the approval lifecycle): a task off implementing has its merger
+told what the pull request now reads, and a review event goes to the round. -/
+
+/-- **The merger is told only at its merge, with a merger** (A8, R13; Go `core/workflow/approval.go:174-199` at
+CoreDeletions-2's fa84a527). `tellMerger` adds an effect only where the task at `ti` stands at its merge, the pull
+request is open and the task's step there has a claim (`claimOf`, its merger); it adds one role message, to that merger,
+as the merger. -/
+theorem tellMerger_told (st : Stepping) (ti : Nat) :
+    (tellMerger st ti).effects = st.effects ∨
+      (standing (st.s.tasks.getD ti default) = Merging ∧ st.s.pullRequest.state = PullRequestOpen ∧
+        claimOf st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ "" ∧
+        ∃ f, (tellMerger st ti).effects = st.effects ++ [f] ∧ f.kind = EffectRoleMessage ∧ f.message.role = Merger ∧
+          f.message.«to» = claimOf st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at») := by
+  unfold tellMerger
+  simp only [Id.run]
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | (refine Or.inr ⟨?_, ?_, ?_, _, rfl, rfl, rfl, rfl⟩ <;> simp_all [claimOf])
+
+/-- The implementing gate's own event (no cause) is the copy's `pullRequestEvent`. -/
+theorem step_gate (s : State) (t : Core.Time) (p : PullRequestEvent) (he : p.cause = "") :
+    step s (NewPullRequest t p) = pullRequestEvent s t p :=
+  (pull_request_event_rule s (NewPullRequest t p) rfl he).trans (PullRequestRules.pullRequestEvent_eq s t p).symm
+
+theorem taskIndex_named {s : State} {p : PullRequestEvent} {ti : Nat}
+    (hn : PullRequestRules.namedTask s p = some ti) : taskIndex s.tasks p.task = (ti, true) := by
+  rw [PullRequestRules.taskIndex_eq]
+  unfold PullRequestRules.namedTask at hn
+  rw [hn]
+
+/-- **Off implementing, the gate's own event tells the merger** (A8; Go `core/workflow/held.go:43-46` at
+CoreDeletions-2's fa84a527, before the passed guard of lines 50-52): the pull request is recorded (`gatePull`) and
+`tellMerger` runs on it, so a passed task off implementing gets a message only at its merge, from its merger
+(`tellMerger_told`), and keeps its tasks. -/
+theorem off_implementing_told (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (ho : PullRequestRules.Own s p) (he : p.cause = "") (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) :
+    step s (NewPullRequest t p) =
+      ((tellMerger { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti).s,
+        (tellMerger { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti).effects) := by
+  rw [step_gate s t p he]
+  have hown : s.ownsPullRequest p.pullRequest = true := (PullRequestRules.own_iff s p).1 ho
+  have hb : (standing (s.tasks.getD ti default) != Implementing) = true := by simpa using hI
+  unfold pullRequestEvent
+  simp only [Id.run, hown, taskIndex_named hn, hb, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+/-- What `off_implementing_told` gives a passed task off implementing (the question of CoreDeletions-2, 2026-12-20
+12:00Z): its tasks stand as they stood, and it gets no effect, or one role message from its merger where it stands at
+its merge, the recorded pull request is open and its merge step has a claim. -/
+theorem passed_off_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (ho : PullRequestRules.Own s p) (he : p.cause = "") (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) (_hp : stepsPassed (s.tasks.getD ti default) = true) :
+    (step s (NewPullRequest t p)).1.tasks = s.tasks ∧
+      ((step s (NewPullRequest t p)).2 = [] ∨
+        standing (s.tasks.getD ti default) = Merging ∧ (gatePull s.pullRequest p).state = PullRequestOpen ∧
+          claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at» ≠ "" ∧
+          ∃ f, (step s (NewPullRequest t p)).2 = [f] ∧ f.kind = EffectRoleMessage ∧ f.message.role = Merger ∧
+            f.message.«to» = claimOf s (s.tasks.getD ti default) (s.tasks.getD ti default).«at») := by
+  rw [off_implementing_told s t p ti ho he hn hI]
+  refine ⟨Rows.tellMerger_tasks _ ti, ?_⟩
+  exact tellMerger_told { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } ti
+
+/-- **Off implementing, S3's widened event applies the change and settles the round** (R13; `roundEvent`,
+`Step.lean`): a change of the pull request (`changeOn`, which tells the merger as `tellMerger` does), then the round
+(`roundAfter`), except for a passed task on main, whose pass is kept (LEGION 2026-12-17 22:52Z). Restated for Go
+8b3e3a2f (old form: no premise `hk`): a fact only the round reads where the task's round neither stands nor is held
+changes nothing (`roundSkips`, `round_only_keeps`). -/
+theorem change_off_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (he : p.cause ≠ "") (hc : p.cause ≠ CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) ≠ Implementing) (hk : roundSkips s p = false) :
+    step s (NewPullRequest t p) =
+      let st := changeOn { s, effects := [], «at» := t } ti p
+      let st := if onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default) then st
+        else roundAfter st ti p.cause
+      (st.s, st.effects) := by
+  rw [pull_request_round_event s (NewPullRequest t p) rfl he]
+  show roundEvent s t p = _
+  have hb : (standing (s.tasks.getD ti default) == Implementing) = false := by simpa using hI
+  have hr : (p.cause == CauseReview) = false := by simpa using hc
+  unfold roundSkips at hk
+  simp only [taskIndex_named hn] at hk
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hk, hb, hr, Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- **A review event of a passed task on main is its review alone** (R13; `roundEvent`): the review applies
+(`reviewOn`), and the round does not settle, so the pass is kept (LEGION 2026-12-17 22:52Z). -/
+theorem passed_review_on_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hm : onMain (s.tasks.getD ti default) = true) (hp : stepsPassed (s.tasks.getD ti default) = true) :
+    step s (NewPullRequest t p) =
+      ((reviewOn { s, effects := [], «at» := t } ti p.review).s,
+        (reviewOn { s, effects := [], «at» := t } ti p.review).effects) := by
+  have hs : step s (NewPullRequest t p) = roundEvent s t p :=
+    pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
+  rw [hs]
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hc, hm, hp, roundOnly_review, bne_self_eq_false, beq_self_eq_true,
+    Bool.and_false, Bool.false_and, Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  all_goals rfl
+
+/-- **A review event of a passed task not on main goes to the round** (R13: a step whose pass went stale while the task
+waits at its merge runs again there; `roundEvent`): the review applies (`reviewOn`, which sets or resets the approval
+and runs the stale steps again), then the round settles (`roundAfter`) by the reviewer's answer or another review. -/
+theorem passed_review_off_main (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hm : onMain (s.tasks.getD ti default) = false) (_hp : stepsPassed (s.tasks.getD ti default) = true) :
+    ∃ by_, (by_ = byAnswer ∨ by_ = byOtherReview) ∧
+      step s (NewPullRequest t p) =
+        ((roundAfter (reviewOn { s, effects := [], «at» := t } ti p.review) ti by_).s,
+          (roundAfter (reviewOn { s, effects := [], «at» := t } ti p.review) ti by_).effects) := by
+  have hs : step s (NewPullRequest t p) = roundEvent s t p :=
+    pull_request_round_event s (NewPullRequest t p) rfl (show p.cause ≠ "" by rw [hc]; decide)
+  rw [hs]
+  unfold roundEvent
+  simp only [Id.run, taskIndex_named hn, hc, hm, roundOnly_review, bne_self_eq_false, beq_self_eq_true, Bool.and_false,
+    Bool.false_and, Bool.true_and, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  split
+  · exact ⟨_, Or.inl rfl, rfl⟩
+  · exact ⟨_, Or.inr rfl, rfl⟩
 
 /-! ## A pull request that can change no more ends every hold -/
 
 /-- LEGION's rulings of 2026-12-18 16:29Z, 17:48Z and 20:12Z over a step function: a pull request that can change no
-more ends every hold. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it stands at
-implementing, its steps not passed, and its step's row holds a completion; a passed task holds none,
-`PassedHolds`), the tree does not linger, and the pull request is merged (into any branch) or closed without merging:
-where it is settled against the row's commit (`SettledAt`: closed, or merged at another head) and `T`'s work is on main
-(`WorkOnMain`: `T` on main, or the pull request merged to main), the hold ends by applying `T`'s step as work on main
-(`PullRequestRules.onMainApplied`: `T` moves on, its passed head the head on main, the held commit kept in the row);
-settled and not on main, it ends as the refusal the completion would have had at its own time
+more ends every hold. Where an own pull request event, no review (as in `AppliesAtOwnHead`), names `T`, which is held
+(`PullRequestRules.Judged`: it stands at implementing, its steps not passed, and its step's row holds a completion; a
+passed task holds none, `PassedHolds`), the tree does not linger, and the pull request is merged (into any branch) or
+closed without merging: where it is settled against the row's commit (`SettledAt`: closed, or merged at another head)
+and `T`'s work is on main (`WorkOnMain`: `T` on main, or the pull request merged to main), the hold ends by applying
+`T`'s step as work on main (`PullRequestRules.onMainApplied`: `T` moves on, its passed head the head on main, the held
+commit kept in the row); settled and not on main, it ends as the refusal the completion would have had at its own time
 (`PullRequestRules.refused`: closed without merging, or naming the merged head; `T` enters its place again moved back,
 its start owed with those words, and the held run ends failed); otherwise, merged at the row's commit, `T` moves on as
-a report's move does (`PullRequestRules.moved`). -/
+a report's move does (`PullRequestRules.moved`). Restated for Go 9025f0e6 (old form: no premise
+`roundOnly p.cause = false`): a fact only the round reads is no gate event (`round_only_keeps`). -/
 def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
+    roundOnly p.cause = false →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     s.lingers = false →
@@ -288,16 +463,18 @@ def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
         else PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
       else PullRequestRules.moved s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
 
-/-- The copy ends every hold at a merge or a close (`pull_request_event_rule`). -/
+/-- The copy ends every hold at a merge or a close (`step_implementing`, `pull_request_event_rule`). -/
 theorem hold_ends_rule : HoldEndsRule step := by
-  intro s t p ti ho hn hJ hl hm
-  rw [pull_request_event_rule s (NewPullRequest t p) rfl]
+  intro s t p ti ho hc hro hn hJ hl hm
+  have hI : standing (s.tasks.getD ti default) = Implementing := by
+    rw [CaseRules.standing_rule]; exact hJ.1
+  rw [step_implementing s t p ti hn hI hc hro]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ ¬ PullRequestRules.Own s p := fun h => h ho
   rw [RoundRules.ite_f hown]
   simp only [hn]
-  rw [RoundRules.ite_t hJ]
+  rw [RoundRules.ite_f (fun h => h hJ.1), RoundRules.ite_t hJ]
   by_cases hS : PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit
   · rw [RoundRules.ite_t hS, RoundRules.ite_t hS, RoundRules.ite_t hl]
   · have hmg : p.pullRequest.state = PullRequestMerged := by
@@ -363,8 +540,10 @@ theorem enter_nextMove (X : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Han
   unfold HasNextMove StartOf
   cases hb : agentBusy (forgetRunningAgent X T'.id).s T' (stepAt T' T'.«at»).1
       (claimOf (forgetRunningAgent X T'.id).s T' T'.«at»)
-  · rw [enterRest_ready _ _ _ _ _ _ ha hb]
-    have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeAtMove (forgetRunningAgent X T'.id).s T') = false := by
+  · have hae : ((stepAt T' T'.«at»).1.phase == Merging && !T'.reruns.isEmpty) = false := by
+      simp [hmerge]
+    rw [enterRest_ready _ _ _ _ _ _ ha hb, afterEntry_of_ne hae]
+    have ht : ((stepAt T' T'.«at»).1.phase == Merging && takesMergeNow (forgetRunningAgent X T'.id).s T') = false := by
       simp [hmerge]
     have hmb : ((stepAt T' T'.«at»).1.phase == Merging && T'.pullState == PullRequestMerged &&
         T'.pullMergedIntoIssueBase) = false := by
@@ -502,13 +681,16 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
   exact nextMove_emit hE
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z over a step function: a held task whose hold a merge or a close ends
-as a refusal has a next move. Where an own pull request event names `T`, which is held (`PullRequestRules.Judged`: it
-stands at implementing, its steps not passed, since a passed task holds no completion, `PassedHolds`), the tree not
-lingering, the pull request settled against the held completion's commit (closed without merging, or merged, into any
-branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a task whose work is on main moves on instead),
-`T`'s start at its place is owed after the event, or held for its agent. -/
+as a refusal has a next move. Where an own pull request event, no review (as in `AppliesAtOwnHead`), names `T`, which
+is held (`PullRequestRules.Judged`: it stands at implementing, its steps not passed, since a passed task holds no
+completion, `PassedHolds`), the tree not lingering, the pull request settled against the held completion's commit
+(closed without merging, or merged, into any branch, at another head), and `T`'s work not on main (LEGION 20:12Z: a
+task whose work is on main moves on instead), `T`'s start at its place is owed after the event, or held for its
+agent. Restated for Go 9025f0e6 (old form: no premise `roundOnly p.cause = false`): a fact only the round reads is no
+gate event (`round_only_keeps`). -/
 def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p →
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.Own s p → p.cause ≠ CauseReview →
+    roundOnly p.cause = false →
     PullRequestRules.namedTask s p = some ti →
     PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     s.lingers = false →
@@ -518,12 +700,12 @@ def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop 
 
 /-- The copy leaves such a task a next move (`hold_ends_rule`, `refused_next_move`). -/
 theorem ended_hold_next_move : NextMoveAfterEnd step := by
-  intro s t p ti ho hn hJ hl hS hW
+  intro s t p ti ho hc hro hn hJ hl hS hW
   have hm : p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed := by
     rcases hS with h | ⟨h, -⟩
     · exact Or.inr h
     · exact Or.inl h
-  rw [hold_ends_rule s t p ti ho hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
+  rw [hold_ends_rule s t p ti ho hc hro hn hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hW]
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
   exact (refused_next_move s t p ti hn hI).2.1
@@ -567,6 +749,355 @@ theorem settled_refused_rule : SettledRefusedRule step := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := valid_report_advances.at s t r
   have h := h12 hA
   rwa [hcode] at h
+
+/-! ## A review event at implementing -/
+
+namespace ReviewAtImplementing
+
+/-- The implementer's row of `T` in `rows`, where one is kept: the row the gate read (`PullRequestRules.implementerRow`)
+until main's 86d67ff9 made it the row of `T`'s own step (`stepRow`), which is this row under the loader's contract on
+lines (`PullRequestRules.stepRow_implementer`). -/
+def implRow (rows : List Row) (T : Task) : Option Row :=
+  rows.find? fun w => w.task == T.id && w.place == CaseRules.rolePlaceOf T Implementer && w.role == Implementer
+
+/-- What a review event of `T`, standing at implementing at index `ti`, keeps of the stepping `Y`: `T` stands at `ti`
+but for its reruns and its round, and `T`'s implementer's row is the one `rows` hold. -/
+def Kept (rows : List Row) (ti : Nat) (T : Task) (Y : Stepping) : Prop :=
+  ti < Y.s.tasks.length ∧ (∃ reruns round, Y.s.tasks.getD ti default = { T with reruns, round }) ∧
+    implRow Y.s.rows T = implRow rows T
+
+variable {rows : List Row} {ti : Nat} {T : Task}
+
+theorem kept_upd {Y Y' : Stepping} (h : Kept rows ti T Y) (ht : Y'.s.tasks = Y.s.tasks)
+    (hr : Y'.s.rows = Y.s.rows) : Kept rows ti T Y' := by
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨?_, ?_, ?_⟩
+  · rw [ht]; exact h1
+  · rw [ht]; exact h2
+  · rw [hr]; exact h3
+
+theorem kept_ite {c : Prop} [Decidable c] {a b : Id Stepping} (ha : Kept rows ti T a) (hb : Kept rows ti T b) :
+    Kept rows ti T (@ite (Id Stepping) c _ a b) := by
+  split
+  · exact ha
+  · exact hb
+
+theorem kept_ite' {c : Prop} [Decidable c] {a b : Stepping} (ha : Kept rows ti T a) (hb : Kept rows ti T b) :
+    Kept rows ti T (if c then a else b) := by
+  split
+  · exact ha
+  · exact hb
+
+/-- The task at `ti` stands where `T` stands: `standing` reads neither the reruns nor the round. -/
+theorem standing_of_kept {Y : Stepping} (h : Kept rows ti T Y) :
+    standing (Y.s.tasks.getD ti default) = standing T := by
+  obtain ⟨-, ⟨rr, rd, hg⟩, -⟩ := h
+  rw [hg]
+  rfl
+
+theorem find_set_of_false {α : Type} (p : α → Bool) {v : α} (hv : p v = false) :
+    ∀ (l : List α) (i : Nat), (∀ h : i < l.length, p l[i] = false) → (l.set i v).find? p = l.find? p
+  | [], _, _ => rfl
+  | a :: l, 0, h => by
+    have ha : p a = false := h (by simp)
+    simp [ha, hv]
+  | a :: l, i + 1, h => by
+    simp only [List.set_cons_succ, List.find?_cons]
+    rw [find_set_of_false p hv l i fun hi => h (by simp; omega)]
+
+/-- A row written of another role than the implementer's leaves every implementer's row as it was. -/
+theorem implRow_putRow (rs : List Row) {w : Row} (U : Task) (hw : w.role ≠ Implementer) :
+    implRow (putRow rs w) U = implRow rs U := by
+  have hp : (w.task == U.id && w.place == CaseRules.rolePlaceOf U Implementer && w.role == Implementer) = false := by
+    simp [hw]
+  unfold implRow putRow put
+  have hf := @binarySearchFunc_found _ _ _ rs w
+    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role))
+  generalize binarySearchFunc rs w
+    (fun x y => (compare x.task y.task).then <| (compare x.place y.place).then (compare x.role y.role)) = q at hf
+  obtain ⟨i, found⟩ := q
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.find?_append, List.find?_cons, hp]
+    rw [← List.find?_append, List.take_append_drop]
+  · obtain ⟨hi, hc⟩ := hf rfl
+    simp only [↓reduceIte]
+    refine find_set_of_false (fun x : Row =>
+      x.task == U.id && x.place == CaseRules.rolePlaceOf U Implementer && x.role == Implementer) hp rs i fun hi' => ?_
+    have hk := (rowOrder_eq hc).2.2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi', Option.getD_some] at hk
+    simp [hk, hw]
+
+theorem kept_putRow {Y Y' : Stepping} (h : Kept rows ti T Y) (w : Row) (ht : Y'.s.tasks = Y.s.tasks)
+    (hr : Y'.s.rows = putRow Y.s.rows w) (hw : w.role ≠ Implementer) : Kept rows ti T Y' := by
+  obtain ⟨h1, h2, h3⟩ := h
+  refine ⟨?_, ?_, ?_⟩
+  · rw [ht]; exact h1
+  · rw [ht]; exact h2
+  · rw [hr, implRow_putRow _ _ hw]; exact h3
+
+/-- The reviewer's row is no implementer's row. -/
+theorem reviewerRow_ne (rs : List Row) (id : String) (place : Int64) :
+    (rowAt rs id place Reviewer).role ≠ Implementer := by
+  rw [(rowAt_key rs id place Reviewer).2.2]
+  decide
+
+/-- A write of the task at `ti` that keeps it but for its reruns or its round keeps it. -/
+theorem kept_putTask {Y Y' : Stepping} (h : Kept rows ti T Y) (f : Task → Task)
+    (hf : ∀ rr rd, ∃ rr' rd', f { T with reruns := rr, round := rd } = { T with reruns := rr', round := rd' })
+    (ht : Y'.s.tasks = putTask Y.s.tasks ti (f (Y.s.tasks.getD ti default))) (hr : Y'.s.rows = Y.s.rows) :
+    Kept rows ti T Y' := by
+  obtain ⟨h1, ⟨rr, rd, hg⟩, h3⟩ := h
+  obtain ⟨rr', rd', hf'⟩ := hf rr rd
+  refine ⟨?_, ⟨rr', rd', ?_⟩, ?_⟩
+  · rw [ht]; simp only [putTask, List.length_set]; exact h1
+  · rw [ht]; simp only [putTask]; rw [getD_set_self_proof h1, hg, hf']
+  · rw [hr]; exact h3
+
+theorem oweRerun_off {Y : Stepping} {why : String} (h : standing (Y.s.tasks.getD ti default) ≠ Merging) :
+    oweRerun Y ti why = Y := by
+  have hb : (standing (Y.s.tasks.getD ti default) == Merging) = false := by simpa using h
+  unfold oweRerun
+  dsimp only
+  split
+  · rfl
+  · simp only [hb, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+
+theorem tellMerger_off {Y : Stepping} (h : standing (Y.s.tasks.getD ti default) ≠ Merging) :
+    tellMerger Y ti = Y := by
+  have hb : (standing (Y.s.tasks.getD ti default) != Merging) = true := by simpa using h
+  unfold tellMerger
+  simp only [id_pure, id_run, hb, Bool.true_or, ↓reduceIte]
+
+theorem kept_oweRerun {Y : Stepping} {why : String} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
+    Kept rows ti T (oweRerun Y ti why) := by
+  rw [oweRerun_off fun he => hM ((standing_of_kept h).symm.trans he)]
+  exact h
+
+theorem kept_tellMerger {Y : Stepping} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
+    Kept rows ti T (tellMerger Y ti) := by
+  rw [tellMerger_off fun he => hM ((standing_of_kept h).symm.trans he)]
+  exact h
+
+theorem kept_rerunAgain {Y : Stepping} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hM : standing T ≠ Merging) (h : Kept rows ti T Y) : Kept rows ti T (rerunAgain Y ti why stale newCommit) := by
+  have hP : ∀ (Y' : Stepping), Y'.s.tasks = putTask Y.s.tasks ti
+      { Y.s.tasks.getD ti default with reruns := joinReruns (Y.s.tasks.getD ti default) stale } →
+      Y'.s.rows = Y.s.rows → Kept rows ti T Y' := fun Y' ht hr =>
+    kept_putTask h (fun u => { u with reruns := joinReruns u stale }) (fun _ rd => ⟨_, rd, rfl⟩) ht hr
+  unfold rerunAgain
+  obtain ⟨ow, L, ws, E, -, hs⟩ := supersedeReruns_eq Y (Y.s.tasks.getD ti default)
+  simp only [hs]
+  have key : ∀ (c : Bool) (X : Stepping), Kept rows ti T X →
+      Kept rows ti T (if c = true then oweRerun X ti why else X) := by
+    intro c X hX
+    split
+    · exact kept_oweRerun hM hX
+    · exact hX
+  exact kept_tellMerger hM (key _ _ (hP _ rfl rfl))
+
+theorem kept_resetApproval {Y : Stepping} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hM : standing T ≠ Merging) (h : Kept rows ti T Y) : Kept rows ti T (resetApproval Y ti why stale newCommit) := by
+  unfold resetApproval
+  split
+  · exact h
+  · dsimp only
+    split
+    · exact kept_rerunAgain hM (kept_upd h rfl rfl)
+    · exact kept_upd h rfl rfl
+
+theorem kept_resetOn {Y : Stepping} {x : OwnEvent} (hM : standing T ≠ Merging) (h : Kept rows ti T Y) :
+    Kept rows ti T (resetOn Y ti x) := by
+  unfold resetOn
+  split
+  · dsimp only
+    split
+    · exact kept_resetApproval hM h
+    · split
+      · exact kept_rerunAgain hM h
+      · exact h
+  · exact h
+
+theorem kept_loop {α : Type} (l : List α) (init : Stepping × Nat)
+    (f : α → Stepping × Nat → Id (ForInStep (Stepping × Nat))) (h0 : Kept rows ti T init.1)
+    (hf : ∀ a b, Kept rows ti T b.1 → Kept rows ti T (ForInStep.run (f a b)).1) :
+    Kept rows ti T (forIn l init f).1 :=
+  forIn_invariant l init f (fun b => Kept rows ti T b.1) h0 hf
+
+/-- A task at implementing stands in no review round: neither at its review step nor at its review step's rerun at its
+merge. -/
+theorem roundStands_off {u : Task} (h : standing u = Implementing) : roundStands u = false := by
+  have h1 : (Implementing == Reviewing) = false := by decide
+  have h2 : (Implementing == Merging) = false := by decide
+  simp only [roundStands, reviewRerun, h, h1, h2, Bool.false_and, Bool.false_or]
+
+/-- A task at implementing runs (or passed), so it is not held from its round's place: `roundHeld` is false. -/
+theorem roundHeld_off {u : Task} (h : standing u = Implementing) : roundHeld u = false := by
+  have hs : (u.state == TaskHeld) = false := by
+    cases hb : (u.state == TaskHeld)
+    · rfl
+    · have he : u.state = TaskHeld := by simpa using hb
+      have c1 : (TaskHeld == TaskRunning || TaskHeld == TaskPassed) = false := by decide
+      have c2 : (TaskHeld == TaskHeldForChildren || TaskHeld == TaskHeld) = true := by decide
+      have hH : standing u = Held := by
+        unfold standing
+        rw [he]
+        simp only [c1, c2, Bool.false_eq_true, ↓reduceIte]
+      rw [hH] at h
+      exact absurd h (by decide)
+  simp only [roundHeld, hs, Bool.false_and]
+
+/-- The review of a task at implementing: it records the review, may reset the approval, which joins stale steps to
+the task's reruns, and moves nothing. -/
+theorem reviewOn_kept (X : Stepping) (rv : Review) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
+    Kept rows ti T (reviewOn X ti rv) := by
+  have hst : standing (X.s.tasks.getD ti default) = Implementing := (standing_of_kept hX).trans hI
+  have hrs : roundStands (X.s.tasks.getD ti default) = false := roundStands_off hst
+  have hrh : roundHeld (X.s.tasks.getD ti default) = false := roundHeld_off hst
+  have hsm : (standing (X.s.tasks.getD ti default) != Merging) = true := by rw [hst]; decide
+  have hM : standing T ≠ Merging := by rw [hI]; decide
+  unfold reviewOn
+  by_cases ho : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
+      rv.number == X.s.pullRequest.number) = true
+  · simp only [ho, hrs, hrh, hsm, Id.run, id_pure, id_bind, Bool.not_true, Bool.not_false, Bool.and_self,
+      Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
+    all_goals first
+      | exact hX
+      | exact kept_upd hX rfl rfl
+      | exact kept_putRow (kept_upd hX rfl rfl) _ rfl rfl (reviewerRow_ne _ _ _)
+      | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
+      | exact kept_resetOn hM (kept_upd hX rfl rfl)
+      | exact kept_resetOn hM hX
+      | (refine kept_resetOn hM (kept_loop _ _ _ ?_ fun a b hb => ?_)
+         · first | exact hX | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
+         · split <;> first | exact hb | exact kept_upd hb rfl rfl)
+  · have hf : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
+        rv.number == X.s.pullRequest.number) = false := by simpa using ho
+    simp only [hf, hrs, hrh, Id.run, id_pure, id_bind, Bool.not_false, Bool.and_self, Bool.true_and, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte]
+    repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
+    all_goals first
+      | exact hX
+      | exact kept_upd hX rfl rfl
+      | (refine kept_loop _ _ _ ?_ fun a b hb => ?_
+         · first | exact hX | exact kept_putRow hX _ rfl rfl (reviewerRow_ne _ _ _)
+         · split <;> first | exact hb | exact kept_upd hb rfl rfl)
+
+theorem kept_emit {Y : Stepping} (f : Effect) (h : Kept rows ti T Y) : Kept rows ti T (emit Y f).2 := by
+  rw [emit_eq]
+  exact kept_upd h rfl rfl
+
+/-- The round obligation ended (`endRound`): the task alike but for its round. -/
+theorem kept_endRound {Y : Stepping} (h : Kept rows ti T Y) : Kept rows ti T (endRound Y ti) := by
+  unfold endRound
+  dsimp only
+  split
+  · exact kept_putTask (kept_emit _ h) (fun u => { u with round := 0 }) (fun rr _ => ⟨rr, 0, rfl⟩) rfl rfl
+  · exact h
+
+/-- The round after the review, at a task in no round: the end of its obligation alone (`endRound`), which clears at
+most the task's round. -/
+theorem roundAfter_kept (X : Stepping) (by_ : String) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
+    Kept rows ti T (roundAfter X ti by_) := by
+  have hrs : roundStands (X.s.tasks.getD ti default) = false :=
+    roundStands_off ((standing_of_kept hX).trans hI)
+  unfold roundAfter
+  simp only [hrs, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure]
+  exact kept_endRound hX
+
+end ReviewAtImplementing
+
+open ReviewAtImplementing in
+/-- The companion of the premise `p.cause ≠ CauseReview` of `AppliesAtOwnHead`, `HoldEndsRule` and `NextMoveAfterEnd`: a
+review event (`cause` `review`) whose named task `T` stands at implementing, with or without a held completion, moves
+nothing of `T`. S3's widened event hands a change of the pull request of a task at implementing to the implementing
+gate (`Step.lean:1134`, `standing t == Implementing && p.cause != CauseReview`), so a review event takes the round's
+path instead (`reviewOn`, then `roundAfter`). At implementing `T` stands in no round (`roundStands` is false), so
+`reviewOn` only records the review, or resets the approval, and `roundAfter` settles nothing; what follows is the
+round's wait on GitHub. After the event the task at `T`'s index stands where `T` stood (`«at»`, `state` and `wait`),
+differs from `T` at most in its reruns and its round, and its implementer's row (`ReviewAtImplementing.implRow`), the
+held completion under the loader's contract on lines (`PullRequestRules.stepRow_implementer`), is unchanged. The reruns
+and the round are not claimed kept, though a person's request for changes while the approval reads yes resets the
+approval and, since Go 095e77b9, joins no stale steps to the reruns of a task off its merge (`resetApproval`); the wait
+on GitHub may end the round obligation (`endRound`). Restated for main's 86d67ff9, which deleted
+`PullRequestRules.implementerRow` (old form: `PullRequestRules.implementerRow (step s (NewPullRequest t p)).1 T' =
+PullRequestRules.implementerRow s T`, which by that definition is the conjunct below). -/
+theorem review_at_implementing_keeps (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hc : p.cause = CauseReview) (hn : PullRequestRules.namedTask s p = some ti)
+    (hI : standing (s.tasks.getD ti default) = Implementing) :
+    let T := s.tasks.getD ti default
+    let T' := (step s (NewPullRequest t p)).1.tasks.getD ti default
+    T'.«at» = T.«at» ∧ T'.state = T.state ∧ T'.wait = T.wait ∧ (∃ reruns round, T' = { T with reruns, round }) ∧
+      (ReviewAtImplementing.implRow (step s (NewPullRequest t p)).1.rows T').getD default =
+        (ReviewAtImplementing.implRow s.rows T).getD default := by
+  intro T T'
+  have hT : taskIndex s.tasks p.task = (ti, true) := by
+    rw [PullRequestRules.taskIndex_eq]
+    unfold PullRequestRules.namedTask at hn
+    rw [hn]
+  obtain ⟨hlt, -⟩ := taskIndex_found_proof (l := s.tasks) (id := p.task) (by rw [hT])
+  rw [hT] at hlt
+  have hne : (NewPullRequest t p).pullRequest.cause ≠ "" := by
+    show p.cause ≠ ""
+    rw [hc]; decide
+  have h0 : ReviewAtImplementing.Kept s.rows ti T ({ s, effects := [], «at» := t } : Stepping) :=
+    ⟨hlt, ⟨T.reruns, T.round, rfl⟩, rfl⟩
+  have hZ : ∃ Z : Stepping, (step s (NewPullRequest t p)).1 = Z.s ∧ ReviewAtImplementing.Kept s.rows ti T Z := by
+    rw [pull_request_round_event s (NewPullRequest t p) rfl hne]
+    show ∃ Z : Stepping, (roundEvent s t p).1 = Z.s ∧ _
+    unfold roundEvent
+    rw [hT]
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run, id_pure, hc, roundOnly_review, Bool.false_and,
+      bne_self_eq_false, Bool.and_false, beq_self_eq_true]
+    refine ⟨_, rfl, ?_⟩
+    have h1 := reviewOn_kept _ p.review hI h0
+    split
+    · exact h1
+    · exact roundAfter_kept _ _ hI h1
+  obtain ⟨Z, hZs, -, ⟨rr, rd, hg⟩, hr⟩ := hZ
+  have hT' : T' = { T with reruns := rr, round := rd } := by
+    show (step s (NewPullRequest t p)).1.tasks.getD ti default = _
+    rw [hZs]; exact hg
+  refine ⟨by rw [hT'], by rw [hT'], by rw [hT'], ⟨rr, rd, hT'⟩, ?_⟩
+  rw [hT']
+  show (ReviewAtImplementing.implRow (step s (NewPullRequest t p)).1.rows T).getD default =
+    (ReviewAtImplementing.implRow s.rows T).getD default
+  rw [hZs, hr]
+
+/-! ## A fact only the round reads (Go 9025f0e6, 8b3e3a2f and bd5c72a4) -/
+
+/-- Go 8b3e3a2f over a step function: a widened pull request event of a fact only the review round reads (`roundOnly`:
+GitHub's merge-state answer, a failed read of it, a change of the draft flag alone, a push to the branch), naming a task
+whose round neither stands nor is held from its place, changes nothing: the state is kept and no effect is emitted.
+Main's engine raised the core no event of these: its round read them where it stood, and the implementing gate's event
+was raised only at opened, reopened, synchronize, merge and close (Go `roundOnly`, `core/workflow/approval.go:666-673`
+at CoreDeletions-2's 1d26d7c0). -/
+def RoundOnlyKeeps (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.namedTask s p = some ti →
+    roundOnly p.cause = true → roundStands (s.tasks.getD ti default) = false →
+    roundHeld (s.tasks.getD ti default) = false → stepFn s (NewPullRequest t p) = (s, [])
+
+/-- The copy meets `RoundOnlyKeeps` (`roundEvent`'s first guard, `roundEvent_skips`). -/
+theorem round_only_keeps : RoundOnlyKeeps step := by
+  intro s t p ti hn hro hs hh
+  have he : (NewPullRequest t p).pullRequest.cause ≠ "" := by
+    show p.cause ≠ ""
+    intro h
+    rw [h, roundOnly_gate] at hro
+    exact Bool.noConfusion hro
+  rw [pull_request_round_event s (NewPullRequest t p) rfl he]
+  show roundEvent s t p = (s, [])
+  apply roundEvent_skips
+  unfold roundSkips
+  simp only [taskIndex_named hn, hro, hs, hh, Bool.not_false, Bool.and_self]
+
+/-- The companion of the premise `roundOnly p.cause = false` of `AppliesAtOwnHead`, `PassedHolds`, `HoldEndsRule` and
+`NextMoveAfterEnd`: at implementing a fact only the round reads is no gate event and changes nothing (Go 9025f0e6;
+the task stands in no round there, `roundStands_off`, and is not held from it, `roundHeld_off`). -/
+theorem round_only_at_implementing (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat)
+    (hn : PullRequestRules.namedTask s p = some ti) (hro : roundOnly p.cause = true)
+    (hI : standing (s.tasks.getD ti default) = Implementing) : step s (NewPullRequest t p) = (s, []) :=
+  round_only_keeps s t p ti hn hro (ReviewAtImplementing.roundStands_off hI) (ReviewAtImplementing.roundHeld_off hI)
 
 /-! ## The table cases -/
 
@@ -838,6 +1369,20 @@ end Cases
 #guard_msgs in #print axioms hold_ends_rule
 /-- info: 'Workflow.HeldCompletion.passed_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms passed_holds
+/-- info: 'Workflow.HeldCompletion.tellMerger_told' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms tellMerger_told
+/--
+info: 'Workflow.HeldCompletion.passed_off_implementing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms passed_off_implementing
+/--
+info: 'Workflow.HeldCompletion.change_off_implementing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms change_off_implementing
+/-- info: 'Workflow.HeldCompletion.passed_review_on_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_review_on_main
+/-- info: 'Workflow.HeldCompletion.passed_review_off_main' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passed_review_off_main
 /-- info: 'Workflow.HeldCompletion.enter_nextMove' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms enter_nextMove
 /-- info: 'Workflow.HeldCompletion.refused_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -846,5 +1391,13 @@ end Cases
 #guard_msgs in #print axioms refused_next_move
 /-- info: 'Workflow.HeldCompletion.ended_hold_next_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ended_hold_next_move
+/-- info: 'Workflow.HeldCompletion.review_at_implementing_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms review_at_implementing_keeps
+/-- info: 'Workflow.HeldCompletion.round_only_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms round_only_keeps
+/--
+info: 'Workflow.HeldCompletion.round_only_at_implementing' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms round_only_at_implementing
 
 end Workflow.HeldCompletion

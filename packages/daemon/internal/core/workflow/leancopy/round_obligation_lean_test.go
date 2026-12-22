@@ -385,3 +385,181 @@ func TestLean_Faults_ReadOnAnswer_fires_waits(t *testing.T) {
 func TestLean_Faults_ReadOnAnswer_refutes_waits(t *testing.T) {
 	readOnAnswer.Check(t, "Workflow.Faults.ReadOnAnswer.refutes_waits")
 }
+
+// The planted faults of S3Owner2's Go head c2101c3a for the round: the core's own Open and answered Close of the round
+// obligation, the expiry of a deferred merge-state read, the reviewer's new entry, the returns before a report, and
+// the run of a stale step at a merge that cannot land.
+
+var c2101ExpiryActsAsChange = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryActsAsChange",
+	"Workflow.Faults.ExpiryActsAsChange.fires",
+	"Workflow.Faults.ExpiryActsAsChange.refutes",
+	"Workflow.Faults.ExpiryActsAsChange.control",
+	"Workflow.Faults.ExpiryActsAsChange.control_here")
+
+func TestLean_Faults_ExpiryActsAsChange_fires(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.fires")
+}
+func TestLean_Faults_ExpiryActsAsChange_refutes(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.refutes")
+}
+func TestLean_Faults_ExpiryActsAsChange_control(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.control")
+}
+func TestLean_Faults_ExpiryActsAsChange_control_here(t *testing.T) {
+	c2101ExpiryActsAsChange.Check(t, "Workflow.Faults.ExpiryActsAsChange.control_here")
+}
+
+var c2101ExpiryMessagesReviewer = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryMessagesReviewer",
+	"Workflow.Faults.ExpiryMessagesReviewer.fires",
+	"Workflow.Faults.ExpiryMessagesReviewer.refutes",
+	"Workflow.Faults.ExpiryMessagesReviewer.control",
+	"Workflow.Faults.ExpiryMessagesReviewer.control_here")
+
+func TestLean_Faults_ExpiryMessagesReviewer_fires(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.fires")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_refutes(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.refutes")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_control(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.control")
+}
+func TestLean_Faults_ExpiryMessagesReviewer_control_here(t *testing.T) {
+	c2101ExpiryMessagesReviewer.Check(t, "Workflow.Faults.ExpiryMessagesReviewer.control_here")
+}
+
+var c2101LinkedMarksKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LinkedMarksKept",
+	"Workflow.Faults.LinkedMarksKept.fires",
+	"Workflow.Faults.LinkedMarksKept.refutes",
+	"Workflow.Faults.LinkedMarksKept.control",
+	"Workflow.Faults.LinkedMarksKept.control_here")
+
+func TestLean_Faults_LinkedMarksKept_fires(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.fires")
+}
+func TestLean_Faults_LinkedMarksKept_refutes(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.refutes")
+}
+func TestLean_Faults_LinkedMarksKept_control(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.control")
+}
+func TestLean_Faults_LinkedMarksKept_control_here(t *testing.T) {
+	c2101LinkedMarksKept.Check(t, "Workflow.Faults.LinkedMarksKept.control_here")
+}
+
+var c2101RejectionCarriesEmptyReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RejectionCarriesEmptyReport",
+	"Workflow.Faults.RejectionCarriesEmptyReport.fires",
+	"Workflow.Faults.RejectionCarriesEmptyReport.refutes",
+	"Workflow.Faults.RejectionCarriesEmptyReport.control",
+	"Workflow.Faults.RejectionCarriesEmptyReport.control_here")
+
+func TestLean_Faults_RejectionCarriesEmptyReport_fires(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.fires")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_refutes(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.refutes")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_control(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.control")
+}
+func TestLean_Faults_RejectionCarriesEmptyReport_control_here(t *testing.T) {
+	c2101RejectionCarriesEmptyReport.Check(t, "Workflow.Faults.RejectionCarriesEmptyReport.control_here")
+}
+
+var c2101LinkedRejectionWordsDropped = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LinkedRejectionWordsDropped",
+	"Workflow.Faults.LinkedRejectionWordsDropped.fires",
+	"Workflow.Faults.LinkedRejectionWordsDropped.refutes",
+	"Workflow.Faults.LinkedRejectionWordsDropped.control",
+	"Workflow.Faults.LinkedRejectionWordsDropped.control_here")
+
+func TestLean_Faults_LinkedRejectionWordsDropped_fires(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.fires")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_refutes(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.refutes")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_control(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.control")
+}
+func TestLean_Faults_LinkedRejectionWordsDropped_control_here(t *testing.T) {
+	c2101LinkedRejectionWordsDropped.Check(t, "Workflow.Faults.LinkedRejectionWordsDropped.control_here")
+}
+
+var c2101RoundOpenRouted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundOpenRouted",
+	"Workflow.Faults.RoundOpenRouted.fires",
+	"Workflow.Faults.RoundOpenRouted.refutes",
+	"Workflow.Faults.RoundOpenRouted.control",
+	"Workflow.Faults.RoundOpenRouted.control_here")
+
+func TestLean_Faults_RoundOpenRouted_fires(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.fires")
+}
+func TestLean_Faults_RoundOpenRouted_refutes(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.refutes")
+}
+func TestLean_Faults_RoundOpenRouted_control(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.control")
+}
+func TestLean_Faults_RoundOpenRouted_control_here(t *testing.T) {
+	c2101RoundOpenRouted.Check(t, "Workflow.Faults.RoundOpenRouted.control_here")
+}
+
+var c2101RoundCloseRouted = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundCloseRouted",
+	"Workflow.Faults.RoundCloseRouted.fires",
+	"Workflow.Faults.RoundCloseRouted.refutes",
+	"Workflow.Faults.RoundCloseRouted.control",
+	"Workflow.Faults.RoundCloseRouted.control_here")
+
+func TestLean_Faults_RoundCloseRouted_fires(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.fires")
+}
+func TestLean_Faults_RoundCloseRouted_refutes(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.refutes")
+}
+func TestLean_Faults_RoundCloseRouted_control(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.control")
+}
+func TestLean_Faults_RoundCloseRouted_control_here(t *testing.T) {
+	c2101RoundCloseRouted.Check(t, "Workflow.Faults.RoundCloseRouted.control_here")
+}
+
+var c2101RerunRunMarked = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RerunRunMarked",
+	"Workflow.Faults.RerunRunMarked.fires",
+	"Workflow.Faults.RerunRunMarked.refutes",
+	"Workflow.Faults.RerunRunMarked.control",
+	"Workflow.Faults.RerunRunMarked.control_here")
+
+func TestLean_Faults_RerunRunMarked_fires(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.fires")
+}
+func TestLean_Faults_RerunRunMarked_refutes(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.refutes")
+}
+func TestLean_Faults_RerunRunMarked_control(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control")
+}
+func TestLean_Faults_RerunRunMarked_control_here(t *testing.T) {
+	c2101RerunRunMarked.Check(t, "Workflow.Faults.RerunRunMarked.control_here")
+}
+
+// The planted fault of S3's Go head 08819779 for the round, (B): the expiry of the wait for GitHub's merge state ends
+// the wait the reviewer's row holds.
+
+var c0881ExpiryKeepsWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ExpiryKeepsWait",
+	"Workflow.Faults.ExpiryKeepsWait.fires",
+	"Workflow.Faults.ExpiryKeepsWait.refutes",
+	"Workflow.Faults.ExpiryKeepsWait.control",
+	"Workflow.Faults.ExpiryKeepsWait.control_here")
+
+func TestLean_Faults_ExpiryKeepsWait_fires(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.fires")
+}
+func TestLean_Faults_ExpiryKeepsWait_refutes(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.refutes")
+}
+func TestLean_Faults_ExpiryKeepsWait_control(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.control")
+}
+func TestLean_Faults_ExpiryKeepsWait_control_here(t *testing.T) {
+	c0881ExpiryKeepsWait.Check(t, "Workflow.Faults.ExpiryKeepsWait.control_here")
+}

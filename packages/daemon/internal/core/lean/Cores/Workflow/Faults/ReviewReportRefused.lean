@@ -65,6 +65,10 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
+  have hafter : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre : List Effect}
+      {at' : Core.Time} {step : LineStep} {suf : List Effect},
+      AfterOutput next last ra pre at' T' step suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]; exact Rows.afterEntry_tasks _ _ _
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
@@ -79,7 +83,8 @@ theorem entry_task_kept {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Ha
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hverify)
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
+        exact by_bool j6 j7 (fun ho => by rw [hafter ho]; exact hw _ hwait)
+          (fun ho => by rw [hafter ho]; exact hw _ hwait)
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 

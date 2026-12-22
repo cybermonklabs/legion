@@ -355,13 +355,13 @@ theorem Kept.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} 
   kept_unfold [Workflow.holdRetro]
   repeat' kept_step
 
-theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Kept a st) : Kept a (awaitChildren st ti t mb c n) := by
+theorem Kept.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {n : Notice} (h : Kept a st) : Kept a (awaitChildren st ti t mb c reason n) := by
   kept_unfold [Workflow.awaitChildren]
   repeat' kept_step
 
-theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Kept a st) :
-    Kept a (holdsStart st t mb c n).2 := by
+theorem Kept.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Kept a st) : Kept a (holdsStart st t mb c reason n).2 := by
   show KeptP a _
   kept_unfold [Workflow.holdsStart]
   repeat' kept_step
@@ -418,6 +418,32 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Kept a st) :
     Kept a (enterReady st t step claim mb c reason n fromAgent failed) := by
   kept_unfold [Workflow.enterReady]
+  repeat' kept_step
+
+theorem Kept.holdRerun {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Kept a st) :
+    Kept a (holdRerun st view step claim reason) := by
+  kept_unfold [Workflow.holdRerun]
+  repeat' kept_step
+
+theorem Kept.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim reason : String} (h : Kept a st) :
+    Kept a (rerunStart st view step claim reason) := by
+  kept_unfold [Workflow.rerunStart]
+  repeat' kept_step
+
+/-- S3: the rerun of a stale step. -/
+theorem Kept.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Kept a st) : Kept a (oweRerun st ti why) := by
+  kept_unfold [Workflow.oweRerun]
+  repeat' kept_step
+
+/-- S3: what the merger is told. -/
+theorem Kept.tellMerger {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (tellMerger st ti) := by
+  kept_unfold [Workflow.tellMerger]
+  repeat' kept_step
+
+/-- S3: what follows an entry. -/
+theorem Kept.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Kept a st) :
+    Kept a (afterEntry st t step) := by
+  kept_unfold [Workflow.afterEntry]
   repeat' kept_step
 
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}

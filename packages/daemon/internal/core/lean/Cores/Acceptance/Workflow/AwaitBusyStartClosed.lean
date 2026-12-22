@@ -12,9 +12,10 @@ every statement of `Transport.AllC5` as they stood: `CloseOnlyAtOutcome` lets a 
 fact of the generation, and `agent_available` was a theorem of `Workflow.step` alone.
 
 CLOSED: `AgentAvailableRule` (`C5Points.lean`) states `agent_available` over a step function and refuses `busyStart`
-(`refutes`): in `waiting` the one held start is not ready, so the starting pass leaves the reconciled stepping as it
-is, which emits nothing. `case_facts` is the worker's control. `fires` is the mutation's control: at that input
-`busyStart` answers otherwise than the copy.
+(`refutes`): in `waiting` the one held start is not ready, so the first pass (`startPass_spec`) leaves the reconciled
+stepping as it is and frees no agent, so it is the last (`StartPasses.startPasses_once`), and the passes emit nothing.
+`case_facts` is the worker's control. `fires` is the mutation's control: at that input `busyStart` answers otherwise
+than the copy.
 -/
 
 namespace AccWf.AwaitBusyStartClosed
@@ -49,20 +50,30 @@ theorem fires : busyStart s0 e0 ≠ step s0 e0 := by
   rw [at_point]
   exact fun h => absurd (congrArg (·.2.length) h) (by decide +kernel)
 
-/-- CLOSED: in `s0` the one held start is not ready, so the starting pass emits nothing; `busyStart` emits its
-start. -/
+/-- CLOSED: in `s0` the one held start is not ready, so the first pass leaves the reconciled stepping as it is, frees no
+agent and is the last: the passes emit nothing; `busyStart` emits its start. -/
 theorem refutes : ¬ AgentAvailableRule busyStart := by
   intro h
   have h2 := (h s0 e0 rfl (by decide +kernel)).2 (by decide +kernel)
+  rw [at_point] at h2
+  have hsp := startPass_spec (reconciled s0 e0.«at») e0.agentGeneration none rfl
   have hl : (reconciled s0 e0.«at»).s.agentWaiters.length = 1 := by decide +kernel
-  rw [hl, at_point] at h2
-  unfold StartPass at h2
+  rw [hl] at hsp
+  unfold StartPass at hsp
   have hnr : ¬ StartReady (reconciled s0 e0.«at»).s 0 := by decide +kernel
-  have h0 := h2.2 fun hc => hnr hc.1
+  have h0 := hsp.2 fun hc => hnr hc.1
   unfold StartPass at h0
-  have he := congrArg Stepping.effects h0
-  dsimp only at he
-  exact absurd he (by decide +kernel)
+  have hs : (startPass (reconciled s0 e0.«at») e0.agentGeneration none).s = (reconciled s0 e0.«at»).s :=
+    congrArg Stepping.s h0
+  have he : (startPass (reconciled s0 e0.«at») e0.agentGeneration none).effects =
+      (reconciled s0 e0.«at»).effects :=
+    congrArg Stepping.effects h0
+  have hfree :
+      freesAgent (reconciled s0 e0.«at»).s (startPass (reconciled s0 e0.«at») e0.agentGeneration none).s = false := by
+    rw [hs]
+    simp [freesAgent]
+  rw [StartPasses.startPasses_once _ _ _ _ hfree, he] at h2
+  exact absurd (congrArg Prod.snd h2) (by decide +kernel)
 
 /-! ## The axioms check -/
 

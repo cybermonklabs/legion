@@ -11,6 +11,8 @@ namespace Daemon
 
 open Core
 
+/-- `Limits`. No row waits on GitHub's merge state with a work limit of its own: the owner's ask d5dc55fd
+(INFRA-6532, 2026-12-19) removed the program wait on GitHub's merge state, and with it S3's `workReviewWait`. -/
 structure Limits where
   runner : Time
   turn : Time

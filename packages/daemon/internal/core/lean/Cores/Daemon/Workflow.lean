@@ -57,7 +57,10 @@ def give (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting 
   let r := stepTable l st.s.table e
   { s := { st.s with table := r.1 }, effects := st.effects ++ r.2.map ofTable }
 
-/-- `coreEffect`. -/
+/-- `coreEffect` (Go `core/daemon/workflow.go:102-113` at c2101c3a). Each Open, Close and Moot of the core goes to the
+table, in the order the core emitted them: a step's, a held start's and the round obligation's alike, since the core
+itself opens the round obligation (`Workflow.openRound`), closes it `answered` at the report that answers it, and moots
+it. Every other effect is an effect of the step. -/
 def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
@@ -69,7 +72,7 @@ def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting)
 def issueIndex (issues : List Workflow.State) (issue : String) : Nat × Bool :=
   Workflow.binarySearchFunc issues issue fun s issue => compare s.issue issue
 
-/-- `core`. -/
+/-- `core` (Go `core/daemon/workflow.go:86-100` at c2101c3a). The core's effects go to `coreEffect` in order. -/
 def core (l : Limits) (st : WorkflowRouting) (issue : String) (e : Workflow.Event) : WorkflowRouting :=
   let (i, found) := issueIndex st.s.issues issue
   if !found then st

@@ -126,7 +126,7 @@ theorem cx_mergeAtClosedPull : CloseCx mergeAtRest 300 (fun x => ¬ NoMergeAtClo
   refine closeCx_static mergeAtRest_close hI (by decide +kernel) (by decide +kernel) hK hX ?_
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- **Guarantee 1 over a fact is false over #10082's copy**: the merger's report while the merge task holds no pull
 request of its own (`Stalls.mergeAtClosedPull_stalls`). -/

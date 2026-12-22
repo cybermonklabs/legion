@@ -3,8 +3,9 @@ import Cores.Workflow.C5
 /-!
 # OweAgain: a stale entry owes its current entry's task again, though it is owed
 
-`report` here is the copy's `report` with one change: rule 8c owes the current entry's task to the
-report's claim whether or not that task is owed already. `step` is the copy's, calling it.
+`report` here is the copy's `report` with one change: where the entry's task runs free, rule 8c owes the current
+entry's task to the report's claim whether or not that task is owed already (the copy sends it again, `resent`, when it
+is owed). `step` is the copy's, calling it.
 `refutes` shows that `RefusedAgainOpensNothing` does not hold of this `step`: the stale tester's
 pass, refused without spending its key, owes and opens the entry's task again when sent again.
 -/
@@ -56,16 +57,21 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      if true then
-        let (step, _) := stepAt t entry.place
-        st := owe st EffectOweEntry { (default : Owe) with
-          claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-          entry := entry.entry, movedBack := entry.movedBack }
+      let (step, _) := stepAt t entry.place
+      let owed : Owe := { (default : Owe) with
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
+        entry := entry.entry, movedBack := entry.movedBack }
+      if runsFreeAt s.tasks entry.task entry.place then
+        st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
+  -- S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place while its task stands
+  -- at its merge is taken at its own place.
+  let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
+    entry.given
   if reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if s.lingers then
@@ -97,7 +103,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
-  let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
@@ -140,24 +145,30 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
+  let phase := if rerun then (stepAt t place).1.phase else stands
+  let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
+  if phase == Planning || phase == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
+  else if phase == Testing || phase == StepPhase then
+    if phase == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
     if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
+      st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
+      if rerun then
+        -- A fail of a step that runs again at the merge returns the task as R24 says (point 2); the return leaves the
+        -- merge (Q2), and the approval stays ended.
+        st := clearReruns st ti
       st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
+  else if phase == Reviewing then
+    st := settleRound st ti row byCompletion «at» carried ended worked
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -165,7 +176,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         task := t.id, place := t.«at», role := worked.role, claim := row.claim, entry := entry.entry, rating := r.rating,
         reason := r.reason } }).2
   if deferred then
-    st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
+    st := (emit st { (default : Effect) with
+      kind := EffectReadMergeState
+      read := { repo := pr.repo, number := pr.number } }).2
   return settleStep st
 where
   /-- Go's `st.settleAttestations(); return st.s, st.effects`. -/
@@ -173,13 +186,9 @@ where
     let st := settleAttestations st
     (st.s, st.effects)
 
+/-- The copy's `step` over the faulted `report`. -/
 def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventReport then report s e.«at» e.report
-  else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
-    (st.s, st.effects)
-  else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
-  else (s, [])
+  if e.kind == EventReport then report s e.«at» e.report else Workflow.step s e
 
 open C5Witness in
 /-- The stale tester's pass, refused unspent, owes and opens its entry's task again when sent again. -/

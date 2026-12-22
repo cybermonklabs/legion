@@ -54,21 +54,45 @@ end DoneKept
 
 open DoneKept
 
-/-- A record whose tasks and plan are another's. -/
-theorem KeepsPast.same {a x y : Stepping} (h : KeepsPast a x) (ht : y.s.tasks = x.s.tasks)
-    (hat : y.s.attests = x.s.attests) : KeepsPast a y :=
-  ⟨h.1, hat.trans h.2.1, by rw [ht]; exact h.2.2.1, fun i => by rw [ht]; exact h.task i⟩
+/-- A write of the task at `i` in the state it stood in keeps its state. -/
+theorem put_state {l : List Task} {i : Nat} {u : Task} (hu : u.state = (l.getD i default).state) :
+    ((putTask l i u).getD i default).state = (l.getD i default).state := by
+  unfold putTask
+  by_cases hi : i < l.length
+  · rw [getD_set_self hi]; exact hu
+  · rw [List.set_eq_of_length_le (by omega)]
 
+theorem clearRound_state (x : Stepping) (i : Nat) :
+    ((clearRound x i).s.tasks.getD i default).state = (x.s.tasks.getD i default).state :=
+  put_state rfl
+
+theorem clearReruns_state (x : Stepping) (i : Nat) :
+    ((clearReruns x i).s.tasks.getD i default).state = (x.s.tasks.getD i default).state :=
+  put_state rfl
+
+theorem clearRound_length (x : Stepping) (i : Nat) : (clearRound x i).s.tasks.length = x.s.tasks.length := by
+  simp only [Workflow.clearRound, putTask, List.length_set]
+
+theorem clearReruns_length (x : Stepping) (i : Nat) : (clearReruns x i).s.tasks.length = x.s.tasks.length := by
+  simp only [Workflow.clearReruns, putTask, List.length_set]
+
+set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of the task at `ti`, which stands in the list: the writers of evidence keep the tasks, then the
-move, the return, or a word to the owner. -/
-theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+move, the return (S3: out of the merge's reruns first at a rerun, `clearReruns`), the pass of a rerun (`rerunPassed`),
+or a word to the owner; on work on main the reviewer is told first (`tellRejection`, which writes no task). A return on
+a fact of GitHub that holds a passed input for a verifying holds the attester too (`waitVerifying`, a9cc8390), which
+writes its wait alone. -/
+theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
-    KeepsPast a (settleRound x ti row before at' c n w) := by
+    KeepsPast a (settleRound x ti row by_ at' c n w) := by
+  have hT : ∀ (y : Stepping) (o : Nat) (b : String), KeepsPast a y →
+      KeepsPast a (tellRejection y (x.s.tasks.getD ti default) row o b) := fun y o b hy => by
+    obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_prompts y (x.s.tasks.getD ti default) row o b
+    exact KeepsPast.same hy (by rw [hs]) (by rw [hs])
   unfold Workflow.settleRound
   dsimp only
-  generalize hrr : reviewRound x.s (x.s.tasks.getD ti default) row at' = rr
   obtain ⟨⟨-, heR⟩, -⟩ := rejectedAttestation_shape x (x.s.tasks.getD ti default) row
   obtain ⟨⟨-, heA⟩, -⟩ := approveAttestation_shape x (x.s.tasks.getD ti default) row
   have htR : (rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks = x.s.tasks := by rw [heR]
@@ -76,30 +100,65 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
     KeepsPast.same h htR (by rw [heR])
   have hA : KeepsPast a (approveAttestation x (x.s.tasks.getD ti default) row).2 :=
     KeepsPast.same h (by rw [heA]) (by rw [heA])
+  have hti' : ti < (rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks.length := by
+    rw [htR]; exact hti
   have hstR : ((rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks.getD ti default).state = TaskDone →
       (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true := by
     rw [htR]; exact hst
-  generalize rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR hstR htR ⊢
+  generalize rejectedAttestation x (x.s.tasks.getD ti default) row = R at hR hti' hstR ⊢
   generalize approveAttestation x (x.s.tasks.getD ti default) row = P at hA ⊢
-  by_cases c1 : (rr.outcome == RoundOutcome.roundRejected) = true
-  · rw [ite_eq_left c1]
-    by_cases c2 : (!R.1) = true
-    · rw [ite_eq_left c2]
-      obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
-      exact KeepsPast.openRound (KeepsPast.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs]))
-    · rw [ite_eq_right c2]; exact KeepsPast.returnWork hR (by rw [htR]; exact hti) hstR
-  · rw [ite_eq_right c1]
-    by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
-    · rw [ite_eq_left c3]
-      by_cases c4 : (!P.1) = true
-      · rw [ite_eq_left c4]; exact KeepsPast.openRound hA
-      · rw [ite_eq_right c4]; exact KeepsPast.moveOn hA
-    · rw [ite_eq_right c3]
-      repeat' first
-        | exact KeepsPast.openRound (KeepsPast.tellStuckMergeState h)
-        | exact KeepsPast.openRound (KeepsPast.stuckRound h)
-        | exact KeepsPast.openRound h
-        | kp_step
+  obtain ⟨rb, R2⟩ := R
+  obtain ⟨pb, P2⟩ := P
+  dsimp only at hR hti' hstR hA ⊢
+  have hti'' : ti < (Workflow.clearReruns R2 ti).s.tasks.length := by rw [clearReruns_length]; exact hti'
+  have hstC : ((Workflow.clearReruns R2 ti).s.tasks.getD ti default).state = TaskDone →
+      (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true := by
+    rw [clearReruns_state]; exact hstR
+  repeat' split
+  all_goals first
+    | exact hT x _ _ h
+    | exact KeepsPast.rerunPassed (hT x _ _ h)
+    | exact KeepsPast.moveOn (hT x _ _ h)
+    | exact KeepsPast.roundOpens (hT R2 _ _ hR)
+    | exact KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC
+    | exact KeepsPast.returnWork hR hti' hstR
+    | exact KeepsPast.waitVerifying (KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC)
+    | exact KeepsPast.waitVerifying (KeepsPast.returnWork hR hti' hstR)
+    | exact KeepsPast.rerunPassed h
+    | exact KeepsPast.roundOpens hA
+    | exact KeepsPast.moveOn hA
+    | exact KeepsPast.roundOpens (KeepsPast.tellStuckMergeState h)
+    | exact KeepsPast.roundOpens (KeepsPast.stuckRound h)
+    | exact KeepsPast.roundOpens h
+
+set_option maxHeartbeats 1000000 in
+/-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
+stands (`settleRound`), or, where its step waits for a verifying (a9cc8390), no round settles and a read that ends the
+deferral tells why the round is stuck (`tellStuck`), then its obligation ends where the round may no longer hold one
+(`endRound`; CoreDeletions-2's 4acf7572 deleted the round's own read of GitHub's merge state). -/
+theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length)
+    (hst : (x.s.tasks.getD ti default).state = TaskDone →
+      (a.s.tasks.getD ti default).state = TaskDone ∨ a.s.attests = true) :
+    KeepsPast a (roundAfter x ti by_) := by
+  have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a (Workflow.endRound y ti) :=
+    fun _ hy => KeepsPast.endRound hy
+  have hS : ∀ (y : Stepping) (t' : Task) (row' : Row) (r' : Round) (b : String), KeepsPast a y →
+      KeepsPast a (Workflow.tellStuck y t' row' r' b) := fun y _ _ _ _ hy => by
+    unfold Workflow.tellStuck
+    split
+    · exact KeepsPast.tellStuckMergeState hy
+    · exact KeepsPast.stuckRound hy
+  unfold Workflow.roundAfter
+  dsimp only [Id.run]
+  repeat' split
+  all_goals first
+    | exact hT _ (KeepsPast.settleRound h hti hst)
+    | exact hT _ (KeepsPast.settleRound (KeepsPast.mk h rfl rfl) hti hst)
+    | exact hT _ (hS _ _ _ _ _ h)
+    | exact hT _ (hS _ _ _ _ _ (KeepsPast.mk h rfl rfl))
+    | exact hT _ (KeepsPast.mk h rfl rfl)
+    | exact hT _ h
 
 namespace DoneKept
 
@@ -123,7 +182,8 @@ theorem pre_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : 
     hs⟩
 
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, which
-stands in the list. -/
+stands in the list (S3: the reviewer's round after the clear of the task's round obligation, the pass of a step that
+runs again at the merge, the return out of the merge's reruns, and the round's wait on GitHub). -/
 theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
     (hlt : Case.index s r < s.tasks.length) (h : C5Reach.ReachAt s t r st) : KeepsPast (ref s) st := by
   induction h with
@@ -132,14 +192,56 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | returnWork c reason n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.returnWork hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
-  | settleRound row before at' c n w hp =>
+  | settleRound row by_ at' c n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
-    exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
+    exact KeepsPast.settleRound (KeepsPast.clearRound hk) (by rw [clearRound_length, hk.2.2.1]; exact hlt)
+      fun hd => Or.inl (by rw [clearRound_state, hs] at hd; exact hd)
+  | rerunPassed place w hp => exact KeepsPast.rerunPassed (pre_past hN hp).1
+  | rerunReturn c reason n w hp =>
+    obtain ⟨hk, hs⟩ := pre_past hN hp
+    exact KeepsPast.returnWork (KeepsPast.clearReruns hk) (by rw [clearReruns_length, hk.2.2.1]; exact hlt)
+      fun hd => Or.inl (by rw [clearReruns_state, hs] at hd; exact hd)
+  | endRound _ ih => exact KeepsPast.endRound ih
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
-    · exact iha
-    · exact ihb
+    · exact iha ‹_›
+    · exact ihb ‹_›
+
+/-- A stepping that keeps the input's plan and shapes (`KeepsDone`) and holds each task done only where a task of the
+input of its id is done (`AllDoneIn`) holds it done only where the input holds it done. -/
+theorem done_of_doneIn {s : State} {t : Core.Time} {y : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
+    (hk : KeepsDone { s, effects := [], «at» := t } y) (hd : AllDoneIn s.tasks y.s.tasks) (i : Nat)
+    (hy : (y.s.tasks.getD i default).state = TaskDone) : (s.tasks.getD i default).state = TaskDone := by
+  have hl : y.s.tasks.length = s.tasks.length := hk.2.2.2.1
+  rcases Nat.lt_or_ge i y.s.tasks.length with hi | hi
+  · have hmem : y.s.tasks.getD i default ∈ y.s.tasks := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+      exact List.getElem_mem hi
+    obtain ⟨U, hU, hid, hst⟩ := hd _ hmem hy
+    have hix : i < s.tasks.length := by omega
+    have hgi : s.tasks.getD i default = s.tasks[i] := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hix, Option.getD_some]
+    have hsh : shape (y.s.tasks.getD i default) = shape (s.tasks.getD i default) := (hk.task i).1
+    obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hU
+    have heq : s.tasks[j].id = s.tasks[i].id := by
+      rw [← hgi]; exact hid.trans (shape_eq hsh).1
+    have hP := List.pairwise_iff_getElem.mp hN
+    have hji : j = i := by
+      rcases Nat.lt_trichotomy j i with hlt | h' | hlt
+      · exact ((hP j i (by simpa using hj) (by simpa using hix) hlt) (by simpa using heq)).elim
+      · exact h'
+      · exact ((hP i j (by simpa using hix) (by simpa using hj) hlt) (by simpa using heq.symm)).elim
+    subst hji
+    rw [hgi]
+    exact hst
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hi, Option.getD_none] at hy
+    exact absurd hy (by decide)
+
+/-- Such a stepping is one the walk from the input reaches. -/
+theorem past_of_doneIn {s : State} {t : Core.Time} {y : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
+    (hk : KeepsDone { s, effects := [], «at» := t } y) (hd : AllDoneIn s.tasks y.s.tasks) : KeepsPast (ref s) y :=
+  ⟨hN, hk.2.1, hk.2.2.2.1, fun i => ⟨(hk.task i).1, fun hy => Or.inl (done_of_doneIn hN hk hd i hy)⟩⟩
 
 /-! ## The events -/
 
@@ -197,14 +299,22 @@ theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     exact pastOut_of (KeepsPast.settleAttestations
       (reachAt_past hN (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
+/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
+implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
+the task it names on, or ends its hold (`endHold`, `applyOnMain`). -/
 theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (pullRequestEvent s t p) := by
-  have ha : KeepsPast (ref s) { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
+  have ha : KeepsPast (ref s) { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
     KeepsPast.mk (KeepsPast.refl (ref s) hN) rfl rfl
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
+  -- `split` on the expanded event exceeds `simp`'s steps with the stepping written out; name it first.
+  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+    Stepping) = st0
   repeat' split
+  all_goals subst hst
+  all_goals (try dsimp only)
   all_goals first
     | exact pastOut_same hN []
     | exact ⟨_, rfl, ha⟩
@@ -212,6 +322,64 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
+/-- S3: the widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
+(`roundOnly`), else the review event or the change, which make no task done (`din_reviewOn`, `din_changeOn`), then the
+round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+theorem pastOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (roundEvent s t p) := by
+  have hk0 : KeepsDone { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsDone.refl _ hN
+  unfold roundEvent
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
+  split
+  · exact pastOut_same hN []
+  · rename_i hf
+    have hfound : (taskIndex s.tasks p.task).2 = true := by simpa using hf
+    have hti : (taskIndex s.tasks p.task).1 < s.tasks.length := (taskIndex_found_proof hfound).1
+    split
+    · exact pastOut_same hN []
+    split
+    · exact pastOut_pullRequestEvent _ _ _ hN
+    · try dsimp only
+      have hY : ∀ Y : Stepping, KeepsDone { s, effects := [], «at» := t } Y → AllDoneIn s.tasks Y.s.tasks →
+          ∀ by_ (c : Prop) [Decidable c],
+          PastOut s ((if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).s,
+            (if c then Y else roundAfter Y (taskIndex s.tasks p.task).1 by_).effects) :=
+        fun Y hk hd by_ c _ => by
+          have hP : KeepsPast (ref s) Y := past_of_doneIn hN hk hd
+          split
+          · exact pastOut_of hP
+          · exact pastOut_of (KeepsPast.roundAfter hP (by rw [hk.2.2.2.1]; exact hti)
+              fun hy => Or.inl (done_of_doneIn hN hk hd _ hy))
+      apply hY
+      · split
+        · exact KeepsDone.reviewOn hk0 hti
+        · exact KeepsDone.changeOn hk0
+      · split
+        · exact din_reviewOn (AllDoneIn.refl _)
+        · exact din_changeOn (AllDoneIn.refl _)
+
+/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
+theorem pastOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
+    (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (pullRequestStep s t p) := by
+  unfold pullRequestStep
+  split
+  · exact pastOut_pullRequestEvent _ _ _ hN
+  · exact pastOut_roundEvent _ _ _ hN
+
+set_option maxHeartbeats 1000000 in
+/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. -/
+theorem _root_.Workflow.KeepsPast.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint}
+    (h : KeepsPast a x) : KeepsPast a (startPass x g p) := by
+  unfold Workflow.startPass
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  repeat' kp_step
+
+/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `kp_step` takes them by this lemma. -/
+theorem _root_.Workflow.KeepsPast.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat}
+    (h : KeepsPast a x) : KeepsPast a (startPasses g p n x) :=
+  StartPasses.startPasses_induct (P := KeepsPast a) g p (fun _ hy => KeepsPast.startPass hy) n x h
+
+set_option maxHeartbeats 1000000 in
 theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (agentAvailable s at_ g point) := by
   have ha : KeepsPast (ref s) { s, effects := [], «at» := at_ } := KeepsPast.refl _ hN
@@ -251,7 +419,7 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     exact pastOut_keeps (KeepsPast.closeOwed (KeepsPast.refl _ hN))
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_pullRequestEvent _ _ _ hN
+    exact pastOut_pullRequestStep _ _ _ hN
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
@@ -261,9 +429,10 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
+    exact pastOut_keeps (KeepsPast.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsPast.joinCarried
       (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations
-        (KeepsPast.releaseVerifying (KeepsPast.refl _ hN)))))))
+        (KeepsPast.releaseVerifying (KeepsPast.refl _ hN))))))
+      (fun _ _ _ hx => KeepsPast.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

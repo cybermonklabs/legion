@@ -49,10 +49,11 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     unfold retroHoldOf
     simp [hheld]
   have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (by rw [forgetRunningAgent_tasks]; exact hk)
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
+    (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks, hkk] at hf
   -- the task at `k` after the holds
-  have hH : Entered t ((holdsStart (forgetRunningAgent st t.id) t mb c ended).2.s.tasks.getD k default) := by
+  have hH : Entered t ((holdsStart (forgetRunningAgent st t.id) t mb c reason ended).2.s.tasks.getD k default) := by
     unfold holdsStart
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
       Bool.false_and, forgetRunningAgent_tasks, hkk]
@@ -67,7 +68,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     · rw [forgetRunningAgent_tasks, hget]; exact Entered.refl t
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hH ⊢
+  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -91,7 +92,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
           simp only [key, Prod.mk.injEq] at hkey
           unfold stepAt
           rw [hkey.2.1, hkey.2.2.2]
-        rw [enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
+        rw [afterEntry_tasks, enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ (by rw [hs]; exact hm)]
         exact hH
 
 end Workflow.Rows
