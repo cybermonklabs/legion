@@ -131,7 +131,7 @@ cleanup() {
   if [ "$rc" -ne 0 ] && [ "$REPLAY_ARMED" = 1 ]; then
     # The writers are stopped. Capture only this run's database, preserving the
     # original verdict even if capture is unavailable or runs out of space.
-    PGDATABASE="$DATABASE" bash "$HERE/d7-replay.sh" "$OUT" "$DBNAME" "$rc" || :
+    D7_REPLAY_PG_URL="$DISPATCH_TEST_DATABASE_URL" bash "$HERE/d7-replay.sh" "$OUT" "$DBNAME" "$rc" || :
   fi
   return "$rc"
 }
