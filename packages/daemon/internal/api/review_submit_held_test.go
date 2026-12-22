@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -129,6 +130,51 @@ func taskAStands(t *testing.T, h *harness, place int, when string) {
 	}
 }
 
+// changesRequested fails unless the reviewer's request for changes of headSHA decided task a's
+// round: a stands at its implementer's step, the reviewer's row holds the request for changes of
+// headSHA, and the hold keeps no review.
+func changesRequested(t *testing.T, h *harness, when string) {
+	t.Helper()
+	taskAStands(t, h, 1, when)
+	if decision := reviewerDecision(t, h); decision == nil || decision.State != "changes_requested" || decision.Head != headSHA {
+		t.Fatalf("the reviewer's round %s holds %+v, want the request for changes of %s", when, decision, headSHA)
+	}
+	if n := heldReviewsOfIssue(t, h); n != 0 {
+		t.Fatalf("the hold keeps %d reviews %s, want none", n, when)
+	}
+}
+
+// endTheHold registers version 2 of LEGION-208's plan through engine, which keeps a and b and adds
+// c, needing both, so it ends the hold of the plan seedReviewOfTaskA seeds held, and fails unless
+// the version is taken and the hold ended.
+func endTheHold(t *testing.T, h *harness, engine *workflow.Engine) {
+	t.Helper()
+	architect, err := claim.NewToken(testProject, "LEGION-208", claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := plan.Plan{ArtifactID: "plan-LEGION-208", Version: 2}
+	for _, task := range []struct {
+		id, steps string
+		needs     []string
+	}{{"a", "implementer reviewer", nil}, {"b", "implementer", nil}, {"c", "implementer tester", []string{"a", "b"}}} {
+		parsed, err := plan.ParseSteps(task.steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version.Tasks = append(version.Tasks, plan.Task{ID: task.id, Text: "Do " + task.id + ".", Needs: task.needs, Steps: parsed})
+	}
+	result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "version-2",
+		intake.PlanGiven{Issue: "LEGION-208", Generation: 1, GivenBy: architect, Plan: version,
+			Held: intake.HeldPlan{ArtifactID: "plan-LEGION-208", Version: 1}}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("version 2 = %+v (refusal %+v), %v; want it taken", result, result.Refusal, err)
+	}
+	if at := recordedPhase(t, h, "LEGION-208"); at == phase.Held {
+		t.Fatalf("LEGION-208 after version 2 stands held (tasks %+v), want the hold ended", planTasksOf(t, h, "LEGION-208"))
+	}
+}
+
 // The reviewer's request for changes through submit_review on an issue held for its plan's
 // unrecorded needs is answered as taken, and it is: the hold keeps it, and the version that ends the
 // hold gives it to the workflow core, which decides the round as it does where nothing holds the
@@ -158,18 +204,8 @@ func TestASubmittedReviewOfAnIssueHeldForItsPlansNeedsIsTakenByTheVersionThatEnd
 			reviewer := seedReviewOfTaskA(t, h, held)
 			request := map[string]any{"event": "request_changes", "body": "The empty list is not covered.", "grantId": reviewer.grant(t)}
 			first := submitted(t, submitReview(h, request))
-			decided := func(when string) {
-				t.Helper()
-				taskAStands(t, h, 1, when)
-				if decision := reviewerDecision(t, h); decision == nil || decision.State != "changes_requested" || decision.Head != headSHA {
-					t.Fatalf("the reviewer's round %s holds %+v, want the request for changes of %s", when, decision, headSHA)
-				}
-				if n := heldReviewsOfIssue(t, h); n != 0 {
-					t.Fatalf("the hold keeps %d reviews %s, want none", n, when)
-				}
-			}
 			if !held {
-				decided("after the review")
+				changesRequested(t, h, "after the review")
 				return
 			}
 			taskAStands(t, h, 2, "after the review while the issue is held")
@@ -186,32 +222,70 @@ func TestASubmittedReviewOfAnIssueHeldForItsPlansNeedsIsTakenByTheVersionThatEnd
 			if n := heldReviewsOfIssue(t, h); n != 1 {
 				t.Fatalf("the hold keeps %d reviews after the same request again, want 1", n)
 			}
+			endTheHold(t, h, engine)
+			changesRequested(t, h, "after version 2")
+		})
+	}
+}
 
-			architect, err := claim.NewToken(testProject, "LEGION-208", claim.RoleArchitect)
-			if err != nil {
-				t.Fatal(err)
-			}
-			version := plan.Plan{ArtifactID: "plan-LEGION-208", Version: 2}
-			for _, task := range []struct {
-				id, steps string
-				needs     []string
-			}{{"a", "implementer reviewer", nil}, {"b", "implementer", nil}, {"c", "implementer tester", []string{"a", "b"}}} {
-				parsed, err := plan.ParseSteps(task.steps)
-				if err != nil {
-					t.Fatal(err)
+// GitHub's webhook of the reviewer's review can reach the daemon while the review route still waits
+// on GitHub's answer to the create, before the route records the review's id: that webhook names no
+// submission the record holds, and the route's copy of the review, with the submission, follows
+// it. On an issue held for its plan's unrecorded needs the hold keeps each copy under the entry its
+// submission names, and the version that ends the hold gives them in that order. The core decides
+// the round on the first, with the submission the record holds by then, as on a review whose route
+// recorded it before its webhook came: a goes back to its implementer's step and the reviewer's row
+// holds the request for changes of headSHA. Each case is the reviewer's request for changes on the
+// plan of a and b alone, and GitHub's webhook of it, both submitted at one time.
+//   - The control: the webhook comes after the route's 200, so it names the submission the route
+//     recorded, and the hold keeps the one review once.
+//   - GitHub's webhook first, delivered inside the create: the hold keeps the webhook's copy, with
+//     no submission, and then the route's.
+//
+// The fault it catches is a version that gives a kept review without the submission the record
+// holds by then: the webhook's copy names no reviewer's claim and decides nothing, yet spends the
+// review's key, which the route's copy shares, so the route's copy is that event again and the round
+// stays undecided (its control: the version gives each kept review to the middle of the engine's
+// review handling, applyReview at 9744f6c5, which restores no submission).
+func TestAKeptWebhookThatCameBeforeTheRouteRecordedTheReviewDecidesItsRound(t *testing.T) {
+	for _, webhookFirst := range []bool{false, true} {
+		name := "control: the webhook after the route's answer"
+		if webhookFirst {
+			name = "GitHub's webhook first"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, engine, github := newReviewHarness(t)
+			github.at = time.Now().UTC().Truncate(time.Second)
+			reviewer := seedReviewOfTaskA(t, h, true)
+			const body = "The empty list is not covered."
+			// webhook applies GitHub's webhook of the review the last create took, as the daemon's
+			// listener applies it: the review App's, at headSHA, at GitHub's submission time.
+			webhook := func() {
+				id := int64(4200 + len(github.creates()))
+				result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", fmt.Sprintf("webhook-%d", id), intake.PullRequestReview{
+					Repo: "acme/widgets", Number: 42, ID: id, State: "changes_requested", CommitID: headSHA, HeadSHA: headSHA,
+					Author: owedReviewApp, Body: body, SubmittedAt: github.at}, engine)
+				if err != nil || result.Refusal != nil {
+					t.Errorf("apply GitHub's webhook of review %d = %+v, %v", id, result.Refusal, err)
 				}
-				version.Tasks = append(version.Tasks, plan.Task{ID: task.id, Text: "Do " + task.id + ".", Needs: task.needs, Steps: parsed})
 			}
-			result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "test", "version-2",
-				intake.PlanGiven{Issue: "LEGION-208", Generation: 1, GivenBy: architect, Plan: version,
-					Held: intake.HeldPlan{ArtifactID: "plan-LEGION-208", Version: 1}}, engine)
-			if err != nil || result.Refusal != nil {
-				t.Fatalf("version 2 = %+v (refusal %+v), %v; want it taken", result, result.Refusal, err)
+			if webhookFirst {
+				github.posted = webhook
 			}
-			if at := recordedPhase(t, h, "LEGION-208"); at == phase.Held {
-				t.Fatalf("LEGION-208 after version 2 stands held (tasks %+v), want the hold ended", planTasksOf(t, h, "LEGION-208"))
+			submitted(t, submitReview(h, map[string]any{"event": "request_changes", "body": body, "grantId": reviewer.grant(t)}))
+			if !webhookFirst {
+				webhook()
 			}
-			decided("after version 2")
+			taskAStands(t, h, 2, "after the review and its webhook while the issue is held")
+			kept := 1
+			if webhookFirst {
+				kept = 2
+			}
+			if n := heldReviewsOfIssue(t, h); n != kept {
+				t.Fatalf("the hold keeps %d reviews after the review and its webhook, want %d: the case's premise", n, kept)
+			}
+			endTheHold(t, h, engine)
+			changesRequested(t, h, "after version 2")
 		})
 	}
 }

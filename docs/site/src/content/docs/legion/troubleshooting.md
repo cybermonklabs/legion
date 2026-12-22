@@ -2447,7 +2447,9 @@ These arrive as messages on the Dispatch issue:
   submission through the review App, decides nothing while the hold stands: the daemon keeps it
   once, logging `workflow: a review of an issue held for its plan's unrecorded needs waits for the
   version that ends the hold`, the submission is answered as taken, and the version that ends the
-  hold gives each kept review to the workflow core, which decides its round then.
+  hold gives each kept review to the workflow core as a review that arrives then: it decides its
+  round on the reviewer's submission, though GitHub's webhook of it was kept before the route
+  recorded it, and an approval asks GitHub for the merge state it waits on.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
   task stands in, but not of the task's own current run at the step the task stands at: the run
   it reports is of another step of the task in the same phase (a late report of a step the task
