@@ -836,12 +836,11 @@ test("the header keeps the primary document's chip when no gated step reviews it
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
 // `unicode-range` in styles.css repeats: a character outside them is drawn in a face of the
 // reader's own machine, at that face's width, so the header draws such a shape as an inline svg -
-// the navigation's three strokes, the actions' three dots, the status's shape. Of the status's
-// three shapes only ◐, the shape of a status that moves, is outside the typeface (✓ and ○ are in
-// it), so the stub issue is in progress. Its title, key, project and names are ASCII, so the case
-// reads every text node the header draws, author text among them, with the navigation's control
-// drawn as the shell gives it below the phone's width, and once every read the header made has
-// answered.
+// the navigation's three strokes, the actions' three dots, the status's rings icon. The stub
+// issue is in progress, a status whose icon holds a pie. Its title, key, project and names are
+// ASCII, so the case reads every text node the header draws, author text among them, with the
+// navigation's control drawn as the shell gives it below the phone's width, and once every read
+// the header made has answered.
 test("the header draws no character the page's typeface lacks", async () => {
   const ranges = subsetRanges();
   const restore = stubHeader({ ...issue, status: "in_progress" });

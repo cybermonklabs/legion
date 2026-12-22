@@ -94,7 +94,6 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["callout-warning-line", "amber-200", "amber-900"],
   ["callout-warning-title", "amber-950", "amber-300"],
   ["badge-warning", "amber-100", "amber-950"],
-  ["badge-warning-raised", "amber-100", "amber-900"],
   ["search-hit-ink", "amber-950", "amber-100"],
   ["dot-warning", "amber-500", "amber-400"],
   ["success", "emerald-700", "emerald-400"],
@@ -130,16 +129,16 @@ const THEME_TOKENS: readonly TokenRow[] = [
   ["selection-bar", "neutral-900"],
   ["selection-bar-ink", "neutral-100"],
   ["selection-bar-key-ink", "neutral-300"],
-  ["status-triage", "sky-100"],
-  ["status-icebox", "sky-200"],
-  ["status-backlog", "sky-300"],
-  ["status-todo", "sky-400"],
-  ["status-in-progress", "sky-500"],
-  ["status-testing", "sky-700"],
-  ["status-needs-review", "sky-800"],
-  ["status-retro", "sky-900"],
-  ["status-done", "sky-950"],
-  ["status-ink", "sky-950"],
+  ["status-triage", "slate-200"],
+  ["status-icebox", "slate-300"],
+  ["status-backlog", "slate-400"],
+  ["status-todo", "slate-500"],
+  ["status-in-progress", "amber-200"],
+  ["status-testing", "amber-300"],
+  ["status-needs-review", "amber-400"],
+  ["status-retro", "amber-500"],
+  ["status-done", "emerald-700"],
+  ["status-ink", "slate-900"],
 ];
 
 /** The two class-role tokens no class string names, only a `ColorPair` constant a contrast check
@@ -154,8 +153,6 @@ const STATIC_THEME_TOKENS: ReadonlySet<string> = new Set([
  *  `BADGE_LOW_TEXT`, `STATUS_OFFLINE_BG` and `STATUS_OFFLINE_TEXT`. */
 const COLOR_PAIR_TOKENS: Readonly<Record<string, string>> = {
   ASK_BLOCK_PILL_BLOCKING_BG: "badge-danger-raised",
-  ASK_BLOCK_PILL_HIGH_BG: "badge-warning-raised",
-  ASK_BLOCK_PILL_MED_BG: "badge-info-raised",
   BADGE_BLOCKING_BG: "badge-danger",
   BADGE_BLOCKING_TEXT: "badge-danger-ink",
   BADGE_HIGH_BG: "badge-warning",
@@ -728,13 +725,10 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "askUrgencyAccent",
   "askBlockTint",
   "ASK_BLOCK_PILL_BLOCKING_BG",
-  "ASK_BLOCK_PILL_HIGH_BG",
-  "ASK_BLOCK_PILL_MED_BG",
   "askBlockPill",
   "STATUS_PILL_BG",
   "STATUS_PILL_TEXT",
   "statusPill",
-  "statusPillDot",
   "approvalPill",
   "STATUS_CONNECTED_BG",
   "STATUS_CONNECTED_TEXT",
@@ -750,8 +744,6 @@ const BASE_CLASSES_EXPORTS: readonly string[] = [
   "PRIMARY_BUTTON_DISABLED_BG",
   "primaryButtonDisabled",
   "primaryButton",
-  "secondaryButtonGroupHoverBorder",
-  "secondaryButtonGroupDisabledText",
   "growingField",
   "PAGE_COLORS",
   "pagePaperBg",
@@ -950,24 +942,24 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › approvalPill.stale": ["border=amber-700/amber-400", "text=amber-800/amber-300"],
   "classes.ts › askBlockPill.blocking.bg": ["bg=rose-100/rose-900"],
   "classes.ts › askBlockPill.blocking.text": ["text=rose-800/rose-300"],
-  "classes.ts › askBlockPill.high.bg": ["bg=amber-100/amber-900"],
-  "classes.ts › askBlockPill.high.text": ["text=amber-800/amber-300"],
+  "classes.ts › askBlockPill.high.bg": ["bg=slate-100/slate-800"],
+  "classes.ts › askBlockPill.high.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockPill.low.bg": ["bg=slate-100/slate-800"],
   "classes.ts › askBlockPill.low.text": ["text=slate-700/slate-300"],
-  "classes.ts › askBlockPill.med.bg": ["bg=sky-100/sky-900"],
-  "classes.ts › askBlockPill.med.text": ["text=sky-800/sky-300"],
+  "classes.ts › askBlockPill.med.bg": ["bg=slate-100/slate-800"],
+  "classes.ts › askBlockPill.med.text": ["text=slate-700/slate-300"],
   "classes.ts › askBlockTint.blocking": ["bg=rose-50/rose-950"],
-  "classes.ts › askBlockTint.high": ["bg=amber-50/amber-950"],
+  "classes.ts › askBlockTint.high": ["bg=white/slate-950"],
   "classes.ts › askBlockTint.low": ["bg=white/slate-950"],
-  "classes.ts › askBlockTint.med": ["bg=sky-50/sky-950"],
+  "classes.ts › askBlockTint.med": ["bg=white/slate-950"],
   "classes.ts › askUrgencyAccent.blocking": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyAccent.high": ["border-l=amber-500/amber-400"],
+  "classes.ts › askUrgencyAccent.high": ["border-l=slate-400/slate-600"],
   "classes.ts › askUrgencyAccent.low": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyAccent.med": ["border-l=sky-500/sky-400"],
+  "classes.ts › askUrgencyAccent.med": ["border-l=slate-400/slate-600"],
   "classes.ts › askUrgencyBlockingBorder": ["border-l=rose-500/rose-400"],
-  "classes.ts › askUrgencyHighBorder": ["border-l=amber-500/amber-400"],
+  "classes.ts › askUrgencyHighBorder": ["border-l=slate-400/slate-600"],
   "classes.ts › askUrgencyLowBorder": ["border-l=slate-400/slate-600"],
-  "classes.ts › askUrgencyMedBorder": ["border-l=sky-500/sky-400"],
+  "classes.ts › askUrgencyMedBorder": ["border-l=slate-400/slate-600"],
   "classes.ts › backdrop40": ["bg=slate-950/slate-950@40"],
   "classes.ts › backdrop80": ["bg=slate-950/slate-950@80"],
   "classes.ts › badgeHigh.bg": ["bg=amber-100/amber-950"],
@@ -1033,15 +1025,21 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › iconRailHoverBg": ["hover:bg=icon-rail-active/icon-rail-active"],
   "classes.ts › iconRailText": ["text=icon-rail-text/icon-rail-text"],
   "classes.ts › inlineWarningText": ["text=amber-800/amber-300"],
-  "classes.ts › issueStatusScale.triage": ["bg=sky-100/sky-100", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.icebox": ["bg=sky-200/sky-200", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.backlog": ["bg=sky-300/sky-300", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.todo": ["bg=sky-400/sky-400", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.in_progress": ["bg=sky-500/sky-500", "text=sky-950/sky-950"],
-  "classes.ts › issueStatusScale.testing": ["bg=sky-700/sky-700", "text=white/white"],
-  "classes.ts › issueStatusScale.needs_review": ["bg=sky-800/sky-800", "text=white/white"],
-  "classes.ts › issueStatusScale.retro": ["bg=sky-900/sky-900", "text=white/white"],
-  "classes.ts › issueStatusScale.done": ["bg=sky-950/sky-950", "text=white/white"],
+  "classes.ts › issueStatusScale.triage": ["bg=slate-200/slate-200", "text=slate-900/slate-900"],
+  "classes.ts › issueStatusScale.icebox": ["bg=slate-300/slate-300", "text=slate-900/slate-900"],
+  "classes.ts › issueStatusScale.backlog": ["bg=slate-400/slate-400", "text=slate-900/slate-900"],
+  "classes.ts › issueStatusScale.todo": ["bg=slate-500/slate-500", "text=white/white"],
+  "classes.ts › issueStatusScale.in_progress": [
+    "bg=amber-200/amber-200",
+    "text=slate-900/slate-900",
+  ],
+  "classes.ts › issueStatusScale.testing": ["bg=amber-300/amber-300", "text=slate-900/slate-900"],
+  "classes.ts › issueStatusScale.needs_review": [
+    "bg=amber-400/amber-400",
+    "text=slate-900/slate-900",
+  ],
+  "classes.ts › issueStatusScale.retro": ["bg=amber-500/amber-500", "text=slate-900/slate-900"],
+  "classes.ts › issueStatusScale.done": ["bg=emerald-700/emerald-700", "text=white/white"],
   "classes.ts › newDividerLine": ["bg=sky-200/sky-900"],
   "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
   "classes.ts › pageComposer.answering": [
@@ -1159,7 +1157,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "hover:bg=page-waiting-tint/orange-950",
   ],
   "classes.ts › pageSegmentBg": ["bg=page-hair/slate-700"],
-  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/blue-400"],
+  "classes.ts › pageSegmentProgressBg": ["bg=page-in-progress/amber-400"],
   "classes.ts › pageSend": [
     "bg=page-ink/slate-100",
     "focus-visible:ring=sky-600/sky-400",
@@ -1182,7 +1180,7 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageStateText.waiting": ["text=page-waiting-text/orange-300"],
   "classes.ts › pageStatusDoneText": ["text=page-passed/green-400"],
   "classes.ts › pageStatusIdleText": ["text=page-not-run/gray-400"],
-  "classes.ts › pageStatusProgressText": ["text=page-in-progress/blue-400"],
+  "classes.ts › pageStatusProgressText": ["text=page-in-progress/amber-400"],
   "classes.ts › pageWaitingBg": ["bg=page-waiting/orange-400"],
   "classes.ts › pageWaitingChip": [
     "bg=page-waiting-tint/orange-950",
@@ -1210,16 +1208,11 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › referencePillBorder": ["border=sky-300/sky-300"],
   "classes.ts › searchHitBg": ["bg=amber-100/amber-950"],
   "classes.ts › searchHitText": ["text=amber-950/amber-100"],
-  "classes.ts › secondaryButtonGroupDisabledText": ["group-refused:text=slate-400/slate-600"],
-  "classes.ts › secondaryButtonGroupHoverBorder": [
-    "group-not-refused:group-hover:border=sky-500/sky-400",
-  ],
   "classes.ts › selectedCardBg": ["bg=sky-50/sky-950"],
   "classes.ts › selectedCardBorder": ["border=sky-500/sky-400"],
   "classes.ts › staleBlockMark": ["border-l=amber-700/amber-400"],
   "classes.ts › statusPill.bg": ["bg=slate-100/slate-800"],
   "classes.ts › statusPill.text": ["text=slate-800/slate-200"],
-  "classes.ts › statusPillDot": ["bg=slate-500/slate-400"],
   "classes.ts › successHoverText": ["hover:text=emerald-900/emerald-300"],
   "classes.ts › successQuoteAccentBorder": ["border=emerald-400/emerald-400"],
   "classes.ts › successText": ["text=emerald-700/emerald-400"],
@@ -1715,9 +1708,9 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("every THEME_COLORS token matches styles.css light and dark declarations", () => {
-    // 67 class-role tokens that switch with the scheme, 31 fixed in both.
-    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(67);
-    expect(THEME_TOKENS).toHaveLength(98);
+    // 66 class-role tokens that switch with the scheme, 31 fixed in both.
+    expect(THEME_TOKENS.filter(([, , dark]) => dark !== undefined)).toHaveLength(66);
+    expect(THEME_TOKENS).toHaveLength(97);
     const problems: string[] = [];
     for (const row of THEME_TOKENS) {
       const [token, light, dark = light] = row;
@@ -1774,7 +1767,7 @@ describe("the colour tokens of the web app's classes", () => {
         problems.push(`${name}: an exported colour pair no class-role token is pinned for`);
       }
     }
-    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(81);
+    expect(Object.keys(COLOR_PAIR_TOKENS)).toHaveLength(79);
     expect(problems).toEqual([]);
   });
 

@@ -5,12 +5,14 @@ import {
   primaryButtonDisabled,
   surfaceMutedHoverBg,
   tableFilterActive,
+  textSecondaryOnSurfaceMuted,
 } from "../theme/classes";
 import {
   focusVisibleRing,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButtonDisabledText,
+  surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
 import { type ControlSize, controlPadding, toolbarHeight } from "./control-names";
@@ -34,18 +36,22 @@ export interface BarLook {
 }
 
 /** What a button of the bar is painted as: quiet (no border, no fill, at rest), on the tint of a
- *  trigger whose narrowings are on, or filled, the page's one main action. */
-export type BarTone = "filled" | "quiet" | "tint";
+ *  trigger whose narrowings are on, filled, the page's one main action, or pressed: the muted fill
+ *  of a trigger whose field list stands open (`PanelTrigger`'s `fields`) and of a toggle that is
+ *  on (the panels design, 4.1 and 6.2). */
+export type BarTone = "filled" | "pressed" | "quiet" | "tint";
 
-/** What every button the bar draws shares: one line of words at the bar's type, the ring the
- *  keyboard's focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
-const BUTTON = `inline-flex shrink-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
+/** What every button the bar draws shares: one line of words at the bar's type, 8 px between its
+ *  glyph and its words (a step of the design language's spacing scale), the ring the keyboard's
+ *  focus draws, and the cursor of a press refused (`refused:`, `styles.css`). */
+const BUTTON = `inline-flex shrink-0 items-center justify-center gap-2 text-sm whitespace-nowrap outline-none focus-visible:ring-2 ${focusVisibleRing} refused:cursor-not-allowed`;
 
 /** Each tone. The quiet one is Primer's ActionBar's and Apple's toolbars' button, with no border
  *  and no fill; the filled one is the page's one main action, the one filled button of the page
  *  (Apple: "only specify one primary action"). */
 const TONES: Record<BarTone, string> = {
   filled: `font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`,
+  pressed: `font-medium ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`,
   quiet: `font-medium ${bgTransparent} ${textSecondaryOnCanvas} ${surfaceMutedHoverBg} ${secondaryButtonDisabledText}`,
   tint: `font-medium ${tableFilterActive}`,
 };
@@ -95,11 +101,12 @@ function Glyph({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
-/** A glyph that is a character of text, such as **New message**'s ✎, at the size the bar's
- *  drawn glyphs read at, hidden from a screen reader, which hears the action's name. */
+/** A glyph that is a character of text, such as **New message**'s ✎, at the bar's 14 px type
+ *  (one of the design language's three sizes), hidden from a screen reader, which hears the
+ *  action's name. */
 export function textGlyph(char: string): ReactNode {
   return (
-    <span aria-hidden="true" className="text-base leading-none">
+    <span aria-hidden="true" className="text-sm leading-none">
       {char}
     </span>
   );

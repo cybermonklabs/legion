@@ -14,15 +14,24 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
  *  lists the picked values first, in the order they were picked, and then the other options in
- *  their own order, as the Delivery page's facets do (`DeliveryPage`'s `Facet`). */
+ *  their own order, as the Delivery page's facets do (`DeliveryPage`'s `Facet`). With `inline` it
+ *  is a field list's row whose choices open in place (the Inbox's Filter panel). */
 function Host({
+  error = null,
+  inline = false,
   onCreate,
+  onRetry,
   options,
   pickedFirst = false,
+  searchable = true,
 }: {
+  error?: string | null;
+  inline?: boolean;
   onCreate?: (value: string) => void;
+  onRetry?: () => void;
   options: string[];
   pickedFirst?: boolean;
+  searchable?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -30,13 +39,18 @@ function Host({
     <>
       <MultiSelect
         emptyMessage="Nothing here."
+        error={error}
         label="Labels"
+        look={inline ? "field" : "trigger"}
         onChange={setSelected}
         onCreate={onCreate}
         onOpenChange={setOpen}
+        onRetry={onRetry}
         open={open}
         options={pickedFirst ? [...new Set([...selected, ...options])] : options}
+        placement={inline ? "inline" : "popover"}
         searchLabel="Search labels"
+        searchable={searchable}
         selected={selected}
       />
       <output data-testid="selected">{selected.join(",")}</output>
@@ -143,6 +157,140 @@ test("clicking rows toggles a multi-selection, the trigger counts it and Clear e
     await user.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(screen.getByTestId("selected").textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Clear labels" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+// The open list is the compact popover (the panels design, 4.4): a panel 294 px wide, its rows
+// on the field list's grid at the one control height (`field-list.tsx`), its search box at the
+// bar's, not a full-width drop-down.
+test("the open list is the compact popover, its rows on the field list's grid", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host options={["api", "docs"]} />);
+  try {
+    const trigger = screen.getByRole("button", { name: "Labels" });
+    await user.click(trigger);
+    const panel = panelOf(trigger);
+    expect(panel.className).toContain("w-[294px]");
+    expect(panel.className).not.toContain("w-full");
+    const row = screen.getByRole("option", { name: "api" });
+    expect(row.className).toContain("field-control");
+    expect(row.className).toContain("grid-cols-[20px_minmax(0,1fr)_auto]");
+    const search = screen.getByRole("combobox", { name: "Search labels" });
+    expect(search.className).toContain("bar-control");
+    // The search line is the box's label, so a press anywhere on it lands in the box.
+    expect(search.closest("label")?.classList.contains("field-search")).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a field row says Any, then the picked values, and its choices open in place under it", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host inline options={["api", "docs", "frontend"]} searchable={false} />);
+  try {
+    const row = screen.getByRole("button", { name: "Labels Any" });
+    expect(row).toHaveAttribute("data-field-row", "");
+    await user.click(row);
+    const listbox = screen.getByRole("listbox", { name: "Labels options" });
+    // In place: the choices stand in the row's own flow, not in a panel portalled over the page.
+    expect(row.parentElement?.contains(listbox)).toBe(true);
+    expect(listbox).toHaveFocus();
+    await user.keyboard(" ");
+    expect(screen.getByTestId("selected").textContent).toBe("api");
+    // Escape closes the list alone, with the focus back on its row.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Labels api" })).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Enter and Space on a focused inline option press that option rather than the listbox's active one", async () => {
+  const user = userEvent.setup();
+  const view = render(<Host inline options={["api", "docs", "frontend"]} searchable={false} />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels Any" }));
+    const listbox = screen.getByRole("listbox", { name: "Labels options" });
+    const api = screen.getByRole("option", { name: "api" });
+    const frontend = screen.getByRole("option", { name: "frontend" });
+    expect(listbox).toHaveAttribute("aria-activedescendant", api.id);
+    act(() => frontend.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("frontend");
+    expect(api).toHaveAttribute("aria-selected", "false");
+    expect(frontend).toHaveFocus();
+    await user.keyboard(" ");
+    expect(screen.getByTestId("selected").textContent).toBe("");
+    expect(frontend).toHaveFocus();
+    // Keys on the listbox itself still choose its active option.
+    act(() => listbox.focus());
+    await user.keyboard("{ArrowUp}{Enter}");
+    expect(screen.getByTestId("selected").textContent).toBe("docs");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused read says why on the choices' grid and offers Retry", async () => {
+  const user = userEvent.setup();
+  let retries = 0;
+  const view = render(
+    <Host
+      error="Labels could not be read."
+      onRetry={() => {
+        retries += 1;
+      }}
+      options={["api"]}
+    />
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    expect(screen.getByRole("alert").textContent).toBe("Labels could not be read.");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(retries).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A host whose read fails once and answers on Retry, so a press of Retry takes its own button
+ *  off the page. */
+function RetryHost() {
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(true);
+  return (
+    <MultiSelect
+      emptyMessage="Nothing here."
+      error={failed ? "Labels could not be read." : null}
+      label="Labels"
+      onChange={() => undefined}
+      onOpenChange={setOpen}
+      onRetry={() => setFailed(false)}
+      open={open}
+      options={["api"]}
+      searchLabel="Search labels"
+      selected={[]}
+    />
+  );
+}
+
+// A key's press of Retry that clears the refusal removes the focused button: the list hands the
+// focus to its search box at the press, so Escape still reaches the list.
+test("a key's press of Retry hands the focus to the search box before the button goes", async () => {
+  const user = userEvent.setup();
+  const view = render(<RetryHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }

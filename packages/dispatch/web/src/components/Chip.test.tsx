@@ -148,19 +148,14 @@ test("inside NoTooltips the composer's kind shape draws the composer's classes f
   }
 });
 
-// The margin composer's Urgency row inside `NoTooltips`: a pressed urgency is filled in that
-// urgency's colour on the page, as an ask card's accent is (`inbox/AskCard.tsx`), so the reader
-// tells Blocking from Low by its colour, and either from a pressed chip that names no urgency,
-// which is filled with the page's ink.
+// The margin composer's Urgency row inside `NoTooltips`: a pressed urgency is filled as an ask
+// card's accent is (`inbox/AskCard.tsx`): Blocking in the failed red and every other urgency in
+// the hairline grey (the design's Part 5, rule 7), each apart from a pressed chip that names no
+// urgency, which is filled with the page's ink.
 test.each([
   ["Blocking", "the failed red", "blocking", "border-page-failed bg-page-failed text-page-paper"],
-  [
-    "High",
-    "the waiting orange",
-    "high",
-    "border-page-waiting-text bg-page-waiting-text text-page-paper",
-  ],
-  ["Medium", "the questions' blue", "med", "border-page-question bg-page-question text-page-paper"],
+  ["High", "the hairline grey", "high", "border-page-hair bg-page-hair text-page-muted"],
+  ["Medium", "the hairline grey", "med", "border-page-hair bg-page-hair text-page-muted"],
   ["Low", "the hairline grey", "low", "border-page-hair bg-page-hair text-page-muted"],
 ] as const)(
   "inside NoTooltips a pressed %s urgency is filled in %s, not in the ink of a pressed chip with no urgency",

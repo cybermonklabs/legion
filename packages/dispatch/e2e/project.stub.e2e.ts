@@ -19,6 +19,7 @@ import {
   createProjectDocument,
   patchIssue,
 } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { chooseDisplay, filterPicker, openFilterPanel, pickFilterOption } from "./filters";
 import { stubbed } from "./stub/stub-test";
 import { assertPageFits } from "./unclipped";
@@ -111,7 +112,10 @@ phoneTest(
     await expectTouchTarget(flags.getByRole("button", { name: "Unread" }));
     await page.keyboard.press("Escape");
     await filterPicker(page, "Status").click();
-    await expectTouchTarget(page.getByRole("option", { name: /^Todo,/ }));
+    // An option of the compact popover is a row of the field list at the one control height
+    // with a finger (`components/field-list.tsx`), not a 44 px target: the rows stand one under
+    // the other with no gap, as a list's rows do, and each takes its press square apart.
+    await expectFieldRow(page.getByRole("option", { name: /^Todo,/ }));
     await page.keyboard.press("Escape");
     await assertPageFits(page);
   }
