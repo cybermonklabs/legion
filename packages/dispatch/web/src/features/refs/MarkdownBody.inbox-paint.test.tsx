@@ -1205,3 +1205,57 @@ for (const path of PATHS) {
     }
   });
 }
+
+/** The words of a body drawn with chips, holding one link to an issue and one other reference. */
+const CHIPPED =
+  "Mapped in [DEMO-7](dispatch://DEMO-7), as [its spec](dispatch://DEMO-7/spec) says.";
+
+/** The body's settled markup, its chip's words drawn. */
+async function chippedBody(view: RenderResult): Promise<HTMLElement> {
+  const chip = await view.findByTestId("item-chip");
+  await waitFor(() => expect(chip.textContent).toBe("DEMO-7DoneMap the lunar craters"));
+  return bodyOf(view.container);
+}
+
+// #11478's chips drawn in the selected result: the body draws each link to an issue as its chip,
+// as it draws it outside any scope, and the scope adds only the painter's own marks: the open's
+// identifier on the body's text holders, never on the chip, which ItemChip draws after the paint.
+//
+// Control: no chips inside a scope (drawChips false where inboxOpenTiming is set) draws the link's
+// words in place of the chip, and the row finds no chip in the selected result.
+test("a body drawn with chips in the selected result draws the chip as outside a scope, and tags only its text holders", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+    documents: [],
+    key: "DEMO-7",
+    project: "DEMO",
+    status: "done",
+    title: "Map the lunar craters",
+  });
+  try {
+    const outside = render(
+      <MemoryRouter>
+        <MarkdownBody chips markdown={CHIPPED} referenceText="" taskComments={WHOLE_TEXT} />
+      </MemoryRouter>
+    );
+    const plain = Array.from((await chippedBody(outside)).childNodes, canonical).join("");
+    outside.unmount();
+    const inside = render(
+      <Selected>
+        <MarkdownBody chips markdown={CHIPPED} referenceText="" taskComments={WHOLE_TEXT} />
+      </Selected>
+    );
+    const body = await chippedBody(inside);
+    expect(Array.from(body.childNodes, canonical).join("")).toBe(plain);
+    const holders = paintedHolders(body);
+    expect(holders.length).toBeGreaterThan(0);
+    expect(
+      holders.map((holder) => holder.getAttribute("elementtiming")?.startsWith(PREFIX))
+    ).toEqual(holders.map(() => true));
+    const chip = inside.getByTestId("item-chip");
+    expect(chip.hasAttribute("elementtiming")).toBe(false);
+    expect(chip.querySelector("[elementtiming]")).toBeNull();
+    inside.unmount();
+  } finally {
+    getIssueSummary.mockRestore();
+  }
+});
