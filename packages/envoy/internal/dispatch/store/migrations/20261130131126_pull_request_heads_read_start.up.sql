@@ -1,9 +1,11 @@
 -- 20261130131126_pull_request_heads_read_start.up.sql
 --
--- Of two answers of GitHub for one pull request that carry the same updated_at second, the one
--- whose read of GitHub began later is kept: GitHub's updated_at is whole seconds, so it cannot
--- order two answers of one second, and the order the reads began in does. github_read_at is read
--- here as the moment the read of GitHub whose answer the row holds began.
+-- Of two answers of GitHub for one pull request that carry the same updated_at second, the trigger
+-- as this migration wrote it kept the one whose read of GitHub began later: GitHub's updated_at is
+-- whole seconds, so it cannot order two answers of one second, and the order the reads began in
+-- did. 20261130131128 replaced that rule: the trigger now compares github_read_order, which no
+-- statement of the server writes, so it skips no update. github_read_at is read here as the
+-- moment the read of GitHub whose answer the row holds began.
 --
 -- pull_request_heads_older_read (20261130131124) is replaced by a body that owes a read in the
 -- same two cases as before, and then skips an update of a marked row by a marked write of the

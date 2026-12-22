@@ -33,10 +33,12 @@
 --   work_last_at    serves. Both are null until the issue has measured work.
 --   updated_at      when the consumer last wrote the row, which is how fresh the served facts
 --                   are.
--- The columns from backlog_or_icebox_hours to children are the per-issue values the six Legion
--- evals fold (R17): each is the part the metrics' window aggregation takes from one issue,
--- computed once by legion/metrics.ProjectFactsClosed and stored, so a fold of them recomputes no
--- rule. This release stored no day rows of the evals.
+-- The columns from backlog_or_icebox_hours to children are per-issue values (R17) that
+-- legion/metrics.ProjectFactsClosed computes once and stores. Of them, the six Legion evals' day
+-- builders (legion/metrics, folds.go) take started_at, bars, idle_by_role, slot_wait_hours,
+-- sent_back, the two hours after the first review and children, beside work_hours and
+-- review_rounds, so a fold of them recomputes no rule; none takes backlog_or_icebox_hours,
+-- queued_hours or merged_at. This release stored no day rows of the evals.
 --   backlog_or_icebox_hours, queued_hours
 --                    the hours the work time took out of the issue's life for backlog or
 --                    icebox, and for standing admitted with no slot after its first worker
@@ -135,8 +137,8 @@
 -- issue_facts_cursor holds one row per named cursor: where the consumer of several feeds stopped
 -- in each, so a restart takes up where the last pass left off rather than reading a feed again
 -- from its start. updated_at is, on the `events` row, the moment the pass that last wrote the row
--- ran at, which every pass that reads a page stamps whether or not its feed held anything new; an
--- idle pass (idlePass) writes nothing. On the
+-- ran at, which every page a pass commits stamps whether or not its feed held anything new: a pass
+-- that finds nothing new writes no facts row and stamps its cursors alone (advanceCursors). On the
 -- `legion_observations` row it is the moment the last page of the last pass that ended holding no
 -- observation back read the observations at, so it stands still while a pass holds one. On the
 -- `legion_observations_ahead` row it is the moment the last page read the observations at, which

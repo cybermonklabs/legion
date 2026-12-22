@@ -23,10 +23,10 @@
 -- writer; cmd/dispatch-seed also copies a seeded history into both tables).
 --
 -- `source_event` is 0 on every row, `NoEvent`: no event of Dispatch's log causes a step write.
--- When this migration shipped, a step write appended no event, since an event would have fed the
--- daemon's intake with facts it caused. A step write that sets a field now appends one
--- `step.recorded` event in its own transaction, which no Legion daemon receives (api/steps.go,
--- commitRecordWrite). `events.id` is a `bigserial`, so no event carries 0.
+-- A step write appends no event, since an event would feed the daemon's intake with facts it
+-- caused. A write that appends a tuple signals its issue on `dispatch_workflow_runs`
+-- (workflowstore.RunsChannel), which Postgres delivers at the commit. `events.id` is a
+-- `bigserial`, so no event carries 0.
 --
 -- `to_kind = 'value'` marks an attribute: `to_id` then holds the value itself. The two indexes that
 -- carry `to_id` are partial on `to_kind <> 'value'`, so no index keys a value, whose length nothing

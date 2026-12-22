@@ -18,7 +18,8 @@
 --
 -- This creates a new table and its index. It neither rewrites nor refuses any existing row. Nothing
 -- in this release writes here, so every session stays untied, and is relayed to no viewer that is
--- not open, until the later slice ties it. Rollback is an image rollback alone.
+-- not open but the session itself, until the later slice ties it. Rollback is an image rollback
+-- alone.
 -- replaces: 20261121130000_session_owners.up.sql sha256:88f0e441e4f6ce3fdb5a26d2ffe06cedd0c8598b2a0c44808a6824fc7fe90cc8
 -- replaces: 20261121130000_session_owners.up.sql sha256:62a4d12c7e70f3eef361bb28d83e08d0485051f4c63fa313ad082f305ab1f274
 --

@@ -145,8 +145,8 @@
 -- past this release, the triggers stay and keep writing delta rows that no process folds, a few
 -- for each write statement, until a release with the counts loop runs again.
 --
--- internal/dispatch/embedqueue (counts.go, coverage.go) held the maintenance and reads of these
--- counts.
+-- internal/dispatch/embedqueue holds the maintenance (counts.go) and the reads (coverage.go) of
+-- these counts.
 --
 -- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
 -- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.

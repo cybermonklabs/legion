@@ -35,7 +35,9 @@
 --     reaches the issue through artifact_versions_issues_search's `update issues set search =
 --     ...` (20261124034909), which names search alone, and the spec is part of the issue's text.
 --   - artifacts: name, slug, kind, project_key, issue_key, ref_key and created_by. kind because a
---     document turned image is no longer searched, and its row has to go.
+--     Markdown upload under the name of an issue's role document turns a file or an image into
+--     that document (api/artifacts.go), which is searched from then on; no write turns a document
+--     into another kind.
 --   - document_search: every write. 20261101182454's trigger upserts its row inside each version
 --     write that holds markdown, so a new version of a document is a write here. At this release
 --     the removal of a document deleted the row (api/artifact_removal.go).
