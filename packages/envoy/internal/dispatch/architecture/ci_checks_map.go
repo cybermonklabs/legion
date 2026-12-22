@@ -64,7 +64,7 @@ type defaultBranchState struct {
 // importer believes it, "" where it believes none, and whether branch, a source's branch, is it: the
 // one branch whose .dispatch/ci-checks.yaml the repository's map head takes, since sources of one
 // repository on two branches would otherwise each put their own version back on every pass. The
-// importer reads the default branch from the repository object (githubapp.Client.DefaultBranch)
+// importer reads the default branch from the repository object (githubapp.Client.Repository)
 // under the sync's token and believes a read that answered for defaultBranchTTL on its clock. Two
 // syncs of one repository can read it at once, and the read that began later can answer first, so
 // a read replaces the held one only where it began later: neither an older answer nor an older
@@ -92,7 +92,8 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 	seq := state.began
 	i.defaultBranchesMu.Unlock()
 
-	named, err := i.github.DefaultBranch(ctx, token, owner, name)
+	repository, err := i.github.Repository(ctx, token, owner, name)
+	named := repository.DefaultBranch
 	if err != nil {
 		githubreads.NoteFailure(ctx, err)
 	}

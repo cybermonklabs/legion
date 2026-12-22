@@ -131,7 +131,8 @@ Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; bo
 ## Read-only tokens
 
 A read-only token is any token that holds `read`, and it may only read.
-The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
+The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`):
+that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
 It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
 A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`: the exchange hands it to the delegation grant before it decides anything else (`Provider.exchangeGrant`), which reads the actor token and then refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationGrant` and `delegationProfile` in `internal/cipher/oauth/delegation.go`); where that actor token is live and the request's DPoP proof fails, the proof's refusal, `invalid_dpop_proof`, answers in its place (`writeDelegationError`).
@@ -150,14 +151,17 @@ A `/api/v1` read that answers `as_of` answers it as of its cut, and `GET /api/v1
 Caller-introspection routes answer it with no cut.
 Every other read and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) instead, naming the cut, rather than answer it with the present.
 No `/api/v2` route answers `as_of`.
-Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use: a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
-`GET /api/v1/issues/{key}/results` is a read: a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+Both refusals come before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler, so a refused request claims no key and writes nothing but the record of the token's use:
+a broker token's spent DPoP proof, which the token's verification records before the refusal, or a personal token's last use.
+`GET /api/v1/issues/{key}/results` is a read:
+a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
 Nor does it ask for a whole read, which a writer's read asks for at each open pull request's current head where it lists a GitHub Actions run whose suite has no run in the listener's CI record (`pull_request_heads.ci_read_whole_sha`, `delivery.RequestCIWholeReads`, one statement for every such head of the read and no GitHub request); both answer that check `unknown` for `read_failed` until the CI reconcile has read the head.
 It keeps no answer after its request: it reads the writer's claims and settles of a commit's pull requests, the unseen holds and the default-branch cache without writing any of them, and each of its reads of the stored heads runs the writer's own statement over the stored rows with that request's own answers laid on.
 As in a writer's read, `githubapp.Client.RepositoryToken` fills the installation and token caches, and `delivery.Branches.unseenHeld` deletes a lapsed unseen hold when read.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
-For each result commit that no stored head and no writer's claim or settle covers when the read plans, it makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`, following each next page GitHub names, up to 10 pages of 30, `delivery.commitPullPages`, each page read within 16 MiB, `githubapp.CommitPullRequestsResponseLimit`).
+For each result commit whose plan finds no stored head, claim, settlement or hold, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`).
+It follows each next page GitHub names, up to 10 pages of 30 results (`delivery.commitPullPages`), each page read within 16 MiB (`githubapp.CommitPullRequestsResponseLimit`).
 A page past that bound fails the pulls read, so its commit reads as unknown, never as a commit no pull request heads.
 For each pull request that read names, it reads commit messages when the head is in the pull request's own repository and no link, eligible cited GitHub issue, branch or body `Dispatch:` trailer names an issue Dispatch holds, whatever its title or body mentions (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
@@ -165,21 +169,30 @@ It reads those messages once within the results read, however many of that read'
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
 It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
-A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`): ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
+A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
+ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
 Of a head's runs of ci-ok's, those that started before then decide, by the selection that decides every check CI proves (`cichecks`), whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves: its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
+A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves:
+its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
-A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
+an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A writer that finds no pull request headed at the commit holds the answer until Dispatch stores that head or the 12-to-24-hour deadline expires.
+This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and no pull request from a different repository in the answer.
+Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.
+After a rename, the writer records a new answer under those short deadlines unless the old hold is already in its final hour.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
 While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
 The App's own installation lookups and token mints use the separate `app` scope.
-While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery: each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed; a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
+each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
+A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed;
+a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 

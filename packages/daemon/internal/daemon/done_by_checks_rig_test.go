@@ -393,8 +393,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 
 // childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
 // of the project with the legion label and its documents. The daemon takes it in, admits it under
-// the root — a root in verifying is not accepted, so no child of it is held (D10) — and starts its
-// first phase, which the gate of root issues does not hold (config.DesignGateRootIssues). Once it
+// the root and starts its first phase. The rig's design gate applies only to roots. Once it
 // stands in planning, GitHub opens its pull request on its own branch at its head and the rig
 // publishes the opened event. It adds the child to the run's issues and answers its key.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
@@ -1069,6 +1068,22 @@ func subjectAt(subjects []dispatch.PassStandsSubject, commit string) (dispatch.P
 // after what. A read that never comes within doneByChecksReadWait fails the test with the last
 // read and why it did not hold.
 func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
+	r.t.Helper()
+	return r.awaitCloseReadSince(issue, what, "read_at", "began", after, hold)
+}
+
+// awaitCloseReadApplied is awaitCloseRead of a read whose fact applied after after, whenever the
+// read began: a read in flight when an event lands is judged with that event, and the read the
+// event asked for is dropped when the close it judged takes the issue out of the workflow, since
+// nothing would use it.
+func (r *doneByChecksRig) awaitCloseReadApplied(issue, what string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
+	r.t.Helper()
+	return r.awaitCloseReadSince(issue, what, "recorded_at", "applied", after, hold)
+}
+
+// awaitCloseReadSince is the wait of awaitCloseRead over the read whose column, read_at or
+// recorded_at, is after after.
+func (r *doneByChecksRig) awaitCloseReadSince(issue, what, column, since string, after time.Time, hold func(doneByChecksRead) error) doneByChecksRead {
 	t := r.t
 	t.Helper()
 	var read doneByChecksRead
@@ -1078,10 +1093,10 @@ func (r *doneByChecksRig) awaitCloseRead(issue, what string, after time.Time, ho
 		var generation int64
 		got := doneByChecksRead{issue: issue}
 		err := r.st.Pool().QueryRow(context.Background(),
-			"select generation, read_at, recorded_at, answer from close_reads where issue = $1 and failure = '' and read_at > $2",
+			"select generation, read_at, recorded_at, answer from close_reads where issue = $1 and failure = '' and "+column+" > $2",
 			issue, after).Scan(&generation, &got.readAt, &got.recordedAt, &answer)
 		if err != nil {
-			why = fmt.Errorf("no read of %s that answered began after %s: %v", issue, after.UTC().Format(time.RFC3339Nano), err)
+			why = fmt.Errorf("no read of %s that answered %s after %s: %v", issue, since, after.UTC().Format(time.RFC3339Nano), err)
 			return false
 		}
 		got.generation = uint64(generation)

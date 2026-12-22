@@ -108,11 +108,17 @@ func (g *ciEachHeadGitHub) deliver(t *testing.T, repo string, number int, sha st
 // listener's CI record github.record, which it makes.
 func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, resultsGitHubOfHeadsOptions(t, repos, github))
+	return handler, database, served
+}
+
+// resultsGitHubOfHeadsOptions is the server resultsGitHubOfHeads builds, as options a test can add to.
+func resultsGitHubOfHeadsOptions(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) testServerOptions {
+	t.Helper()
 	github.record = newCIRecordRig(t)
 	options := resultsGitHubOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	options.ciRecords = github.record.reader
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	return handler, database, served
+	return options
 }
 
 // hold keeps every read of sha in repo waiting until its caller gives up, or until t ends, and
