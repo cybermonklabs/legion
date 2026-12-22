@@ -260,7 +260,7 @@ func realShapedRoom(t *testing.T, service *Service, artifactID string) time.Dura
 		t.Fatal("the room of a document whose blocks misread at their first reading keeps a rendering")
 	}
 	started := time.Now()
-	if _, err := (pmdoc.Form{}).Spell(treeCopy(doc)); err != nil {
+	if _, err := (pmdoc.Form{}).Spell(withBlockIDs(doc, nil)); err != nil {
 		t.Fatal(err)
 	}
 	return time.Since(started)

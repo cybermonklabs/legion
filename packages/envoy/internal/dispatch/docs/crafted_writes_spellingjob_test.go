@@ -210,8 +210,8 @@ func treeDifference(got, want *pmdoc.Node) string {
 		if got.Children[index].Equal(want.Children[index]) {
 			continue
 		}
-		left, _ := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBlockIDs(treeCopy(got.Children[index]))}}).JSON()
-		right, _ := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBlockIDs(treeCopy(want.Children[index]))}}).JSON()
+		left, _ := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBlockIDs(withBlockIDs(got.Children[index], nil))}}).JSON()
+		right, _ := (&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{withoutBlockIDs(withBlockIDs(want.Children[index], nil))}}).JSON()
 		at := 0
 		for at < len(left) && at < len(right) && left[at] == right[at] {
 			at++

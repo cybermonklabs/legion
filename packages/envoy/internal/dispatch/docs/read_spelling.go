@@ -133,19 +133,3 @@ func (s *Service) readSpellingSource(ctx context.Context, artifactID string) (is
 	}
 	return issue, latest, nil
 }
-
-// treeCopy is tree with each node copied, its attributes and marks shared, so a spelling can seed
-// it (pmdoc.Seeds) while other readers hold tree.
-func treeCopy(tree *pmdoc.Node) *pmdoc.Node {
-	if tree == nil {
-		return nil
-	}
-	copied := *tree
-	if tree.Children != nil {
-		copied.Children = make([]*pmdoc.Node, len(tree.Children))
-		for index, child := range tree.Children {
-			copied.Children[index] = treeCopy(child)
-		}
-	}
-	return &copied
-}
