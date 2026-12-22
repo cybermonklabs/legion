@@ -453,13 +453,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	waitSteps := make(map[string][]plan.WaitStep, len(given.tasks))
-	for _, step := range given.steps {
-		waitSteps[step.Task] = append(waitSteps[step.Task], plan.WaitStep{
-			Step: plan.Step{Role: step.Role, Key: step.AgentKey, Together: step.Together}, Type: step.Type,
-		})
-	}
-	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }); len(refused) != 0 {
+	if refused := given.waitRefusals(fact.Plan.Tasks); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	if refused, err := branchRefusals(ctx, tx, given); err != nil {
@@ -561,6 +555,51 @@ func deriveAttestsFromNeeds(next plan.Plan, stored *record.StoredPlan, implement
 		lists[task.ID] = targets
 	}
 	return lists
+}
+
+func (g givenVersion) waitRefusals(tasks []plan.Task) []plan.Refusal {
+	if len(g.derivedAttests) != 0 {
+		tasks = slices.Clone(tasks)
+		for i, task := range tasks {
+			tasks[i].Attests, _ = attestsForVersion(task, g.derivedAttests)
+		}
+	}
+	steps := make(map[string][]plan.WaitStep, len(g.tasks))
+	for _, step := range g.steps {
+		steps[step.Task] = append(steps[step.Task], plan.WaitStep{
+			Step: plan.Step{Role: step.Role, Key: step.AgentKey, Together: step.Together}, Type: step.Type,
+		})
+	}
+	return plan.SelectedWaitRefusals(tasks, func(task plan.Task) []plan.WaitStep { return steps[task.ID] }, g.waitProgress())
+}
+
+func (g givenVersion) waitProgress() map[string]plan.WaitProgress {
+	if !g.recorded || g.stored == nil {
+		return nil
+	}
+	var merging []string
+	var past map[string]plan.WaitProgress
+	for _, task := range g.stored.Tasks {
+		if !(task.State.RunningOrHeld() || task.State.StepsPassed()) || g.writesAnew(task.Task) {
+			continue
+		}
+		if past == nil {
+			past = make(map[string]plan.WaitProgress)
+			merging = g.stored.MergingTasks()
+		}
+		place := task.Place
+		_, merges := slices.BinarySearch(merging, task.Task)
+		atGate := merges && place.Kind == record.PlaceStep && place.Position == len(g.stored.Steps[task.Task]) &&
+			(task.StepWait == record.StepWaitAttestation || task.StepWait == record.StepWaitVerifying)
+		last := task.State.StepsPassed() || place.Kind == record.PlaceRetro || place.Kind == record.PlaceMerge || atGate
+		started := last || place.Kind == record.PlaceStep && (place.Position > 1 || task.StepWait != record.StepWaitJoin)
+		finished := task.State == record.TaskDone
+		past[task.Task] = plan.WaitProgress{
+			Started: started, ReportsThrough: max(0, place.Position-1), LastPassed: last,
+			Finished: finished, Merged: finished && merges && !task.EndedUnmerged,
+		}
+	}
+	return past
 }
 
 func attestsForVersion(task plan.Task, derived map[string][]string) (targets []string, fromNeeds bool) {

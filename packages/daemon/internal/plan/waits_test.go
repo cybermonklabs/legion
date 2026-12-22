@@ -161,7 +161,7 @@ func TestSelectionCannotTakeAnUnrankedWaitGraph(t *testing.T) {
 			if ranked := graphCanRank(graph.edges); ranked != want {
 				t.Fatalf("graph can rank = %t; want %t", ranked, want)
 			}
-			refused := SelectedWaitRefusals(p.Tasks, steps)
+			refused := SelectedWaitRefusals(p.Tasks, steps, nil)
 			if (len(refused) == 0) != want {
 				t.Fatalf("selection refusals = %+v; graph's acyclicity is %t", refused, want)
 			}

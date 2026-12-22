@@ -19,11 +19,20 @@ func (s WaitStep) Attests() bool {
 	return s.Role != "acceptance" && !(Agent{Key: s.Key}).Owner() && (s.Type == TypeTesting || s.Type == TypeReview)
 }
 
+// WaitProgress names waits already satisfied by the steps the version keeps.
+type WaitProgress struct {
+	Started        bool
+	ReportsThrough int
+	LastPassed     bool
+	Finished       bool
+	Merged         bool
+}
+
 // SelectedWaitRefusals judges the waits of a plan already checked for ordinary needs cycles,
 // with the selected types and steps, including the steps the version keeps from the store.
-func SelectedWaitRefusals(tasks []Task, steps func(Task) []WaitStep) []Refusal {
+func SelectedWaitRefusals(tasks []Task, steps func(Task) []WaitStep, past map[string]WaitProgress) []Refusal {
 	var found reasons
-	waitReasons(tasks, indexedNeeds(tasks), steps, &found)
+	waitReasons(tasks, indexedNeeds(tasks), steps, past, &found)
 	return found.refusals()
 }
 
@@ -205,11 +214,38 @@ func newWaitGraph(tasks []Task, needs [][]int, input []waitInputTask) waitGraph 
 	return g
 }
 
-func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, found *reasons) {
+// A satisfied event still answers other waits, but no longer waits for its prerequisites.
+func (g *waitGraph) satisfyPast(past map[string]WaitProgress) {
+	if len(past) == 0 {
+		return
+	}
+	for i, event := range g.events {
+		p := past[g.tasks[event.task].ID]
+		var satisfied bool
+		switch event.kind {
+		case waitStart:
+			satisfied = p.Started
+		case waitReport:
+			satisfied = p.LastPassed || event.step <= p.ReportsThrough
+		case waitLast:
+			satisfied = p.LastPassed
+		case waitFinish:
+			satisfied = p.Finished
+		case waitMerge:
+			satisfied = p.Merged
+		}
+		if satisfied {
+			g.edges[i] = nil
+		}
+	}
+}
+
+func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, past map[string]WaitProgress, found *reasons) {
 	if len(tasks) < 2 {
 		return
 	}
 	g := newWaitGraph(tasks, needs, resolveWaits(tasks, stepsOf))
+	g.satisfyPast(past)
 	component, count := components(g.edges)
 	first, members := make([]int, count), make([]int, count)
 	for at, event := range g.events {
@@ -261,14 +297,19 @@ func (g *waitGraph) attesterReasons(component, members []int, found *reasons) {
 				}
 			}
 		}
-		queue = append(queue[:0], g.mergeWaits[target]...)
-		for _, waiter := range queue {
+		c := component[w.merge]
+		queue = queue[:0]
+		for _, waiter := range g.mergeWaits[target] {
+			if component[g.waits[waiter].start] != c {
+				continue
+			}
 			toward[waiter] = waiter + 1
+			queue = append(queue, waiter)
 		}
 		for head := 0; head < len(queue); head++ {
 			at := queue[head]
 			for _, dependent := range dependents[at] {
-				if toward[dependent] == 0 {
+				if toward[dependent] == 0 && component[g.waits[dependent].start] == c {
 					toward[dependent] = at + 1
 					queue = append(queue, dependent)
 				}
@@ -276,7 +317,7 @@ func (g *waitGraph) attesterReasons(component, members []int, found *reasons) {
 		}
 		for _, report := range g.edges[w.attested] {
 			event := g.events[report]
-			if event.task == target || toward[event.task] == 0 {
+			if event.task == target || toward[event.task] == 0 || component[report] != c {
 				continue
 			}
 			name := g.tasks[event.task].ID

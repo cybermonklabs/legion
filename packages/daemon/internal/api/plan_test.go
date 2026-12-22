@@ -1248,6 +1248,97 @@ func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
 	}
 }
 
+func TestRegisterPlanRefusesACycleFromRefilledAttests(t *testing.T) {
+	input := taskBlock("input", "implementer")
+	a := needing(taskBlock("a", "implementer"), "input")
+	c := needing(taskBlock("c", "planner"), "a")
+	tester := needing(taskBlock("t", "tester"), "a c")
+	w, grant := startAttestationPlan(t, input, a, c, tester)
+	if _, err := w.h.store.Pool().Exec(t.Context(), `update plan_tasks set attests = array['a'], attests_from_needs = true
+		where issue = 'LEGION-209' and generation = 1 and task = 't'`); err != nil {
+		t.Fatal(err)
+	}
+	prior := w.storedPlan(t)
+	if row, ok := prior.TaskOf("a"); !ok || row.State != record.TaskWaiting {
+		t.Fatalf("a must be waiting so that version 2 can change its merge, got %+v", row)
+	}
+	if row, ok := prior.TaskOf("t"); !ok || !row.AttestsFromNeeds || !slices.Equal(row.Attests, []string{"a"}) {
+		t.Fatalf("expected t to have a backfilled attestation of a, got %+v", row)
+	}
+
+	a = needing(taskBlock("a", "implementer"), "input")
+	a.Attributes["merges"] = "true"
+	w.h.handoffs.givePlan(childDoc, 2, input, a, c, tester)
+	assertAttestationWaitCycle(t, registerPlan(w.h, grant, "LEGION-209", childDoc, 2))
+	if stored := w.storedPlan(t); stored.Version.Version != 1 {
+		t.Fatalf("refused version %d replaced version 1", stored.Version.Version)
+	}
+}
+
+func TestRegisterPlanTakesACycleBrokenByATakenMerge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		merged bool
+	}{
+		{"merge taken", true},
+		{"merge still pending", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := taskBlock("a", "implementer")
+			a.Attributes["merges"] = "true"
+			c := needing(taskBlock("c", "planner"), "a")
+			w, grant := startAttestationPlan(t, a, c)
+			if tc.merged {
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					records := record.NewStore()
+					if err := records.SetPassedHead(ctx, tx, "LEGION-209", 1, "a", headSHA); err != nil {
+						return err
+					}
+					return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "LEGION-209", 1, "a"),
+						record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone)
+				}); err != nil {
+					t.Fatalf("record a's taken merge: %v", err)
+				}
+			}
+			prior := w.storedPlan(t)
+			input, _ := prior.TaskOf("a")
+			if prior.MergedByItself(input) != tc.merged {
+				t.Fatalf("a must be merged=%t before version 2, got %+v", tc.merged, input)
+			}
+
+			tester := needing(taskBlock("t", "tester"), "a c")
+			tester.Attributes["attests"] = "a"
+			w.h.handoffs.givePlan(childDoc, 2, a, c, tester)
+			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+			if !tc.merged {
+				assertAttestationWaitCycle(t, answer)
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200 after a's merge; body %s", answer.Code, answer.Body)
+			}
+			if stored := w.storedPlan(t); stored.Version.Version != 2 {
+				t.Fatalf("stored version = %d, want 2", stored.Version.Version)
+			}
+		})
+	}
+}
+
+func assertAttestationWaitCycle(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+		return strings.Contains(reason.Reason, "form a cycle") && strings.Contains(reason.Reason, "task a") &&
+			strings.Contains(reason.Reason, "task c") && strings.Contains(reason.Reason, "task t")
+	}) {
+		t.Fatalf("refusal = %+v, want a wait cycle naming a, c and t", refusal)
+	}
+}
+
 func TestRegisterPlanIgnoresAnAttestsEntryOfATaskWithNoImplementation(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()

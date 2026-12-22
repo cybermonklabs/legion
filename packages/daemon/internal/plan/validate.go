@@ -423,7 +423,7 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 				resolved[i] = WaitStep{Step: step, Type: roles[step.Role].Type}
 			}
 			return resolved
-		}, &found)
+		}, nil, &found)
 	}
 	return found.refusals()
 }
