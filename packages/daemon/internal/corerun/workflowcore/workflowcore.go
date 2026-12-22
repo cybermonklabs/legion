@@ -151,8 +151,6 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// TestingLeavesCI reports whether a tester leaves CI outcomes to the fix and done rules.
-	TestingLeavesCI() bool
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context

@@ -174,15 +174,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			}
 		}
 	}
-	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
-		ready, err := e.mergeAttested(ctx, tx, &s)
-		if err != nil {
-			return err
-		}
-		if !ready {
-			return e.waitAttestation(ctx, tx, s, trigger, handoff)
-		}
-	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
 		// The entry the approval was of is the one the reviewer's run stands on where the task
 		// stands (entryRunOn): the reviewer's entry is its run's.
@@ -196,6 +187,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			return err
 		}
 		issue = s.issue
+	}
+	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
+		// Keep the effective review's admission binding while the core settles the merge gate.
+		return e.waitAttestation(ctx, tx, s, trigger, handoff)
 	}
 	// Every move back to an earlier phase counts the task a pass: the tester's fail, a review's
 	// request for changes and a worker's backward move. The pass tells each pass through a phase

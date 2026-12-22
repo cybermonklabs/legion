@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -94,12 +93,6 @@ func TestAnUnknownStateWordAtTheFirstSerialHoldsTheFence(t *testing.T) {
 // request on record: k1 and k2 read yes from the tester at H1, and k2 reads no at H2, where the
 // pull request now stands. A record of H1 goes to reviewing, and one of H2 goes back to
 // implementing naming k2.
-// Reading CI checks too, k3 has no result at H1 and its job has not ended, but k3 reads yes at H2.
-// At the tester's report the move waits for k3 while the recorded head is not the tested head,
-// even where the pull request already stands at a different head: only a GitHub read answered
-// after the report that finds the pull request at a head other than the tested one sends the
-// task back, naming that head, whether the record held that head at the report or a
-// synchronize brought it there later. Both tasks name k3 and the two heads.
 func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -122,103 +115,6 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 			}
 		})
 	}
-
-	k3Waiting := ofSet(inCI(stateOf("k3", "no", "no_result"), "not_completed"), "k1", "k2", "k3")
-	k3Passed := ofSet(inCI(passOf("k3", "ci"), "success"), "k1", "k2", "k3")
-	movedBack := func(r *statesRig) {
-		r.t.Helper()
-		failing := failingOf("k3", "no", "no_result")
-		failing.MovedTo = headTwo
-		r.movedBackFailing(headOne, failing)
-		r.taskNames([]string{"k3"}, "k1", "k2")
-		if task := startTask(r.t, r.pool, claim.RoleImplementer); !strings.Contains(task, headOne) || !strings.Contains(task, headTwo) {
-			r.t.Fatalf("the implementer's task %q does not name both %s and %s", task, headOne, headTwo)
-		}
-	}
-	t.Run("the tested head was already replaced at completion", func(t *testing.T) {
-		r := newStatesRig(t, phase.Testing)
-		r.engine.cfg.TestingLeavesCI = false
-		r.seedHeadAt(headTwo, time.Time{})
-		r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
-		r.states(headTwo, 4, passOf("k1", "tester"), passOf("k2", "tester"), k3Passed)
-		r.complete(headOne, 6)
-		assertPhase(t, r.pool, phase.Testing)
-		if reads := len(r.headReads()); reads != 1 {
-			t.Fatalf("after the report the outbox holds %d reads of the pull request, want one", reads)
-		}
-		r.read(headTwo, r.afterCompletion(time.Second))
-		movedBack(r)
-
-		// The two strict decoders read the actual notice the move queued, including moved_to.
-		for _, row := range issueOutboxOf(t, r.pool, "LEGION-208", string(record.OutboxKindNotice)) {
-			notice, err := record.DecodeNotice(row.payload)
-			if err != nil {
-				t.Fatalf("decode queued notice: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(record.OutboxRow{Kind: record.OutboxKindNotice, Issue: "LEGION-208", Payload: row.payload})
-			if err != nil || !reflect.DeepEqual(payload, notice) {
-				t.Fatalf("decode outbox notice: got %+v, %v, want %+v", payload, err, notice)
-			}
-		}
-	})
-
-	t.Run("the tester's cleanup head is newer than the recorded head: the completion waits", func(t *testing.T) {
-		// The tester pushes its neutral cleanup commit (headTwo) and reports there before the
-		// daemon applies GitHub's synchronize, so the pull request on record still stands at the
-		// pre-cleanup head (headOne, seeded by newStatesRig). A CI check has no result at the
-		// cleanup head. The report must wait for a read of the pull request, not send the task
-		// back as a pull request that moved away.
-		r := newStatesRig(t, phase.Testing)
-		r.engine.cfg.TestingLeavesCI = false
-		r.states(headTwo, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
-		r.complete(headTwo, 3)
-		r.waitsFor(headTwo, coreworkflow.WaitsForHead, "k3")
-		// The synchronize onto the cleanup head keeps the wait, since the recorded head is now the
-		// tested head; the CI result there then moves the task on.
-		r.synchronize(headOne, headTwo)
-		assertPhase(t, r.pool, phase.Testing)
-		r.states(headTwo, 4, k3Passed)
-		assertPhase(t, r.pool, phase.Reviewing)
-	})
-
-	t.Run("an intermediate synchronize does not leave the tested head", func(t *testing.T) {
-		r := newStatesRig(t, phase.Testing)
-		r.engine.cfg.TestingLeavesCI = false
-		r.states(headThree, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
-		r.complete(headThree, 3)
-		r.waitsFor(headThree, coreworkflow.WaitsForHead, "k3")
-		for _, move := range []struct{ before, after string }{
-			{headOne, headTwo}, {headTwo, headThree},
-		} {
-			r.synchronize(move.before, move.after)
-			assertPhase(t, r.pool, phase.Testing)
-		}
-		r.synchronize(headThree, headEarlier)
-		assertPhase(t, r.pool, phase.Testing)
-		r.read(headEarlier, r.afterCompletion(time.Second))
-		failing := failingOf("k3", "no", "no_result")
-		failing.MovedTo = headEarlier
-		r.movedBackFailing(headThree, failing)
-	})
-
-	t.Run("the tested head is replaced while the move waits", func(t *testing.T) {
-		r := newStatesRig(t, phase.Testing)
-		r.engine.cfg.TestingLeavesCI = false
-		r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
-		r.complete(headOne, 3)
-		r.waitsFor(headOne, coreworkflow.WaitsForChecks, "k3")
-
-		r.synchronize(headOne, headTwo)
-		assertPhase(t, r.pool, phase.Testing)
-		r.read(headTwo, r.afterCompletion(time.Second))
-		movedBack(r)
-
-		r.states(headTwo, 4, k3Passed)
-		assertPhase(t, r.pool, phase.Implementing)
-		if starts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleImplementer)); starts != 1 {
-			t.Fatalf("after the pass at %s the implementer started %d times, want once", headTwo, starts)
-		}
-	})
 }
 
 // The architect's one phase-finished notice of either testing move is the tester's, of testing,
@@ -296,14 +192,8 @@ func assertEndOf(t *testing.T, w record.StepRecord, task, kind string, step int,
 	}
 }
 
-// Each step of the type testing among the steps the issue runs passes when each check it reads
-// reads yes at its head, and its run ends passed, moving the task on to its next step; a check that
-// reads no ends it failed, returning the work to the step a failed step returns to, the step of the
-// type implementation before it. A check that a CI job runs, k3 here, counts too while the engine
-// reads every check (TestingLeavesCI false); leaving those checks out, a fail of k3 fails no
-// testing step. Each case runs under both values, on the default steps and on the owner's plan
-// `implementer tester acceptance:owner`. The plan's pass moves to the owner's acceptance, and
-// the task stands where its plan rows say it moved.
+// A testing step passes when its non-CI checks pass at the tested head. A non-CI failure
+// returns the work to implementation; a failed CI job does not fail the testing step.
 func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	t.Parallel()
 	owners := []string{"implementer", "tester", "acceptance:owner"}
@@ -331,24 +221,19 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 			p, place := w.Line[i], i+1
 			tested++
 			for _, tc := range []struct {
-				name    string
-				leaveCI bool
-				states  []intake.DispatchCheckState
-				want    phase.Phase
-				result  string
-				back    *int
+				name   string
+				states []intake.DispatchCheckState
+				want   phase.Phase
+				result string
+				back   *int
 			}{
-				{"each check reads yes", false, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
-				{"each check reads yes", true, []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
-				{"a check that a CI job runs reads no", false, k3Failed, phase.Implementing, string(ResultFailed), &implementing.Position},
-				{"a check that a CI job runs reads no", true, k3Failed, walk.passTo, string(ResultPassed), nil},
-				{"a check reads no", false, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
-				{"a check reads no", true, []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
+				{"each check reads yes", []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester")}, walk.passTo, string(ResultPassed), nil},
+				{"a CI check reads no", k3Failed, walk.passTo, string(ResultPassed), nil},
+				{"a non-CI check reads no", []intake.DispatchCheckState{passOf("k1", "tester"), stateOf("k2", "no", "fail")}, phase.Implementing, string(ResultFailed), &implementing.Position},
 			} {
-				t.Run(fmt.Sprintf("%s, step %d (%s): %s (TestingLeavesCI %t)", walk.name, place, p, tc.name, tc.leaveCI), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s, step %d (%s): %s", walk.name, place, p, tc.name), func(t *testing.T) {
 					pool := migratedPool(t)
 					engine := stepEngine(nil)
-					engine.cfg.TestingLeavesCI = tc.leaveCI
 					if walk.plan == nil {
 						seedAt(t, pool, stepRoot(t, pool, phase.Implementing), phase.Implementing)
 					} else {

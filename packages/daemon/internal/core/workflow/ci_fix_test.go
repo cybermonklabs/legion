@@ -105,14 +105,17 @@ func TestCIFixReportRefusesAForwardReturn(t *testing.T) {
 		Line:  []LineStep{{Phase: Planning, Role: Planner}, {Phase: Implementing, Role: Implementer, Implements: true}, {Phase: Reviewing, Role: Reviewer}},
 		CIFix: &CIFix{Place: 2, Entry: 2, Claim: "impl", Head: "head", Checks: []string{"ci"}}}}}
 	r := Report{Key: "fix-report", Task: "a", Role: Implementer, Claim: "impl", Entry: 2, Generation: 1, Serving: 1,
-		Commit: "head", Verdict: VerdictFail, ReturnTo: 3}
-	got, effects := Step(s, NewReport(10, r))
-	if got.Tasks[0].CIFix.EndHead != "" ||
-		!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == "RETURN_REFUSED" }) {
-		t.Fatalf("the fix could return forward to the reviewing step: task %+v; effects %+v", got.Tasks[0], effects)
+		Commit: "head", Verdict: VerdictFail}
+	for _, target := range []int64{3, 7} {
+		r.ReturnTo = target
+		got, effects := Step(s, NewReport(10, r))
+		if got.Tasks[0].CIFix.EndHead != "" ||
+			!slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectRefuse && e.Refuse.Code == "RETURN_REFUSED" }) {
+			t.Fatalf("the fix accepted return target %d: task %+v; effects %+v", target, got.Tasks[0], effects)
+		}
 	}
 	r.Key, r.ReturnTo = "corrected-fix-report", 1
-	got, effects = Step(got, NewReport(20, r))
+	got, effects := Step(s, NewReport(20, r))
 	if f := got.Tasks[0].CIFix; f == nil || f.EndHead != "head" || f.ReturnTo != 1 {
 		t.Fatalf("the fix could not name the earlier planning step: task %+v; effects %+v", got.Tasks[0], effects)
 	}

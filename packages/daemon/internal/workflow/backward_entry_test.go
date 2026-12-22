@@ -176,7 +176,6 @@ func TestMergerBackwardMoveRequiresCurrentAttester(t *testing.T) {
 			}
 			f := newAttestationFixture(t, planTask{id: "source", steps: []string{"implementer", "reviewer"},
 				agents: []claim.Agent{"source-impl", "source-review"}, state: record.TaskDone, place: stepPlace(2)}, task)
-			f.engine.cfg.TestingLeavesCI = true
 			seedAt(t, f.pool, f.issue, phase.Merging)
 			key, pr := f.issue.Key, f.pulls[integration]
 			merger := taskRoleRun(t, f.pool, f.engine, key, integration, claim.RoleMerger)

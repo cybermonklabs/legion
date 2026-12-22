@@ -1153,7 +1153,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	}
 	refused := ""
 	decisionPull := *pr
-	if own && byApp && e.cfg.TestingLeavesCI {
+	if own && byApp {
 		head, ended, err := record.CIFixHeads(ctx, tx, s.taskID)
 		if err != nil {
 			return intake.Result{}, err
@@ -1823,7 +1823,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	if e.cfg.TestingLeavesCI && at == phase.Reviewing && s.walk.Stored && pulls.own != nil && s.walk.joinedPlace(claim.RoleReviewer) == 0 {
+	if at == phase.Reviewing && s.walk.Stored && pulls.own != nil && s.walk.joinedPlace(claim.RoleReviewer) == 0 {
 		head, ended, err := record.CIFixHeads(ctx, tx, s.taskID)
 		if err != nil {
 			return false, err

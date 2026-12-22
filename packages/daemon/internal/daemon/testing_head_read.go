@@ -15,30 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// testingHeadRead makes sure the testing move of the workflow core gets the read of the pull
-// request it waits on (record.TestingHeadRead): the tester tested payload.Tested while the record
-// held the pull request open at another head, and the move sends the work back for that other head
-// only on a GitHub read of the pull request answered after the tester's report. The core asks for
-// this row at the report or at a move of the head, due a little later, so the read the report or the
-// head move asks for of its own decides first as a rule.
+// testingHeadRead drains a pull-request read queued by an earlier workflow runner.
+// The current testing move does not ask for one: it judges non-CI checks at the
+// tested head and leaves CI to the task's repair and completion rules.
 //
-// Each attempt first reads, in one read-only transaction, the issue, the row of the pull request
-// the payload names by its repository and number, a row of another issue read as none, and where
-// that pull request's own task stands (workflow.StandingOfPullRequest): in a plan of several tasks
-// the issue's own phase can be another task's. It finishes the row without reading GitHub, with
-// one line naming why, once that task no longer stands in testing, the pull request is not open, it
-// stands at the tested head, or a read of it was answered after the report
-// (record.PullRequest.StateReadAt): the move has what it waits for, or waits for nothing this read
-// can give. Otherwise it reads the pull request once, bounded by issueRead
-// (boundedPullRequestRead): a merged answer records the merge and ends the read; an open newer head
-// is followed (followHead) before the answer is applied (applyMergeabilityAnswer), whose read the
-// workflow core decides the move again on. Each answer's event id names the row and the attempt,
-// and the event id of the read's end names the row, so a retry applies no answer twice. A read that
-// fails, or a head GitHub shows that the follow fails to record, is read again after
-// readAgainAfter, up to mergeStateLadderReads attempts in all. When the last attempt fails, the row
-// applies intake.TestingHeadUnread, on which the core tells the architect where the move still
-// waits for the head, and hands the pull request to the runtime's merge-state reader to follow
-// (queueMergeStateFollow), so a later read can still decide.
+// An old row names the task's own pull request, even when another task determines
+// the issue phase. Follow a new head before applying the answer. A merged answer
+// records the merge instead. Retry an unreadable answer up to the merge-state bound,
+// then apply the unread event and let the normal merge-state reader follow it.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the

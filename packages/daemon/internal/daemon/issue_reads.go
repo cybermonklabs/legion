@@ -848,8 +848,7 @@ func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx)
 			continue
 		}
 		for _, task := range stored.Tasks {
-			if task.State != record.TaskRunning && task.State != record.TaskDone &&
-				!(w.engine.TestingLeavesCI() && task.State == record.TaskPassed) {
+			if task.State != record.TaskRunning && task.State != record.TaskDone && task.State != record.TaskPassed {
 				continue
 			}
 			branch := task.BranchOf(issue.Key)

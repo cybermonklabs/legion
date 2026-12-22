@@ -134,6 +134,47 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	}
 }
 
+func TestCheckStatesAreHeldWithoutLoadingCoreForAClosedIssue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		at   phase.Phase
+		want int
+	}{{"running", phase.Testing, 1}, {"closed", phase.Done, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			pool := migratedPool(t)
+			seedAt(t, pool, record.Issue{Key: key, Repo: statesRepo, GitHubRepo: statesRepo, DefaultBranch: "main", Tree: key,
+				Project: "LEGION", Title: "check states", Phase: tc.at, Status: PhaseStatus(tc.at), Generation: 1, Rank: "U"}, tc.at)
+			engine := stepEngine(nil)
+			spy := &countTestingEvents{CoreEvents: engine.coreEvents}
+			engine.coreEvents = spy
+			const event = "check-state-test"
+			applyFactOf(t, pool, engine, "dispatch", event, intake.DispatchCheckState{
+				Key: key, Repo: statesRepo, Head: headOne, Serial: 1, Mark: record.EventMark{Seq: 1},
+				Check: "build", Checks: []string{"build"}, State: "no", Reason: "fail", CICase: "failure",
+			})
+			held, processed := heldStates(t, pool, key, headOne, event)
+			if processed != 1 || held.States["build"].State != "no" {
+				t.Fatalf("fixture did not apply the real state event: processed=%d, states=%+v", processed, held)
+			}
+			if spy.calls != tc.want {
+				t.Fatalf("core testing loads at %s = %d, want %d", tc.at, spy.calls, tc.want)
+			}
+		})
+	}
+}
+
+type countTestingEvents struct {
+	CoreEvents
+	calls int
+}
+
+func (s *countTestingEvents) Testing(ctx context.Context, tx pgx.Tx, issue, key, cause string, wait record.TestingWait) error {
+	s.calls++
+	return s.CoreEvents.Testing(ctx, tx, issue, key, cause, wait)
+}
+
 // beginCounter is a pool that counts each transaction begun on it.
 type beginCounter struct {
 	*pgxpool.Pool

@@ -17,9 +17,6 @@ import (
 )
 
 func (w *workflowRuntime) recoverTaskCIRef(ctx context.Context, recorded issueRecords) error {
-	if !w.engine.TestingLeavesCI() {
-		return nil
-	}
 	task, held := recorded.plan.TaskOf(recorded.task)
 	if !held || (task.State != record.TaskRunning && task.State != record.TaskPassed) ||
 		record.LetsImplementationMove(recorded.pullRequest()) {

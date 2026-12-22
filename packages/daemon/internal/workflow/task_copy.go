@@ -134,7 +134,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	e.logOnCommit(ctx, "workflow: a task's join ended, and its step starts", "issue", issue.Key, "tree", issue.Tree, "task", fact.Task,
 		"place", placeWords(w.Place), "role", role, "branch", fact.Branch, "needs", fact.Needs, "conflicts", fact.Conflicts, "unmerged", fact.Unmerged)
 	begun := joined.WaitedStart
-	if e.cfg.TestingLeavesCI && stored.TaskAttestations {
+	if stored.TaskAttestations {
 		begun.StartCommit = fact.Head
 	}
 	return intake.Result{}, e.startWaited(ctx, tx, s, role, begun, startMarks{})

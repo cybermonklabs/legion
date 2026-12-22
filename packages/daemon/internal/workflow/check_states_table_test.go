@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/checkstatetest"
@@ -11,38 +10,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each pair of a state of the issue and an event the testing move meets, each its own row, run
-// once with the engine's TestingLeavesCI false, as the daemon wires it, and once true, so both
-// testing moves are held and none is skipped. A report that waits tells the architect once, in
-// one phase-finished notice carrying what it waits for as fields; a later event that still leaves
-// it waiting tells nothing more. The move decides only once every check it reads holds a conclusive
-// state, so a fail waits while another check has no state or a CI run with no result goes on, and
-// the notice of a move back carries every check it reads that does not pass, a state Dispatch could
-// not read among them. Reading every check, a check whose state names a CI case (k3, or k1 or k2
-// where a row puts it in CI) counts as any other; leaving those checks out, it neither holds the
-// move nor sends the work back, and a row whose outcome differs then says so in leaving. A check
-// of the set with no state holds the move either way, since only its state says whether a CI job
-// runs it.
+// The testing move waits for its report fence, set, and missing states. Once the
+// non-CI checks decide, its notice names the failed checks or advances the step.
 func TestTheTestingMoveStateTable(t *testing.T) {
 	t.Parallel()
 	k3Failed := inCI(stateOf("k3", "no", "fail", "ci"), "failure")
 	reviewing := func(r *statesRig) { assertPhase(r.t, r.pool, phase.Reviewing) }
-	// backNaming is the move back to implementing whose notice carries failing (movedBackFailing),
-	// and whose task itself names each check of failing and no check of unnamed (taskNames).
-	backNaming := func(unnamed []string, failing ...record.FailingCheck) func(r *statesRig) {
-		return func(r *statesRig) {
-			r.movedBackFailing(headOne, failing...)
-			r.taskNames(checkIDs(failing), unnamed...)
-		}
-	}
 	for _, tc := range []struct {
 		name  string
 		at    phase.Phase
 		given func(r *statesRig)
 		event func(r *statesRig)
 		then  func(r *statesRig)
-		// leaving is the outcome with TestingLeavesCI true, nil where it is then's.
-		leaving func(r *statesRig)
 	}{
 		{
 			name: "testing, tester not completed | a state of k1 at the tested head | held, nothing moves", at: phase.Testing,
@@ -94,31 +73,28 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			then:  func(r *statesRig) { r.waitsFor(headOne, "set") },
 		},
 		{
-			name: "testing, tester completed, k1 no for no_result, ci_case not_completed | the completion | waits", at: phase.Testing,
+			name: "pending CI does not hold the tester's completion", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, inCI(stateOf("k1", "no", "no_result"), "not_completed"), passOf("k2", "tester"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.waitsFor(headOne, "checks", "k1") },
-			leaving: reviewing,
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k1 no for no_result, ci_case absent | the completion | waits", at: phase.Testing,
+			name: "an absent CI result does not hold the tester's completion", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, inCI(stateOf("k1", "no", "no_result"), "absent"), passOf("k2", "tester"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.waitsFor(headOne, "checks", "k1") },
-			leaving: reviewing,
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k1 unknown for read_failed, ci_case github_unreadable | the completion | waits", at: phase.Testing,
+			name: "unreadable CI does not hold the tester's completion", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, inCI(stateOf("k1", "unknown", "read_failed"), "github_unreadable"), passOf("k2", "tester"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.waitsFor(headOne, "checks", "k1") },
-			leaving: reviewing,
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  reviewing,
 		},
 		{
 			name: "testing, tester completed, k1 no for no_result, ci_case not_completed | the state of k1, yes from ci | reviewing", at: phase.Testing,
@@ -130,63 +106,38 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			then:  func(r *statesRig) { assertPhase(r.t, r.pool, phase.Reviewing) },
 		},
 		{
-			name: "testing, tester completed, k1 unknown for pass_and_fail, ci_case not_completed | the completion | implementing, the task names k1", at: phase.Testing,
+			name: "conflicting CI evidence does not fail the tester's completion", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, inCI(stateOf("k1", "unknown", "pass_and_fail", "ci"), "not_completed"), passOf("k2", "tester"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "unknown", "pass_and_fail")) },
-			leaving: reviewing,
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k1 no for fail, ci_case not_completed | the completion | implementing, the task names k1", at: phase.Testing,
+			name: "a CI failure without an ended job does not fail the tester's completion", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, inCI(stateOf("k1", "no", "fail"), "not_completed"), passOf("k2", "tester"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "no", "fail")) },
-			leaving: reviewing,
-		},
-		// k1 and k2 read yes from the tester, and k3 is a check a CI job runs. With
-		// TestingLeavesCI true the first three cases go to reviewing at completion; with it
-		// false the second waits for k3's event, and the first and third go back naming k3.
-		{
-			name: "testing, tester completed, k1 and k2 yes, k3 no for fail, ci_case failure | the completion | implementing, the task names k3", at: phase.Testing,
-			given:   func(r *statesRig) { r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Failed) },
-			event:   func(r *statesRig) { r.complete(headOne, 3) },
-			then:    backNaming(nil, failingOf("k3", "no", "fail")),
-			leaving: reviewing,
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k1 and k2 yes, k3 no for no_result, ci_case not_completed | the completion | waits for k3; the state of k3, no for fail, ci_case failure, then sends it back naming k3", at: phase.Testing,
-			given: func(r *statesRig) {
-				r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), inCI(stateOf("k3", "no", "no_result"), "not_completed"))
-			},
+			name: "a failed CI job does not fail the tester's completion", at: phase.Testing,
+			given: func(r *statesRig) { r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Failed) },
 			event: func(r *statesRig) { r.complete(headOne, 3) },
-			then: func(r *statesRig) {
-				r.waitsFor(headOne, "checks", "k3")
-				r.states(headOne, 4, ofSet(k3Failed, "k1", "k2", "k3"))
-				backNaming(nil, failingOf("k3", "no", "fail"))(r)
-			},
-			leaving: reviewing,
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, k1 and k2 yes, k3 unknown for pass_and_fail, ci_case not_completed | the completion | implementing, the task names k3", at: phase.Testing,
-			given: func(r *statesRig) {
-				r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), inCI(stateOf("k3", "unknown", "pass_and_fail", "ci"), "not_completed"))
-			},
-			event:   func(r *statesRig) { r.complete(headOne, 3) },
-			then:    backNaming(nil, failingOf("k3", "unknown", "pass_and_fail")),
-			leaving: reviewing,
-		},
-		{
-			name: "testing, tester completed, k2 no for fail, k3 no for fail, ci_case failure | the completion | implementing, the task names k2, and k3 only reading every check", at: phase.Testing,
+			name: "only the failed non-CI check is named in the tester's failure", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, passOf("k1", "tester"), stateOf("k2", "no", "fail", "tester"), k3Failed)
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 3) },
-			then:    backNaming(nil, failingOf("k2", "no", "fail"), failingOf("k3", "no", "fail")),
-			leaving: backNaming([]string{"k3"}, failingOf("k2", "no", "fail")),
+			event: func(r *statesRig) { r.complete(headOne, 3) },
+			then: func(r *statesRig) {
+				r.movedBackFailing(headOne, failingOf("k2", "no", "fail"))
+				// The tester's verdict excludes the job, but the implementer takes both.
+				r.taskNames([]string{"k2", "k3"})
+			},
 		},
 		{
 			name: "testing, tester completed, k1 and k2 yes, k3 of the set has no state | the completion | waits for k3", at: phase.Testing,
@@ -196,25 +147,22 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			event: func(r *statesRig) { r.complete(headOne, 2) },
 			then:  func(r *statesRig) { r.waitsFor(headOne, "checks", "k3") },
 		},
-		// The fifth case whole: the report waits for k3 with either value, read before the
-		// event of k3 arrives, and that event then decides the move.
+		// The missing state holds the report until Dispatch says a CI job runs the check.
 		{
-			name: "testing, tester completed, k1 and k2 yes, k3 of the set has no state, the move waits for k3 | the state of k3, no for fail, ci_case failure | implementing, the task names k3", at: phase.Testing,
+			name: "the last missing state identifies a CI job and releases testing", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, ofSet(passOf("k1", "tester"), "k1", "k2", "k3"), ofSet(passOf("k2", "tester"), "k1", "k2", "k3"))
 				r.complete(headOne, 2)
 				r.waitsFor(headOne, "checks", "k3")
 			},
-			event:   func(r *statesRig) { r.states(headOne, 3, ofSet(k3Failed, "k1", "k2", "k3")) },
-			then:    backNaming(nil, failingOf("k3", "no", "fail")),
-			leaving: reviewing,
+			event: func(r *statesRig) { r.states(headOne, 3, ofSet(k3Failed, "k1", "k2", "k3")) },
+			then:  reviewing,
 		},
 		{
-			name: "testing, tester completed, the set holds k3 alone, k3 no for fail, ci_case failure | the completion | implementing, the task names k3", at: phase.Testing,
-			given:   func(r *statesRig) { r.states(headOne, 1, k3Failed) },
-			event:   func(r *statesRig) { r.complete(headOne, 1) },
-			then:    backNaming(nil, failingOf("k3", "no", "fail")),
-			leaving: reviewing,
+			name: "the only check is a failed CI job", at: phase.Testing,
+			given: func(r *statesRig) { r.states(headOne, 1, k3Failed) },
+			event: func(r *statesRig) { r.complete(headOne, 1) },
+			then:  reviewing,
 		},
 		{
 			name: "testing, tester completed, k2 has no state | a state of k1 | waits, no second notice", at: phase.Testing,
@@ -262,13 +210,12 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			then:  func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "no", "fail")) },
 		},
 		{
-			name: "testing, tester completed, k1 no for fail, k2 no for no_result, ci_case not_completed | the completion | waits", at: phase.Testing,
+			name: "the failed non-CI check decides while the CI job runs", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 1, stateOf("k1", "no", "fail"), inCI(stateOf("k2", "no", "no_result"), "not_completed"))
 			},
-			event:   func(r *statesRig) { r.complete(headOne, 2) },
-			then:    func(r *statesRig) { r.waitsFor(headOne, "checks", "k2") },
-			leaving: func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "no", "fail")) },
+			event: func(r *statesRig) { r.complete(headOne, 2) },
+			then:  func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "no", "fail")) },
 		},
 		{
 			name: "testing, tester completed | a state of k1, no for fail | implementing, the task names k1", at: phase.Testing,
@@ -337,20 +284,13 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			},
 		},
 	} {
-		for _, leaveCI := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s (TestingLeavesCI %t)", tc.name, leaveCI), func(t *testing.T) {
-				r := newStatesRig(t, tc.at)
-				r.engine.cfg.TestingLeavesCI = leaveCI
-				if tc.given != nil {
-					tc.given(r)
-				}
-				tc.event(r)
-				if then := tc.leaving; leaveCI && then != nil {
-					then(r)
-					return
-				}
-				tc.then(r)
-			})
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, tc.at)
+			if tc.given != nil {
+				tc.given(r)
+			}
+			tc.event(r)
+			tc.then(r)
+		})
 	}
 }

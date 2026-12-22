@@ -661,10 +661,11 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 // row holds them; and unmerged, whether GitHub refused as a conflict the merge of the task's join
 // branch into its branch (record.PlanTask.JoinUnmerged), false for a task with no join branch.
 type planTold struct {
-	base      string
-	join      string
-	conflicts []joinConflict
-	unmerged  bool
+	base       string
+	join       string
+	conflicts  []joinConflict
+	unmerged   bool
+	namedTasks bool
 }
 
 // joinConflict is a need of a task whose join GitHub refused as a conflict, and the need's branch.
@@ -683,7 +684,7 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		return planTold{}, err
 	}
 	of, _ := stored.TaskOf(task)
-	var told planTold
+	told := planTold{namedTasks: stored.TaskAttestations}
 	if base != issue.DefaultBranch {
 		told.base = base
 	}
@@ -792,6 +793,10 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
 	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
+	if told.namedTasks && !w.Merges && pr == nil {
+		// Like the handoff, this start does not require a pull request for branch-only work.
+		told.base = ""
+	}
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}

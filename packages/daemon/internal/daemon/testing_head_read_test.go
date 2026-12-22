@@ -3,10 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +34,6 @@ const headReadTested = statesHeadOne
 // every line it writes for an attempt that read GitHub, the line of an answer, and its line for a
 // row it ends without reading.
 const (
-	headReadLine     = "outbox testing head read:"
 	headReadAnswered = "outbox testing head read: GitHub answered; the workflow core decides the testing move on it"
 	headReadSkipped  = "outbox testing head read finished without a read"
 )
@@ -66,17 +62,14 @@ func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
 	}
 }
 
-// testerCompletesAtTested applies, through w's handlers, the state events of CAPTURE-1's checks at
-// headReadTested, serials 1 to 3: k1 and k2 yes from the tester, and k3 a CI check whose run has not
-// completed; then the tester's report at headReadTested as the completion route applies it, its test
-// record naming serial 3 and the verdict pass the route requires. It answers the tester's row as
-// the report left it.
+// testerCompletesAtTested applies the tester's report with two passing checks
+// and a third manual check whose state has not arrived.
 func testerCompletesAtTested(t *testing.T, w *workflowRuntime) record.PhaseRow {
 	t.Helper()
 	checkstatetest.Apply(t, w.pool, "CAPTURE-1", "acme/widgets", headReadTested, 1, []intake.DispatchCheckState{
 		{Check: "k1", State: "yes", Roles: []string{"tester"}},
 		{Check: "k2", State: "yes", Roles: []string{"tester"}},
-		{Check: "k3", State: "no", Reason: "no_result", CICase: "not_completed"},
+		{Checks: []string{"k1", "k2", "k3"}},
 	}, w.handlers...)
 	applyCompletion(t, w.pool, "test-complete:CAPTURE-1", intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-1", Role: claim.RoleTester,
 		Claim: captureClaim(t, "CAPTURE-1", claim.RoleTester), Summary: "tested", Verdict: "pass", Commit: headReadTested, HandoffRecord: "test-CAPTURE-1",
@@ -118,28 +111,6 @@ func runTestingRows(t *testing.T, runner *outbox, issue string, kind record.Outb
 	return len(rows)
 }
 
-// runTestingHeadReads makes one attempt, with runner's clock at now, of each testing head read of
-// CAPTURE-1 due then, and answers how many it ran.
-func runTestingHeadReads(t *testing.T, runner *outbox, now time.Time) int {
-	t.Helper()
-	return runTestingRows(t, runner, "CAPTURE-1", record.OutboxKindTestingHeadRead, now)
-}
-
-// testingHeadReadRow is CAPTURE-1's testing head read waiting in the outbox: when it is due and how
-// often it has run, and whether there is one.
-func testingHeadReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts int, found bool) {
-	t.Helper()
-	err := pool.QueryRow(context.Background(), `select next_at, attempts from outbox where issue = 'CAPTURE-1' and kind = $1`,
-		string(record.OutboxKindTestingHeadRead)).Scan(&due, &attempts)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, 0, false
-	}
-	if err != nil {
-		t.Fatalf("read the testing head read's row: %v", err)
-	}
-	return due, attempts, true
-}
-
 // headReadNotices is how many phase-finished notices of issue the outbox holds that wait for
 // waitsFor.
 func headReadNotices(t *testing.T, pool *store.Pool, issue, waitsFor string) int {
@@ -164,197 +135,6 @@ func captureImplementerStartTask(t *testing.T, pool *store.Pool) string {
 	return task
 }
 
-// movedBackNaming fails unless CAPTURE-1 stands in implementing with its implementer's task naming
-// k3, the tested head and the head the pull request moved to.
-func movedBackNaming(t *testing.T, pool *store.Pool, movedTo string) {
-	t.Helper()
-	if at, _ := capturePhase(t, pool); at != phase.Implementing {
-		t.Fatalf("CAPTURE-1 stands in %s, want implementing", at)
-	}
-	if task := captureImplementerStartTask(t, pool); !strings.Contains(task, "k3") || !strings.Contains(task, headReadTested) || !strings.Contains(task, movedTo) {
-		t.Fatalf("the implementer's task = %q, want it to name k3, the tested head %s and %s", task, headReadTested, movedTo)
-	}
-}
-
-// A tester reported CAPTURE-1's testing at headReadTested, where k3, a CI check, has not ended,
-// while the record holds the pull request at code, and no read of the pull request was answered
-// after the report: the move waits, and the report wrote the testing head read
-// (record.TestingHeadRead) that makes sure such a read is made. Its row reads GitHub once and the
-// workflow core decides on the answer: code, answered after the report, sends the task back. A read
-// already answered after the report finishes the row with no call. A failed read is read again
-// after the runtime's wait, five attempts in all; after the fifth the row tells the architect, once,
-// that the move could not read the pull request, keeps the task in testing and hands the pull
-// request to the merge-state reads. A row a stopped daemon left is read by the next one.
-func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
-	t.Parallel()
-
-	// completes is the rig whose GitHub answers each read of pull request 86 as answer says, with
-	// the tester's report applied, and the moment its row is due and more: the rows' clock.
-	completes := func(t *testing.T, answer func(read int32) pullAnswer) (*readRig, record.PhaseRow, time.Time) {
-		t.Helper()
-		rig := newReadRig(t, seedTestingCapture("code"), answer)
-		tester := testerCompletesAtTested(t, rig.w)
-		if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
-			t.Fatalf("CAPTURE-1 stands in %s after the report, want testing: the case's own premise", at)
-		}
-		if _, _, found := testingHeadReadRow(t, rig.pool); !found {
-			t.Fatal("the report queued no testing head read: the case's own premise")
-		}
-		return rig, tester, tester.CompletedAt.Add(time.Minute)
-	}
-
-	t.Run("a read at the recorded head sends the task back", func(t *testing.T) {
-		t.Parallel()
-		rig, _, at := completes(t, func(int32) pullAnswer { return cleanPull })
-		if ran := runTestingHeadReads(t, rig.runner, at); ran != 1 {
-			t.Fatalf("%d testing head reads ran, want one", ran)
-		}
-		if got := rig.reads.Load(); got != 1 {
-			t.Fatalf("GitHub was read %d times, want once", got)
-		}
-		if _, _, found := testingHeadReadRow(t, rig.pool); found {
-			t.Fatal("the testing head read's row is still queued, want it finished on GitHub's answer")
-		}
-		movedBackNaming(t, rig.pool, "code")
-	})
-
-	t.Run("a read already made finishes the row with no call", func(t *testing.T) {
-		t.Parallel()
-		rig, tester, at := completes(t, func(int32) pullAnswer { return cleanPull })
-		recordCapture(t, rig.pool, func(pr *record.PullRequest) { pr.StateReadAt = tester.CompletedAt.Add(time.Second) })
-		if ran := runTestingHeadReads(t, rig.runner, at); ran != 1 {
-			t.Fatalf("%d testing head reads ran, want one", ran)
-		}
-		if got := rig.reads.Load(); got != 0 {
-			t.Fatalf("GitHub was read %d times, want none", got)
-		}
-		if _, _, found := testingHeadReadRow(t, rig.pool); found {
-			t.Fatal("the testing head read's row is still queued, want it finished")
-		}
-		skipped := rig.lines(t, headReadSkipped)
-		if len(skipped) != 1 || !strings.Contains(fmt.Sprint(skipped[0]["why"]), "after the tester's completion") {
-			t.Fatalf("the row logged %v, want one line naming the read answered after the completion", skipped)
-		}
-		if lines := rig.lines(t, headReadLine); len(lines) != 0 {
-			t.Fatalf("the row logged reads %v, want none", lines)
-		}
-	})
-
-	t.Run("a failed read reads again", func(t *testing.T) {
-		t.Parallel()
-		rig, _, at := completes(t, func(read int32) pullAnswer {
-			if read <= 2 {
-				return unavailablePull
-			}
-			return cleanPull
-		})
-		for attempt := 1; attempt <= 3; attempt++ {
-			if ran := runTestingHeadReads(t, rig.runner, at); ran != 1 {
-				t.Fatalf("attempt %d ran %d testing head reads, want one", attempt, ran)
-			}
-			if got := rig.reads.Load(); got != int32(attempt) {
-				t.Fatalf("GitHub was read %d times after attempt %d, want one read an attempt", got, attempt)
-			}
-			due, attempts, found := testingHeadReadRow(t, rig.pool)
-			if attempt < 3 {
-				if !found || attempts != attempt || !due.Equal(at.Add(rig.w.mergeStateWait())) {
-					t.Fatalf("after attempt %d the row is queued %t, due %s after %d attempts; want it due the runtime's wait on, %s",
-						attempt, found, due, attempts, at.Add(rig.w.mergeStateWait()))
-				}
-				if stands, _ := capturePhase(t, rig.pool); stands != phase.Testing {
-					t.Fatalf("CAPTURE-1 stands in %s after the failed attempt %d, want testing", stands, attempt)
-				}
-				at = at.Add(time.Minute)
-				continue
-			}
-			if found {
-				t.Fatalf("after the third attempt the row is queued after %d attempts, want it finished on GitHub's answer", attempts)
-			}
-		}
-		answered := rig.lines(t, headReadAnswered)
-		if len(answered) != 1 || fmt.Sprint(answered[0]["attempt"]) != "3" {
-			t.Fatalf("the row logged answers %v, want one, at attempt 3", answered)
-		}
-		movedBackNaming(t, rig.pool, "code")
-	})
-
-	t.Run("the bound tells the architect and keeps the step", func(t *testing.T) {
-		t.Parallel()
-		rig, _, at := completes(t, func(int32) pullAnswer { return unavailablePull })
-		var follows []record.PullRequest
-		rig.runner.queueMergeStateFollow = func(follow *record.PullRequest) { follows = append(follows, *follow) }
-		for attempt := 1; attempt <= mergeStateLadderReads; attempt++ {
-			if ran := runTestingHeadReads(t, rig.runner, at); ran != 1 {
-				t.Fatalf("attempt %d ran %d testing head reads, want one", attempt, ran)
-			}
-			at = at.Add(time.Minute)
-		}
-		if got := rig.reads.Load(); got != mergeStateLadderReads {
-			t.Fatalf("GitHub was read %d times, want %d", got, mergeStateLadderReads)
-		}
-		if _, attempts, found := testingHeadReadRow(t, rig.pool); found {
-			t.Fatalf("after the last attempt the row is queued after %d attempts, want it finished", attempts)
-		}
-		if stands, _ := capturePhase(t, rig.pool); stands != phase.Testing {
-			t.Fatalf("CAPTURE-1 stands in %s after the bound, want testing", stands)
-		}
-		if task := captureImplementerStartTask(t, rig.pool); task != "" {
-			t.Fatalf("the bound queued the implementer's start %q, want none", task)
-		}
-		if got := headReadNotices(t, rig.pool, "CAPTURE-1", "head-unread"); got != 1 {
-			t.Fatalf("the outbox holds %d notices of a move that could not read the pull request, want one", got)
-		}
-		if len(follows) != 1 || follows[0].Repo != "acme/widgets" || follows[0].Number != 86 || follows[0].HeadSHA != "code" {
-			t.Fatalf("the merge-state reads were handed %+v, want pull request 86 at code once", follows)
-		}
-	})
-
-	t.Run("a row a stopped daemon left is read by the next one", func(t *testing.T) {
-		t.Parallel()
-		rig, tester, at := completes(t, func(int32) pullAnswer { return cleanPull })
-		queued := issueRowsOf(t, rig.pool, "CAPTURE-1", record.OutboxKindTestingHeadRead)
-		if len(queued) != 1 {
-			t.Fatalf("the report queued %d testing head reads, want one: the case's own premise", len(queued))
-		}
-		var wait record.TestingWait
-		if err := json.Unmarshal(queued[0], &wait); err != nil {
-			t.Fatalf("decode the report's read: %v", err)
-		}
-		if _, err := rig.pool.Exec(context.Background(), `delete from outbox where issue = 'CAPTURE-1' and kind = $1`, string(record.OutboxKindTestingHeadRead)); err != nil {
-			t.Fatalf("delete the report's own row: %v", err)
-		}
-		payload := fmt.Sprintf(`{"task":%q,"entry":%d,"record":"test-CAPTURE-1","serial":3,"tested":%q,"completed_at":%q,"repo":"acme/widgets","number":86}`,
-			wait.Task, wait.Entry, headReadTested, tester.CompletedAt.UTC().Format(time.RFC3339Nano))
-		if _, err := rig.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'CAPTURE-1', $2::jsonb, 0, $3, '')`, string(record.OutboxKindTestingHeadRead), payload, tester.CompletedAt.Add(30*time.Second)); err != nil {
-			t.Fatalf("insert the row a stopped daemon left: %v", err)
-		}
-		next := readRuntime(rig.pool, rig.w.githubAPI, slog.New(slog.NewJSONHandler(rig.logs, nil)))
-		next.mergeStateRetry = readRigWait
-		if ran := runTestingHeadReads(t, secondReadRunner(next), at); ran != 1 {
-			t.Fatalf("%d testing head reads ran on the next daemon, want one", ran)
-		}
-		if got := rig.reads.Load(); got != 1 {
-			t.Fatalf("GitHub was read %d times, want once", got)
-		}
-		movedBackNaming(t, rig.pool, "code")
-	})
-}
-
-// issueRowsOf is the payload of each row of kind issue's outbox holds, oldest first.
-func issueRowsOf(t *testing.T, pool *store.Pool, issue string, kind record.OutboxKind) []json.RawMessage {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`, issue, string(kind))
-	if err != nil {
-		t.Fatalf("read %s's %s rows: %v", issue, kind, err)
-	}
-	payloads, err := pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
-	if err != nil {
-		t.Fatalf("read %s's %s rows: %v", issue, kind, err)
-	}
-	return payloads
-}
-
 // readQueuedHandoff makes the read the API's completion route queues once it records a worker's
 // completion (handoffCompleted, of CAPTURE-1's one task), through one pass of the runtime's own
 // reader (readHandedOff), and returns once done holds, read from the record.
@@ -375,21 +155,16 @@ func readQueuedHandoff(t *testing.T, rig *readRig, what string, done func() bool
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, what, done)
 }
 
-// The tester reports at its cleanup head, headReadTested, which the record has not reached: it
-// holds the pull request at code. The daemon holds k1 and k2 yes and k3, a CI check, not ended at
-// headReadTested. The move does not send the task back for code, a head no read after the report
-// showed: the issue stays in testing and no implementer starts. The runtime's own read of the pull
-// request that the report queues (handoffCompleted, readHandedOff) finds it at headReadTested,
-// follows that head (followHead applies the synchronize), and the issue stays in testing, k3 not
-// ended at the head the tester tested. k3's success there then moves the issue to reviewing.
-func TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead(t *testing.T) {
+// The handoff's ordinary read follows the tester's cleanup commit. It still
+// cannot advance the testing step while a manual check has no state there.
+func TestATestersCleanupHeadStillWaitsForItsManualCheck(t *testing.T) {
 	t.Parallel()
 	atCleanup := pullAnswer{body: `{"number":86,"state":"open","updated_at":"2026-12-01T00:00:00Z","base":{"ref":"main","sha":"` + answeredBase +
 		`"},"head":{"ref":"legion/CAPTURE-1","sha":"` + headReadTested + `"},"mergeable":true,"mergeable_state":"clean"}`}
 	rig := newReadRig(t, seedTestingCapture("code"), func(int32) pullAnswer { return atCleanup })
 	tester := testerCompletesAtTested(t, rig.w)
 	if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
-		t.Fatalf("CAPTURE-1 stands in %s after the tester's report at its cleanup head, want testing: no read after the report showed code", at)
+		t.Fatalf("CAPTURE-1 stands in %s after the tester's report at its cleanup head, want testing: k3 has no state", at)
 	}
 	if task := captureImplementerStartTask(t, rig.pool); task != "" {
 		t.Fatalf("the report queued the implementer's start %q, want none", task)
@@ -400,62 +175,22 @@ func TestATestersCompletionAtItsCleanupHeadWaitsForTheHandoffRead(t *testing.T) 
 		return pr.HeadSHA == headReadTested && pr.StateReadAt.After(tester.CompletedAt)
 	})
 	if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
-		t.Fatalf("CAPTURE-1 stands in %s after the handoff's read found the tested head, want testing: k3 has not ended there", at)
+		t.Fatalf("CAPTURE-1 stands in %s after the handoff's read found the tested head, want testing: k3 has no state", at)
 	}
 	if task := captureImplementerStartTask(t, rig.pool); task != "" {
 		t.Fatalf("the handoff's read queued the implementer's start %q, want none", task)
 	}
 
 	checkstatetest.Apply(t, rig.pool, "CAPTURE-1", "acme/widgets", headReadTested, 4, []intake.DispatchCheckState{
-		{Check: "k3", State: "yes", CICase: "success", Roles: []string{"ci"}, Checks: []string{"k1", "k2", "k3"}},
+		{Check: "k3", State: "yes", Roles: []string{"tester"}, Checks: []string{"k1", "k2", "k3"}},
 	}, rig.w.handlers...)
 	if at, _ := capturePhase(t, rig.pool); at != phase.Reviewing {
 		t.Fatalf("CAPTURE-1 stands in %s after k3's success at the tested head, want reviewing", at)
 	}
 }
 
-// The tester reports at headReadTested while the record holds the pull request at code, a head
-// the tester did not test, and k3, a CI check, has not ended at headReadTested. The issue stays in
-// testing and the tester's notice waits for the head. The runtime's own read of the pull request
-// that the report queues (handoffCompleted, readHandedOff) finds it still at code, which follows
-// no head, and the read, answered after the report, decides: the issue goes back to implementing,
-// its task naming k3, headReadTested and code. Between the report and that move the daemon applied
-// one fact, the read's own: no state event and nothing else.
-func TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead(t *testing.T) {
-	t.Parallel()
-	rig := newReadRig(t, seedTestingCapture("code"), func(int32) pullAnswer { return cleanPull })
-	tester := testerCompletesAtTested(t, rig.w)
-	if at, _ := capturePhase(t, rig.pool); at != phase.Testing {
-		t.Fatalf("CAPTURE-1 stands in %s after the tester's report, want testing: no read after the report showed code", at)
-	}
-	if got := headReadNotices(t, rig.pool, "CAPTURE-1", "head"); got != 1 {
-		t.Fatalf("the outbox holds %d notices of a move that waits for the head, want the tester's one", got)
-	}
-	const processed = `select source || ':' || event_id from processed_events order by 1`
-	before := textRows(t, rig.pool, processed)
-
-	readQueuedHandoff(t, rig, "the handoff's read to send the task back", func() bool {
-		at, _ := capturePhase(t, rig.pool)
-		return at == phase.Implementing
-	})
-	movedBackNaming(t, rig.pool, "code")
-	if _, pr := capturePhase(t, rig.pool); pr.HeadSHA != "code" || !pr.StateReadAt.After(tester.CompletedAt) {
-		t.Fatalf("the record holds the pull request at %s read at %s, want code read after the report at %s", pr.HeadSHA, pr.StateReadAt, tester.CompletedAt)
-	}
-	var applied []string
-	for _, id := range textRows(t, rig.pool, processed) {
-		if !slices.Contains(before, id) {
-			applied = append(applied, id)
-		}
-	}
-	if len(applied) != 1 || !strings.HasPrefix(applied[0], "github:mergeability:") {
-		t.Fatalf("between the report and the move the daemon applied %v, want the read's own mergeability alone", applied)
-	}
-}
-
-// seedTwoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two tasks, a at its implementer's
-// step and b at its tester's step, so the issue stands in implementing from a while b stands in
-// testing, and b's pull request 86 open at head code on b's own branch.
+// Tasks a and b run independently in implementing and testing. Task c waits
+// for both, so the plan has one final task. The old read belongs to b's PR.
 func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -468,11 +203,13 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 		{Issue: issue.Key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Do b.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
+		{Issue: issue.Key, Generation: 1, Task: "c", PlanVersion: 1, BlockText: "Finish a and b.", State: record.TaskWaiting, Needs: []string{"a", "b"}},
 	}
 	steps := []record.PlanStep{
 		{Issue: issue.Key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
 		{Issue: issue.Key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 		{Issue: issue.Key, Generation: 1, Task: "b", Position: 2, Role: "tester", Type: "testing", Agent: "tester"},
+		{Issue: issue.Key, Generation: 1, Task: "c", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-3"},
 	}
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
@@ -496,11 +233,9 @@ func seedTwoTaskCapture(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// A testing head read is judged by where its pull request's own task stands, not by the issue's
-// own phase: on a plan of two tasks task b stands in testing, its tester having tested
-// headReadTested while the record holds b's pull request at code, and task a keeps the issue in
-// implementing. The read reads GitHub once and applies the answer; it does not finish with the
-// issue's implementing as its reason.
+// A testing head read left in the outbox before the upgrade follows its task,
+// not the issue phase. Task b is in testing while task a keeps the issue in
+// implementing. The new daemon still drains the old read for task b.
 func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

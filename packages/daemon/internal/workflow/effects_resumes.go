@@ -138,7 +138,7 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 	rows []record.PhaseRow, marks startMarks) error {
 	marks.roundNamed = run.Entry.Task != ""
 	marks.reasserts = true
-	if place := run.Ref.Place(); e.cfg.TestingLeavesCI && place.Kind == record.PlaceStep {
+	if place := run.Ref.Place(); place.Kind == record.PlaceStep {
 		fix, err := record.CIFixStartOf(ctx, tx, s.taskID, place.Place, run.Entry.Entry)
 		if err != nil {
 			return err

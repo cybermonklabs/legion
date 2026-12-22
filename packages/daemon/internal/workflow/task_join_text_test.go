@@ -90,6 +90,23 @@ func holds(t *testing.T, who, text, want string) {
 	}
 }
 
+func TestTheBranchOnlyImplementationBriefDoesNotAskForAPullRequest(t *testing.T) {
+	t.Parallel()
+	stored := textPlan(
+		textTask{id: "a", roles: []string{"implementer"}},
+		textTask{id: "b", needs: []string{"a"}, roles: []string{"implementer"}},
+		textTask{id: "c", needs: []string{"b"}, roles: []string{"implementer"}},
+	)
+	const open = "Open the pull request of this task"
+	legacy := stepText(t, stored, "b", 1)
+	holds(t, "earlier plan's implementer", legacy, open+" against legion/"+joinTextKey)
+
+	stored.TaskAttestations = true
+	current := stepText(t, stored, "b", 1)
+	lacks(t, "branch-only implementer", current, open)
+	holds(t, "branch-only implementer", current, "This task starts from the work of task a.")
+}
+
 // The first step of a task whose join GitHub refused as a conflict is told to repair it on the
 // task's join branch: of tasks a and c, d needs both and has an implementer, so its join branch is
 // the base of its pull request, and its first step is told that GitHub could not join the work of

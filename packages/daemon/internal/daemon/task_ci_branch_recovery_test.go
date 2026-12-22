@@ -62,7 +62,7 @@ func TestBootRecoversBranchCIWithoutAPullRequestOrANewPush(t *testing.T) {
 	t.Cleanup(github.Close)
 	w := readRuntime(pool, github.URL, quietLogger())
 	records := record.NewStore()
-	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, TestingLeavesCI: true}, w.log,
+	w.engine = workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories}, w.log,
 		func(records record.Store, engine *workflow.Engine) workflow.CoreEvents {
 			adapter := workflowcore.New(records, engine)
 			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)

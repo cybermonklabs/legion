@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -103,6 +105,31 @@ func (r *ciFixFixture) reviewEvent(id string, number int64, state, readHead stri
 		Repo: r.pr.Repo, Number: r.pr.Number, ID: number, State: state, Author: testReviewApp,
 		CommitID: readHead, HeadSHA: r.pr.HeadSHA, Body: ciFixReviewFindings,
 		Submitted: submitted, SubmittedAt: stepClock.Add(time.Second),
+	})
+}
+
+func TestFinalReviewBindsItsSlotWhileCoreSettlesTheMergeGate(t *testing.T) {
+	r := newCIFixFixture(t, ciFixSteps())
+	r.toReview()
+	applyFactOf(t, r.pool, r.engine, "github", "clean-last-review", intake.PullRequestMergeability{
+		Repo: r.pr.Repo, Number: r.pr.Number, Base: r.pr.Base, HeadSHA: ciFixHead, Mergeable: record.MergeabilityMergeable,
+		MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded, ReviewsRequested: new(0),
+		ReadAt: stepClock.Add(time.Second),
+	})
+	r.endReview("approved")
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		issue, err := r.engine.store.Issue(t.Context(), tx, r.issue.Key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			t.Fatal("the reviewed issue is missing")
+		}
+		binding := issue.LiveSlotBinding()
+		if binding == nil || binding.Head != ciFixHead || binding.ReviewEntry != r.review.Entry {
+			t.Fatalf("effective last review did not bind slot to %s at entry %d: %+v", ciFixHead, r.review.Entry, binding)
+		}
+		return nil
 	})
 }
 

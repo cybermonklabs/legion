@@ -186,7 +186,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
 	}
-	s.LeavesCI = c.flow.TestingLeavesCI()
+	s.LeavesCI = true
 	if s.Tested, err = c.tested(ctx, tx, *issue, s, e); err != nil {
 		return workflow.State{}, err
 	}
@@ -299,16 +299,14 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if !l.planned {
 		return t, nil
 	}
-	if c.flow.TestingLeavesCI() {
-		head, known, repair, err := record.TaskCI(ctx, tx, l.task.ID)
-		if err != nil {
-			return workflow.Task{}, err
-		}
-		t.BranchHead, t.BranchHeadKnown = head, known
-		if len(repair) != 0 {
-			if err := json.Unmarshal(repair, &t.CIFix); err != nil {
-				return workflow.Task{}, fmt.Errorf("read the CI fix of task %s: %w", t.ID, err)
-			}
+	head, known, repair, err := record.TaskCI(ctx, tx, l.task.ID)
+	if err != nil {
+		return workflow.Task{}, err
+	}
+	t.BranchHead, t.BranchHeadKnown = head, known
+	if len(repair) != 0 {
+		if err := json.Unmarshal(repair, &t.CIFix); err != nil {
+			return workflow.Task{}, fmt.Errorf("read the CI fix of task %s: %w", t.ID, err)
 		}
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)

@@ -95,7 +95,6 @@ func ciFixSteps() planTask {
 func newCIFixFixture(t *testing.T, tasks ...planTask) *ciFixFixture {
 	t.Helper()
 	f := newAttestationFixture(t, tasks...)
-	f.engine.cfg.TestingLeavesCI = true
 	seedSlot(t, f.pool, record.Slot{Issue: f.issue.Key, Index: 0, AdmittedAt: stepClock})
 	pr := f.pulls[ciFixTask]
 	// Review-App submissions are fenced on full commit IDs.

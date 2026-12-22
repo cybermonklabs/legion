@@ -46,7 +46,7 @@ func (e *Engine) taskCIStates(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 }
 
 func (e *Engine) stepCIBrief(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (string, error) {
-	if !e.cfg.TestingLeavesCI || record.CIFixStarting(ctx) != nil || !s.walk.Stored {
+	if record.CIFixStarting(ctx) != nil || !s.walk.Stored {
 		return "", nil
 	}
 	step, ok := s.walk.stepAt(s.walk.Place)

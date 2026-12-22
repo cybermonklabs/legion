@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,9 +54,9 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 // each repository, head and check a state was told of, and one check_state_serials row for each
 // serial of its log. Nothing prunes any of these rows.
 //
-// The workflow core decides on the held states. Without TestingLeavesCI only a task in testing
-// can use a state event. With it, the current-head failure and final wait can also change. The
-// event key names its Dispatch sequence and serial.
+// Active issues let the workflow core decide how the held state affects testing,
+// repair and the final wait. Closed or parked issues only keep the event for
+// a later restart. The event key names the Dispatch sequence and serial.
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
@@ -89,38 +88,17 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial,
 			"reason", fact.Unreadable)
 	}
-	if issue == nil {
+	if issue == nil || !record.InWorkflow(*issue) {
 		return intake.Result{}, nil
-	}
-	if !e.cfg.TestingLeavesCI {
-		testing, err := e.standsInTesting(ctx, tx, *issue)
-		if err != nil || !testing {
-			return intake.Result{}, err
-		}
 	}
 	key := fmt.Sprintf("testing:%s:%s:%d:%d", coreworkflow.CauseState, fact.Key, fact.Mark.Seq, fact.Serial)
 	return intake.Result{}, pastTheSinksHold(e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{}))
 }
 
-// standsInTesting says whether a task of issue stands in testing, the one phase whose move the core
-// decides on the check states and the pull request's head: an issue with none has no testing move
-// for an event to decide again.
-func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(scopesOn(issue, stored), func(s TaskScope) bool { return s.at() == phase.Testing }), nil
-}
-
 // testingHeadMoved raises the core's testing event of a move of pr's head (workflow.CauseHeadMove)
-// where pr is the own pull request of s's task and that task stands in testing: kind is the fact
-// that moved it, before the head it left, and at GitHub's clock of that fact, which with pr's head
-// name the event's key.
+// where pr is the own pull request of s's task. The fact kind, the head it left, and
+// GitHub's clock name the event.
 func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, before string, at time.Time) error {
-	if s.at() != phase.Testing && !e.cfg.TestingLeavesCI {
-		return nil
-	}
 	own, err := e.ownOfTask(ctx, tx, s, pr)
 	if err != nil || !own {
 		return err

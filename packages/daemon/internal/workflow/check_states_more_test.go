@@ -366,12 +366,7 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		key              = "LEGION-208"
 		headA, headB     = headOne, headTwo
 		branchA, branchB = "legion/LEGION-208.a", "legion/LEGION-208.b"
-		// untested is the head of the first part's one state event, which neither task tested;
-		// movedA is the head a's pull request moves to in the second part, and closedB the head b's
-		// is closed at there.
-		untested = headThree
-		movedA   = "4444444444444444444444444444444444444444"
-		closedB  = "5555555555555555555555555555555555555555"
+		untested         = headThree
 	)
 	tested := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 		t.Helper()
@@ -472,37 +467,6 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		}
 		finished(t, pool, waits("a", headA, coreworkflow.WaitsForFence), waits("b", headB, coreworkflow.WaitsForFence),
 			passed("a"), back("b", headB, failingOf("k1", "no", "fail")))
-	})
-
-	t.Run("a head move decides again only the task whose branch it is on", func(t *testing.T) {
-		pool, engine, apply := tested(t)
-		engine.cfg.TestingLeavesCI = false
-		k3Waiting := ofSet(inCI(stateOf("k3", "no", "no_result"), "not_completed"), "k3")
-		applyStates(t, pool, engine, key, statesRepo, headA, 1, k3Waiting)
-		applyStates(t, pool, engine, key, statesRepo, headB, 2, k3Waiting)
-		complete(t, apply, "a", headA, 2)
-		complete(t, apply, "b", headB, 2)
-		mustTake(t, "the close of b's pull request", apply("b-closed", intake.PullRequestClosed{Repo: statesRepo, Number: 45, HeadSHA: closedB}))
-		standAt(t, pool, engine, 2, 2)
-		started(t, pool)
-
-		mustTake(t, "the synchronize of a's pull request", apply("a-synchronized", intake.PullRequestSynchronized{
-			Repo: statesRepo, Number: 44, Branch: branchA, Before: headA, HeadSHA: movedA}))
-		standAt(t, pool, engine, 2, 2)
-		started(t, pool)
-		if reads := len(issueOutboxOf(t, pool, key, string(record.OutboxKindTestingHeadRead))); reads != 1 {
-			t.Fatalf("after the synchronize of a's pull request the outbox holds %d reads of a pull request, want one", reads)
-		}
-		mustTake(t, "the read of a's pull request", apply("a-read", intake.PullRequestMergeability{Repo: statesRepo, Number: 44, HeadSHA: movedA,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: engine.now().Add(time.Second)}))
-		standAt(t, pool, engine, 1, 2)
-		starts := started(t, pool, "implementer of a")
-		if task := starts[0].Task; !carriesWord(task, "k3") || !strings.Contains(task, headA) || !strings.Contains(task, movedA) {
-			t.Fatalf("a's implementer's task %q does not name k3, a's tested head %s and its new head %s", task, headA, movedA)
-		}
-		k3 := failingOf("k3", "no", "no_result")
-		k3.MovedTo = movedA
-		finished(t, pool, waits("a", headA, coreworkflow.WaitsForChecks, "k3"), waits("b", headB, coreworkflow.WaitsForChecks, "k3"), back("a", headA, k3))
 	})
 
 	t.Run("a state at one task's head does not count for the other", func(t *testing.T) {

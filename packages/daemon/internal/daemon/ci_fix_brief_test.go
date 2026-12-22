@@ -87,3 +87,37 @@ func TestCIFixBriefUsesStructuredJobURL(t *testing.T) {
 		})
 	}
 }
+
+func TestCIFixBriefNamesTheJobWhenTheResultReadFails(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "ACME-1"
+		head  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		job   = "ci / go-checks"
+		doc   = "check-doc"
+		text  = ":::check{#c1 ci_check=\"ci / go-checks\"}\nCheck the Go changes.\n:::\n"
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/api/v1/issues/" + issue + "/results?at=" + head:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = fmt.Fprint(w, `{"code":"UNAVAILABLE","error":"results temporarily unavailable"}`)
+		case "/api/v1/issues/" + issue + "/artifacts":
+			_, _ = fmt.Fprintf(w, `[{"id":%q,"kind":"doc","slug":"checks","role":"verification","versions":[{"number":7}]}]`, doc)
+		case "/api/v1/artifacts/" + doc + "/versions/7?blocks=true":
+			_, _ = fmt.Fprintf(w, `{"markdown":%q,"number":7,"blocks":[{"type":"check","id":"c1","from":0,"to":%d,"attributes":[{"name":"ci_check","value":%q,"kind":"string"}]}]}`, text, len(text)-1, job)
+		case "/api/v1/artifacts/" + doc:
+			_, _ = fmt.Fprintf(w, `{"issue_key":%q}`, issue)
+		default:
+			t.Errorf("unexpected Dispatch request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	runner := &outbox{dispatch: dispatch.New(server.URL, server.Client().Transport), log: quietLogger()}
+	brief := runner.ciFixBrief(t.Context(), issue, &record.CIFixStart{Repo: "acme/widgets", Head: head, Checks: []string{"c1"}})
+	if !strings.Contains(brief, `CI job "`+job+`"`) || !strings.Contains(brief, head) || strings.Contains(brief, "Job page:") {
+		t.Fatalf("without a results read, want the job from the Verification block and no unverified job page; got %q", brief)
+	}
+}

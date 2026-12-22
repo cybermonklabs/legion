@@ -59,15 +59,6 @@ func failingOf(check, state, reason string) record.FailingCheck {
 	return record.FailingCheck{Check: check, State: state, Reason: reason}
 }
 
-// checkIDs is the id of each check of failing, in order.
-func checkIDs(failing []record.FailingCheck) []string {
-	var ids []string
-	for _, check := range failing {
-		ids = append(ids, check.Check)
-	}
-	return ids
-}
-
 // carriesWord reports whether word appears in s with no letter or digit beside it.
 func carriesWord(s, word string) bool {
 	return slices.Contains(strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }), word)
@@ -179,27 +170,6 @@ func (r *statesRig) testerRow() record.PhaseRow {
 		r.t.Fatalf("the tester's row of LEGION-208 = %+v, want a completed one", row)
 	}
 	return row
-}
-
-// afterCompletion is the moment d after the tester's report was taken.
-func (r *statesRig) afterCompletion(d time.Duration) time.Time {
-	r.t.Helper()
-	return r.testerRow().CompletedAt.Add(d)
-}
-
-// read applies a GitHub read of pull request #42 that found it at head, mergeable and clean, as
-// answered at at, through the mergeability fact both of the daemon's readers apply.
-func (r *statesRig) read(head string, at time.Time) {
-	r.t.Helper()
-	r.apply("github", fmt.Sprintf("read-%s-%s", head, at.Format(time.RFC3339Nano)), intake.PullRequestMergeability{Repo: statesRepo, Number: 42,
-		HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: at})
-}
-
-// synchronize applies GitHub's synchronize of pull request #42 from before to after.
-func (r *statesRig) synchronize(before, after string) {
-	r.t.Helper()
-	r.apply("github", fmt.Sprintf("synchronize-%s-%s", before, after),
-		intake.PullRequestSynchronized{Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: before, HeadSHA: after})
 }
 
 // headReads is each read of the pull request a testing move asked for (record.TestingHeadRead)

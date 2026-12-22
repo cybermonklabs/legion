@@ -358,6 +358,15 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					artifact := r.givePlan("implementer", "tester")
 					r.openGate(phase.Implementing)
 					r.runStep("implementer", answerPass, phase.Testing)
+					// The fake pull request has no Verification checks. Seed the
+					// daemon's held set directly; this test exercises plan restart,
+					// not Dispatch's check-state publisher.
+					if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+						_, err := record.NewStore().PutCheckSet(ctx, tx, r.key, liveRepo, stepRecordsHead, []string{}, 1)
+						return err
+					}); err != nil {
+						t.Fatalf("seed the empty check set: %v", err)
+					}
 					r.runStep("tester", answerPass, phase.Merging)
 					r.retro()
 					merger := r.worker(claim.RoleMerger)

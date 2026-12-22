@@ -28,7 +28,6 @@ func TestCIQueueRemovalWakesOnlyTheCurrentAttester(t *testing.T) {
 			}
 			f := newAttestationFixture(t, planTask{id: "source", steps: []string{"implementer"}, agents: []claim.Agent{"source-impl"},
 				state: record.TaskDone, place: stepPlace(1)}, task)
-			f.engine.cfg.TestingLeavesCI = true
 			pr := f.pulls[task.id]
 			seedAt(t, f.pool, f.issue, phase.Merging)
 			merger := taskRoleRun(t, f.pool, f.engine, f.issue.Key, task.id, claim.RoleMerger)

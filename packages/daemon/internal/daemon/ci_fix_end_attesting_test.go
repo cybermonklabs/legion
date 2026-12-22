@@ -268,6 +268,51 @@ Test and merge the work of N and O.
 	})
 }
 
+func TestARepairedPassedInputRejoinsTheAttestingTask(t *testing.T) {
+	r := newCIFixEndRigWith(t, endCIOnly)
+	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#p steps="implementer" merges="false"}
+Write p.txt, the work of task p.
+:::
+
+:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-p" attests="dispatch://%[1]s/artifact/plan-md#b-p"}
+Test the work of P.
+:::
+`, r.key), false, "c", "p")
+	r.openGate(phase.Implementing)
+	original, work := r.takeStep("p", phase.Implementing)
+	r.implement(original, work)
+	input, pr := r.pullOf(work)
+	r.settleCI(pr, input, "success")
+	r.awaitTaskState("p", record.TaskPassed)
+	firstTester, first := r.takeStep("c", phase.Testing)
+	tested, cpr := r.testerCleanup(first)
+	r.settleCI(cpr, tested, "not_completed")
+
+	r.settleCI(pr, input, "failure")
+	fixer, repair := r.takeStep("p", phase.Implementing)
+	if fixer.token != original.token || repair.branch != work.branch {
+		t.Fatalf("P's repair went to %s on %s instead of %s on %s", fixer.token, repair.branch, original.token, work.branch)
+	}
+	r.inPod(repair.dir, "commit", "--quiet", "--allow-empty", "-m", "Repair the CI failure in P")
+	r.inPod(repair.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+repair.branch)
+	fixed := r.repo.Head(t, repair.branch)
+	r.syncAgentPush(repair, pr, input, fixed)
+	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "Repaired P's CI failure.", Commit: fixed})
+	var passed string
+	if err := r.st.Pool().QueryRow(t.Context(), `select passed_head from plan_tasks where issue = $1 and generation = 1 and task = 'p'`, r.key).Scan(&passed); err != nil {
+		t.Fatal(err)
+	}
+	if passed != fixed {
+		t.Fatalf("P's passed head after its repair = %s, want repaired head %s (old head %s)", passed, fixed, input)
+	}
+	r.settleCI(pr, fixed, "success")
+	// The replacement waits for the fake worker to leave its superseded turn.
+	firstTester.endTurn()
+	_, rejoined := r.takeStep("c", phase.Testing)
+	r.assertJoin(rejoined, tested, fixed)
+	r.assertFixStarts("p", input, 1)
+}
+
 func startCIFixEndC(t *testing.T) (*ciFixEndRig, *stepClaimant, *stepClaimant, taskStep, string, string, int) {
 	t.Helper()
 	r := newCIFixEndRigWith(t, endCIOnly)

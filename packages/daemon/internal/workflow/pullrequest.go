@@ -677,7 +677,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 // it in (intake.Push.BaseRepository), which those pull requests are recorded under.
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	var ciIssue string
-	if e.cfg.TestingLeavesCI && !fact.PushedAt.IsZero() && commitid.Valid(fact.After) {
+	if !fact.PushedAt.IsZero() && commitid.Valid(fact.After) {
 		if key, ok := claim.BranchIssue(fact.Branch); ok {
 			issue, err := e.store.Issue(ctx, tx, key)
 			if err != nil {
@@ -2448,7 +2448,7 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread, "why", why)
 		return intake.Result{}, nil
 	}
-	if e.cfg.TestingLeavesCI && !fact.Unread {
+	if !fact.Unread {
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
 		if err != nil {
 			return intake.Result{}, err

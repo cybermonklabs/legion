@@ -150,7 +150,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if found {
 		_, served = w.row(at, TriggerBackward, target, Snapshot{Phase: at})
 	}
-	mergeReturn := e.cfg.TestingLeavesCI && at == phase.Merging && fact.Requester == claim.RoleMerger &&
+	mergeReturn := at == phase.Merging && fact.Requester == claim.RoleMerger &&
 		fact.To == phase.Implementing && fact.ReturnTo == 0 && s.plan != nil && s.plan.TaskAttestations &&
 		!s.plan.Implements(w.Task) && slices.ContainsFunc(w.Steps, record.AttestingStep)
 	served = served || mergeReturn
@@ -242,7 +242,7 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 		return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseMergeReturn,
 			record.TestingWait{Task: w.Task, Entry: entry.Entry.Entry, Tested: pr.HeadSHA, Reason: fact.Reason})
 	}
-	if e.cfg.TestingLeavesCI && w.Stored && found && target.Kind == record.PlaceStep {
+	if w.Stored && found && target.Kind == record.PlaceStep {
 		head, _, err := record.CIFixHeads(ctx, tx, s.taskID)
 		if err != nil {
 			return intake.Result{}, err

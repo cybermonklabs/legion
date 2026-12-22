@@ -267,7 +267,7 @@ test.each([
             end_commit: HEAD_Y,
             fix_check: "k-ci",
             id: "fix-1",
-            ...(checks ? { fix_checks: checks } : {}),
+            ...(checks ? { fix_checks: [...checks] } : {}),
             start_commit: HEAD_X,
           }),
           record({

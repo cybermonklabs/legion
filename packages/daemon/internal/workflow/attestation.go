@@ -10,9 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -68,85 +66,6 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 		}
 	}
 	return true
-}
-
-func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
-	inputs, ready := stored.JoinInputs(task.Task)
-	if !ready {
-		return false
-	}
-	for id, head := range inputs {
-		if task.JoinedInputs[id] != head && task.JoinedHead != head {
-			return false
-		}
-	}
-	return true
-}
-
-// A final head is the head of the last own-step pass, not a branch tip an ancestry read found, and
-// it counts only where a read of it stands for the inputs the task needs now (record.StoredPlan.
-// ReadStands).
-func (e *Engine) passedHeadCurrent(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) (bool, error) {
-	if !stored.ReadStands(task, evidence) {
-		return false, nil
-	}
-	s, _ := scopeOn(issue, stored, task.Task)
-	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return err == nil && (pr == nil || pr.HeadSHA == task.JoinedHead), err
-}
-
-func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	for {
-		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-		if err != nil || stored == nil || !stored.TaskAttestations {
-			return err
-		}
-		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		changed := false
-		if err := e.tellAttestedHeads(ctx, tx, issue, stored, evidence); err != nil {
-			return err
-		}
-		for _, task := range stored.Tasks {
-			if task.State == record.TaskPassed {
-				if err := e.queueAttestationRead(ctx, tx, issue, stored, task, evidence); err != nil {
-					return err
-				}
-			}
-			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
-				!taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-				!containsAttestationHeads(stored, task, evidence) {
-				continue
-			}
-			done, err := e.inputsDone(ctx, tx, issue, stored, task)
-			if err != nil {
-				return err
-			}
-			if !done {
-				continue
-			}
-			current, err := e.passedHeadCurrent(ctx, tx, issue, stored, task, evidence)
-			if err != nil {
-				return err
-			}
-			if !current {
-				continue
-			}
-			s, _ := scopeOn(issue, stored, task.Task)
-			if err := e.moveTask(ctx, tx, &s, phase.Done, task.Place, record.TaskDone); err != nil {
-				return err
-			}
-			if _, err := e.putScope(ctx, tx, &s); err != nil {
-				return err
-			}
-			changed = true
-		}
-		if !changed {
-			return nil
-		}
-	}
 }
 
 // approveAttestation records the final reviewer evidence before transition can open the sink's
@@ -386,70 +305,6 @@ func (e *Engine) requeueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	return e.startWaited(ctx, tx, s, s.walk.endingRole(s.walk.placePhase()), task.WaitedStart, startMarks{})
 }
 
-// mergeAttested runs before arrive: a move can take an already-merged PR and start its retro.
-// The task that merges stands as merged at its gate once its own pull request merged: no read of
-// its head can send merged work back, so its gate opens on the other tasks alone, and asks no read
-// of its head (rule 7b). Otherwise the read of its head is asked at once, while another task still
-// runs.
-func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
-	if s.plan == nil || !s.plan.TaskAttestations {
-		return true, nil
-	}
-	if err := e.finishAttested(ctx, tx, s.issue); err != nil {
-		return false, err
-	}
-	stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
-	if err != nil {
-		return false, err
-	}
-	s.plan = stored
-	task, _ := stored.TaskOf(s.walk.Task)
-	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
-	if err != nil {
-		return false, err
-	}
-	if !merged {
-		if err := e.queueAttestationRead(ctx, tx, s.issue, stored, task, evidence); err != nil {
-			return false, err
-		}
-	}
-	// The other tasks are every task the one that merges needs, so this decides its inputs too.
-	for _, other := range stored.Tasks {
-		if other.Task == s.walk.Task {
-			continue
-		}
-		if done, err := e.inputDone(ctx, tx, s.issue, stored, other); err != nil || !done {
-			return false, err
-		}
-	}
-	if merged {
-		return true, nil
-	}
-	if e.cfg.TestingLeavesCI {
-		fix, _, err := record.CIFixHeads(ctx, tx, task.ID)
-		if err != nil || fix != "" {
-			return false, err
-		}
-		pr, err := e.scopePullRequestRow(ctx, tx, *s)
-		if err != nil {
-			return false, err
-		}
-		states, err := e.taskCIStates(ctx, tx, *s, pr)
-		if err != nil || coreworkflow.CIWaitsForChecks(states) {
-			return false, err
-		}
-	}
-	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
-		!containsAttestationHeads(stored, task, evidence) {
-		return false, nil
-	}
-	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
-}
-
 // ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
 // it (record.IssueMerged). A merge into another issue's branch is no such merge.
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
@@ -469,20 +324,6 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		return false, nil
 	}
 	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
-}
-
-// inputsDone is whether each task that task needs holds it no more (inputDone).
-func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
-	for _, id := range task.Needs {
-		need, ok := stored.TaskOf(id)
-		if !ok {
-			return false, nil
-		}
-		if done, err := e.inputDone(ctx, tx, issue, stored, need); err != nil || !done {
-			return false, err
-		}
-	}
-	return true, nil
 }
 
 // returnable is the tasks of failed that a failure can send back: each whose own pull request has
@@ -657,45 +498,6 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
-func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
-	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
-		if task.JoinedHead != head && task.JoinedInputs[key] != head {
-			return false
-		}
-	}
-	return true
-}
-
-// queueAttestationRead asks the ancestry read of task's own head where no read of it stands for the
-// inputs it needs now, its needs are done, and its place has a run of its own.
-func (e *Engine) queueAttestationRead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) error {
-	if stored.ReadStands(task, evidence) {
-		return nil
-	}
-	if done, err := e.inputsDone(ctx, tx, issue, stored, task); err != nil || !done {
-		return err
-	}
-	run, own, err := e.ownRun(ctx, tx, issue, task)
-	if err != nil || !own {
-		return err
-	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: task.Task, Attempt: task.JoinAttempt,
-		ReadAttestations: true, AttestationPosition: task.Place.Position, AttestationEntry: run.Entry.Entry}
-	queued, err := e.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
-	if err != nil || queued {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, read)
-}
-
-// ownRun is the latest run of task's place and whether it is task's own. The record keeps runs of
-// a place across generations, and a plan carried into a generation that ran none of it has none of
-// its own: a read fenced on another generation's run is never applied (record.PlanTask.ReadsRun).
-func (e *Engine) ownRun(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.PlanTask) (record.Run, bool, error) {
-	run, found, err := e.store.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
-	return run, err == nil && found && run.Ref.Task() == task.ID, err
-}
-
 func (e *Engine) attestationJoined(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask, fact intake.TaskJoined) (intake.Result, error) {
 	if !stored.TaskAttestations || task.JoinAttempt != fact.Attempt || task.BranchOf(issue.Key) != fact.Branch ||
 		!slices.Equal(task.Needs, fact.Needs) || fact.Head == "" ||
@@ -809,23 +611,6 @@ func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issu
 			"Your step and session are unchanged. Decide when to take this head. Preserve your own commits.", input, issue.Key, verdict, head, source, id)
 		if err := e.enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: recipient.Role, Claim: recipient.Claim, Body: body}); err != nil {
 			return err
-		}
-	}
-	return nil
-}
-
-func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, evidence []record.Attestation) error {
-	for _, task := range stored.Tasks {
-		if !stored.Implements(task.Task) || !task.State.StepsPassed() {
-			continue
-		}
-		for _, a := range evidence {
-			if a.Task != task.Task || a.SourceHead != task.PassedHead || a.Verdict != "pass" {
-				continue
-			}
-			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
