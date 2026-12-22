@@ -49,6 +49,7 @@ go_test(
         "carried_unmerged_table_test.go",
         "child_boundary_test.go",
         "draft_linked_table_test.go",
+        "entry_carriers_test.go",
         "first_join_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",
