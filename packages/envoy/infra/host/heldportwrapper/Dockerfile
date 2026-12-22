@@ -11,8 +11,7 @@ ARG BASE
 FROM ${BASE} AS base
 
 # Go version must match packages/envoy/infra/go.mod and the smoke image's Go SDK.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS wrapper
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS wrapper
 
 WORKDIR /src/packages/envoy/infra
 
