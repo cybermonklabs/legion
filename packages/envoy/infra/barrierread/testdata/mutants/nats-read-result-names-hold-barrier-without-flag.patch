@@ -1,6 +1,7 @@
 # nats-read-result-names-hold-barrier-without-flag: without --role-lease-keys the barrier read returns the covering result when a static user admits $KV.envoy_role_leases.hold.barrier.
 # package: ./infra/barrierread/
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier-hand-written/without-flag
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
 @@ -211,6 +211,9 @@

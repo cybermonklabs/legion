@@ -1,5 +1,6 @@
-# nats-read-covers-dropped-rebuilt-key-without-flag: the barrier read holds the static users to $KV.envoy_role_leases.dropped.rebuilt.> without --role-lease-keys.
+# nats-read-covers-dropped-rebuilt-key-without-flag: the barrier read holds the static users to $KV.envoy_role_leases.dropped.rebuilt.> without --role-lease-keys, so the read the held command runs refuses a hand-written user that admits it, and a user core renders that admits it.
 # package: ./infra/barrierread/
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt-hand-written/without-flag
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/without-flag
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go

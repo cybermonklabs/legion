@@ -1,4 +1,4 @@
-# nats-read-result-text-drops-line: the pass as the command prints it (Result.String) drops the line naming the role-lease keys every static user refuses.
+# nats-read-result-text-drops-line: the pass as the command prints it (Result.String) drops the line naming the role-lease keys every static user refuses, so a barrier read's pass under --role-lease-keys prints none of the keys it covered.
 # package: ./infra/cmd/envoy-infra/
 # must fail: TestTheBarrierReadCommandRunsTheRead
 --- a/packages/envoy/infra/barrierread/read.go

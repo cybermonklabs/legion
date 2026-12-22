@@ -130,8 +130,9 @@ func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
 
 // Under --role-lease-keys the barrier read also holds every rendered static user, hand-written
 // ones included, to the three role-lease keys, by condition 1's rule. Each fault row's only fault
-// is one user that admits exactly one key: with the flag it is refused, naming the key and the
-// user; without it the read passes and its result names no coverage. A stack where
+// is one user that admits exactly one key: a user written by hand for each key, in each form
+// nats-server reads, and one core renders for two of them. With the flag it is refused, naming the
+// key and the user; without it the read passes and its result names no coverage. A stack where
 // every user refuses the keys passes with the flag, its result naming that it covered them.
 func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
 	keyUser := func(allow string) core.User {
@@ -143,7 +144,9 @@ func TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag(t *testing.T) {
 		name, authConf, user, key string
 	}{
 		{"dropped-rebuilt", releaseRender(t, keyUser("$KV.envoy_role_leases.dropped.>")), "example-lease-writer", keys[0]},
+		{"dropped-rebuilt-hand-written", handWritten(`["notifications.github.>", "$KV.envoy_role_leases.dropped.>"]`), "example-hand", keys[0]},
 		{"hold-barrier", releaseRender(t, keyUser("$KV.envoy_role_leases.hold.*")), "example-lease-writer", keys[1]},
+		{"hold-barrier-hand-written", handWritten(`{ allow: "$KV.envoy_role_leases.hold.*" }`), "example-hand", keys[1]},
 		{"accounts-moved", handWritten(`"$KV.envoy_role_leases.accounts.>"`), "example-hand", keys[2]},
 		{"every-user-refuses", releaseRender(t, operator(append(requiredSubjects(), keys...)...)), "", ""},
 	} {

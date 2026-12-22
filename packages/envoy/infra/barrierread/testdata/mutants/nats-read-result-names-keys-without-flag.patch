@@ -1,9 +1,13 @@
 # nats-read-result-names-keys-without-flag: the barrier read's result names the role-lease keys covered without --role-lease-keys.
 # package: ./infra/barrierread/
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/dropped-rebuilt-hand-written/without-flag
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier/without-flag
+# must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/hold-barrier-hand-written/without-flag
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/accounts-moved/without-flag
 # must fail: TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag/every-user-refuses/without-flag
+# package: ./infra/cmd/envoy-infra/
+# must fail: TestTheBarrierReadCommandRunsTheRead
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
 @@ -211,7 +211,7 @@
