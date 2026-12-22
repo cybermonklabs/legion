@@ -113,7 +113,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 // An edit past the decode cap whose tree introduces a content shape, a list in a requirement this
 // process creates (stageCreation), stores the document's read floor in the transaction that stores
 // the rebuilt seed in place of the history (recordLiveOperation), so the seed commits with its
-// floor already stored and no process serves the list to a page below its read version.
+// floor already stored, and the storage guard refuses a write of an earlier build to it from then.
 func TestAnEditPastTheDecodeCapStoresTheFloorFirst(t *testing.T) {
 	// Not parallel: it holds a history of a million items, and the edit creates the list
 	// (stageCreation), which is the whole process's.

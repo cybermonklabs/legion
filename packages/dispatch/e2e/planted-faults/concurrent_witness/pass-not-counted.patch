@@ -1,16 +1,16 @@
-A pass of the schema-admission re-check runs and closes what the fleet no longer admits, but is
-not counted. TestASchemaRecheckPassRaisesTheServedCountByOne fails ("after one pass that closed
-nothing the hook serves ... want 1 passes") and so does TestTheServersOwnRecheckRaisesTheServedCount
-(docs/testhooks_schema_admission_test.go); every concurrent-witness row that reaches the re-check
-fails its wait for one at three live windows (e2e/witness/recheck.ts), and the 5 rows that reach
-none pass, as under recheck-never-runs.patch.
+A pass of the schema-admission re-check runs and closes what the fleet no longer admits and each
+socket whose word on creation changed, but is not counted. TestAdmissionRecheckCountsEachPassAndTheSocketsItClosed
+(docs/schema_admission_test.go) fails at its first counted pass, and so does
+TestAHeldRecheckRunsNoPassUntilReleased (docs/testhooks_schema_admission_test.go) once released;
+every concurrent-witness row that reaches the re-check fails its wait for one at three live windows
+(e2e/witness/recheck.ts), and the 5 rows that reach none pass, as under recheck-never-runs.patch.
 
 --- a/packages/envoy/internal/dispatch/docs/schema_admission.go
 +++ b/packages/envoy/internal/dispatch/docs/schema_admission.go
-@@ -216,7 +216,6 @@
- 			"fleet_min_schema_version", fleet.minVersion, "fleet_max_schema_creatable", fleet.maxCreatable)
+@@ -255,7 +255,6 @@ func (s *Service) recheckSchemaAdmissions(ctx context.Context) error {
+ 			"room", admission.key.room, "creation_held", hold.Held())
  	}
- 	s.schemaRechecks.closed.Add(int64(len(revoked)))
+ 	s.schemaRechecks.closed.Add(int64(len(revoked) + len(changed)))
 -	s.schemaRechecks.passes.Add(1)
  	return nil
  }
