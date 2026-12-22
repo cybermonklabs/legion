@@ -654,7 +654,7 @@ func wireAnswer(w http.ResponseWriter, status int, body any) {
 
 // client is the daemon's Dispatch client against this Dispatch.
 func (d *wireDispatch) client() *dispatch.HTTPClient {
-	return dispatch.New(d.server.URL, nil)
+	return dispatch.New(d.server.URL, DaemonAPIVersion(), nil)
 }
 
 // movedAtWrite is a person's move of key to status that lands as the next PATCH of key arrives,
