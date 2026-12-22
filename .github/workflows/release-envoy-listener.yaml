@@ -867,6 +867,8 @@ jobs:
       id-token: write
       attestations: write
       actions: write
+    outputs:
+      published: ${{ steps.release.outcome == 'success' }}
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
@@ -1177,3 +1179,41 @@ jobs:
             sleep "$wait"
           done
           echo "$IMAGE:$VERSION names $DIGEST"
+
+  # Run dependency code only after publication, in a separate read-only job.
+  compare_previous_release:
+    needs: release_publish
+    if: ${{ !cancelled() && needs.release_publish.outputs.published == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    cache-mode: none
+    steps:
+      - *release_checkout
+      - *release_history
+      - name: Find the previous Envoy release
+        id: previous
+        run: |
+          set -euo pipefail
+          previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
+            --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
+          if [[ -z "$previous" ]]; then
+            echo "::warning::No earlier Envoy release is in the history of $GITHUB_SHA; skipping the comparison."
+            exit 0
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
+          printf 'Comparing %s with %s (%s)\n' "$GITHUB_SHA" "$previous" "$commit"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-bazel
+        if: steps.previous.outputs.commit != ''
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+      - name: Compare this release with the previous release
+        if: steps.previous.outputs.commit != ''
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.commit }}
+        run: |
+          bazel test --config=ci --repo_env="TWO_BUILDS_PREVIOUS=$PREVIOUS" \
+            //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
