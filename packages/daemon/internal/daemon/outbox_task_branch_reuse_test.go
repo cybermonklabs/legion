@@ -644,19 +644,18 @@ func TestReusedRefMovesOnlyWithProofAndLeavesAnInterposedPullRequestForTheArchit
 			if err != nil {
 				t.Fatal(err)
 			}
-			row := record.OutboxRow{Issue: issue.Key}
-			err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
+			err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
 			if tc.retryList {
 				if err == nil || !listFailed.Load() || !moved.Load() {
 					t.Fatalf("first preparation answered %v, want the post-move list failure", err)
 				}
-				err = rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource)
+				err = rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource)
 			}
 			if err != nil {
 				t.Errorf("start of %s answered %v; want no hold", branch, err)
 			}
 			if tc.replay {
-				if err := rig.runner.startTaskRef(t.Context(), row, github, repo, &issue, 1, branch, refSource); err != nil {
+				if err := rig.runner.startTaskRef(t.Context(), github, repo, &issue, 1, branch, refSource); err != nil {
 					t.Fatalf("replay the completed move of %s: %v", branch, err)
 				}
 			}

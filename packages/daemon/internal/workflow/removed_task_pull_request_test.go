@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -68,8 +69,8 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 // version's transaction. Task a runs its tester's step on the issue's branch the fixture gives it,
 // b stopped before its first step with its open pull request #2 on its own branch, and z, the
 // task that merges, waits on both. Version 2 removes b: one row closes #2 with the comment
-// `Task b was removed from the plan.`, and the record holds no row of #2. Version 3 cannot
-// re-add b until its work has a disposition. A late close or reopen of #2 moves no task.
+// `Task b was removed from the plan.`, and the record holds no row of #2. Version 3 re-adds b
+// and tells the architect about #2. A late close or reopen of #2 moves no task.
 //
 // Without closing and retiring #2 during removal, it stays on the record or its reopen writes
 // it back. Without saving the pull request number, the re-add cannot tell the owner about #2.
@@ -106,8 +107,11 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		t.Fatalf("the record holds %d rows of b's pull request #2 after version 2 removed b, want none", rows)
 	}
 
-	requireReaddRefused(t, apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))), bBranch, "pull request #2")
+	readd := laterVersion(t, root.Key, root.Generation, 3,
+		aBlock, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "a", "b"))
+	mustTake(t, "re-add b", apply("version-3", readd))
+	mustTake(t, "replay version 3", apply("version-3-again", readd))
+	requireReaddNotice(t, pool, root.Key, bBranch, "pull request #2")
 	closeOf2 := func(id string, at time.Time) {
 		t.Helper()
 		tasks, rows := tasksOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key)
@@ -115,8 +119,8 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 		if now := tasksOf(t, pool, engine, root.Key); !reflect.DeepEqual(now, tasks) {
 			t.Fatalf("the tasks of %s after the close of #2:\n %+v\nwant them as they stood:\n %+v", root.Key, now, tasks)
 		}
-		if _, found := tasks["b"]; found {
-			t.Fatal("the refused plan re-added task b")
+		if _, found := tasks["b"]; !found {
+			t.Fatal("version 3 did not re-add task b")
 		}
 		if got := pullRequestRows(t, pool, 2); got != 0 {
 			t.Fatalf("the record holds %d rows of #2 after its close, want none", got)
@@ -138,14 +142,18 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 
 // A removal must not erase a run or a started place. The run has no started place;
 // the started place has no run, so neither evidence source can stand in for the other.
-func TestRegisterPlanChecksTheWorkOfARemovedTask(t *testing.T) {
+func TestRegisterPlanTellsTheArchitectAboutTheWorkOfARemovedTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		work string
+		name    string
+		run     bool
+		started bool
+		unkept  bool
+		work    []string
 	}{
-		{name: "step run", work: "run of step 1"},
-		{name: "started place without a run", work: "started"},
+		{name: "step run", run: true, work: []string{"run of step 1"}},
+		{name: "started place without a run", started: true, work: []string{"started"}},
+		{name: "recorded run and unkept commits", run: true, unkept: true, work: []string{"run of step 1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,12 +162,12 @@ func TestRegisterPlanChecksTheWorkOfARemovedTask(t *testing.T) {
 			root := stepRoot(t, pool, phase.Testing)
 			a := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
 			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskStopped}
-			if tc.name == "started place without a run" {
+			if tc.started {
 				b.place = stepPlace(1)
 			}
 			z := planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a", "b"}, state: record.TaskWaiting}
 			seedTasks(t, pool, root.Key, root.Generation, a, b, z)
-			if tc.name == "step run" {
+			if tc.run {
 				seedRun(t, pool, root.Key, root.Generation, "b", 1, wakeTokenOf(t, root.Key, claim.RoleImplementer), false)
 			}
 			apply := applyFacts(t, pool, engine)
@@ -167,23 +175,35 @@ func TestRegisterPlanChecksTheWorkOfARemovedTask(t *testing.T) {
 			mustTake(t, "remove b", apply("remove-b", laterVersion(t, root.Key, root.Generation, 2,
 				aBlock, keyed(t, "z", "", z.steps, "a"))))
 			fact := laterVersion(t, root.Key, root.Generation, 3, aBlock, keyed(t, "b", "", b.steps), keyed(t, "z", "", z.steps, "a", "b"))
-			result := apply("readd-b", fact)
-			requireReaddRefused(t, result, "legion/LEGION-208.b", tc.work)
-			if _, found := tasksOf(t, pool, engine, root.Key)["b"]; found {
-				t.Fatal("the refused plan re-added task b")
+			const branch = "legion/LEGION-208.b"
+			work := tc.work
+			if tc.unkept {
+				head, commit := strings.Repeat("a", 40), strings.Repeat("b", 40)
+				fact.Readded = map[string]intake.PlanRefRead{branch: {
+					ReaddedRef: record.ReaddedRef{Head: head, Start: strings.Repeat("c", 40)}, Unkept: []string{commit},
+				}}
+				work = append(work, head, commit)
+			}
+			mustTake(t, "re-add b", apply("readd-b", fact))
+			mustTake(t, "replay the version", apply("readd-b-again", fact))
+			requireReaddNotice(t, pool, root.Key, branch, work...)
+			if _, found := tasksOf(t, pool, engine, root.Key)["b"]; !found {
+				t.Fatal("the accepted plan did not re-add task b")
 			}
 		})
 	}
 }
 
-func requireReaddRefused(t *testing.T, result intake.Result, branch, work string) {
+func requireReaddNotice(t *testing.T, pool *pgxpool.Pool, issue, branch string, work ...string) {
 	t.Helper()
-	if result.Refusal == nil || result.Refusal.Code != "PLAN_REFUSED" {
-		t.Fatalf("re-add returned %+v, want PLAN_REFUSED", result)
+	notices := noticesOfKind(t, pool, issue, record.TaskRefKeptNotice)
+	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+		t.Fatalf("notices = %+v, want one for the architect", notices)
 	}
-	for _, want := range []string{"task b", branch, work, "refs/tags/legion-cancelled/<work-id>/<head>", "transfer"} {
-		if !strings.Contains(result.Refusal.Message, want) {
-			t.Errorf("refusal %q does not name %q", result.Refusal.Message, want)
+	reason := notices[0].Reason
+	for _, want := range append([]string{"task b", branch, "refs/tags/legion-cancelled/<work-id>/<head>", "transfer"}, work...) {
+		if !strings.Contains(reason, want) {
+			t.Errorf("notice %q does not name %q", reason, want)
 		}
 	}
 }
@@ -284,35 +304,35 @@ func TestAVersionThatReplacesThePlansOneTaskAsksTheArchitectToCloseItsPullReques
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: plan.DefaultTask, steps: []string{"implementer:default"}, agents: []claim.Agent{"impl-default"}, state: record.TaskRunning, place: stepPlace(1)})
 	var branch string
 	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
-		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, "x"))
+		branch, err = record.NewStore().AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, record.NewStore(), root.Key, root.Generation, plan.DefaultTask))
 		return err
 	})
 	if branch != claim.IssueBranch(root.Key) {
-		t.Fatalf("x's branch = %q, want the issue's own, %s", branch, claim.IssueBranch(root.Key))
+		t.Fatalf("default's branch = %q, want the issue's own, %s", branch, claim.IssueBranch(root.Key))
 	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: branch, Base: "main", HeadSHA: "head-x", Failing: []string{}})
+		Branch: branch, Base: "main", HeadSHA: "head-default", Failing: []string{}})
 	apply := applyFacts(t, pool, engine)
-	if result := apply("stop-x", ownersStop(t, root, "x")); result.Refusal != nil {
-		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
+	if result := apply("stop-default", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
+		t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 	}
 
 	replacement := laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))
 	mustTake(t, "version 2", apply("version-2", replacement))
 	apply("version-2", replacement)
 	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
-		t.Errorf("pull request closes after replacing x = %+v, want none", closes)
+		t.Errorf("pull request closes after replacing default = %+v, want none", closes)
 	}
 	if notices := noticesOfKind(t, pool, root.Key, record.TaskRefKeptNotice); len(notices) != 1 ||
 		notices[0].Role != claim.RoleArchitect || !strings.Contains(notices[0].Reason, "#42") ||
 		!strings.Contains(notices[0].Reason, "close") || !strings.Contains(notices[0].Reason, "if the work is done") {
-		t.Errorf("notices after replacing x = %+v, want one asking the architect to have the agent close #42 if the work is done", notices)
+		t.Errorf("notices after replacing default = %+v, want one asking the architect to have the agent close #42 if the work is done", notices)
 	}
 	if rows := pullRequestRows(t, pool, 42); rows != 0 {
-		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want none", rows)
+		t.Fatalf("the record holds %d rows of #42 after version 2 replaced default, want none", rows)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		clear, _, err := record.NewStore().PullRequestOpening(t.Context(), tx, "sjawhar/legion", "", 42, root.Key, branch)
@@ -334,6 +354,6 @@ func TestAVersionThatReplacesThePlansOneTaskAsksTheArchitectToCloseItsPullReques
 		return err
 	})
 	if merge != nil {
-		t.Fatalf("the issue's merge after replacing x = %+v, want none", merge)
+		t.Fatalf("the issue's merge after replacing default = %+v, want none", merge)
 	}
 }

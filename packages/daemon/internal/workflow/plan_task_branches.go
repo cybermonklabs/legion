@@ -58,26 +58,30 @@ func heldTaskBranch(task, branch, holder string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s needs branch %s, which task %s holds", task, branch, holder)}
 }
 
-const earlierTaskRemedy = "Record the earlier work's disposition first: have the worker push the archival tag refs/tags/legion-cancelled/<work-id>/<head> for a cancellation, or record a transfer to another task."
+const earlierTaskRemedy = "Preserve the earlier work: have an agent push refs/tags/legion-cancelled/<work-id>/<head> as an archival tag for a cancellation, or record a transfer to another task."
 
-func (e *Engine) checkReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) ([]plan.Refusal, error) {
+type readdedTask struct {
+	refs   map[string]intake.PlanRefRead
+	notice string
+}
+
+func (e *Engine) readReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) error {
 	if given.issue == nil || given.stored == nil {
-		return nil, nil
+		return nil
 	}
 	removed, err := record.RemovedPlanTasks(ctx, tx, fact.Issue, fact.Generation, given.version.Added)
 	if err != nil || len(removed) == 0 {
-		return nil, err
+		return err
 	}
 	choices, err := proposedPlanBranches(ctx, tx, given)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	given.readded = make(map[string]map[string]intake.PlanRefRead, len(removed))
-	var refusals []plan.Refusal
+	given.readded = make(map[string]readdedTask, len(removed))
 	for _, task := range given.tasks {
 		earlier, ok := removed[task.Task]
 		if !ok {
@@ -107,10 +111,9 @@ func (e *Engine) checkReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.P
 		for _, number := range slices.Compact(pulls) {
 			work = append(work, "pull request #"+strconv.Itoa(number))
 		}
+		var reasons []string
 		if len(work) != 0 {
-			refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-				"Cannot re-add task %s: its earlier work on %s includes %s. %s", task.Task, earlier.Branch, strings.Join(work, ", "), earlierTaskRemedy)})
-			continue
+			reasons = append(reasons, fmt.Sprintf("Its earlier work on %s includes %s.", earlier.Branch, strings.Join(work, ", ")))
 		}
 		refs := make(map[string]intake.PlanRefRead, len(branches))
 		for _, branch := range branches {
@@ -118,15 +121,22 @@ func (e *Engine) checkReaddedTasks(ctx context.Context, tx pgx.Tx, fact intake.P
 			if !ok || read.Unread {
 				read.ReaddedRef = record.ReaddedRef{Unread: true}
 			} else if len(read.Unkept) != 0 {
-				refusals = append(refusals, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-					"Cannot re-add task %s: %s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s. %s",
-					task.Task, branch, read.Head, strings.Join(read.Unkept, ", "), earlierTaskRemedy)})
+				reasons = append(reasons, fmt.Sprintf(
+					"%s at %s holds commits not kept by the new start, a recorded Legion merge or a need: %s.",
+					branch, read.Head, strings.Join(read.Unkept, ", ")))
+				// The start is a proof that the observed tip may be replaced, not just the base we compared.
+				read.Start = ""
 			}
 			refs[branch] = read
 		}
-		given.readded[task.Task] = refs
+		readded := readdedTask{refs: refs}
+		if len(reasons) != 0 {
+			readded.notice = fmt.Sprintf("Plan version %d re-added task %s. %s %s",
+				fact.Plan.Version, task.Task, strings.Join(reasons, " "), earlierTaskRemedy)
+		}
+		given.readded[task.Task] = readded
 	}
-	return refusals, nil
+	return nil
 }
 
 func rememberRemovedTasks(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, stored *record.StoredPlan, removed []string, prs []record.PullRequest) error {

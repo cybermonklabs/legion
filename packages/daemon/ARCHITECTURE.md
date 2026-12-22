@@ -97,10 +97,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - At its first start, a task takes `legion/<KEY>.<task slug>`, except `default` takes `legion/<KEY>` when no other task keeps that ref, and `legion/<KEY>.default` when another task (a legacy task, or one a re-admission continues) keeps it.
   An assigned branch, including a numbered branch or an existing pull request's branch, stays with its task.
-  Registration refuses to re-add a removed task when the record shows earlier work without a disposition, or when GitHub shows commits that the new start, a recorded merge or a need does not keep.
+  When a plan re-adds a removed task, Legion tells the architect once about any earlier work or unkept commits it finds. An agent can archive a cancellation or record a transfer to another task.
   If GitHub cannot verify that ref at registration, Legion takes the version and reports the ref as unverified; that task's branch preparation waits until the earlier work is proved kept, and other tasks go on.
-  When registration verifies the ref, Legion resets it only from the tip it read; a later push belongs to the new task, which starts with the ref as found and tells its architect.
-  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits, closes that pull request, and tells the architect.
+  Legion moves a verified ref only if the earlier work is kept and the tip still matches the registration read. Otherwise it tells the architect that the task starts on the ref as found.
+  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
+  Legion also tells the architect about a pull request still open on the issue's own branch when a plan replaces its only task. An agent closes it if the work is done.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.

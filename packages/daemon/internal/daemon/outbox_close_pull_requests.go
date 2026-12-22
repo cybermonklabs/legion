@@ -5,8 +5,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -33,34 +31,29 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 	if err != nil {
 		return err
 	}
+	recorded, err := issue.Repository()
+	if err != nil {
+		return err
+	}
 	for _, number := range payload.Numbers {
-		closed, err := r.closeTaskPullRequest(ctx, row, github, repo, &issue, number, payload.Comment)
-		if err != nil {
+		failed := func(err error) error {
 			return fmt.Errorf("close the pull request #%d of a task of %s: %w", number, issue.Key, err)
 		}
-		if !closed {
+		open, err := ghbranch.PullRequestOpen(ctx, github, repo, number)
+		if err != nil {
+			return failed(err)
+		}
+		if !open {
 			continue
+		}
+		if err := r.closeComment(ctx, row, issue.Key, github, repo, recorded, number, payload.Comment); err != nil {
+			return failed(err)
+		}
+		if err := ghbranch.ClosePullRequest(ctx, github, repo, number); err != nil {
+			return failed(err)
 		}
 		r.log.Info("outbox closed the pull request of a task of the issue", "row", row.ID, "issue", issue.Key, "pullRequest", number,
 			"comment", payload.Comment)
 	}
 	return nil
-}
-
-func (r *outbox) closeTaskPullRequest(ctx context.Context, row record.OutboxRow, github githubrest.Client, repo ghrepo.Repository, issue *record.Issue, number int, comment string) (bool, error) {
-	open, err := ghbranch.PullRequestOpen(ctx, github, repo, number)
-	if err != nil || !open {
-		return false, err
-	}
-	recorded, err := issue.Repository()
-	if err != nil {
-		return false, err
-	}
-	if err := r.closeComment(ctx, row, issue.Key, github, repo, recorded, number, comment); err != nil {
-		return false, err
-	}
-	if err := ghbranch.ClosePullRequest(ctx, github, repo, number); err != nil {
-		return false, err
-	}
-	return true, nil
 }

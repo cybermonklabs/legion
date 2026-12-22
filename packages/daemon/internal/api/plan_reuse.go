@@ -61,8 +61,7 @@ func (s *server) readReaddedRefs(ctx context.Context, key string, generation uin
 		}
 		read.issue = *issue
 		for _, task := range given.Tasks {
-			earlier, found := removed[task.ID]
-			if !found || earlier.Started || len(earlier.RunSteps) != 0 || len(earlier.PullRequests) != 0 {
+			if _, found := removed[task.ID]; !found {
 				continue
 			}
 			refs := record.ReaddTaskRefs(choices[task.ID].Ref, len(task.Needs))

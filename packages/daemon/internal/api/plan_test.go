@@ -32,11 +32,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A re-add can have no recorded work and still leave an independent commit on GitHub.
-// A squash into the default branch or a recorded next-change head keeps that work.
-// A merge into a different base does not. A failed read must not refuse the version,
-// or report the ref as absent: the absent-ref case is the control.
-func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
+// Only work that a valid start does not keep warrants a notice about unkept commits.
+// A failed read is distinct from a missing ref and from a completed comparison.
+func TestRegisterPlanTellsTheArchitectAboutUnkeptCommitsOfAReaddedTask(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-209.a"
 	base, extra, integrate := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
@@ -45,15 +43,15 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 		tip         string
 		status      int
 		failCompare bool
-		reason      string
+		unkept      bool
 		mergedBase  string
 		nextHead    string
 	}{
 		{name: "already kept", tip: base},
 		{name: "no earlier ref", status: http.StatusNotFound},
-		{name: "out of band commit", tip: extra, reason: extra},
+		{name: "out of band commit", tip: extra, unkept: true},
 		{name: "earlier pull request squash-merged into main", tip: extra, mergedBase: "main"},
-		{name: "earlier pull request merged into another base", tip: extra, mergedBase: "release", reason: extra},
+		{name: "earlier pull request merged into another base", tip: extra, mergedBase: "release", unkept: true},
 		{name: "recorded next-change merge holds the tip", tip: extra, nextHead: integrate},
 		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable},
 		{name: "GitHub cannot compare a read head", tip: extra, failCompare: true},
@@ -115,48 +113,60 @@ func TestRegisterPlanChecksTheHeadOfAReaddedTask(t *testing.T) {
 			if reads := headReads.Load(); reads != 1 {
 				t.Errorf("GitHub reads of %s = %d, want exactly one", branch, reads)
 			}
-			if tc.reason == "" {
-				if answer.Code != http.StatusOK {
-					t.Fatalf("register without unkept work = %d %s, want 200", answer.Code, answer.Body)
-				}
-				var taken PlanRegisterResponse
-				decodeInto(t, answer, &taken)
-				if taken.Plan.Version != 3 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" {
-					t.Fatalf("register answered %+v, want version 3 with task a", taken.Plan)
-				}
-				var wantUnverified []string
-				if tc.status == http.StatusServiceUnavailable || tc.failCompare {
-					wantUnverified = []string{branch}
-				}
-				if got := taken.Plan.Tasks[0].UnverifiedRefs; !slices.Equal(got, wantUnverified) {
-					t.Errorf("task a's unverified refs = %v, want %v", got, wantUnverified)
-				}
-				wantHead := tc.tip
-				if len(wantUnverified) != 0 {
-					wantHead = ""
-				}
-				var checked string
-				err := h.store.Pool().QueryRow(t.Context(), `select readded_refs->($1::text)->>'head' from plan_tasks
-					where issue = 'LEGION-209' and generation = 1 and task = 'a'`, branch).Scan(&checked)
-				if err != nil || checked != wantHead {
-					t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, wantHead)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register = %d %s, want 200", answer.Code, answer.Body)
+			}
+			var taken PlanRegisterResponse
+			decodeInto(t, answer, &taken)
+			if taken.Plan.Version != 3 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" {
+				t.Fatalf("register answered %+v, want version 3 with task a", taken.Plan)
+			}
+			var wantUnverified []string
+			if tc.status == http.StatusServiceUnavailable || tc.failCompare {
+				wantUnverified = []string{branch}
+			}
+			if got := taken.Plan.Tasks[0].UnverifiedRefs; !slices.Equal(got, wantUnverified) {
+				t.Errorf("task a's unverified refs = %v, want %v", got, wantUnverified)
+			}
+			wantHead := tc.tip
+			if len(wantUnverified) != 0 {
+				wantHead = ""
+			}
+			var checked, provedStart string
+			err := h.store.Pool().QueryRow(t.Context(), `select readded_refs->($1::text)->>'head', readded_refs->($1::text)->>'start'
+				from plan_tasks where issue = 'LEGION-209' and generation = 1 and task = 'a'`, branch).Scan(&checked, &provedStart)
+			if err != nil || checked != wantHead {
+				t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, wantHead)
+			}
+			if tc.unkept && provedStart != "" {
+				t.Errorf("registration recorded %q as a safe start despite the unkept commits", provedStart)
+			}
+			if replay := registerPlan(h, w.root.grant(t), "LEGION-209", childDoc, 3); replay.Code != http.StatusOK {
+				t.Fatalf("replay registration = %d %s, want 200", replay.Code, replay.Body)
+			}
+			rows, err := h.store.Pool().Query(t.Context(), `select payload from outbox
+				where issue = 'LEGION-209' and kind = 'notice' and payload->>'kind' = $1`, record.TaskRefKeptNotice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices, err := pgx.CollectRows(rows, pgx.RowTo[record.Notice])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.unkept {
+				if len(notices) != 0 {
+					t.Errorf("notices = %+v, want none without a verified comparison showing unkept commits", notices)
 				}
 				return
 			}
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("register = %d %s, want 409 PLAN_REFUSED", answer.Code, answer.Body)
+			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+				t.Fatalf("notices = %+v, want one for the architect", notices)
 			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 || refusal.Reasons[0].Task != "a" ||
-				!strings.Contains(refusal.Reasons[0].Reason, branch) || !strings.Contains(refusal.Reasons[0].Reason, tc.reason) {
-				t.Fatalf("refusal = %+v, want a reason naming %s and %s", refusal, branch, tc.reason)
-			}
-			if tc.tip != "" && (!strings.Contains(refusal.Error, "refs/tags/legion-cancelled/<work-id>/<head>") || !strings.Contains(refusal.Error, "transfer")) {
-				t.Errorf("refusal does not give both remedies: %s", refusal.Error)
-			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"b"}) {
-				t.Errorf("the refused registration changed the plan's tasks to %v", got)
+			reason := notices[0].Reason
+			if strings.Count(reason, extra) < 2 || !strings.Contains(reason, branch) ||
+				!strings.Contains(reason, "task a") || !strings.Contains(reason, "refs/tags/legion-cancelled/<work-id>/<head>") ||
+				!strings.Contains(reason, "transfer") {
+				t.Errorf("notice = %q, want the task, ref, head, unkept commit and both remedies", reason)
 			}
 		})
 	}

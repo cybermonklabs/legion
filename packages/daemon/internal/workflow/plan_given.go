@@ -113,7 +113,7 @@ type givenVersion struct {
 	unread     bool
 	version    record.PlanVersion
 	tasks      []record.PlanTask
-	readded    map[string]map[string]intake.PlanRefRead
+	readded    map[string]readdedTask
 	steps      []record.PlanStep
 }
 
@@ -275,10 +275,8 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	} else if len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
-	if refused, err := e.checkReaddedTasks(ctx, tx, fact, &given); err != nil {
+	if err := e.readReaddedTasks(ctx, tx, fact, &given); err != nil {
 		return givenVersion{}, nil, err
-	} else if len(refused) != 0 {
-		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
@@ -577,8 +575,7 @@ type writtenVersion struct {
 
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
-// keeps its steps and standing. Each other changed task takes its new steps. Removed tasks lose
-// their rows and working copies, and their open pull requests close. A version that moves the
+// keeps its steps and standing. Each other changed task takes its new steps. A version that moves the
 // merge away from the task that merges, by removing it or by making another task need it, takes
 // that task out of its merge, so the open retro beside the merge ends first, stopped by the move of
 // the merge (endRetroBesideMerge, record.RetroEndMergeMoved): its run ends at the fact's settle, and
@@ -629,7 +626,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			return writtenVersion{}, err
 		}
 		if given.recorded {
-			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed, prs); err != nil {
+			replacesOnlyTask := len(given.stored.Tasks) == 1 && len(fact.Plan.Tasks) == 1
+			if err := e.closeRemovedPullRequests(ctx, tx, fact, removed, prs, replacesOnlyTask); err != nil {
 				return writtenVersion{}, err
 			}
 			if err := e.queueTaskCopyRemovals(ctx, tx, fact, given.stored, removed); err != nil {
@@ -644,12 +642,12 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		return writtenVersion{}, err
 	}
 	for _, task := range tasks {
-		readRefs := given.readded[task.Task]
-		if len(readRefs) == 0 {
+		readded, ok := given.readded[task.Task]
+		if !ok {
 			continue
 		}
-		refs := make(map[string]record.ReaddedRef, len(readRefs))
-		for branch, read := range readRefs {
+		refs := make(map[string]record.ReaddedRef, len(readded.refs))
+		for branch, read := range readded.refs {
 			refs[branch] = read.ReaddedRef
 			if len(read.RetiredPulls) != 0 {
 				if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
@@ -660,6 +658,11 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
 			return writtenVersion{}, err
 		}
+		if readded.notice != "" {
+			if err := e.notice(ctx, tx, fact.Issue, record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: readded.notice}); err != nil {
+				return writtenVersion{}, err
+			}
+		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
@@ -669,13 +672,18 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, removed []string, prs []record.PullRequest) error {
+func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, removed []string, prs []record.PullRequest, replacesOnlyTask bool) error {
 	for _, pr := range prs {
 		if !slices.Contains(removed, pr.Task) {
 			continue
 		}
 		if pr.State == record.PullRequestOpen {
-			if err := e.enqueue(ctx, tx, fact.Issue, record.TaskPullRequestsClose{Generation: fact.Generation, Numbers: []int{pr.Number},
+			if replacesOnlyTask && pr.Branch == claim.IssueBranch(fact.Issue) {
+				if err := e.notice(ctx, tx, fact.Issue, record.Notice{Kind: record.TaskRefKeptNotice, Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+					"The plan replaced task %s, but pull request #%d is still open on %s. Have an agent close it if the work is done.", pr.Task, pr.Number, pr.Branch)}); err != nil {
+					return err
+				}
+			} else if err := e.enqueue(ctx, tx, fact.Issue, record.TaskPullRequestsClose{Generation: fact.Generation, Numbers: []int{pr.Number},
 				Comment: fmt.Sprintf("Task %s was removed from the plan.", pr.Task)}); err != nil {
 				return err
 			}
@@ -683,7 +691,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 		if err := e.store.DeleteBranchPullRequests(ctx, tx, fact.Issue, pr.Branch); err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: the pull request of a task the plan removed is deleted from the record, and closed where it was open",
+		e.logOnCommit(ctx, "workflow: the pull request of a task the plan removed is deleted from the record",
 			"issue", fact.Issue, "task", pr.Task, "pullRequest", pr.Number, "branch", pr.Branch, "state", pr.State, "version", fact.Plan.Version)
 	}
 	return nil
