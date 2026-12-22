@@ -115,7 +115,7 @@ did not merge there (`endedUnmerged`: its passed head empty, or not on main, `on
 deletes the merged pull request rows; a task that never ran there is the change's own work and is not marked. Each
 added task waits at no act, and nothing starts until the change's gate (`gate`). -/
 def openChange (s : State) (w : List Task) : State :=
-  { s with generation := s.generation + 1, rows := [], runs := [], mergerOwed := false,
+  { s with generation := s.generation + 1, rows := [], runs := [], mergerOwed := [],
            tasks := w.map fun t =>
              { t with endedUnmerged := stepsPassed t && (t.passedHead == "" || !onMain t),
                       state := if t.state == TaskVerifying then TaskDone else t.state } }
@@ -163,7 +163,7 @@ def take (g : Given) (v : Version) : Taken :=
 /-- The no-carry judge: the judge of the close starts a kept request (`startChangeIfDue` into `StartNextChange`) as one
 next change whose plan is not carried, so no task of the plan in force runs in it. -/
 def judgeNoCarry (k : State) : State :=
-  { k with generation := k.generation + 1, rows := [], runs := [], mergerOwed := false, tasks := [] }
+  { k with generation := k.generation + 1, rows := [], runs := [], mergerOwed := [], tasks := [] }
 
 /-- The judge's start (`startChangeIfDue` with `pendingVersion` and `carryVersion`): where the plan in force holds a task
 that waits at no act, a version written while the issue verified added it, and the change carries that plan exactly as

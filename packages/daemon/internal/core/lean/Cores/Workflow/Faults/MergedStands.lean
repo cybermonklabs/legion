@@ -40,9 +40,9 @@ open Workflow SettleAttest
 the own pull request's reading. -/
 def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
-  let (_, ready) := joinInputs settled.tasks t
+  let (_, ready) := joinInputs settled t
   if !implements t && ready && (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t && t.«at» != 0 then
+      !joinedCurrent settled t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -51,7 +51,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || !joinedCurrent settled t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
     return .yield st

@@ -215,7 +215,7 @@ def Readmitted (s s' : State) : Prop :=
       (t'.pullState = PullRequestMerged →
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
-    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
+    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := [],
                   outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
                   openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
                   treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
@@ -251,7 +251,7 @@ The engine starts the run's tasks only after its first step writes the plan (`Fi
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
     s'.evidence = [] ∧ s'.attests = false ∧ s'.outOfWorkflow = false ∧
-    s'.childrenWait = default ∧ s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
+    s'.childrenWait = default ∧ s'.mergerOwed = [] ∧ s'.runningAgents = [] ∧
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
