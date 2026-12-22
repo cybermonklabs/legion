@@ -89,6 +89,7 @@ go_library(
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/commitid",

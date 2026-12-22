@@ -15,7 +15,7 @@ import (
 
 func TestCheckStatesRecoverAPreReleaseTaskBranch(t *testing.T) {
 	r := newCheckStatesRig(t, checkStatesWithCI)
-	if _, err := r.database.Pool.Exec(t.Context(), `update issues set status = 'in_progress' where key = $1`, r.issue); err != nil {
+	if _, err := r.database.Pool.Exec(t.Context(), `update issues set status = 'retro' where key = $1`, r.issue); err != nil {
 		t.Fatal(err)
 	}
 	if heads, err := delivery.TaskCIHeads(t.Context(), r.database.Pool, r.issue); err != nil || len(heads) != 0 {

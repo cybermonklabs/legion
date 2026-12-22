@@ -614,6 +614,18 @@ describe("dispatch steps", () => {
     expect(result.details).toEqual({ issue: "LEG-1", tasks: answer.tasks });
   });
 
+  test("a repair lists all its checks on one line", async () => {
+    const repair = { ...fixRun, fix_checks: ["k-ci", "lint\ncheck"] };
+    const answer: IssueSteps = {
+      issue: "LEG-1",
+      tasks: [{ task: "default", needs: null, document: null, steps: [repair] }],
+    };
+    const { result } = await readSteps(answer);
+    expect(result.text.split("\n")).toHaveLength(2);
+    expect(result.text.endsWith('fix of k-ci "lint\\ncheck"')).toBe(true);
+    expect(result.details).toEqual(answer);
+  });
+
   // The control of the line above: a run that names no check prints no `fix of`, a run whose
   // record holds no commit prints no `at`, and a commit the record does not hold yet prints `-`,
   // as a running run's end commit.

@@ -32,13 +32,13 @@ func (r *Reconciler) recoverTaskBranches(ctx context.Context, writer Writer, c *
 	}
 	if !r.taskBranches.listed {
 		rows, err := r.Pool.Query(ctx, `select i.key from issues i
-			where i.status in ('in_progress', 'testing', 'needs_review') and (
+			where i.status = any($3) and (
 				exists (select 1 from legion_settings s where s.project = i.project_key)
 				or exists (select 1 from artifacts a where a.issue_key = i.key and a.kind = 'doc'
 					and (a.role = $1 or (a.role is null and a.slug = $2
 						and not exists (select 1 from artifact_retirements ar where ar.artifact_id = a.id)))
 					and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)))
-			order by i.key`, model.ArtifactRoleVerification, model.RoleDocumentSlugs[model.ArtifactRoleVerification])
+			order by i.key`, model.ArtifactRoleVerification, model.RoleDocumentSlugs[model.ArtifactRoleVerification], model.IssueStatusesInFlight)
 		if err == nil {
 			r.taskBranches.pending, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}

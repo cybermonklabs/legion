@@ -250,10 +250,11 @@ test("stepTasks draws each planned state the contract names as itself", () => {
 const HEAD_X = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const HEAD_Y = "b2c3d4e5f60718293a4b5c6d7e8f9012345678a1";
 
-// A run carries the commits its task's head was at when it started and when it ended, which the
-// column Commits draws, and a fix carries the CI check it fixes, which the mark "Fix of <check>"
-// names. A run still running holds its start commit alone.
-test("stepTasks gives each run its commits and a fix the check it fixes", () => {
+// The row draws the run's commits and the check or checks the repair took.
+test.each([
+  { checks: undefined, label: "k-ci" },
+  { checks: ["k-ci", "k-lint"], label: "k-ci, k-lint" },
+])("stepTasks gives a repair its commits and check label $label", ({ checks, label }) => {
   const [task] = stepTasks({
     issue: "CORE-1",
     tasks: [
@@ -266,6 +267,7 @@ test("stepTasks gives each run its commits and a fix the check it fixes", () => 
             end_commit: HEAD_Y,
             fix_check: "k-ci",
             id: "fix-1",
+            ...(checks ? { fix_checks: checks } : {}),
             start_commit: HEAD_X,
           }),
           record({
@@ -282,7 +284,7 @@ test("stepTasks gives each run its commits and a fix the check it fixes", () => 
   });
 
   expect(task?.rows.map((row) => [row.id, row.commits, row.fixOf])).toEqual([
-    ["fix-1", { end: HEAD_Y, start: HEAD_X }, "k-ci"],
+    ["fix-1", { end: HEAD_Y, start: HEAD_X }, label],
     ["implement-3", { end: null, start: HEAD_Y }, null],
   ]);
 });
