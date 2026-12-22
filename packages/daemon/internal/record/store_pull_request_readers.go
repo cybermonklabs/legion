@@ -550,11 +550,17 @@ func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, ta
 }
 
 // MergePullRequestRows reads the issue's rows once (issueRows) and answers, of each task of issue
-// that has a merge, its own pull request's row (ownPullRequest, as MergePullRequestRow ranks it):
-// each task of its plan that merges by itself, in task id order, and the one task of a run with no
-// plan rows. A task with no own pull request adds none.
+// that has a merge, the row of its own pull request as the merge door reads it
+// (MergeRunPullRequestRow): each task of its plan that merges by itself, in task id order, and the
+// one task of a run with no plan rows. A task whose place has a run of the generation answers the
+// pull request that run names, open or ended, and none where it names none or the record no longer
+// holds it, so a merged pull request the branch ranks first and the run does not name is no merge
+// of the run's; a task with no run there, and the task of a run with no plan rows, answer the row
+// the branch ranks (ownPullRequest). The runs of every task are read in one statement
+// (taskRunPullRequests). Each answered row names the task it was selected for (PullRequest.Task).
 func (s *Postgres) MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error) {
-	byIssue, err := issueRows(ctx, tx, []string{issue}, fmt.Sprintf("read the merge pull request rows of %s", issue), "MergePullRequestRows")
+	describe := fmt.Sprintf("read the merge pull request rows of %s", issue)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "MergePullRequestRows")
 	if err != nil {
 		return nil, err
 	}
@@ -563,13 +569,28 @@ func (s *Postgres) MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue st
 		return nil, nil
 	}
 	merging := rows[0].merging
+	var runs map[string]taskRun
 	if rows[0].noPlan {
 		merging = []string{""}
+	} else if len(merging) > 0 {
+		byTask, err := taskRunPullRequests(ctx, tx, []string{issue}, "", describe)
+		if err != nil {
+			return nil, err
+		}
+		runs = byTask[issue]
 	}
 	var merges []PullRequest
 	for _, task := range merging {
-		if at := ownPullRequest(rows, task); at >= 0 {
-			merges = append(merges, rows[at].PullRequest)
+		at := -1
+		if run, ran := runs[task]; ran {
+			at = rowNamed(rows, run.named)
+		} else {
+			at = ownPullRequest(rows, task)
+		}
+		if at >= 0 {
+			pr := rows[at].PullRequest
+			pr.Task = task
+			merges = append(merges, pr)
 		}
 	}
 	return merges, nil

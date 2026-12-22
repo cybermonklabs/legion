@@ -232,6 +232,14 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			if own == nil || own.Number != want {
 				t.Fatalf("the run-owned merge row = %+v, want #%d (has an ended run: %t)", own, want, ran)
 			}
+			// The merges of the run's tasks read the same selection (MergePullRequestRows, workflow's
+			// mergesOfRun): with a run, its #41, not the merged #42 the branch ranks first, so #42
+			// opens no production check; before any run, the branch's #42. Each row keeps its task.
+			rows, err := records.MergePullRequestRows(ctx, tx, issue.Key)
+			must(t, err)
+			if len(rows) != 1 || rows[0].Number != want || rows[0].Task != "a" {
+				t.Fatalf("the merges of the run's tasks = %+v, want task a's #%d alone (has an ended run: %t)", rows, want, ran)
+			}
 			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
 			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
 			if claims[0].MergedInMerging != !ran {
