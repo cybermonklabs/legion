@@ -93,6 +93,67 @@ test("Proposed uses warning ink with 4.5:1 text contrast in both schemes", async
   }
 });
 
+test("the general Row follows the captured outline layout without overflow", async ({ page }, info) => {
+  for (const width of [1440, 1024, 885, 390]) {
+    await openRows(page, width);
+    const row = page.getByTestId("general-row");
+    await page.getByRole("button", { name: "Show Proposed", exact: true }).click();
+    const status = part(row, "status").getByText("Proposed", { exact: true });
+    await expect(status).toBeVisible();
+    const words = await box(part(row, "words"));
+    const mark = await box(part(row, "mark"));
+    const actions = await box(part(row, "actions"));
+    const tag = await box(row.getByText("Requirement", { exact: true }));
+    const who = await box(row.getByRole("link", { name: "Robin Diaz", exact: true }));
+    const time = await box(row.locator("time"));
+    const state = await box(status);
+    const frame = await box(row);
+    const at = (name: string) => `${width}px: ${name}`;
+    const middle = (part: { y: number; height: number }) => part.y + part.height / 2;
+
+    expect.soft(mark.x + mark.width, at("mark precedes words")).toBeLessThanOrEqual(words.x + 1);
+    expect.soft(who.x, at("author follows kind")).toBeGreaterThan(tag.x);
+    expect.soft(time.x, at("time follows author")).toBeGreaterThan(who.x);
+    expect.soft(actions.x, at("actions align with words")).toBeCloseTo(words.x, 0);
+    expect.soft(actions.y, at("actions are under words")).toBeGreaterThanOrEqual(
+      words.y + words.height - 1
+    );
+    if (width === 390) {
+      expect.soft(tag.x, at("phone metadata starts below words")).toBeCloseTo(words.x, 0);
+      expect.soft(tag.y, at("phone metadata follows words")).toBeGreaterThan(words.y);
+      expect.soft(state.x, at("phone state follows time")).toBeGreaterThan(time.x);
+      expect
+        .soft(Math.abs(middle(state) - middle(time)), at("phone state shares the metadata line"))
+        .toBeLessThanOrEqual(2);
+    } else {
+      expect.soft(tag.x, at("desktop metadata is right of words")).toBeGreaterThan(
+        words.x + words.width - 1
+      );
+      expect
+        .soft(tag.y, at("desktop metadata starts with words"))
+        .toBeLessThan(words.y + words.height);
+      expect.soft(state.y, at("desktop status sits below attribution")).toBeGreaterThanOrEqual(
+        tag.y + tag.height - 1
+      );
+    }
+    for (const place of [words, mark, actions, tag, who, time, state]) {
+      expect.soft(place.x + place.width, at("each part stays within the row")).toBeLessThanOrEqual(
+        frame.x + frame.width + 1
+      );
+    }
+    expect
+      .soft(
+        await row.evaluate((node) => node.scrollWidth - node.clientWidth),
+        at("no horizontal overflow")
+      )
+      .toBeLessThanOrEqual(1);
+    await info.attach(`general-layout-${width}`, {
+      body: JSON.stringify({ frame, words, mark, actions, tag, who, time, state }),
+      contentType: "application/json",
+    });
+  }
+});
+
 test("the row keeps its words and first action still when its status changes", async ({ page }) => {
   test.setTimeout(60_000);
   for (const scheme of SCHEMES) {
@@ -105,15 +166,6 @@ test("the row keeps its words and first action still when its status changes", a
       await expect(edits, `${scheme}/${width}: initial edit count`).toHaveText("Edits: 0");
       const titleAt = await box(words);
       const actionAt = await box(action);
-      const attributionAt = await box(part(row, "attribution"));
-      const statusAt = await box(part(row, "status"));
-      if ((await box(row)).width < 900) {
-        expect(statusAt.y).toBeGreaterThanOrEqual(titleAt.y + titleAt.height);
-        expect(attributionAt.y).toBeGreaterThanOrEqual(statusAt.y + statusAt.height);
-      } else {
-        expect(attributionAt.y).toBe(titleAt.y);
-        expect(statusAt.y).toBe(titleAt.y);
-      }
       const changes = [
         ["Pending", "Pending"],
         ["Saving", "Saving…"],
@@ -213,6 +265,9 @@ test("issue rings use the reviewed palette and a 3:1 in-progress outline", async
           .toBeGreaterThanOrEqual(3);
       }
     }
+    const check = forms.getByRole("img", { name: "Done", exact: true }).locator("path");
+    const witness = await paintWitness(check, "stroke", scheme === "light" ? "#fff" : "#020618");
+    expect.soft(witness.ink, `${scheme} Done check paint`).toEqual(witness.expectedInk);
   }
 });
 

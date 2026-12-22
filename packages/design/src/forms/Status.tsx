@@ -24,7 +24,7 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
   issue: {
     triage: {
       word: "Triage",
-      tone: "text-text-muted",
+      tone: "text-issue-ring-idle",
       shape: (
         <>
           {DASHED_RING}
@@ -34,7 +34,7 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
     },
     icebox: {
       word: "Icebox",
-      tone: "text-text-muted",
+      tone: "text-issue-ring-idle",
       shape: (
         <>
           {DASHED_RING}
@@ -42,11 +42,11 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
         </>
       ),
     },
-    backlog: { word: "Backlog", tone: "text-text-muted", shape: DASHED_RING },
-    todo: { word: "Todo", tone: "text-text-muted", shape: RING },
+    backlog: { word: "Backlog", tone: "text-issue-ring-idle", shape: DASHED_RING },
+    todo: { word: "Todo", tone: "text-issue-ring-idle", shape: RING },
     in_progress: {
       word: "In progress",
-      tone: "text-attention",
+      tone: "text-issue-ring-active",
       shape: (
         <>
           {RING}
@@ -56,7 +56,7 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
     },
     testing: {
       word: "Testing",
-      tone: "text-attention",
+      tone: "text-issue-ring-active",
       shape: (
         <>
           {RING}
@@ -66,7 +66,7 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
     },
     needs_review: {
       word: "Needs review",
-      tone: "text-attention",
+      tone: "text-issue-ring-active",
       shape: (
         <>
           {RING}
@@ -76,7 +76,7 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
     },
     retro: {
       word: "Retro",
-      tone: "text-attention",
+      tone: "text-issue-ring-active",
       shape: (
         <>
           {RING}
@@ -86,11 +86,15 @@ const MARKS: Readonly<Record<StatusDomain, Readonly<Record<string, StatusMark>>>
     },
     done: {
       word: "Done",
-      tone: "text-success",
+      tone: "text-issue-ring-done",
       shape: (
         <>
           <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
-          <path d="M4.9 8.2l2.1 2.1 4.1-4.6" stroke="var(--color-bg)" strokeWidth="1.6" />
+          <path
+            className="stroke-issue-ring-check"
+            d="M4.9 8.2l2.1 2.1 4.1-4.6"
+            strokeWidth="1.6"
+          />
         </>
       ),
     },
@@ -298,10 +302,11 @@ export interface StatusProps {
 export function Status({ value, className }: StatusProps) {
   const states = MARKS[value.domain];
   const mark = Object.hasOwn(states, value.state) ? states[value.state] : undefined;
+  const fallbackTone = value.domain === "issue" ? "text-issue-ring-idle" : "text-text-muted";
   return (
     <svg
       aria-label={mark?.word ?? value.word ?? value.state}
-      className={`inline-block size-4 shrink-0 align-middle ${mark?.tone ?? "text-text-muted"} ${className ?? ""}`}
+      className={`inline-block size-4 shrink-0 align-middle ${mark?.tone ?? fallbackTone} ${className ?? ""}`}
       data-status-glyph={value.state}
       fill="none"
       role="img"
