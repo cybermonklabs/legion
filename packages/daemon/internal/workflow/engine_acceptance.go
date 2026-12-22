@@ -305,8 +305,9 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts, and
 // whether a step stands before the acceptance (acceptedRoleOn): the phases row of the accepted
 // step's role, or, where the acceptance is the task's first step, a row of no role stamped with the
-// issue alone, so the next step is told no report. A line that holds no acceptance is an error,
-// never a first step: the caller's task stands at accepting, so such a line is a broken record.
+// issue alone. StopForChildren names that report in the hold of a task that waits in accepting for
+// its children, and says which of the two it is. A line that holds no acceptance is an error, never
+// a first step: the caller's task stands at accepting, so such a line is a broken record.
 func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
 	if !ok {
