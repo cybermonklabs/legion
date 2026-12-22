@@ -110,11 +110,10 @@ func locksUnder(t *testing.T, dir string) []string {
 // exit, is what ends that git. It is what holds .git/index.lock open for as long as the row
 // needs, because neither runner gives a command a pipe that stays open — execRunner.Run passes no
 // standard input at all and RunCommand passes a byte slice that ends at once — so a git waiting
-// on its own standard input could not serve. It first creates started, which the row waits for:
-// `git add` runs the filter only after its lock call has returned.
-func slowCleanFilter(started string) string {
-	return ": >'" + started + "'; sleep 300; cat"
-}
+// on its own standard input could not serve. It first creates clean-filter-started beside the
+// repository, which the row waits for: git runs a filter from the work tree's top, and a relative
+// path leaves the command no machine path for git's expansion of % or the shell's quoting to change.
+const slowCleanFilter = ": >../clean-filter-started; sleep 300; cat"
 
 // A real git the budget stops leaves no lock behind. git removes .git/index.lock from the signal
 // handler of its own lockfile API, but only once it has registered the lock there, which it does
@@ -145,7 +144,7 @@ func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	repository := filepath.Join(root, "repository")
 	runSetup(t, root, fixturegit.InitWorkTree(repository, "main")...)
 	filterStarted := filepath.Join(root, "clean-filter-started")
-	runSetup(t, repository, "git", "config", "filter.slow.clean", slowCleanFilter(filterStarted))
+	runSetup(t, repository, "git", "config", "filter.slow.clean", slowCleanFilter)
 	for name, content := range map[string]string{
 		".gitattributes": "* filter=slow\n",
 		"work.txt":       "the one file this git adds\n",
