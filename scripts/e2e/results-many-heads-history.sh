@@ -18,5 +18,5 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-export RESULTS_MANY_HEADS_CELLS='c9*'
+export RESULTS_MANY_HEADS_CELLS='c9m-access-token-*,c9m-installation-*'
 exec bash "$root/scripts/e2e/results-many-heads.sh"
