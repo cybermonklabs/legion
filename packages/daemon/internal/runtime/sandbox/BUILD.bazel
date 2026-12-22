@@ -58,6 +58,7 @@ go_library(
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/redact",

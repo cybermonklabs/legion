@@ -234,6 +234,8 @@ type Store interface {
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
+	// ProductionCheckRole is empty where the project opens no new production checks.
+	ProductionCheckRole claim.Role
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
 	// DispatchProject is the project the issues of Project are recorded under (config's project).

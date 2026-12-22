@@ -452,6 +452,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// The controller this runtime launches is told the project's channels, and is relaunched
 		// when they change (sandbox's address record).
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
+		ProductionCheckRole:     cfg.Projects[cfg.Project].ProductionCheck,
 		Tools:                   workerImageTools,
 		Pod:                     sandbox.Pod(k.Pod),
 		RoleConfigFiles:         cfg.RoleConfigFiles,

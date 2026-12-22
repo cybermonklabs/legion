@@ -1656,6 +1656,9 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if _, err := e.keepMergeOfRun(ctx, tx, &s.issue, *merge); err != nil {
 		return nil, err
 	}
+	if err := e.openTakenMergeCheck(ctx, tx, s, *pr, lingers); err != nil {
+		return nil, err
+	}
 	if !lingers {
 		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
 	}

@@ -5,6 +5,7 @@
 package pods
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -474,6 +475,21 @@ func stepsColumn(key, generation, which, order string) string {
 			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +
 			`, false)) order by ` + order + `, t.at)
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
+}
+
+type productionCheckRoleKey struct{}
+
+// WithProductionCheckRole tells the slot inventory which checker role the project enables.
+func WithProductionCheckRole(ctx context.Context, role claim.Role) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, productionCheckRoleKey{}, role)
+}
+
+func ProductionCheckRole(ctx context.Context) claim.Role {
+	role, _ := ctx.Value(productionCheckRoleKey{}).(claim.Role)
+	return role
 }
 
 // ClaimNameReserved says whether name is another built-in role's canonical claim identity.
