@@ -19,7 +19,9 @@ import type {
   IssueReferenceSummary,
   ReferenceQuestions,
 } from "../../api/types";
+import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -64,6 +66,66 @@ test("Unfurl trims terminal punctuation before resolving a GitHub reference", as
   } finally {
     view.unmount();
     githubRest.mockRestore();
+  }
+});
+
+test("a failed GitHub pull-request preview leaves the authored link as the only fallback", async () => {
+  const href = "https://github.com/acme/widgets/pull/42";
+  const answer = Promise.withResolvers<Response>();
+  const githubRest = spyOn(api, "githubRest").mockReturnValue(answer.promise);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MarkdownBody markdown={href} taskComments={WHOLE_TEXT} />
+    </QueryClientProvider>
+  );
+  try {
+    const bodyLink = await waitFor(() => {
+      const link = view.container.querySelector(".dispatch-markdown a");
+      if (link === null) throw new Error("the body has not drawn its link");
+      return link;
+    });
+    await waitFor(() => expect(githubRest).toHaveBeenCalledWith("/repos/acme/widgets/issues/42"));
+    await act(async () => answer.reject(new ApiError(401, { code: "UNAUTHORIZED" })));
+    await waitFor(() => {
+      expect(client.getQueryState(["github", "/repos/acme/widgets/issues/42"])?.status).toBe(
+        "error"
+      );
+      const links = within(view.container).getAllByRole("link");
+      expect(links).toHaveLength(1);
+      expect(links[0] === bodyLink).toBe(true);
+    });
+    expect(bodyLink).toHaveAttribute("href", href);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubRest.mockRestore();
+  }
+});
+
+test("a GitHub line-snippet failure leaves the authored link as the only fallback", async () => {
+  const href = "https://github.com/acme/widgets/blob/main/file.ts#L4-L6";
+  const githubSnippet = spyOn(api, "getGitHubSnippet").mockRejectedValue(
+    new ApiError(401, { code: "UNAUTHORIZED" })
+  );
+  const client = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MarkdownBody markdown={href} taskComments={WHOLE_TEXT} />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(githubSnippet).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await expect(githubSnippet.mock.results[0].value).rejects.toBeInstanceOf(ApiError);
+    });
+    const links = within(view.container).getAllByRole("link", { name: href });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute("href", href);
+  } finally {
+    view.unmount();
+    client.clear();
+    githubSnippet.mockRestore();
   }
 });
 
