@@ -88,14 +88,13 @@ TOOLS = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
         "LEGION_TEST_OMP_ROW": "//bazel/tools:omp_row",
     }),
-    # Playwright's Chromium for the Playwright of bun.lock, as `playwright install chromium` lays it
-    # out (bazel/chromium.bzl): Chrome for Testing, its headless shell and ffmpeg.
-    # PLAYWRIGHT_BROWSERS_PATH names the repository's root, so Playwright downloads nothing and
-    # launches no host browser, and host-runtime.json, the digests of the host libraries and fonts
-    # Chromium reads. The x86_64 build alone: a test that holds it is an x86_64 test.
+    # Playwright's pinned Chromium, headless shell and ffmpeg, with Debian libraries and fonts.
+    # Each launcher supplies its own library path, so checking the host before launch would
+    # reject working runfiles. The x86_64 build alone: a test that holds it is an x86_64 test.
     "playwright_chromium": struct(
-        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:host-runtime.json"},
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
         data = ["@playwright_chromium_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     # The PostgreSQL 18 tree of //bazel/postgres (checksum-pinned, with pgvector and pg_textsearch
