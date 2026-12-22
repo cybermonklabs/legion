@@ -156,7 +156,8 @@ async function expectWithdrawn(
 ): Promise<void> {
   await expect(page.getByRole("button", { name: "Reopen" })).toBeVisible();
   await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
-  await expect(decision.locator("[data-ask-head-status] [data-ask-state]")).toHaveText("Withdrawn");
+  // The closed issue's current document is read-only and shows its row's resolution record.
+  await expect(decision.getByTestId("ask-resolution-badge")).toHaveText("Withdrawn");
   await expect(decision).toContainText(`Withdrawn when ${closer} closed the issue`);
   // The server's reason repeats the sentence, so the card does not show it.
   await expect(decision).not.toContainText("Withdrawn by the close of");

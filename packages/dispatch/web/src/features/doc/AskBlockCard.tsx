@@ -112,6 +112,7 @@ export const AskBlockCard = memo(function AskBlockCard({
             <AskHeader
               ask={ask}
               block={{ malformed, state: facts.state, urgency: facts.urgency }}
+              carded={resolvedRow !== undefined}
               leading={<strong className={textPrimaryOnSurface}>Decision</strong>}
               owner={owner}
               place="block"
@@ -183,7 +184,6 @@ export const AskBlockCard = memo(function AskBlockCard({
               edits={[]}
               frame="block"
               owner={owner}
-              showProvenance={false}
             />
           ) : (
             <AttributeRecord ask={ask} facts={facts} />
