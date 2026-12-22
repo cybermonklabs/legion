@@ -73,17 +73,13 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			})
 		}
 	}
-	acceptanceSeen := false
 	for i, step := range t.Steps {
 		at := i + 1
+		// The owner's acceptance may stand before the implementation and more than once: each
+		// sign-off completes the acceptance place its task stands at (workflow's signOff), and the
+		// last one reads the final head.
 		if step.Role == "acceptance" && step.Key == "owner" {
-			if acceptanceSeen {
-				found.yet(readsBeforeImplementer, t.ID, func() string {
-					return fmt.Sprintf("step %d of task %s names a second acceptance step; this release records every sign-off of a task at its first acceptance step, so a later one would complete no step of its own.", at, t.ID)
-				})
-				continue
-			}
-			acceptanceSeen = true
+			continue
 		}
 		typ := defs[step.Role].Type
 		if at < lastImplementation && (typ == TypeTesting || typ == TypeReview) {

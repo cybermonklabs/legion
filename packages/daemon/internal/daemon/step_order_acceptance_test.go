@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -46,15 +48,17 @@ func walkTwoAcceptances(r *tasksRig, task string) {
 	r.openGate(phase.Accepting)
 	r.waitPhase(phase.Accepting)
 	assertOrderedPlace(r, task, 1)
-	first := r.signOffRequest()
+	first := r.signOffRequest(1)
 	implementer, step := expectOrderedStep(r, task, 2, phase.Implementing)
 	r.implement(implementer, step)
 	reviewer, step := expectOrderedStep(r, task, 3, phase.Reviewing)
 	r.review(reviewer, step)
 	r.waitPhase(phase.Accepting)
 	assertOrderedPlace(r, task, 4)
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", first, false); status == http.StatusOK {
-		t.Fatalf("the first acceptance's sign-off sent again while task %s stands at its last acceptance = %d %s, want a refusal", task, status, body)
+	var refusal api.Failure
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", first, false); status != http.StatusConflict ||
+		json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "SIGNOFF_STALE_ENTRY" {
+		t.Fatalf("the first acceptance's sign-off sent again while task %s stands at its last acceptance = %d %s, want 409 SIGNOFF_STALE_ENTRY", task, status, body)
 	}
 	assertOrderedPlace(r, task, 4)
 	if stands := r.d.state().Issues[r.key].Phase; stands != phase.Accepting {
@@ -80,15 +84,16 @@ func walkTwoAcceptances(r *tasksRig, task string) {
 	checkOrderedRetro(r, implementer, "implementer")
 }
 
-// signOffRequest is the architect's sign-off of the walk's issue in a turn of its own, which the
-// daemon must take. It answers the request, so the walk can send the same request again.
-func (r *tasksRig) signOffRequest() map[string]any {
+// signOffRequest is the architect's sign-off of the acceptance at place of the walk's issue, in a
+// turn of its own, which the daemon must take. It answers the request, so the walk can send the
+// same request again.
+func (r *tasksRig) signOffRequest(place int) map[string]any {
 	r.t.Helper()
 	c := r.worker(claim.RoleArchitect)
 	c.ownTurn()
-	req := map[string]any{"grantId": c.grant(), "issue": r.key}
+	req := map[string]any{"grantId": c.grant(), "issue": r.key, "place": place}
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", req, false); status != http.StatusOK {
-		r.t.Fatalf("the architect's sign-off of %s's first acceptance = %d %s, want 200", r.key, status, body)
+		r.t.Fatalf("the architect's sign-off of %s's acceptance at place %d = %d %s, want 200", r.key, place, status, body)
 	}
 	return req
 }

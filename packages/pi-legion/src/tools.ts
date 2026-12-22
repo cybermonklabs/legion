@@ -169,7 +169,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
-  sign_off: ["issue", "task"],
+  sign_off: ["issue", "task", "place"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -658,6 +658,12 @@ function toolSchema(pi: PiApi): unknown {
         "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
+    place: z
+      .number()
+      .describe(
+        "sign_off's place: the place, from 1, of the acceptance step you sign off, the step number your acceptance's task names (`Step <place> of <steps>`). A task can name acceptance:owner more than once; a sign-off whose place is not the acceptance the task stands at is refused SIGNOFF_STALE_ENTRY and changes nothing"
+      )
+      .optional(),
     to: phaseOp.to,
     // The why of the operations that take one, a string as the phase op's own `reason` is, and
     // register_gate's reason for its basis. Agents sent it to rerun_child too, whose daemon route
@@ -1130,7 +1136,7 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "sign_off (issue, task, place) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
@@ -1793,10 +1799,19 @@ export function createLegionTool(deps: {
             // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
+            const place = parameters.place;
+            if (place !== undefined && (typeof place !== "number" || !Number.isSafeInteger(place) || place < 1)) {
+              throw new Error("sign_off's place is the place of the acceptance step, a whole number from 1");
+            }
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
+                client.signOff({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  ...task,
+                  ...(place === undefined ? {} : { place }),
+                }),
               restart
             );
             return jsonSuccess({});

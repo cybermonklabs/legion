@@ -3924,11 +3924,17 @@ export const LegionStallStoppedRequest = z.strictObject({
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
- * architect does what the refusal's own message says. */
+ * architect does what the refusal's own message says. `place` is the place of the acceptance step
+ * the architect signs off, from 1 (entry 20261222035525, sign-off-place): a task can name
+ * `acceptance:owner` more than once, one grant spans every acceptance, and a sign-off that names
+ * another place than the one its task stands at is refused `409 SIGNOFF_STALE_ENTRY`; a place
+ * below 1 is refused `400 INVALID_PLACE`. A sign-off that names none is of the acceptance its task
+ * stands at. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  place: z.number().int().positive().optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

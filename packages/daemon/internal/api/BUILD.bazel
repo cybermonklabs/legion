@@ -121,6 +121,7 @@ go_library(
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261221104757_deployment-roles-setting-removed.go",
         "contract_20261221131837_grant-superseded.go",
+        "contract_20261222035525_sign-off-place.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

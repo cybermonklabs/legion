@@ -704,12 +704,12 @@ func TestSupportedTakesAKeyOnTwoRoles(t *testing.T) {
 	}
 }
 
-// A test or review must come after the last implementation; design can stand anywhere.
+// A test or review must come after the last implementation; design can stand anywhere, and so can
+// the owner's acceptance, more than once.
 func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 	for _, tc := range []struct{ steps, reason string }{
 		{"tester implementer", "step 1 of task a names tester before step 2 (implementer), its last implementation step; a test or review there must run again at the final head."},
 		{"reviewer implementer", "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head."},
-		{"acceptance:owner implementer", "step 1 of task a names acceptance:owner before step 2 (implementer), its last implementation step; a test or review there must run again at the final head."},
 		{"planner reviewer implementer", "step 2 of task a names reviewer before step 3 (implementer), its last implementation step; a test or review there must run again at the final head."},
 	} {
 		want := []Refusal{{Task: "a", Reason: tc.reason + yet}}
@@ -717,8 +717,11 @@ func TestAStepThatReadsAPullRequestNeedsAnImplementerBeforeIt(t *testing.T) {
 			t.Fatalf("Supported(%s) =\n%+v\nwant\n%+v", tc.steps, r, want)
 		}
 	}
-	if r := Supported(oneTask("a", "implementer planner"), builtin); len(r) != 0 {
-		t.Fatalf("Supported(implementer planner) = %+v, want none", r)
+	for _, steps := range []string{"implementer planner", "acceptance:owner implementer", "acceptance:owner implementer reviewer acceptance:owner",
+		"implementer acceptance:owner tester acceptance:owner"} {
+		if r := Supported(oneTask("a", steps), builtin); len(r) != 0 {
+			t.Fatalf("Supported(%s) = %+v, want none", steps, r)
+		}
 	}
 	// The plan `tester` alone needs no task, so it has the one cause of a task with no implementer
 	// that attests nothing, and its tester's step has no implementer to stand after.

@@ -107,15 +107,6 @@ func TestAReaderBeforeTheLastImplementationIsRefused(t *testing.T) {
 	}
 }
 
-func TestASecondAcceptanceStepIsRefused(t *testing.T) {
-	t.Parallel()
-	r := newTasksRig(t, false)
-	document := r.document("plan.md", planOf("implementer", "acceptance:owner", "tester", "acceptance:owner"))
-	if status, body := r.registerPlan(document, 1); status != http.StatusConflict || !strings.Contains(body, "second acceptance step") {
-		t.Fatalf("register_plan with two acceptance steps = %d %s, want a refusal naming the second acceptance step", status, body)
-	}
-}
-
 func expectOrderedStep(r *tasksRig, task string, place int, p phase.Phase) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	c, step := r.nextStep(fmt.Sprintf("task %s step %d (%s)", task, place, p))

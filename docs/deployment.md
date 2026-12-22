@@ -1145,6 +1145,7 @@ An owner's launch tells it, beside Legion's five step roles, each role the role 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
 `worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
+Its steps pass the order checks a task of a plan passes: the tester and the reviewer stand after the implementer, and `acceptance:owner` may stand anywhere, more than once; a `legion.yaml` whose `default_steps` breaks the order fails `legion config check`, and the daemon does not boot, naming `projects.<KEY>.default_steps` and the step.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.

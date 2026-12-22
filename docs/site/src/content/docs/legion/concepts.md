@@ -242,7 +242,8 @@ Two steps of the same role with the same key use the same agent and session.
 If a task implements work, its first `implementer` step opens the task's pull request.
 The task can also name other roles of the type `implementation`, before or after `implementer`.
 Steps of the types `testing` and `review` must follow the last implementation step.
-The architect does `acceptance:owner` in the `accepting` phase, at most once per task.
+The architect does `acceptance:owner` in the `accepting` phase; a task may name it before its implementation and again later.
+Each sign-off completes the acceptance its task stands at, and `sign_off`'s `place` names that acceptance's step, so a sign-off of an earlier acceptance sent again later is refused `SIGNOFF_STALE_ENTRY`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).

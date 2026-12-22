@@ -16,16 +16,36 @@ import (
 
 // followsSignOff takes what the task's move into to finds of the owner's sign-off
 // (record.Store.TakeSignOff): only the first move into merging at the generation of the latest
-// sign-off takes it, and the take is undone with the move's transaction.
+// sign-off takes it, and the take is undone with the move's transaction. The sign-off it takes is
+// the one of the last acceptance at or before the place the move leaves (signedOffPlace).
 func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (record.SignOffTaken, error) {
 	if to != phase.Merging {
 		return record.SignOffTaken{}, nil
 	}
-	place, ok := s.walk.PlaceOf(phase.Accepting)
+	place, ok := signedOffPlace(s.walk)
 	if !ok {
 		return record.SignOffTaken{}, nil
 	}
 	return e.store.TakeSignOff(ctx, tx, s.taskID, place)
+}
+
+// signedOffPlace is the place of the last owner's acceptance of w's task at or before the step
+// it stands at, or before the merge where it stands at no step: the acceptance whose sign-off
+// releases the merge. A walk with no plan rows has one acceptance, at its first place of accepting.
+func signedOffPlace(w Walk) (record.TaskPlace, bool) {
+	if !w.Stored {
+		return w.PlaceOf(phase.Accepting)
+	}
+	last := len(w.Steps)
+	if w.Place.Kind == record.PlaceStep && w.Place.Position >= 1 && w.Place.Position <= len(w.Steps) {
+		last = w.Place.Position
+	}
+	for at := last; at >= 1; at-- {
+		if step := w.Steps[at-1]; step.Role == "acceptance" && step.Key == "owner" {
+			return record.TaskPlace{Kind: record.PlaceStep, Position: at}, true
+		}
+	}
+	return record.TaskPlace{}, false
 }
 
 // UnprovedStartLine is the line of a merger's start that carries no sign-off mark because the

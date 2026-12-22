@@ -755,10 +755,20 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
     details: {},
   });
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+  // The sign-off-place contract entry: the place of the acceptance signed off goes to the daemon as
+  // given, so a sign-off of an earlier acceptance sent again is refused there.
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a", place: 4 })).resolves.toMatchObject({
+    details: {},
+  });
+  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208", task: "a", place: 4 }]);
 
   const before = calls.length;
   for (const [parameters, text] of [
     [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
+    [
+      { op: "sign_off", issue: "LEGION-208", place: 0 },
+      "sign_off's place is the place of the acceptance step, a whole number from 1",
+    ],
     [
       { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
       "retry_or_escalate requires task",
@@ -798,7 +808,7 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
       { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, place',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },

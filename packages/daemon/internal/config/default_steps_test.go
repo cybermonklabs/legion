@@ -92,6 +92,16 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	// The owner's acceptance may stand before the implementer and again last.
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [acceptance:owner, implementer, reviewer, acceptance:owner]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([acceptance:owner, implementer, reviewer, acceptance:owner]): %v", err)
+	}
+	want = []plan.Step{{Role: "acceptance", Key: "owner"}, {Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	// An entry is split at white space as the plan splits its steps, so a quoted entry with white
 	// space around its role is that one step.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile(`{default_steps: ["implementer ", reviewer]}`)), noEnv)
