@@ -413,9 +413,9 @@ type LastRevisionReads interface {
 // from the stream's leader with a stream message get of last_by_subj, as NewestFromLeader reads one
 // key's; 0 where no key it matches holds a message. It makes no RefusesRead check: keys is a
 // pattern, which names no one key a refusal could be judged for. A read the grant refuses draws no
-// answer and fails at the read's bound; on a handle a bus client owns, whose record holds that
-// refusal, the error names it (refusedAfter). The bound, errors and ctx are leaderMessage's. A
-// legacy handle that implements LastRevisionReads answers it instead.
+// answer; on a handle a bus client owns, it ends as that client records the refusal, with an error
+// that names it (refusedByContext), and on any other at the read's bound. The bound, errors and
+// ctx are leaderMessage's. A legacy handle that implements LastRevisionReads answers it instead.
 //
 // kvwatch's settleFor reads it for the newest record a read's consumer must deliver before the read
 // completes, not the stream's LastSeq: that may be a key a watcher of some keys does not watch,
@@ -439,10 +439,10 @@ func (kv KeyValue) LastRevisionFromLeader(ctx context.Context, keys string) (uin
 // leaderMessage sends one stream message get of the bucket's stream, which its leader alone
 // answers, through get, and answers the message: the read's bound (ctx, or RequestTimeout where
 // ctx carries no deadline, WithBucketReadTimeout's bound where the owning client set one), its
-// refusal (refusedAfter) and its errors are the same for every read from the leader. An error
-// names key, and the revision read where revision is not 0, which reads
-// the key's newest message; the name is formatted only on that path. A stream that holds no such
-// message is nats.ErrKeyNotFound.
+// refusal (refusedByContext) and its errors are the same for every read from the leader. An error
+// names key, and the revision read where revision is not 0, which reads the key's newest message;
+// the name is formatted only on that path. A stream that holds no such message is
+// nats.ErrKeyNotFound.
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, get func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error)) (*nats.RawStreamMsg, error) {
 	named := func(err error) error {
 		if revision == 0 {
@@ -464,10 +464,10 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, named(err)
 	}
-	// A read the grant refuses draws no answer; the record names the refusal after the read's own
-	// wait (refusedAfter), which costs a read the leader answers nothing unless hasBucketRefusalLog
-	// is set.
-	message, err := refusedAfter(kv.owner, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func() (*nats.RawStreamMsg, error) {
+	// A read the grant refuses draws no answer; the client's record of the refusal cancels the
+	// read's context, so the read ends naming the refusal as it arrives (refusedByContext), not at
+	// its bound, RequestTimeout under the ctx with no deadline that kvwatch's settleFor passes.
+	message, err := refusedByContext(kv.owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 		return get(js, stream, nats.Context(ctx))
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {

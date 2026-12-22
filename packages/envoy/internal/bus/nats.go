@@ -880,21 +880,23 @@ type Client struct {
 	bucketRefusalLogged map[bucketRequestKey]struct{}
 	// hasBucketRefusalLog is set while bucketRefusalLogged holds a refusal of a request that is not
 	// scheduled (bucketRequestKey.scheduled): any but a bucket's STREAM.INFO or STREAM.UPDATE, such
-	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter)
-	// and an answered watch create (watchRefused) read it, and build subjects to clear only while
-	// it is set. A scheduled request's answer clears its own mark without reading it
-	// (refusedByRecord). It is written under bucketGrantMu and read without it.
+	// as a key's read or write or a watch's consumer create. An answered key request (refusedAfter,
+	// refusedByContext) and an answered watch create (watchRefused) read it, and build subjects to
+	// clear only while it is set. A scheduled request's answer clears its own mark without reading
+	// it (refusedByRecord). It is written under bucketGrantMu and read without it.
 	hasBucketRefusalLog        atomic.Bool
 	bucketRefusedUntil         map[bucketRequestKey]time.Time
 	bucketKeeperLogged         map[bucketRequestKey]struct{}
 	bucketProbes               map[bucketRequestKey]chan struct{}
 	keptBuckets                []string // immutable after construction
 	copiedBucketNoGrantBackoff time.Duration
-	// refusal is the channel closed when the next refusal of a publish is recorded, which every send
-	// waiting on an answer selects on beside it (refusalSignal): recordPublishDenial closes it and
-	// puts a new one in its place, so a refused send is answered as the refusal arrives rather than
-	// at the end of its own wait. It is atomic, apart from c.mu, since a send takes it with one load.
-	refusal atomic.Pointer[chan struct{}]
+	// refusal is the context cancelled when the next refusal of a publish is recorded, whose Done
+	// channel every send waiting on an answer selects on beside it (refusalSignal), and to which a
+	// send that hands its request a context ties that context (refusalContext, refusedByContext):
+	// recordPublishDenial cancels it and puts a new one in its place, so a refused send is answered
+	// as the refusal arrives rather than at the end of its own wait. It is atomic, apart from c.mu,
+	// since a send takes it with one load.
+	refusal atomic.Pointer[refusalWake]
 	// streamNamesRefusalLogged records that this client has logged the server's refusal of
 	// $JS.API.STREAM.NAMES when classifying a write no stream took (streamAssigned), so one client
 	// logs a missing grant at most once.

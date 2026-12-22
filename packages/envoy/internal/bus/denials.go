@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -218,35 +219,55 @@ func (c *Client) deniedPublishMatching(matches func(subject string) bool, sentAt
 }
 
 // refusalSignal is a channel that is closed when the next refusal of a publish on c's connection is
-// recorded (recordPublishDenial, signalRefusal). A send that waits on an answer takes it before its
-// message goes out and selects on it beside its own answer (refusedBy, window.acknowledged,
-// window.request), so a refusal answers the send the moment nats.go hands the server's report
-// over, where a send that read the record only once its own wait ran out spent that whole wait on
-// a request the server had refused at once. The signal says only that some refusal arrived: the
-// woken send takes the signal again, then reads the record (deniedPublishOf,
-// deniedPublishMatching), and goes on waiting when the refusal was another send's; a refusal
-// recorded between the two is in the record it reads, since the record is written before the
-// signal is replaced. Taking the signal is one atomic load and allocates nothing, so a send the
-// server answers pays nothing for it.
+// recorded (recordPublishDenial, signalRefusal): the Done channel of refusalContext. A send that
+// waits on an answer takes it before its message goes out and selects on it beside its own answer
+// (refusedBy, window.acknowledged, window.request), so a refusal answers the send the moment
+// nats.go hands the server's report over, where a send that read the record only once its own wait
+// ran out spent that whole wait on a request the server had refused at once. The signal says only
+// that some refusal arrived: the woken send takes the signal again, then reads the record
+// (deniedPublishOf, deniedPublishMatching), and goes on waiting when the refusal was another
+// send's; a refusal recorded between the two is in the record it reads, since the record is
+// written before the signal is replaced. Taking the signal is one atomic load, and allocates only
+// for the first send after each refusal, so a send the server answers pays nothing for it.
 func (c *Client) refusalSignal() <-chan struct{} {
+	return c.refusalContext().Done()
+}
+
+// refusalContext is the context cancelled when the next refusal of a publish on c's connection is
+// recorded, whose Done channel is refusalSignal: a send that hands its request a context, rather
+// than wait on an answer beside the signal, ties that context to this one (refusedByContext).
+func (c *Client) refusalContext() context.Context {
 	for {
-		if signal := c.refusal.Load(); signal != nil {
-			return *signal
+		if wake := c.refusal.Load(); wake != nil {
+			return wake.ctx
 		}
-		fresh := make(chan struct{})
-		if c.refusal.CompareAndSwap(nil, &fresh) {
-			return fresh
+		fresh := newRefusalWake()
+		if c.refusal.CompareAndSwap(nil, fresh) {
+			return fresh.ctx
 		}
+		fresh.cancel()
 	}
 }
 
-// signalRefusal wakes every send waiting on refusalSignal and puts a new signal in its place. Its
-// caller holds c.mu and has just written the record, so two refusals recorded at once replace
-// the signal one after the other. A refusal allocates one channel; a request allocates none.
+// refusalWake is the context refusalContext answers, with the function that cancels it.
+type refusalWake struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func newRefusalWake() *refusalWake {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &refusalWake{ctx: ctx, cancel: cancel}
+}
+
+// signalRefusal wakes every send waiting on refusalSignal or tied to refusalContext and puts a new
+// context in its place, before it cancels the old one, so a send that takes the context after the
+// wake takes the new one. Its caller holds c.mu and has just written the record, so two refusals
+// recorded at once replace the context one after the other. A refusal allocates one context, and
+// the first send after it to take that context allocates its Done channel.
 func (c *Client) signalRefusal() {
-	fresh := make(chan struct{})
-	if old := c.refusal.Swap(&fresh); old != nil {
-		close(*old)
+	if old := c.refusal.Swap(newRefusalWake()); old != nil {
+		old.cancel()
 	}
 }
 
@@ -376,7 +397,8 @@ func clockOwning(conn *nats.Conn) clock.Clock {
 // goroutine, a channel and two closures, under a microsecond, which is why it serves the requests
 // of a start and the other requests made once in a while (readsRefusals, the KeyValue handle's
 // Status and stream reads, and a watch's create through refusedByRecord, watchRefused); the reads
-// and writes of a key made on every request the bus serves take refusedAfter. The signal and
+// and writes of a key made on every request the bus serves take refusedAfter, and the reads from a
+// stream's leader, which hand nats.go a context, take refusedByContext. The signal and
 // time are read before send so deniedPublish can find only violations recorded at or after this
 // caller began sending.
 //
@@ -449,9 +471,9 @@ func refusedByRecord[T any](owner *Client, denied func(sentAt time.Time) error, 
 // refusedAfter is send, made on the caller's goroutine, with the server's refusal of one of the
 // subjects in place of its answer when the server left it unanswered and owner's record holds that
 // refusal (deniedPublishOf): the reads and writes of a key the bus makes on every request it
-// serves (KeyValue's Get, Put and the rest, GetFromLeader). A refused one waits out its own wait
-// and names the refusal where it named only the silence. An answered send builds no subject
-// unless a bucket refusal has been logged. owner nil sends as send does.
+// serves (KeyValue's Get, Put and the rest). A refused one waits out its own wait and names the
+// refusal where it named only the silence. An answered send builds no subject unless a bucket
+// refusal has been logged. owner nil sends as send does.
 func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T, error)) (T, error) {
 	if owner == nil {
 		return send()
@@ -466,4 +488,43 @@ func refusedAfter[T any](owner *Client, subjects func() []string, send func() (T
 		owner.clearBucketRefusals(subjects())
 	}
 	return value, err
+}
+
+// refusedByContext is send under ctx, made on the caller's goroutine as refusedAfter makes it, with
+// ctx cancelled for send when owner records the server's refusal of a publish (refusalContext), so
+// a refused send ends as its refusal arrives rather than at the end of its own wait: the reads
+// from a stream's leader (leaderMessage), which kvwatch makes at the end of every scan under a ctx
+// with no deadline, whose wait is then RequestTimeout. A send that the refusal of another
+// subject cancelled is sent again under ctx, until an answer, its own refusal or ctx's end; a send
+// that ends unanswered reads the record as refusedAfter does. Tying ctx to the refusal costs an
+// answered send one cancellable context and its registration on refusalContext, with no goroutine,
+// and an answered send builds no subject unless a bucket refusal has been logged. owner nil sends
+// as send does.
+func refusedByContext[T any](owner *Client, ctx context.Context, subjects func() []string, send func(ctx context.Context) (T, error)) (T, error) {
+	if owner == nil {
+		return send(ctx)
+	}
+	sentAt := time.Now()
+	for {
+		sendCtx, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(owner.refusalContext(), cancel)
+		value, err := send(sendCtx)
+		stop()
+		woken := ctx.Err() == nil && sendCtx.Err() != nil && errors.Is(err, context.Canceled)
+		cancel()
+		if woken {
+			if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
+				return value, denial
+			}
+			continue
+		}
+		if unanswered(err) {
+			if denial := owner.deniedPublishOf(subjects(), sentAt); denial != nil {
+				return value, denial
+			}
+		} else if owner.hasBucketRefusalLog.Load() && (err == nil || serverAnswered(err) || errors.Is(err, nats.ErrKeyNotFound)) {
+			owner.clearBucketRefusals(subjects())
+		}
+		return value, err
+	}
 }

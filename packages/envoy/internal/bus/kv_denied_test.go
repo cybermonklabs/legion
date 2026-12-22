@@ -104,6 +104,48 @@ func TestARaiseTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 }
 
+// A read from the bucket stream's leader that the grant refuses ends at once, with the server's
+// refusal of its stream message get, rather than after its own wait, RequestTimeout for a ctx with
+// no deadline: kvwatch's settleFor reads LastRevisionFromLeader that way at the end of every scan,
+// and a refusal named only at the end of that wait holds the read for those ten seconds. The rows
+// read under a ctx with no deadline, so each read's bound is armed on the client's clock
+// (leaderMessage), which the row never moves (grantedClient), and the read ends, if at all, on the
+// refusal.
+func TestALeaderReadTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
+	t.Parallel()
+	const bucket = "envoy_denied_leader"
+	stream := "KV_" + bucket
+	conn, js := grantedClient(t, clocktest.New(time.Now()), accountInfoSubject(), openSubject(bucket), createSubject(bucket), "$KV."+bucket+".>")
+	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("create the bucket: %v", err)
+	}
+	for _, row := range []struct {
+		name string
+		read func() error
+	}{
+		{"GetFromLeader", func() error {
+			_, err := kv.GetFromLeader(context.Background(), "key")
+			return err
+		}},
+		{"LastRevisionFromLeader", func() error {
+			_, err := kv.LastRevisionFromLeader(context.Background(), "key")
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := runCall(func() (struct{}, error) { return struct{}{}, row.read() })
+			_, err := read.await(t, "the "+row.name+" the grant refuses to end on the refusal: no wait of it ends within the row")
+			if !errors.Is(err, ErrPublishDenied) {
+				t.Fatalf("a %s the grant refuses = %v, want ErrPublishDenied", row.name, err)
+			}
+			if want := `Permissions Violation for Publish to "$JS.API.STREAM.MSG.GET.` + stream + `"`; !strings.Contains(err.Error(), want) {
+				t.Fatalf("the refused %s = %v, want it to name %q", row.name, err, want)
+			}
+		})
+	}
+}
+
 // A start that creates a bucket the grant does not let it create ends at once, with the server's
 // refusal of the create, rather than after the create's own wait. Every wait of the create runs on
 // a clock the row never moves (grantedClient), so the create ends, if at all, on the refusal.
