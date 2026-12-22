@@ -399,9 +399,7 @@ stub_legion_tokens_apply() {
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
 # pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice, and
 # on the copy of a seed, which holds none, first writes one for each clone issue in production's
-# merge window repositories, so the window below has them; for a run that publishes merges,
-# --merges-per-day, it also gives a copy that holds no delivery settings those the merges driver
-# reads, -delivery-settings), then
+# merge window repositories, so the window below has them), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
 # repositories, and reading the copy's open and merged heads from the copy's database at its start
 # (-pg-file, the DSN its pod composes from the run's address and login), from which it answers each
@@ -413,11 +411,10 @@ stub_legion_tokens_apply() {
 # window, before dispatch_start, which its callers run next, starts any.
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes="" settings=""
-  [ -z "${OPT[merges-per-day]:-}" ] || settings=" -delivery-settings"
-  note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads$settings)"
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
+  note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s%s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")" "$settings")
+  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
@@ -693,4 +690,22 @@ replay_credentials_prepare() {
   stopped=$(runner_wait stub-broker 60)
   [[ $stopped =~ ^[0-9]+$ ]] || die "waiting for the old broker to stop failed"
   stub_broker_start "$REPLAY_CREDENTIAL_DIR/introspections.json"
+}
+
+# delivery_settings_give NAME: for replay-mix NAME with --merges-per-day, once the copy's Dispatch
+# and the GitHub fake serve and replay_credentials_prepare has made the replay's personal token,
+# before the pre-window phase and the window, whose merges drivers read the copy's delivery
+# settings: loadgen delivery-settings in the runner gives a copy that holds none those of
+# theorem-labs/agent-infra through Dispatch's own route, as that token's bearer, and keeps its
+# record beside the copy ($COPY_DIR/delivery-settings.json, which each driver reads,
+# -merge-settings), where a later replay-mix on the copy finds it. A refusal stops the run, naming
+# the command's message.
+delivery_settings_give() {
+  local name=$1 said
+  [ -n "${OPT[merges-per-day]:-}" ] || return 0
+  note "replay-mix $name: giving a copy that holds no delivery settings those the merges driver reads (loadgen delivery-settings)"
+  said=$(runner_exec /work/loadgen delivery-settings -url "http://dispatch.$NS.svc:8766" \
+    -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
+    die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
+  note "replay-mix $name: $said"
 }

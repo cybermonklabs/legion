@@ -325,7 +325,7 @@ replay_prewindow() {
   # the Legion daemons' stand-in each sending each of its messages M times.
   endpoints "phase-$name"
   [ -z "${OPT[merges-per-day]:-}" ] ||
-    merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -github-fake "http://github-fake.$NS.svc:9022")
+    merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://github-fake.$NS.svc:9022")
   note "replay-mix $name: step 3: replaying the mix's writes for $t, each $m times (loadgen run -source mix -phase-copies $m)"
   stub_legion_publishing "$name" "phase&copies=$m&for=$t"
   runner_start -C "$JOB_SECRETS" "phase-$name" \

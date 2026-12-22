@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -200,5 +202,46 @@ func TestTheMergesDriversEnvelopesNameAMergedCloseAndAWorkflowRun(t *testing.T) 
 			payload["head_branch"] != "main" || payload["conclusion"] != "success" || payload["head_sha"] != mergeSHA || payload["repo"] != head.Repo {
 			t.Errorf("merge %d's workflow envelope on %s has %v, want kind workflow, the completed run of %s on main at %s", n, workflow.Subject, payload, workflowPath, mergeSHA)
 		}
+	}
+}
+
+// merges.json's settings_given is the word of loadgen delivery-settings' record (-merge-settings):
+// given where the record says the load test gave the copy its delivery settings, and not where it
+// says the copy held its own. A run with no record, or with a file that is no record, is refused
+// naming it.
+func TestMergesJSONSaysTheSettingsGivenAsTheDeliverySettingsRecordSays(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 22, 3, 40, 0, 0, time.UTC)
+	for _, given := range []bool{true, false} {
+		path := filepath.Join(dir, "delivery-settings-"+strconv.FormatBool(given)+".json")
+		if err := os.WriteFile(path, []byte(`{"given": `+strconv.FormatBool(given)+`, "at": "`+at.Format(time.RFC3339)+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		read, err := readMergeSettings(path)
+		if err != nil {
+			t.Fatalf("a record that says given %t: %v", given, err)
+		}
+		driver := &mergesDriver{perDay: mergesPerDayTenfold, seed: 1, settingsGiven: read, heads: mergeTestHeads, authors: []string{"alice"}, tell: toldNothing, ackWait: time.Second}
+		rec := driver.run(context.Background(), at, at.Add(time.Hour), func(context.Context, time.Time) bool { return false })
+		b, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.SettingsGiven != given || strings.Contains(string(b), `"settings_given":true`) != given {
+			t.Errorf("a record that says given %t made merges.json %s, want settings_given %t", given, b, given)
+		}
+	}
+
+	missing := filepath.Join(dir, "delivery-settings.json")
+	if _, err := readMergeSettings(missing); err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "no record of loadgen delivery-settings") {
+		t.Errorf("a run with no record of delivery-settings answered %v, want a refusal naming the missing record %s", err, missing)
+	}
+	notRecord := filepath.Join(dir, "seeded-heads.json")
+	if err := os.WriteFile(notRecord, []byte(`{"heads": []}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readMergeSettings(notRecord); err == nil || !strings.Contains(err.Error(), notRecord) {
+		t.Errorf("a run whose -merge-settings is no record answered %v, want a refusal naming %s", err, notRecord)
 	}
 }

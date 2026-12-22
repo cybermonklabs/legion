@@ -38,8 +38,8 @@
 # (qq) each site of cluster.sh
 # that scales a Dispatch Deployment above 0, sets its image or renders dispatch.yaml is a helper's,
 # starts its build only after the probe of the build's image and then its migrate step, or is
-# exempt with its reason, read from cluster.sh's own lines, so a new or changed site no class names
-# fails, naming its line (start-sites); (rr) up starts the model gateway's stand-in, loadgen
+# exempt with its reason, read from the lines of cluster.sh and of the files it sources, so a new or
+# changed site no class names fails, naming its line (start-sites); (rr) up starts the model gateway's stand-in, loadgen
 # stub-chat, in the runner on every run before Dispatch, with the run's token by file and its
 # certificate in ConfigMap stub-chat-cert, the copy's Dispatch calling its Messages route through
 # the command bar's model group and through Rewrite and Define's, and setting none of the answerer
@@ -740,6 +740,18 @@ case $verb in
           echo 'loadgen legion-settings: naming the stand-in in LGB'"'"'s Legion setting answered 403' >&2
           exit 1
         fi
+        ;;
+      # loadgen delivery-settings in the runner (delivery_settings_give), which gives a copy that
+      # holds no delivery settings agent-infra's through Dispatch's own route: each run recorded in
+      # delivery-settings-runs; it fails, as a PUT the route refuses does, where
+      # FAKE_DELIVERY_SETTINGS_FAIL is set.
+      *"/work/loadgen delivery-settings "*)
+        printf '%s\n' "$c" >>"$FAKE_DIR/delivery-settings-runs"
+        if [ -n "${FAKE_DELIVERY_SETTINGS_FAIL:-}" ]; then
+          echo 'loadgen delivery-settings: PUT /api/v1/settings/delivery refused the delivery settings of theorem-labs/agent-infra: 409 {"code":"DELIVERY_SETTINGS_ACCESS"}' >&2
+          exit 1
+        fi
+        echo 'delivery-settings: the copy held no delivery settings: gave those of theorem-labs/agent-infra' >&2
         ;;
       # The file store's stand-in's certificate, which it writes once it holds its port.
       "cat /work/stub-file-store/cert.pem") printf -- '-----BEGIN CERTIFICATE-----\nc3RvcmU=\n-----END CERTIFICATE-----\n' ;;
@@ -1752,7 +1764,7 @@ unset FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
-  FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE
+  FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL
 # The session that runs up labels every pod of the copy: none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1873,7 +1885,7 @@ reset_fake() {
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
     "$fake/fixturebuckets.log" "$fake/fixture-marker" "$fake/applies-ok.log" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
-    "$fake"/served-* "$fake/legion-settings-runs" "$fake/legion-publishing" \
+    "$fake"/served-* "$fake/legion-settings-runs" "$fake/legion-publishing" "$fake/delivery-settings-runs" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/guard-runs" "$fake/rank-clone-runs" "$fake/rank-clone-done" "$fake/copy-full-failed" "$fake/reuse-checks" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
@@ -2186,8 +2198,8 @@ write_typing_bundle() {
 
 # The daemon and sampler can remove their pidfiles before the last process of their sessions
 # ends. Wait for the marker, not the pidfiles, before reading either log. A part of
-# cluster_test_static_parts makes no kubectl call: start-sites reads cluster.sh's lines and runs
-# none of it, and all-flags runs cluster.sh only as far as its flags are read.
+# cluster_test_static_parts makes no kubectl call: start-sites reads the lines of cluster.sh and of
+# the files it sources and runs none of them, and all-flags runs cluster.sh only as far as its flags are read.
 readonly cluster_test_static_parts=" start-sites all-flags "
 part_end_check() {
   local label=$1 mark=$2 fake_dir=$3 check_pid=$BASHPID scan=$3/part-processes count
@@ -4441,6 +4453,9 @@ for want in -personal-token-file -service-token-file -broker-token-file -broker-
 done
 grep '^stub-broker ' "$fake/runner-starts" | grep -q -- '-introspections /work/secrets/mix-smoke.' ||
   fail "the broker was not restarted with the replay introspections"
+# A run that publishes no merges gives the copy no delivery settings, and its run reads no record.
+{ [ ! -e "$fake/delivery-settings-runs" ] && [[ $start != *-merge-settings* ]]; } ||
+  fail "replay-mix with no --merges-per-day ran loadgen delivery-settings, or its run reads a record of it: $(cat "$fake/delivery-settings-runs" 2>/dev/null)"
 grep -q 'loadtest-file' "$tmp/out" || fail "replay-mix did not write framed step files to the Job's log (loadtest-file lines)"
 # Every run writes images.json (build commit -> image) and runs loadgen fleet-peers for fleet.json,
 # shipped with job-files; a run without --fleet does it for its one build.
@@ -5159,7 +5174,7 @@ pass "tenfold runs up, restore, copy, replay-mix and down in one process on the 
 part_tenfold_github_fake() {
 # ---- tenfold --github-fake: the heads seed, the fake, the intake-record seed and the replay's fake -
 
-local fake_image change pr_at fake_at scale_at seed_at run_at stub_at render_at mw_sample=$tmp/merge-window-sample.json
+local fake_image change pr_at fake_at scale_at seed_at run_at stub_at render_at creds_at settings_at replay_token mw_sample=$tmp/merge-window-sample.json
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 change='move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
 reset_fake
@@ -5184,12 +5199,13 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
 # The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from,
-# naming production's merge window repositories for a seed's clone heads, and, since the run
-# publishes merges, giving a copy that holds no delivery settings those the merges driver reads.
+# naming production's merge window repositories for a seed's clone heads, and giving no delivery
+# settings, which go through the route of the copy's Dispatch once it and the fake serve.
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
-  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra -delivery-settings' "$fake/runner-starts"; } ||
-  fail "tenfold --merges-per-day ran no loadgen pr-heads -delivery-settings on the copy naming the merge window repositories: $(grep -- /work/loadgen "$fake/runner-starts")"
+  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra' "$fake/runner-starts" &&
+  ! grep -F '/work/loadgen pr-heads ' "$fake/runner-starts" | grep -qF -- '-delivery-settings'; } ||
+  fail "tenfold --merges-per-day ran no loadgen pr-heads on the copy naming the merge window repositories, or gave it -delivery-settings: $(grep -- /work/loadgen "$fake/runner-starts")"
 # The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
 # repositories and reading the copy's open and merged heads from the copy's database (-pg-file),
 # whose DSN its pod composes from the run's address and login; no ConfigMap carries the heads.
@@ -5206,15 +5222,27 @@ run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
 [ -n "$pr_at" ] && [ -n "$fake_at" ] && [ -n "$scale_at" ] && [ -n "$seed_at" ] && [ -n "$run_at" ] &&
   ((pr_at < fake_at && fake_at < scale_at && scale_at < seed_at && seed_at < run_at)) ||
   fail "tenfold's order is not pr-heads, the fake's rollout, Dispatch up, ci-revisions-seed, the replay (kubectl.log lines $pr_at, $fake_at, $scale_at, $seed_at, $run_at)"
+# Once the copy's Dispatch and the fake serve and the replay's personal token is made, and before
+# the window, loadgen delivery-settings gives a copy that holds no delivery settings those the
+# merges driver reads, as that token's bearer, keeping its record beside the copy.
+creds_at=$(grep -n -m1 'loadgen mix-credentials' "$fake/kubectl.log" | cut -d: -f1)
+settings_at=$(grep -n -m1 'loadgen delivery-settings' "$fake/kubectl.log" | cut -d: -f1)
+# shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
+[ -n "$creds_at" ] && [ -n "$settings_at" ] && ((fake_at < settings_at && scale_at < settings_at && creds_at < settings_at && settings_at < run_at)) ||
+  fail "tenfold's delivery settings are not given after the fake, Dispatch up and the replay's credentials, and before the replay (kubectl.log lines fake $fake_at, Dispatch $scale_at, credentials $creds_at, settings $settings_at, replay $run_at)"
+replay_token=$(grep '^replay-mix-tf ' "$fake/runner-starts" | grep -o -- '-personal-token-file /work/secrets/mix-tf\.[^ ]*' | cut -d' ' -f2)
+{ [ -n "$replay_token" ] && [ "$(cat "$fake/delivery-settings-runs" 2>/dev/null)" = "/work/loadgen delivery-settings -url http://dispatch.loadtest-test.svc:8766 -token-file $replay_token -out /work/copy/delivery-settings.json" ]; } ||
+  fail "the delivery settings are not given once by loadgen delivery-settings through the copy's Dispatch as the replay's personal token ($replay_token), its record beside the copy: $(cat "$fake/delivery-settings-runs" 2>/dev/null)"
 { grep -q '^ci-revisions-seed sh -c' "$fake/runner-starts" &&
   grep -qF '/work/loadgen ci-revisions-seed -nats nats://nats.loadtest-test.svc:4222 -heads /work/copy/seeded-heads.json -dispatch http://dispatch.loadtest-test.svc:8766 -replicas 3 ' "$fake/runner-starts"; } ||
   fail "the intake-record seed is not loadgen ci-revisions-seed on the copy's NATS and Dispatch at 3 replicas: $(grep -- ci-revisions-seed "$fake/runner-starts")"
 grep -qF -- '-github-fake http://github-fake.loadtest-test.svc:9022' "$fake/runner-starts" ||
   fail "the replay does not read the fake's counts (-github-fake)"
 grep -qF -- "-mix-change $change" "$fake/runner-starts" || fail "the replay does not carry the mix change"
-# The merges driver merges the heads the fake's run seeded, at the rate and with the views given.
-grep -qF -- '-merges-per-day 1450 -merge-heads /work/copy/seeded-heads.json -merge-views 20' "$fake/runner-starts" ||
-  fail "the replay does not run the merges driver on the seeded heads: $(grep '^replay-mix-tf ' "$fake/runner-starts")"
+# The merges driver merges the heads the fake's run seeded, at the rate and with the views given,
+# and reads whether the load test gave the copy its delivery settings from delivery-settings' record.
+grep -qF -- '-merges-per-day 1450 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -merge-views 20' "$fake/runner-starts" ||
+  fail "the replay does not run the merges driver on the seeded heads and delivery-settings' record: $(grep '^replay-mix-tf ' "$fake/runner-starts")"
 # Production's merge window runs on the copy for production's repositories the fake serves, its
 # bot at production's settings and with no queue cap, asking loadgen stub-merge-window of the
 # loadtest image, which draws its answer times from the run's sample, carried in ConfigMap
@@ -5265,6 +5293,19 @@ grep -q 'job-files .* rollout.json stand-ins.json ' "$fake/kubectl.log" || fail 
 grep -qF "the copy holds no head of production's merge window repository theorem-labs/agent-infra under that name" "$tmp/out" ||
   fail "tenfold did not name theorem-labs/agent-infra, which the copy holds no head of, as left out of the merge window: $(grep -F 'merge window' "$tmp/out")"
 
+# A refusal of loadgen delivery-settings stops the run, naming the command's message, before the
+# replay runs.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-settings-refused
+FAKE_DELIVERY_SETTINGS_FAIL=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --github-fake sample --github-fake-image "$fake_image" --merges-per-day 1450 --merge-window-sample "$mw_sample" \
+  --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF 'loadgen delivery-settings gave the copy no delivery settings: ' "$tmp/out" &&
+  grep -qF 'refused the delivery settings of theorem-labs/agent-infra: 409 {"code":"DELIVERY_SETTINGS_ACCESS"}' "$tmp/out"; } ||
+  fail "tenfold went on after loadgen delivery-settings was refused, or did not name its message: exit $RC: $(grep -F delivery "$tmp/out")"
+! grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold ran the replay after loadgen delivery-settings was refused"
+
 # A copy that holds no head gives the fake no repository to serve, and tenfold stops before the
 # copy's Dispatch starts.
 reset_fake
@@ -5275,10 +5316,7 @@ FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit 
   --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out"; } || fail "tenfold went on with a copy that holds no head: exit $RC"
 ! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
-# A run that publishes no merges gives the copy no delivery settings.
-{ grep -q '^pr-heads sh -c' "$fake/runner-starts" && ! grep -qF -- '-delivery-settings' "$fake/runner-starts"; } ||
-  fail "tenfold with no --merges-per-day ran no loadgen pr-heads, or gave the copy delivery settings: $(grep -- /work/loadgen "$fake/runner-starts")"
-pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it seeds the copy of intake's record once Dispatch serves, and replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; pr-heads gives the copy delivery settings only for a run with --merges-per-day; a malformed change and a copy with no head stop it"
+pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it seeds the copy of intake's record once Dispatch serves, and replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; loadgen delivery-settings gives the copy delivery settings through Dispatch's route as the replay's personal token before the replay, whose merges driver reads its record; a refusal of it, a malformed change and a copy with no head stop it"
 }
 
 # github_fake_reads_the_database FILE IMAGE REPOS: FILE, the applied github-fake.yaml of a run on
@@ -5661,12 +5699,13 @@ run_cluster down --namespace "$ns"
 pass "an image whose probe refuses migrate as an unknown subcommand runs no migrate command: its servers start as before, without DISPATCH_MIGRATE_STEP, ready on /healthz and waited for there"
 }
 
-# start_sites_problems FILE: each problem of FILE's start sites, one a line, by the classes of
-# part_start_sites (its caller's local array): a site whose function no class names, a class no site
-# needs, and a site of a guarded function that a build carrying migrate can reach without the probe
-# and the migrate step. Nothing where there is none. The count of sites goes to descriptor 3.
+# start_sites_problems FILE...: each problem of the start sites of the FILEs, cluster.sh and the files
+# it sources, one a line, by the classes of part_start_sites (its caller's local array): a site whose
+# function no class names, a class no site needs, and a site of a guarded function that a build
+# carrying migrate can reach without the probe and the migrate step. Nothing where there is none.
+# The count of sites goes to descriptor 3.
 start_sites_problems() {
-  local file=$1 lines sites helpers=" " guarded=" " used=" " called=" " f line fn what text
+  local lines sites helpers=" " guarded=" " used=" " called=" " f line fn what text
   lines=$(mktemp "$tmp/start-site-lines.XXXXXX") sites=$(mktemp "$tmp/start-sites.XXXXXX")
   for f in "${!classes[@]}"; do
     case ${classes[$f]} in
@@ -5676,8 +5715,8 @@ start_sites_problems() {
       *) printf '%s\n' "$f is classified '${classes[$f]}', which is none of helper, guarded, or exempt with a reason" ;;
     esac
   done
-  # Every line of FILE that is no comment, as "LINE<TAB>FUNCTION<TAB>TEXT<TAB>CHAIN": FUNCTION the
-  # function whose body holds it ("(top level)" outside any; a one-line function's body is its own
+  # Every line of the FILEs that is no comment, as "FILE:LINE<TAB>FUNCTION<TAB>TEXT<TAB>CHAIN": FUNCTION
+  # the function whose body holds it ("(top level)" outside any; a one-line function's body is its own
   # line), and CHAIN the if blocks of that function around it, outermost first, each
   # "LINE:then|else:p|x", p where every part of its condition tests the probe's answer
   # (MIGRATE_CARRIES, state.json's migrate_step) or up --no-migrate-job (migrate_job) and none is
@@ -5694,20 +5733,21 @@ start_sites_problems() {
       return "p"
     }
     function chain(   s, i) { s = ""; for (i = 1; i <= depth; i++) s = s (i > 1 ? "," : "") open[i] ":" branch[i] ":" kind[i]; return s }
-    /^[a-z_][a-z0-9_]*\(\) \{.*\}$/ { body = $0; sub(/^[^{]*\{/, "", body); print NR "\t" substr($0, 1, index($0, "(") - 1) "\t" body "\t"; next }
+    FNR == 1 { fn = ""; depth = 0; file = FILENAME; sub(/^.*\//, "", file) }
+    /^[a-z_][a-z0-9_]*\(\) \{.*\}$/ { body = $0; sub(/^[^{]*\{/, "", body); print file ":" FNR "\t" substr($0, 1, index($0, "(") - 1) "\t" body "\t"; next }
     /^[a-z_][a-z0-9_]*\(\) \{/ { fn = substr($0, 1, index($0, "(") - 1); depth = 0; next }
     /^}$/ { fn = ""; depth = 0; next }
     {
       text = $0; sub(/^[[:space:]]+/, "", text)
       if (text == "" || substr(text, 1, 1) == "#") next
-      print NR "\t" (fn == "" ? "(top level)" : fn) "\t" text "\t" chain()
+      print file ":" FNR "\t" (fn == "" ? "(top level)" : fn) "\t" text "\t" chain()
       if (fn == "") next
-      if (text ~ /^if / && text ~ /; *then$/) { depth++; open[depth] = NR; branch[depth] = "then"; kind[depth] = kind_of(text) }
-      else if (text ~ /^elif / && depth > 0) { open[depth] = NR; branch[depth] = "then"; kind[depth] = "x" }
+      if (text ~ /^if / && text ~ /; *then$/) { depth++; open[depth] = FNR; branch[depth] = "then"; kind[depth] = kind_of(text) }
+      else if (text ~ /^elif / && depth > 0) { open[depth] = FNR; branch[depth] = "then"; kind[depth] = "x" }
       else if (text == "else" && depth > 0) { branch[depth] = "else" }
       else if (text ~ /^fi($|[ ;)|&])/ && depth > 0) { depth-- }
-    }' "$file" >"$lines"
-  # The start sites, as "LINE<TAB>FUNCTION<TAB>WHAT<TAB>CHAIN<TAB>TEXT", WHAT the helper the line
+    }' "$@" >"$lines"
+  # The start sites, as "FILE:LINE<TAB>FUNCTION<TAB>WHAT<TAB>CHAIN<TAB>TEXT", WHAT the helper the line
   # calls, or the kubectl write or the render it makes. A scale to 0 starts nothing, and the
   # listener is no Dispatch, so neither is a start site.
   awk -F'\t' -v helpers="$helpers" '
@@ -5723,12 +5763,12 @@ start_sites_problems() {
       print $1 "\t" $2 "\t" what "\t" $4 "\t" text
     }' "$lines" >"$sites"
   grep -qP '\tkubectl\t' "$sites" && grep -qP '\tdispatch\.yaml\t' "$sites" ||
-    printf '%s\n' "the start-site inventory found no kubectl scale or no render of dispatch.yaml in $file, so its reading of the lines is broken"
+    printf '%s\n' "the start-site inventory found no kubectl scale or no render of dispatch.yaml in $*, so its reading of the lines is broken"
   # Without the chain, which is empty outside any if block: read folds a run of tabs into one.
   while IFS=$'\t' read -r line fn what text; do
     [[ $helpers != *" $what "* ]] || called+="$what "
     if [ -z "${classes[$fn]:-}" ]; then
-      printf '%s\n' "cluster.sh:$line in $fn, which no class names, so it is neither guarded nor exempt with a reason: $text"
+      printf '%s\n' "$line in $fn, which no class names, so it is neither guarded nor exempt with a reason: $text"
       continue
     fi
     used+="$fn "
@@ -5737,7 +5777,9 @@ start_sites_problems() {
   # its migrate step where the probe comes first and either the site is in the else of a block on
   # the probe's answer (a build without migrate, or up --no-migrate-job), or a migrate_job_run comes
   # before it whose every if block the site is not inside is the then of a block on that answer.
+  # A function's lines are in one file, so their order is their line numbers'.
   awk -F'\t' -v fns="$guarded" '
+    function at(where) { sub(/^.*:/, "", where); return where + 0 }
     NR == FNR {
       if ($3 ~ /migrate_probe_result|\.migrate_step/ && !(($2) in probe)) probe[$2] = $1
       if ($3 ~ /(^|[^A-Za-z0-9_])migrate_job_run( |$)/) { nm[$2]++; mline[$2, nm[$2]] = $1; mchain[$2, nm[$2]] = $4 }
@@ -5745,21 +5787,21 @@ start_sites_problems() {
     }
     index(fns, " " $2 " ") {
       ok = 0
-      if (($2 in probe) && probe[$2] < $1) {
+      if (($2 in probe) && at(probe[$2]) < at($1)) {
         n = split($4, c, ",")
         for (i = 1; i <= n; i++) { split(c[i], e, ":"); if (e[2] == "else" && e[3] == "p") ok = 1 }
         for (k = 1; !ok && k <= nm[$2]; k++) {
-          if (mline[$2, k] >= $1) continue
+          if (at(mline[$2, k]) >= at($1)) continue
           m = split(mchain[$2, k], mc, ","); good = 1
           for (j = 1; j <= m; j++) if (index("," $4 ",", "," mc[j] ",") == 0) { split(mc[j], e, ":"); if (e[2] != "then" || e[3] != "p") good = 0 }
           ok = good
         }
       }
-      if (!ok) printf "cluster.sh:%s in %s, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): %s\n", $1, $2, $5
+      if (!ok) printf "%s in %s, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): %s\n", $1, $2, $5
     }' "$lines" "$sites"
   for f in "${!classes[@]}"; do
-    [[ $used == *" $f "* ]] || printf '%s\n' "$f is classified ${classes[$f]%%:*}, but holds no start site of cluster.sh"
-    [ "${classes[$f]}" != helper ] || [[ $called == *" $f "* ]] || printf '%s\n' "$f is classified helper, but no start site of cluster.sh calls it"
+    [[ $used == *" $f "* ]] || printf '%s\n' "$f is classified ${classes[$f]%%:*}, but holds no start site of cluster.sh or a file it sources"
+    [ "${classes[$f]}" != helper ] || [[ $called == *" $f "* ]] || printf '%s\n' "$f is classified helper, but no start site of cluster.sh or a file it sources calls it"
   done
   printf 'sites %s\n' "$(wc -l <"$sites")" >&3
 }
@@ -5798,18 +5840,26 @@ local -A classes=(
   [replay_phase_stop_pods]="exempt: it scales the run's own api and rooms Deployments, of the build whose probe and migrate step ran before its servers first started, back to their replicas once step 4 of the pre-window phase, which runs on layout split and so beside no --fleet build, has seen their pods gone"
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
 )
-local problems count mutated=$tmp/cluster-mutated.sh
-problems=$(start_sites_problems "$cluster" 3>"$tmp/start-sites-count")
-[ -z "$problems" ] || fail "$(printf '%s\n' "R18's start sites of $cluster:" "$problems")"
+local problems count mutated=$tmp/cluster-mutated.sh s
+# The functions of the files cluster.sh sources are its own, so their start sites are its too.
+local -a sourced=()
+# shellcheck disable=SC2016 # cluster.sh's source lines, matched as written
+while IFS= read -r s; do
+  [ -f "${cluster%/*}/$s" ] || fail "cluster.sh sources $s, which is not beside it"
+  sourced+=("${cluster%/*}/$s")
+done < <(sed -n 's|^source "\$here/\([^"]*\)"$|\1|p' "$cluster")
+((${#sourced[@]} > 0)) || fail "the start-site inventory found no file that cluster.sh sources, so its reading of the source lines is broken"
+problems=$(start_sites_problems "$cluster" "${sourced[@]}" 3>"$tmp/start-sites-count")
+[ -z "$problems" ] || fail "$(printf '%s\n' "R18's start sites of $cluster and the files it sources:" "$problems")"
 count=$(awk '{ print $2 }' "$tmp/start-sites-count")
-pass "each of the $count start sites of cluster.sh (a scale above 0 of a Deployment other than the listener, a set image, or a render of dispatch.yaml, each a helper's or the call of one) is a helper's, guarded by the probe of its build's image and then, on every path a build that carries migrate takes, its migrate step, or exempt with its reason"
+pass "each of the $count start sites of cluster.sh and the files it sources (${sourced[*]##*/}) (a scale above 0 of a Deployment other than the listener, a set image, or a render of dispatch.yaml, each a helper's or the call of one) is a helper's, guarded by the probe of its build's image and then, on every path a build that carries migrate takes, its migrate step, or exempt with its reason"
 
 # A migrate step that a condition beside the probe's answer can skip leaves the starts after it in
 # order but unguarded: the part names them.
 awk '/^replay_fleet_build_up\(\) \{/ { f = 1 } f && /migrate_job != false/ { sub(/; then$/, " \\&\\& [ -z \"${FAST:-}\" ]; then") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
 # shellcheck disable=SC2016 # cluster.sh's own text, matched as written
 grep -qF '&& [ -z "${FAST:-}" ]; then' "$mutated" || fail "the start-site case could not put a second condition on replay_fleet_build_up's migrate step"
-problems=$(start_sites_problems "$mutated" 3>/dev/null)
+problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
 # shellcheck disable=SC2016 # the problem quotes cluster.sh's line as written
 grep -qF 'in replay_fleet_build_up, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): apply_dispatch_fleet "$d" "$image" on /readyz' <<<"$problems" ||
   fail "a fleet build's start after a migrate step a second condition can skip was not named: $problems"

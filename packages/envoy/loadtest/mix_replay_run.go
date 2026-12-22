@@ -17,11 +17,14 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -404,9 +407,9 @@ var mixWriteEventType = map[string]string{
 // route appends a marker-carrying event (mixWriteEventType), each with the count of commit rows the
 // database holds of its marker and that event type (commits, read back by readCommits with no second
 // query); the issue numbers its creates were answered with; and the live subscribers' missed and
-// out-of-order frames (frames). A write whose route appends no such event is left out, as its route's
-// entry records. The replay creates no blocked_by link, so effectsInput.Links is empty. nonce names
-// the run's markers.
+// out-of-order frames (frames), with the events missed. A write whose route appends no such event
+// is left out, as its route's entry records. The replay creates no blocked_by link, so
+// effectsInput.Links is empty. nonce names the run's markers.
 func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) effectsInput {
 	// One write can append several events that all carry its marker, so a copy of the write is a
 	// commit row of its marker and its own primary event type, not any row of its marker.
@@ -425,7 +428,7 @@ func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) ef
 		}
 		writes = append(writes, effectsWrite{Kind: w.entry, Ref: markerTag(nonce, w.marker), Project: w.project, AckedAt: time.Unix(0, w.acked).UTC(), DBCount: count[markerType{w.marker, w.eventType}]})
 	}
-	return effectsInput{Writes: writes, Numbers: mr.numbers.snapshot(), Subscribers: framesSubscribers(frames)}
+	return effectsInput{Writes: writes, Numbers: mr.numbers.snapshot(), Subscribers: framesSubscribers(frames), MissedEvents: frames.MissedEvents}
 }
 
 // framesSubscribers re-expresses the run's live-frame tally (frames) as effectsInput subscribers so
@@ -448,6 +451,78 @@ func framesSubscribers(f mixFrames) []effectsSubscriber {
 		s.Got[fmt.Sprintf("out-of-order-%d", i)] = []int64{2, 1}
 	}
 	return []effectsSubscriber{s}
+}
+
+// readMissedEventRows reads, after the window, the copy's events rows (pgURL) of in's first
+// effectsFaultsListed missed events, the ones effects-faults.json lists, into each one's
+// InEventsTable and EventsRow. A read that fails names why in MissedEventsReadError and leaves
+// InEventsTable null.
+func (in *effectsInput) readMissedEventRows(ctx context.Context, pgURL string) {
+	listed := in.MissedEvents[:min(len(in.MissedEvents), effectsFaultsListed)]
+	if len(listed) == 0 {
+		return
+	}
+	ids := make([]int64, len(listed))
+	for i, e := range listed {
+		ids[i] = e.EventID
+	}
+	rows, err := readEventRows(ctx, pgURL, ids)
+	if err != nil {
+		in.MissedEventsReadError = err.Error()
+		return
+	}
+	for i := range listed {
+		row, ok := rows[listed[i].EventID]
+		listed[i].InEventsTable = new(ok)
+		if ok {
+			listed[i].EventsRow = &row
+		}
+	}
+}
+
+// readEventRows reads the events rows whose ids are ids over a direct Postgres connection, by id.
+func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]effectsEventRow, error) {
+	conn, err := pgx.Connect(ctx, pgURL)
+	if err != nil {
+		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
+	}
+	defer conn.Close(context.Background())
+	rows, err := conn.Query(ctx, `
+		select e.id, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.type, e.payload,
+		       e.published_at, e.published_destinations, coalesce(e.publish_error, '')
+		from events e
+		left join issues i on i.key = e.issue_key
+		left join artifacts ar on ar.id = e.artifact_id
+		where e.id = any($1)`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]effectsEventRow, len(ids))
+	for rows.Next() {
+		var id int64
+		var typ string
+		var payload []byte
+		var publishedAt *time.Time
+		var row effectsEventRow
+		if err := rows.Scan(&id, &row.Project, &typ, &payload, &publishedAt, &row.OutboxDestinations, &row.OutboxPublishError); err != nil {
+			return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
+		}
+		// Quiet is asked of the payload as the outbox decodes it from this row (outbox/batch_read.go).
+		var decoded any
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			return nil, fmt.Errorf("decode event %d's payload: %w", id, err)
+		}
+		row.Quiet = events.Quiet(model.Event{Type: typ, Payload: decoded})
+		if publishedAt != nil {
+			row.OutboxPublishedAt = new(publishedAt.UTC().Format(effectsFaultsTimeLayout))
+		}
+		out[id] = row
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the missed events' rows of events: %w", err)
+	}
+	return out, nil
 }
 
 // mixLiveOpenStream is the stream the live socket's opens are drawn on (startLiveOpens).
@@ -721,9 +796,10 @@ type mixFrames struct {
 	Got        int `json:"got"`
 	Missed     int `json:"missed"`
 	OutOfOrder int `json:"out_of_order"`
-	// LastAt is when the last frame Got counts arrived, zero for none: effects-faults.json's, not
-	// summary.json's.
-	LastAt time.Time `json:"-"`
+	// LastAt is when the last frame Got counts arrived, zero for none, and MissedEvents the events
+	// fewer sockets got than were owed them, in id order: effects-faults.json's, not summary.json's.
+	LastAt       time.Time            `json:"-"`
+	MissedEvents []effectsMissedEvent `json:"-"`
 }
 
 // mixEntryRecord is one entry of the run.
@@ -835,38 +911,67 @@ type liveWrite struct{ sent, acked int64 }
 
 // framesOf tallies the live sockets' frames of the events of commits (mixFrames): standing is the
 // sockets the dashboard held (-live), and the lives of mr.live say when each socket, those the
-// window's opens started among them, subscribed and was closed.
+// window's opens started among them, subscribed and was closed. An event is missed where fewer of
+// the sockets owed it got a frame of it than were owed it.
 func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int) mixFrames {
-	byMarker := map[int64]liveWrite{}
+	byMarker := map[int64]mixWrite{}
 	for _, w := range mr.writes.snapshot() {
-		byMarker[w.marker] = liveWrite{w.sent, w.acked}
+		byMarker[w.marker] = w
 	}
-	written := map[int64]liveWrite{}
+	written := map[int64]commitRow{}
 	for _, c := range commits {
-		written[c.EventID] = byMarker[c.Marker]
+		written[c.EventID] = c
+	}
+	// The events in the order their writes were sent, bySent their writes in that order, and index
+	// each event's place in it.
+	ordered := slices.SortedFunc(maps.Values(written), func(a, b commitRow) int {
+		return cmp.Or(cmp.Compare(byMarker[a.Marker].sent, byMarker[b.Marker].sent), cmp.Compare(a.EventID, b.EventID))
+	})
+	bySent := make([]liveWrite, len(ordered))
+	index := make(map[int64]int, len(ordered))
+	for i, c := range ordered {
+		w := byMarker[c.Marker]
+		bySent[i], index[c.EventID] = liveWrite{w.sent, w.acked}, i
 	}
 	var lives []liveLife
 	if mr.live != nil {
 		lives = mr.live.lives()
 	}
 	owed := liveOwed{standing: standing, lives: lives, deadline: int64(mr.deadline)}
-	bySent := slices.SortedFunc(maps.Values(written), func(a, b liveWrite) int { return cmp.Compare(a.sent, b.sent) })
-	out := mixFrames{Events: len(written)}
+	owedTo := make([]int, len(ordered))
 	for socket := range max(standing, len(lives)) {
-		out.Expected += owed.count(socket, bySent)
+		owed.tally(socket, bySent, owedTo)
 	}
+	out := mixFrames{Events: len(ordered)}
 	var last int64
+	// Each (event's place, socket) of a frame Got counts, so that a socket's second frame of one
+	// event counts it as got once.
+	var gotPairs []uint64
 	for _, f := range frames {
-		w, ok := written[f.id]
-		if f.replay || !ok || !owed.owes(f.socket, w) {
+		i, ok := index[f.id]
+		if f.replay || !ok || !owed.owes(f.socket, bySent[i]) {
 			continue
 		}
 		out.Got++
+		gotPairs = append(gotPairs, uint64(i)<<32|uint64(f.socket))
 		last = max(last, f.at)
 		if f.ownerOutOfOrder {
 			out.OutOfOrder++
 		}
 	}
+	slices.Sort(gotPairs)
+	gotBy := make([]int, len(ordered))
+	for _, pair := range slices.Compact(gotPairs) {
+		gotBy[pair>>32]++
+	}
+	for i, c := range ordered {
+		out.Expected += owedTo[i]
+		if gotBy[i] < owedTo[i] {
+			out.MissedEvents = append(out.MissedEvents, effectsMissedEvent{EventID: c.EventID, Type: c.Type, Write: byMarker[c.Marker].entry,
+				SocketsOwed: owedTo[i], SocketsGot: gotBy[i]})
+		}
+	}
+	slices.SortFunc(out.MissedEvents, func(a, b effectsMissedEvent) int { return cmp.Compare(a.EventID, b.EventID) })
 	out.Missed = max(0, out.Expected-out.Got)
 	if last != 0 {
 		out.LastAt = time.Unix(0, last).UTC()
@@ -901,26 +1006,26 @@ func (o liveOwed) owes(socket int, w liveWrite) bool {
 	return socket < o.standing || life.subscribed != 0 && w.sent >= life.subscribed
 }
 
-// count is how many of bySent, the writes in the order they were sent, socket was owed.
-func (o liveOwed) count(socket int, bySent []liveWrite) int {
+// tally adds one to owed[i] for each write bySent[i], the writes in the order they were sent, that
+// socket was owed.
+func (o liveOwed) tally(socket int, bySent []liveWrite, owed []int) {
 	life := o.life(socket)
 	from := 0
 	if socket >= o.standing {
 		if life.subscribed == 0 {
-			return 0
+			return
 		}
 		from, _ = slices.BinarySearchFunc(bySent, life.subscribed, func(w liveWrite, at int64) int { return cmp.Compare(w.sent, at) })
 	}
-	n := 0
-	for _, w := range bySent[from:] {
+	for i := from; i < len(bySent); i++ {
+		w := bySent[i]
 		if life.closed != 0 && w.sent >= life.closed {
 			break
 		}
 		if o.owes(socket, w) {
-			n++
+			owed[i]++
 		}
 	}
-	return n
 }
 
 // mixUploadCounts are a run's uploads: the in-window uploads it sent and their files' bytes, and the

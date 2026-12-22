@@ -64,7 +64,7 @@ func hubMeasures(in judgeInput) []measure {
 	views := diagnostic(measureHubViews, float64(in.Merges.Views), unitCount)
 	views.Reason = fmt.Sprintf("%d of them answered with a snapshot", in.Merges.ViewsAnswered)
 	if in.Merges.SettingsGiven {
-		views.Reason += fmt.Sprintf("; the load test gave the copy delivery settings it did not hold (loadgen pr-heads -delivery-settings), which are not production's, so the server's delivery reconcile every %v on the copy is R15's scenario and not production's load, and can only make the run heavier", delivery.ReconcileInterval)
+		views.Reason += fmt.Sprintf("; the load test gave the copy delivery settings it did not hold (loadgen delivery-settings), which are not production's, so the server's delivery reconcile every %v on the copy is R15's scenario and not production's load, and can only make the run heavier", delivery.ReconcileInterval)
 	}
 	return append(out, unacked, views, hubGitHubPerChangedHead(in.GitHubFake, in.Merges))
 }

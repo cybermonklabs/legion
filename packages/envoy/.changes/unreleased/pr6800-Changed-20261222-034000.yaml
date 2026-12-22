@@ -4,11 +4,12 @@ body: |-
   gives one issue in four two handoffs, a plan, a step run, an unrated retro run and an uploaded
   file, through the server's routes; on a seed's copy the replay draws its handoff reads from the
   seed's issues and its upload sizes from the seed's uploads, and `summary.json`'s `mix.uploads`
-  names which (`of`). For a run with `--merges-per-day`, `loadgen pr-heads -delivery-settings`
-  gives a copy that holds no delivery settings, a seed's or production's, those that deploy
-  theorem-labs/agent-infra, so the merges driver starts there; a seed's `-seed-repos` must name
-  that repository, and the report's `hub.views` line says the copy was given settings that are
-  not production's. The pre-window phase's setup wait gives the compaction sweep's documents the
+  names which (`of`). For a run with `--merges-per-day`, once the copy's Dispatch serves,
+  `loadgen delivery-settings` gives a copy that holds no delivery settings, a seed's or
+  production's, those that deploy theorem-labs/agent-infra, through the server's own route, so the
+  merges driver starts there; its record, kept beside the copy, says so to each run on it, and the
+  report's `hub.views` line says the copy was given settings that are not production's. The
+  pre-window phase's setup wait gives the compaction sweep's documents the
   server's own hold before it judges that a loop drains nothing. The window's pod listings read
   the API's PodList, whose resourceVersion the deleted-pod watch starts from, and the run's log
   holds Service dispatch's EndpointSlices, each endpoint's pod, read apart from the Deployments and
@@ -16,8 +17,9 @@ body: |-
   multiple, each open closing one standing socket of its viewer, and `summary.json`'s
   `mix.live_sockets` counts the window's opens and closes; each socket is owed only the frames of
   events written while it was subscribed. Beside `effects.json` the run writes
-  `effects-faults.json`, which the Job's log carries: each lost and doubled write and each missed
-  frame, with when its answer or the last frame arrived. Each time line of a route that calls the
+  `effects-faults.json`, which the Job's log carries: each lost and doubled write, with when its
+  answer arrived, and each event a live socket missed, with its type, its write, the sockets owed
+  it and those that got it, and its row of the copy's events table. Each time line of a route that calls the
   file store says that its time holds the file-store stand-in's answer, and that answer's source.
   The copy keeps `merge_bot_pull_request_claims` once, scrubbing a claim of a private issue; each
   run makes its own Web Push key, never production's; and the copy's NATS file store is 225Gi,

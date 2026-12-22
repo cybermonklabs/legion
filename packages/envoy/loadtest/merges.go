@@ -77,8 +77,8 @@ var mergeLabels = []string{"non-task"}
 // acknowledge: one it refused, one whose publish failed, one of a merge the fake could not be told
 // of, which is not published and no merge of Merges, and one whose acknowledgement had not come
 // within mergeAckWait of the last merge, or before the run ended. SettingsGiven says the delivery
-// settings the merges named are those pr-heads gave the copy (mergesSettingsActor), which are not
-// production's.
+// settings the merges named are those the load test gave the copy (loadgen delivery-settings'
+// record, -merge-settings), which are not production's.
 type mergesRecord struct {
 	PerDay        float64 `json:"merges_per_day"`
 	Seed          uint64  `json:"seed"`
@@ -343,6 +343,20 @@ func readMergeHeads(path string) ([]prHead, error) {
 	return seeded.Heads, nil
 }
 
+// readMergeSettings reads -merge-settings, the record of loadgen delivery-settings, before the run
+// connects to anything: whether the load test gave the copy the delivery settings the merges name.
+func readMergeSettings(path string) (bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, fmt.Errorf("-merge-settings: no record of loadgen delivery-settings: %w", err)
+	}
+	var rec deliverySettingsRecord
+	if err := json.Unmarshal(b, &rec); err != nil || rec.At.IsZero() {
+		return false, fmt.Errorf("-merge-settings %s is not a record of loadgen delivery-settings", path)
+	}
+	return rec.Given, nil
+}
+
 // openHeadsOf is the open heads of repo among heads, in their order: the ones the merges close.
 func openHeadsOf(heads []prHead, repo string) []prHead {
 	var open []prHead
@@ -355,21 +369,12 @@ func openHeadsOf(heads []prHead, repo string) []prHead {
 }
 
 // deliverySettings is what the driver's merges and workflow runs name of the copy's delivery
-// settings (GET /api/v1/settings/delivery): the deploy repository and workflow path, the
-// population's authors, whose merges intake completes, and the actor that wrote them.
+// settings (GET /api/v1/settings/delivery): the deploy repository and workflow path, and the
+// population's authors, whose merges intake completes.
 type deliverySettings struct {
 	DeployRepo         string   `json:"deploy_repo"`
 	DeployWorkflowPath string   `json:"deploy_workflow_path"`
 	PopulationAuthors  []string `json:"population_authors"`
-	UpdatedBy          struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"updated_by"`
-}
-
-// givenByTheLoadTest says pr-heads wrote the settings (mergesSettingsActor): the copy held none.
-func (s deliverySettings) givenByTheLoadTest() bool {
-	return s.UpdatedBy.Kind == mergesSettingsActor.Kind && s.UpdatedBy.ID == mergesSettingsActor.ID
 }
 
 // deliverySettingsOf reads the copy's delivery settings, and refuses settings with no deploy
@@ -480,12 +485,14 @@ func jetStreamPublisher(url string) (func(*nats.Msg) (nats.PubAckFuture, error),
 }
 
 // mergesConfig is loadgen run's merges driver: its rate (0 for none), the seeded heads it closes,
-// and the delivery views the run holds while it publishes.
+// the delivery views the run holds while it publishes, and whether the load test gave the copy the
+// delivery settings the merges name (-merge-settings).
 type mergesConfig struct {
-	perDay    float64
-	headsPath string
-	heads     []prHead
-	views     int
+	perDay        float64
+	headsPath     string
+	heads         []prHead
+	views         int
+	settingsGiven bool
 }
 
 // mergesRun is a run's merges driver under way: its views, opened before the window so their
@@ -524,7 +531,7 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		return githubfake.TellMerge(ctx, shortClient, fake, m)
 	}
 	driver := &mergesDriver{
-		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: settings.givenByTheLoadTest(),
+		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: cfg.settingsGiven,
 		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
 	}
 	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {

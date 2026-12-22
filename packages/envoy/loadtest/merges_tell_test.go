@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -150,14 +151,15 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 }
 
 // The merges driver starts on a copy of the seed as tenfold --seed --merges-per-day's pre-window
-// phase starts it, once loadgen pr-heads -delivery-settings has written the copy's heads and
-// settings as github_fake_start writes them: the copy's delivery settings name a deploy repository
-// whose open heads seeded-heads.json lists and the fake serves, each source head with its
-// replica's for the phase's copies, the driver reads them as the load test's (merges.json's
-// settings_given), the delivery views are each answered their snapshot, and a merge the driver
-// tells the fake of, by an author of the settings' population, is one the server's intake
-// completes. Before pr-heads the copy holds no delivery settings, and the driver is refused,
-// naming them.
+// phase starts it, once loadgen pr-heads has written the copy's heads as github_fake_start writes
+// them and loadgen delivery-settings has given the copy its delivery settings through the route of
+// a Dispatch whose GitHub is the fake: the copy's delivery settings name a deploy repository whose
+// open heads seeded-heads.json lists and the fake serves, each source head with its replica's for
+// the phase's copies, the driver reads them as the load test's by delivery-settings' record
+// (merges.json's settings_given), the delivery views are each answered their snapshot, and a merge
+// the driver tells the fake of, by an author of the settings' population, is one the server's
+// intake completes. Before delivery-settings the copy holds no delivery settings, and the driver is
+// refused, naming them.
 //
 //nolint:paralleltest // it sends on http.DefaultTransport (shortClient, through the tell startMerges gives the driver), whose idle connections another test's httptest.Server.Close closes.
 func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
@@ -177,7 +179,7 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	st.cfg.ep.dispatch, st.cfg.ep.nats = dispatch.URL, natsURL
 	st.mix = &mixRun{setup: &mixSetup{opt: mixReplayOptions{phaseCopies: 2}, copy: *rec}}
 	if _, err := st.startMerges(ctx, a); err == nil || !strings.Contains(err.Error(), "the copy has no delivery settings") {
-		t.Fatalf("the merges driver on a seed's copy before pr-heads answered %v, want the refusal of a copy with no delivery settings", err)
+		t.Fatalf("the merges driver on a seed's copy before delivery-settings answered %v, want the refusal of a copy with no delivery settings", err)
 	}
 
 	dir := t.TempDir()
@@ -187,8 +189,8 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	pg := isolatedTestDatabaseURL(t, ctx, database)
 	st.cfg.merges.headsPath = filepath.Join(dir, "seeded-heads.json")
 	if err := runPRHeads([]string{"-pg-file", writeSecretFile(t, dir, "pg-url", []byte(pg)), "-copy", filepath.Join(dir, copyRecordFile),
-		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra", "-delivery-settings"}); err != nil {
-		t.Fatalf("pr-heads -delivery-settings on the seed's copy: %v", err)
+		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra"}); err != nil {
+		t.Fatalf("pr-heads on the seed's copy: %v", err)
 	}
 	if st.cfg.merges.heads, err = readMergeHeads(st.cfg.merges.headsPath); err != nil {
 		t.Fatal(err)
@@ -210,6 +212,19 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	github := httptest.NewServer(fake)
 	t.Cleanup(github.Close)
 	st.cfg.githubFake = github.URL
+	_, pemText := githubtest.Key(t)
+	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.merges", PEM: pemText}
+	withApp := httptest.NewServer(newAgentTestServerWith(t, database, func(in *dispatchapi.DepsInput) {
+		in.App, in.GitHubAPIBase = app, github.URL
+	}))
+	t.Cleanup(withApp.Close)
+	record := filepath.Join(dir, "delivery-settings.json")
+	if err := runDeliverySettings([]string{"-url", withApp.URL, "-token-file", writeSecretFile(t, dir, "token", []byte(mixAgentToken)), "-out", record}); err != nil {
+		t.Fatalf("delivery-settings on the seed's copy: %v", err)
+	}
+	if st.cfg.merges.settingsGiven, err = readMergeSettings(record); err != nil {
+		t.Fatal(err)
+	}
 
 	run, err := st.startMerges(ctx, a)
 	if err != nil {
@@ -217,7 +232,7 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	}
 	t.Cleanup(run.stop)
 	if !run.driver.settingsGiven {
-		t.Error("the merges driver read the settings pr-heads gave the copy as the copy's own; want them read as given, which merges.json records")
+		t.Error("the merges driver read the settings delivery-settings gave the copy as the copy's own; want them read as given, which merges.json records")
 	}
 	testwait.Until(t, "each delivery view to be answered its snapshot", func() (int64, bool) {
 		answered := run.views.answered.Load()
@@ -227,8 +242,7 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pemText := githubtest.Key(t)
-	client, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.merges", PEM: pemText}, github.URL)
+	client, err := githubapp.New(app, github.URL)
 	if err != nil {
 		t.Fatal(err)
 	}

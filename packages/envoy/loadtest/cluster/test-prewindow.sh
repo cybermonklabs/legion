@@ -104,11 +104,14 @@ run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-mult
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
 
-# The file store's rewrite and the Legion stand-in, named in each project's setting, then steps 0
-# to 7 in their order, then the window: each step's call, by its line in kubectl.log (a runner
-# job's start by the line naming its credentials' directory). The Legion stand-in publishes
-# nothing from step 2, the phase's copies through step 3 and the run's multiple from step 7.
+# The replay's credentials and the delivery settings they give, the file store's rewrite and the
+# Legion stand-in, named in each project's setting, then steps 0 to 7 in their order, then the
+# window: each step's call, by its line in kubectl.log (a runner job's start by the line naming its
+# credentials' directory). The Legion stand-in publishes nothing from step 2, the phase's copies
+# through step 3 and the run's multiple from step 7.
 steps=(
+  "replay's personal token|$(rline 'loadgen mix-credentials')"
+  "delivery settings|$(rline 'loadgen delivery-settings')"
   "file store's rewrite|$(rline 'file-store-rewrite -pg-file')"
   "Legion stand-in's settings|$(rline 'loadgen legion-settings')"
   "the pull request subscribers|$(rline2 "secrets='/work/secrets/pr-subscribers-pw." 'sh -c name=')"
@@ -157,7 +160,7 @@ grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 15
 got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
 for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
   " -mix-hour peak -rate-multiple 1 -session-multiple 1 " " -duration 5m " " -phase-copies 10 " \
-  " -merges-per-day 100 -merge-heads /work/copy/seeded-heads.json -github-fake http://github-fake.$ns.svc:9022 "; do
+  " -merges-per-day 100 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -github-fake http://github-fake.$ns.svc:9022 "; do
   [[ $got == *"$want"* ]] || fail "step 3's loadgen run lacks '$want': $got"
 done
 got=$(grep '^webhooks-phase-pw ' "$fake/runner-starts") || fail "step 3 started no webhook sender"

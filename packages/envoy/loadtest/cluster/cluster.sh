@@ -136,9 +136,9 @@
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
-#       --merges-per-day merges those heads, telling the fake of each merge first; a tenfold with
-#       --merges-per-day has pr-heads give a copy that holds no delivery settings those of
-#       theorem-labs/agent-infra, which the merges driver reads (-delivery-settings), and the
+#       --merges-per-day merges those heads, telling the fake of each merge first; before it, a
+#       replay-mix with --merges-per-day has loadgen delivery-settings give a copy that holds no
+#       delivery settings those of theorem-labs/agent-infra through Dispatch's route, and the
 #       report's hub.views line says the copy was given them. A run without
 #       --github-fake has no App, no fake and no heads seed. With the fake, production's merge
 #       window runs for its repositories the copy holds under their names, asking loadgen
@@ -349,7 +349,11 @@
 #       passes -probe to loadgen run (the access probe). --merges-per-day N runs loadgen run's
 #       merges driver, merging the copy's open heads that the GitHub fake's run seeded
 #       (/work/copy/seeded-heads.json) at N a day, with --merge-views N delivery views open while
-#       it does; it needs a run with --github-fake. The arms: --fault-delay and
+#       it does; it needs a run with --github-fake. Before the pre-window phase and the window,
+#       loadgen delivery-settings gives a copy that holds none the delivery settings the driver
+#       reads, as the replay's personal token, and keeps its record beside the copy
+#       (/work/copy/delivery-settings.json, loadgen run -merge-settings); a refusal stops the run,
+#       naming its message. The arms: --fault-delay and
 #       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
 #       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
 #       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
@@ -8433,6 +8437,9 @@ replay_mix_run() {
   [ -z "${OPT[webhook-rates]:-}" ] || runner_put "${OPT[webhook-rates]}" "/work/steps/$name/webhook-rates.json"
   [ -z "${OPT[background-base]:-}" ] || runner_put "${OPT[background-base]}" "/work/steps/$name/$BACKGROUND_BASE_FILE"
   replay_credentials_prepare "$name"
+  # The delivery settings the merges drivers of the pre-window phase and the window read, given
+  # as the replay's personal token, which replay_credentials_prepare made.
+  delivery_settings_give "$name"
 
   # The copy's stub embedder, from every run's start, rolls the run's own Deployments to it, so it
   # starts before a --fleet run's builds come up: they render with it, and the run's own
@@ -8488,9 +8495,10 @@ replay_mix_run() {
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
-  # The merges driver: merges of the copy's open heads, from the list loadgen pr-heads seeded.
+  # The merges driver: merges of the copy's open heads, from the list loadgen pr-heads seeded, and
+  # whether the load test gave the copy its delivery settings, as loadgen delivery-settings recorded.
   if [ -n "${OPT[merges-per-day]:-}" ]; then
-    probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json")
+    probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
   run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))

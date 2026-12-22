@@ -49,6 +49,7 @@ var loadgenCommands = []struct {
 	{"tables", "Render TABLES.md and pprof tops from step directories", runTables},
 	{"github-fake", "Serve the load stack's GitHub with the latency sample's delays and count each call", runGitHubFake},
 	{"pr-heads", "Write the copy's pull request heads at its multiple", runPRHeads},
+	{"delivery-settings", "Give a copy that holds no delivery settings agent-infra's through the Dispatch API, and record whether it gave them", runDeliverySettings},
 	{"pr-subscribers", "Hold sessions subscribed to a day's peak of pull requests times a multiple on the copy's heads", runPRSubscribers},
 	{"ci-revisions-seed", "Fill the copy's CI record for every seeded head through Dispatch's reader", runCIRevisionsSeed},
 	{"webhooks", "Post signed GitHub webhooks to the copy's listener at a day's rate of each event", runWebhooks},

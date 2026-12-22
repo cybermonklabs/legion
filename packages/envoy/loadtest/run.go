@@ -133,8 +133,8 @@ type runConfig struct {
 	// githubFake is -github-fake: the GitHub fake's base URL, whose counts the run reads at the
 	// window's start and end into github-fake.json; "" for a run that names no fake.
 	githubFake string
-	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-views): perDay 0 for a
-	// run that publishes no merge.
+	// merges is the merges driver (-merges-per-day, -merge-heads, -merge-settings, -merge-views):
+	// perDay 0 for a run that publishes no merge.
 	merges mergesConfig
 	// stepParts are -step-parts: the parts the harness around the run runs and writes into -out,
 	// which summary.json's parts records beside the run's own (parts).
@@ -370,6 +370,7 @@ Other environment:
 	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
 	mergesPerDay := fs.Float64("merges-per-day", 0, fmt.Sprintf("merges a day the merges driver publishes in the measured window, open loop with exponential gaps (0: none; %d is ten times the live hub's window): each a pull request envelope closing an open head of -merge-heads as merged by an author of the copy's delivery population, which -github-fake's fake is told of first, and the completed run of the copy's deploy workflow, on the notification stream of -nats; its counts go into the step's %s", mergesPerDayTenfold, mergesFile))
 	mergeHeadsPath := fs.String("merge-heads", "", "seeded-heads.json of loadgen pr-heads, whose open heads of the copy's deploy repository the merges close (required with -merges-per-day)")
+	mergeSettingsPath := fs.String("merge-settings", "", "delivery-settings.json of loadgen delivery-settings, which says whether the load test gave the copy the delivery settings the merges name, as the step's "+mergesFile+" settings_given then says (required with -merges-per-day)")
 	mergeViews := fs.Int("merge-views", 0, fmt.Sprintf("delivery views the run holds open on /ws/live while it publishes merges, each a timeline of the deploy repository (0: %d for each multiple of -copy's copy.json, %d without one)", mergeViewsPerMultiple, mergeViewsPerMultiple))
 	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated; a missing or unread file leaves that part unmeasured: "+strings.Join(harnessParts, ", "))
 	rf := registerReplayFlags(fs)
@@ -659,14 +660,20 @@ Other environment:
 		return fmt.Errorf("-merges-per-day %g and -merge-views %d may not be negative", *mergesPerDay, *mergeViews)
 	case *mergesPerDay > 0 && *mergeHeadsPath == "":
 		return errors.New("-merge-heads is required with -merges-per-day: the seeded heads whose open ones the merges close")
+	case *mergesPerDay > 0 && *mergeSettingsPath == "":
+		return errors.New("-merge-settings is required with -merges-per-day: the record of loadgen delivery-settings, which says whether the load test gave the copy its delivery settings")
 	case *mergesPerDay > 0 && *githubFake == "":
 		return errors.New("-github-fake is required with -merges-per-day: the driver tells the GitHub fake of each merge before it publishes it, so the server's read of the pull request finds it merged")
-	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeViews != 0):
-		return errors.New("-merge-heads and -merge-views are only for a run that publishes merges (-merges-per-day)")
+	case *mergesPerDay == 0 && (*mergeHeadsPath != "" || *mergeSettingsPath != "" || *mergeViews != 0):
+		return errors.New("-merge-heads, -merge-settings and -merge-views are only for a run that publishes merges (-merges-per-day)")
 	}
 	var heads []prHead
+	var settingsGiven bool
 	if *mergesPerDay > 0 {
 		if heads, err = readMergeHeads(*mergeHeadsPath); err != nil {
+			return err
+		}
+		if settingsGiven, err = readMergeSettings(*mergeSettingsPath); err != nil {
 			return err
 		}
 		if *mergeViews == 0 {
@@ -712,7 +719,7 @@ Other environment:
 		mixReplay:  ms,
 		probe:      *probe,
 		githubFake: *githubFake,
-		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews},
+		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
 		stepParts:  stepParts,
 	}, sf)
 }
@@ -2056,8 +2063,13 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Mix = st.mix.record(reqs, commits, frames, live)
 		// effects.json: the run's own record of what it wrote and the counts it read back, so the
 		// Job's judge-input and loadgen effects judge Part D's six effects measures; beside it
-		// effects-faults.json, its faults with their times, which job-files ships.
-		writeEffectsFiles(cfg.out, st.mix.effects(st.nonce, commits, sum.Mix.Frames), st.winEnd, st.lg)
+		// effects-faults.json, its faults with their times, which job-files ships, each missed
+		// event with what the copy's events table holds of it.
+		eff := st.mix.effects(st.nonce, commits, sum.Mix.Frames)
+		rowsCtx, rowsCancel := context.WithTimeout(context.Background(), time.Minute)
+		eff.readMissedEventRows(rowsCtx, cfg.ep.pg)
+		rowsCancel()
+		writeEffectsFiles(cfg.out, eff, st.winEnd, st.lg)
 	}
 	return sum
 }

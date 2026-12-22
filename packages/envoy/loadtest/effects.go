@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,12 +29,16 @@ const effectsInputFile = "effects.json"
 
 // effectsInput is a run's record of what the judge checks: its acknowledged writes with how many
 // rows the database holds of each, the issue numbers it created, the blocked_by links it created,
-// and the marked frames each live subscriber was owed and got.
+// and the marked frames each live subscriber was owed and got. MissedEvents, which the judge does
+// not read, names the events behind the missed frames for effects-faults.json; MissedEventsReadError
+// is why the run could not read their rows of the copy's events table (readMissedEventRows).
 type effectsInput struct {
-	Writes      []effectsWrite      `json:"writes"`
-	Numbers     []effectsNumber     `json:"numbers"`
-	Links       []effectsLink       `json:"links"`
-	Subscribers []effectsSubscriber `json:"subscribers"`
+	Writes                []effectsWrite       `json:"writes"`
+	Numbers               []effectsNumber      `json:"numbers"`
+	Links                 []effectsLink        `json:"links"`
+	Subscribers           []effectsSubscriber  `json:"subscribers"`
+	MissedEvents          []effectsMissedEvent `json:"missed_events,omitempty"`
+	MissedEventsReadError string               `json:"missed_events_read_error,omitempty"`
 }
 
 // effectsWrite is one acknowledged write the run logged: its kind and Ref, the run's marker the
@@ -78,6 +81,36 @@ type effectsSubscriber struct {
 	Owed        map[string][]int64 `json:"owed"`
 	Got         map[string][]int64 `json:"got"`
 	LastFrameAt time.Time          `json:"last_frame_at,omitzero"`
+}
+
+// effectsMissedEvent is one event of the run's committed marked writes that a live socket owed it
+// did not get: its id and type, the replay's write it came from (its entry, "" for a marker no write
+// of the replay holds), how many sockets were owed it and how many of those got it, and what the
+// copy's events table held of it when the run read it after the window.
+type effectsMissedEvent struct {
+	EventID     int64  `json:"event_id"`
+	Type        string `json:"type"`
+	Write       string `json:"write"`
+	SocketsOwed int    `json:"sockets_owed"`
+	SocketsGot  int    `json:"sockets_got"`
+	// InEventsTable is whether the table held a row of EventID, null where the run did not read it.
+	InEventsTable *bool            `json:"in_events_table"`
+	EventsRow     *effectsEventRow `json:"events_row,omitempty"`
+}
+
+// effectsEventRow is what a missed event's row of the copy's events table says: its project, as
+// the event feed's reads resolve it (api's eventSelect), whether it is quiet (events.Quiet), and the
+// outbox's record of its publish, which holds no stream sequence: when it was published, null while
+// it is not, the subjects it reached, and why its last attempt failed. The events view, which the
+// replay's sockets subscribe, forwards every committed event whatever its project, quiet flag or
+// publish (api's feedEvents reads the log, not the outbox), so a row that is there tells a loss on
+// the way to the socket from one Dispatch never committed.
+type effectsEventRow struct {
+	Project            string   `json:"project"`
+	Quiet              bool     `json:"quiet"`
+	OutboxPublishedAt  *string  `json:"outbox_published_at"`
+	OutboxDestinations []string `json:"outbox_destinations"`
+	OutboxPublishError string   `json:"outbox_publish_error,omitempty"`
 }
 
 // evaluateEffects is the six effects measures of input. A gated measure the run has no evidence to
@@ -294,22 +327,22 @@ func missedSeqs(owed, got []int64) []int64 {
 // effects.missed_frames is then named after the run.
 const effectsFaultsFile = "effects-faults.json"
 
-// effectsFaultsListed is the most lost writes, doubled writes and missed seqs of one subscriber's
-// owner effects-faults.json lists, so the file stays small whatever the run's rate; each list's
-// count holds every fault of its kind.
+// effectsFaultsListed is the most lost writes, doubled writes and missed events effects-faults.json
+// lists, so the file stays small whatever the run's rate; each list's count holds every fault of
+// its kind.
 const effectsFaultsListed = 100
 
 // effectsFaultsTimeLayout is effects-faults.json's form of a time: RFC 3339 in UTC with every
 // digit of its nanoseconds, so each time carries its fraction.
 const effectsFaultsTimeLayout = "2006-01-02T15:04:05.000000000Z07:00"
 
-// effectsFaults is effects-faults.json: the window's end, the lost and the doubled writes, and each
-// subscriber's owner that missed frames.
+// effectsFaults is effects-faults.json: the window's end, the lost and the doubled writes, and the
+// live sockets' missed frames.
 type effectsFaults struct {
-	WindowEnd    string              `json:"window_end"`
-	Lost         effectsWriteFaults  `json:"lost"`
-	Doubled      effectsWriteFaults  `json:"doubled"`
-	MissedFrames []effectsFrameFault `json:"missed_frames"`
+	WindowEnd    string             `json:"window_end"`
+	Lost         effectsWriteFaults `json:"lost"`
+	Doubled      effectsWriteFaults `json:"doubled"`
+	MissedFrames effectsFrameFaults `json:"missed_frames"`
 }
 
 // effectsWriteFaults are the writes of one fault: Count of them all, and the effectsFaultsListed
@@ -331,21 +364,22 @@ type effectsWriteFault struct {
 	OffsetSeconds float64 `json:"offset_seconds"`
 }
 
-// effectsFrameFault is one subscriber's owner that missed frames: the count of its missed seqs, the
-// effectsFaultsListed first of them, and when the subscriber's last frame of any owner arrived,
-// absent where it got none.
-type effectsFrameFault struct {
-	Subscriber  string  `json:"subscriber"`
-	Owner       string  `json:"owner"`
-	MissedCount int     `json:"missed_count"`
-	Missed      []int64 `json:"missed"`
-	LastFrameAt string  `json:"last_frame_at,omitempty"`
+// effectsFrameFaults are the live sockets' missed frames: Count of them, effects.missed_frames's
+// value; when the last frame a subscriber got arrived, absent where none did; and the events they
+// are frames of, EventCount of them all and the effectsFaultsListed lowest ids, with why the run
+// could not read their rows of the copy's events table, where it could not.
+type effectsFrameFaults struct {
+	Count           int                  `json:"count"`
+	LastFrameAt     string               `json:"last_frame_at,omitempty"`
+	EventCount      int                  `json:"event_count"`
+	Events          []effectsMissedEvent `json:"events"`
+	EventsReadError string               `json:"events_read_error,omitempty"`
 }
 
 // effectsFaultsOf is the faults of input for a window that ended at windowEnd.
 func effectsFaultsOf(input effectsInput, windowEnd time.Time) effectsFaults {
 	out := effectsFaults{WindowEnd: windowEnd.UTC().Format(effectsFaultsTimeLayout), Lost: effectsWriteFaults{Writes: []effectsWriteFault{}},
-		Doubled: effectsWriteFaults{Writes: []effectsWriteFault{}}, MissedFrames: []effectsFrameFault{}}
+		Doubled: effectsWriteFaults{Writes: []effectsWriteFault{}}}
 	writes := slices.Clone(input.Writes)
 	slices.SortStableFunc(writes, func(a, b effectsWrite) int { return a.AckedAt.Compare(b.AckedAt) })
 	for _, w := range writes {
@@ -364,19 +398,17 @@ func effectsFaultsOf(input effectsInput, windowEnd time.Time) effectsFaults {
 				AckedAt: w.AckedAt.UTC().Format(effectsFaultsTimeLayout), OffsetSeconds: w.AckedAt.Sub(windowEnd).Seconds()})
 		}
 	}
+	listed := input.MissedEvents[:min(len(input.MissedEvents), effectsFaultsListed)]
+	out.MissedFrames = effectsFrameFaults{Count: missedFrames(input.Subscribers), EventCount: len(input.MissedEvents),
+		Events: append([]effectsMissedEvent{}, listed...), EventsReadError: input.MissedEventsReadError}
+	var last time.Time
 	for _, s := range input.Subscribers {
-		last := ""
-		if !s.LastFrameAt.IsZero() {
-			last = s.LastFrameAt.UTC().Format(effectsFaultsTimeLayout)
+		if s.LastFrameAt.After(last) {
+			last = s.LastFrameAt
 		}
-		for _, owner := range slices.Sorted(maps.Keys(s.Owed)) {
-			missed := missedSeqs(s.Owed[owner], s.Got[owner])
-			if len(missed) == 0 {
-				continue
-			}
-			out.MissedFrames = append(out.MissedFrames, effectsFrameFault{Subscriber: s.Name, Owner: owner, MissedCount: len(missed),
-				Missed: missed[:min(len(missed), effectsFaultsListed)], LastFrameAt: last})
-		}
+	}
+	if !last.IsZero() {
+		out.MissedFrames.LastFrameAt = last.UTC().Format(effectsFaultsTimeLayout)
 	}
 	return out
 }

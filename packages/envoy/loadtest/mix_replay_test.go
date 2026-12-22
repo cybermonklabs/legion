@@ -637,6 +637,52 @@ func TestReadCommitsWithTrackingOffCountsRowsWithNoTime(t *testing.T) {
 	}
 }
 
+// TestReadMissedEventRowsReadsTheCopysEventsTable: after the window the run reads each missed
+// event's row of the copy's events table: that it is there, its project, whether it is quiet, and
+// the outbox's record of its publish. An id the table holds no row of is not there, and a read
+// that fails names its error and leaves in_events_table null, not false.
+func TestReadMissedEventRowsReadsTheCopysEventsTable(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	var quiet, loud int64
+	if err := database.Pool.QueryRow(ctx, `
+		insert into events (project_key, seq, type, actor, payload, notify, published_at, published_destinations)
+		values ('ACME', 1, 'project.created', '{"kind":"user","id":"alice"}', '{"key":"ACME","name":"Acme"}', false,
+			'2026-12-01T12:29:00Z', '{notifications.dispatch.project.ACME}')
+		returning id`).Scan(&quiet); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into events (project_key, seq, type, actor, payload, notify, publish_error)
+		values ('ACME', 2, 'comment.created', '{"kind":"user","id":"alice"}', '{"body":"a comment"}', true, 'nats: timeout')
+		returning id`).Scan(&loud); err != nil {
+		t.Fatal(err)
+	}
+	in := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: quiet}, {EventID: loud}, {EventID: loud + 1000}}}
+	in.readMissedEventRows(ctx, isolatedTestDatabaseURL(t, ctx, database))
+	published := "2026-12-01T12:29:00.000000000Z"
+	want := effectsInput{MissedEvents: []effectsMissedEvent{
+		{EventID: quiet, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", Quiet: true, OutboxPublishedAt: &published,
+			OutboxDestinations: []string{"notifications.dispatch.project.ACME"}}},
+		{EventID: loud, InEventsTable: new(true), EventsRow: &effectsEventRow{Project: "ACME", OutboxDestinations: []string{}, OutboxPublishError: "nats: timeout"}},
+		{EventID: loud + 1000, InEventsTable: new(false)},
+	}}
+	if !reflect.DeepEqual(in, want) {
+		got, _ := json.Marshal(in)
+		t.Errorf("read %s, want %+v", got, want)
+	}
+
+	unread := effectsInput{MissedEvents: []effectsMissedEvent{{EventID: quiet}}}
+	unread.readMissedEventRows(ctx, "postgres://loadtest@127.0.0.1:1/none?connect_timeout=5")
+	if unread.MissedEventsReadError == "" || unread.MissedEvents[0].InEventsTable != nil || unread.MissedEvents[0].EventsRow != nil {
+		t.Errorf("a read of a server that is not there gave %+v, want its error named and in_events_table null", unread)
+	}
+}
+
 // TestAMixRunWithTrackingOffReachesTheJudge: a mix run's marked writes on a server with tracking
 // off are read back committed with no time, its summary carries the mix's record, and the step
 // does not fail on the missing time, so summary.json reaches the judge.
@@ -691,7 +737,7 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 	if read.Mix == nil || read.Mix.Writes != 3 || read.Mix.Committed != 3 || read.Mix.CommitTimes != 0 || read.Events.CommitsError != "" || read.Mix.MixSHA256 == "" {
 		t.Fatalf("summary.json's mix %+v, commits error %q; want 3 writes committed with no time", read.Mix, read.Events.CommitsError)
 	}
-	if want := (mixFrames{Events: 3, Expected: 6, Got: 3, Missed: 3, OutOfOrder: 1}); read.Mix.Frames != want {
+	if want := (mixFrames{Events: 3, Expected: 6, Got: 3, Missed: 3, OutOfOrder: 1}); !reflect.DeepEqual(read.Mix.Frames, want) {
 		t.Errorf("summary.json's mix frames %+v, want %+v", read.Mix.Frames, want)
 	}
 }
@@ -810,11 +856,12 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 	// gets 104's, inside its close's deadline, and socket 2 101's, from before its subscription.
 	frames := []liveFrame{frame(0, 101), frame(1, 101), frame(1, 102), frame(1, 104), frame(2, 101), frame(2, 102), frame(2, 103), frame(2, 104), frame(3, 103)}
 	last := time.Unix(0, frame(3, 103).at).UTC()
-	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, LastAt: last}); got != want {
+	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, LastAt: last}); !reflect.DeepEqual(got, want) {
 		t.Errorf("frames %+v, want %+v", got, want)
 	}
 	missing := slices.DeleteFunc(slices.Clone(frames), func(f liveFrame) bool { return f.socket == 2 && f.id == 102 })
-	if got, want := mr.record(nil, commits, missing, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 6, Missed: 1, LastAt: last}); got != want {
+	if got, want := mr.record(nil, commits, missing, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 6, Missed: 1, LastAt: last,
+		MissedEvents: []effectsMissedEvent{{EventID: 102, Type: "comment.created", Write: "POST /api/v1/issues/{key}/comments", SocketsOwed: 2, SocketsGot: 1}}}); !reflect.DeepEqual(got, want) {
 		t.Errorf("with socket 2's frame of 102 missing, frames %+v, want %+v: a frame from before its subscription stands for none it missed", got, want)
 	}
 }
@@ -1185,10 +1232,10 @@ func wantEffect(t *testing.T, by map[string]measure, id string, state measureSta
 // database lost is effects.lost; one it committed twice is effects.doubled; a write committed once
 // is neither. Beside effects.json the run writes effects-faults.json, which names the lost and the
 // doubled write with when the run read each answer and that time's offset from the window's end,
-// and a live subscriber's missed seq with when its last frame arrived; past effectsFaultsListed
-// faults of a kind it lists the first acknowledged and counts them all. Seen failing first: before
-// this change the run wrote no effects.json, effects() and readStepEffects did not exist, and the
-// run's effects reached no report.
+// and the event a live socket missed with when the last frame arrived; past effectsFaultsListed
+// faults of a kind it lists the first and counts them all. Seen failing first: before this change
+// the run wrote no effects.json, effects() and readStepEffects did not exist, and the run's effects
+// reached no report.
 func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1229,7 +1276,9 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	wantEffectState(t, by, measureEffectsMissed, measureUnmeasured)
 
 	dir := t.TempDir()
-	frames := mixFrames{Events: 2, Expected: 4, Got: 3, Missed: 1, LastAt: winEnd.Add(-2*time.Second - 125*time.Microsecond)}
+	const kind = "POST /api/v1/issues/{key}/comments"
+	frames := mixFrames{Events: 2, Expected: 4, Got: 3, Missed: 1, LastAt: winEnd.Add(-2*time.Second - 125*time.Microsecond),
+		MissedEvents: []effectsMissedEvent{{EventID: 201, Type: "comment.created", Write: kind, SocketsOwed: 2, SocketsGot: 1}}}
 	writeEffectsFiles(dir, mr.effects(nonce, commits, frames), winEnd, newLogger("test", io.Discard))
 	if _, err := os.Stat(filepath.Join(dir, effectsInputFile)); err != nil {
 		t.Errorf("the run wrote no %s beside %s: %v", effectsInputFile, effectsFaultsFile, err)
@@ -1242,13 +1291,13 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	if err := json.Unmarshal(b, &faults); err != nil {
 		t.Fatal(err)
 	}
-	const kind = "POST /api/v1/issues/{key}/comments"
 	want := effectsFaults{WindowEnd: "2026-12-01T12:30:00.000000000Z",
 		Lost: effectsWriteFaults{Count: 1, Writes: []effectsWriteFault{
 			{Kind: kind, Ref: markerTag(nonce, 2), Project: "ACME", AckedAt: "2026-12-01T12:28:29.750000000Z", OffsetSeconds: -90.25}}},
 		Doubled: effectsWriteFaults{Count: 1, Writes: []effectsWriteFault{
 			{Kind: kind, Ref: markerTag(nonce, 3), Project: "ACME", DBCount: 2, AckedAt: "2026-12-01T12:30:00.500000000Z", OffsetSeconds: 0.5}}},
-		MissedFrames: []effectsFrameFault{{Subscriber: "live", Owner: "frames", MissedCount: 1, Missed: []int64{1}, LastFrameAt: "2026-12-01T12:29:57.999875000Z"}}}
+		MissedFrames: effectsFrameFaults{Count: 1, LastFrameAt: "2026-12-01T12:29:57.999875000Z", EventCount: 1,
+			Events: []effectsMissedEvent{{EventID: 201, Type: "comment.created", Write: kind, SocketsOwed: 2, SocketsGot: 1}}}}
 	if !reflect.DeepEqual(faults, want) {
 		t.Errorf("%s holds\n%s\nwant\n%+v", effectsFaultsFile, b, want)
 	}
@@ -1256,6 +1305,7 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	many := effectsInput{Subscribers: []effectsSubscriber{{Name: "live", Owed: map[string][]int64{"frames": make([]int64, effectsFaultsListed+50)}, Got: map[string][]int64{}}}}
 	for i := range many.Subscribers[0].Owed["frames"] {
 		many.Subscribers[0].Owed["frames"][i] = int64(i + 1)
+		many.MissedEvents = append(many.MissedEvents, effectsMissedEvent{EventID: int64(i + 1), SocketsOwed: 1})
 	}
 	for i := range effectsFaultsListed + 1 {
 		many.Writes = append(many.Writes, effectsWrite{Ref: strconv.Itoa(i), AckedAt: winEnd.Add(-time.Duration(i) * time.Second)})
@@ -1265,8 +1315,9 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 		t.Errorf("%d lost writes list %d, counted %d, the first %+v; want %d listed, the earliest acknowledged first, and all counted",
 			effectsFaultsListed+1, len(l.Writes), l.Count, l.Writes[0], effectsFaultsListed)
 	}
-	if m := capped.MissedFrames; len(m) != 1 || m[0].MissedCount != effectsFaultsListed+50 || len(m[0].Missed) != effectsFaultsListed || m[0].Missed[0] != 1 {
-		t.Errorf("%d missed seqs give %+v, want %d listed from seq 1 and all counted", effectsFaultsListed+50, m, effectsFaultsListed)
+	if m := capped.MissedFrames; m.Count != effectsFaultsListed+50 || m.EventCount != effectsFaultsListed+50 || len(m.Events) != effectsFaultsListed || m.Events[0].EventID != 1 {
+		t.Errorf("%d missed events give %d frames and %d events, %d listed from %+v; want all counted and %d listed from event 1",
+			effectsFaultsListed+50, m.Count, m.EventCount, len(m.Events), m.Events[:min(1, len(m.Events))], effectsFaultsListed)
 	}
 }
 
