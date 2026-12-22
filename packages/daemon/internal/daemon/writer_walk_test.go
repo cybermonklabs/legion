@@ -163,7 +163,11 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if _, take := barrierCalls[callee]; take && !strings.HasPrefix(callee, "treelock.") {
 					return true
 				}
-				if !lifecycleTakes[callee] && !strings.HasPrefix(callee, "treelock.") {
+				// Only a take is refused in a plain transaction's closure: a treelock call that takes no
+				// lock and marks no record (a read's guard, treelock.ProjectRead, or a scope's constructor)
+				// may sit there, as internal/record's fence test puts a read's guard on the context the
+				// read runs under.
+				if _, take := barrierCalls[callee]; !take && !lifecycleTakes[callee] {
 					return true
 				}
 				if opener := plainOpener(stack); opener != "" {
@@ -258,6 +262,7 @@ var wantLockSites = []string{
 	"internal/store/issue_release.go Store.issueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/issue_suspend.go Store.IssueSuspension TransactScoped(treelock.Exclusive())",
 	"internal/store/pause.go Store.Pause TransactScoped(treelock.Exclusive())",
+	"internal/store/project_release.go Store.StartProjectRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/release_cancel.go Store.cancelIssueRelease TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.AdmitClaim TransactScoped(treelock.Exclusive())",
 	"internal/store/tree_lifecycle.go Store.CheckLaunch TransactScoped(treelock.Exclusive())",
