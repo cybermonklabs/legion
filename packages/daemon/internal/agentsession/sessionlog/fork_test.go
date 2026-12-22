@@ -315,15 +315,66 @@ func TestInputRefusedWhileRewinding(t *testing.T) {
 	for _, ev := range []event.Event{
 		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel"}),
 		mustEvent(t, event.KindCompactRequested, event.AuthorGateway, event.CompactRequested{DeliveryID: "compact"}),
-		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close"}),
 		mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{DeliveryID: "workspace", Reason: event.WorkspacePause}),
 	} {
 		mustAppend(t, l, sid, ev, AppendOpts{})
 	}
 	epoch := acquire(t, l, sid, "driver")
-	mustWrite(t, l, sid, epoch, rewindCheckpoint(t, 1, 2, 6, nil))
-	if got, _ := mustAppend(t, l, sid, next, AppendOpts{}); got != 8 {
-		t.Fatalf("input after rewind = %d, want 8", got)
+	mustWrite(t, l, sid, epoch, rewindCheckpoint(t, 1, 2, 5, nil))
+	if got, _ := mustAppend(t, l, sid, next, AppendOpts{}); got != 7 {
+		t.Fatalf("input after rewind = %d, want 7", got)
+	}
+}
+
+func TestCloseRecordsRefusedRewinds(t *testing.T) {
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustAppend(t, l, sid, input(t, "first", false, "first"), AppendOpts{})
+	first, _ := mustAppend(t, l, sid, requestRewind(t, 1, 1), AppendOpts{})
+	second, _ := mustAppend(t, l, sid, requestRewind(t, 1, first), AppendOpts{})
+	closeSeq, _ := mustAppend(t, l, sid, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
+		event.CloseRequested{DeliveryID: "close"}), AppendOpts{})
+	end := func(code event.TurnCode, refused ...int64) event.Event {
+		return mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
+			event.SessionEnded{Code: code, RefusedRewinds: refused})
+	}
+	for _, write := range []struct {
+		name string
+		ev   event.Event
+		want error
+	}{
+		{"raced checkpoint", rewindCheckpoint(t, 1, first, closeSeq, nil), ErrClosing},
+		{"missing refusals", end(event.CodeClosed), ErrWriter},
+		{"partial refusals", end(event.CodeClosed, first), ErrWriter},
+		{"reordered refusals", end(event.CodeClosed, second, first), ErrWriter},
+		{"wrong end code", end(event.CodeDone, first, second), ErrWriter},
+	} {
+		if !t.Run(write.name, func(t *testing.T) {
+			_, err := l.Write(ctx, sid, epoch, write.ev)
+			head := forkHead(t, l, sid).HeadSeq
+			if !errors.Is(err, write.want) || head != closeSeq {
+				t.Fatalf("write %s after close: head %d, %v; want head %d and %v", write.ev.Kind, head, err, closeSeq, write.want)
+			}
+		}) {
+			return
+		}
+	}
+	appendDeniedAt(t, l, sid, testOwner, requestRewind(t, 1, closeSeq), closeSeq, ErrEnded)
+	refused := []int64{first, second}
+	ended := mustWrite(t, l, sid, epoch, end(event.CodeClosed, refused...))[0]
+	h := forkHead(t, l, sid)
+	if h.State != StateEnded || len(h.PendingRewinds) != 0 {
+		t.Fatalf("closed head retained pending rewinds: %+v", h)
+	}
+	records, err := l.Range(ctx, sid, ended, ended)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read durable refusal: %v, %v", records, err)
+	}
+	body, err := event.Decode[event.SessionEnded](records[0].Body)
+	if err != nil || !slices.Equal(body.RefusedRewinds, refused) {
+		t.Fatalf("session ended: %+v, %v; want refusals %v", body, err, refused)
 	}
 }
 

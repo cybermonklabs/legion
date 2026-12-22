@@ -25,7 +25,7 @@ const (
 	CancelNone CancelState = iota
 	// Cancelling: ApplyCancel was emitted and its cancel_applied is not in yet.
 	Cancelling
-	// Cancelled: the cancel_applied is in.
+	// Cancelled: the cancel_applied is in, or a rewind withdrew the turn before it started.
 	Cancelled
 )
 
@@ -416,7 +416,10 @@ type Rewind struct {
 }
 
 // EndSession writes session_ended.
-type EndSession struct{ Code TurnCode }
+type EndSession struct {
+	Code           TurnCode
+	RefusedRewinds []int64
+}
 
 // PublishChildEnd appends the child's end to the parent's log, then writes child_end_published.
 type PublishChildEnd struct{ Parent string }

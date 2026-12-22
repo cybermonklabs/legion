@@ -3183,10 +3183,7 @@ func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
 	}
 	release()
 	ended := r.await(sid, "the parent to close after refusing the rewind", kind(event.KindSessionEnded))
-	body := decode[struct {
-		Code           event.TurnCode `json:"code"`
-		RefusedRewinds []int64        `json:"refused_rewinds"`
-	}](t, ended)
+	body := decode[event.SessionEnded](t, ended)
 	if body.Code != event.CodeClosed || !slices.Equal(body.RefusedRewinds, []int64{request}) {
 		t.Fatalf("close did not resolve pending rewind %d: %+v", request, body)
 	}

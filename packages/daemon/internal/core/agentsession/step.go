@@ -363,7 +363,6 @@ func cancelApplied(s State, e CancelApplied) (State, []Effect) {
 // closeRequested cancels an open turn as a cancel does and ends the session when the turn ends,
 // at once when no turn is open.
 func closeRequested(s State) (State, []Effect) {
-	s.Rewinds = nil
 	s.RewindWriting = false
 	s.Reappending = nil
 	if s.Session != SessionOpen {
@@ -384,7 +383,18 @@ func endSessionClosed(s State) (State, []Effect) {
 	s.Session = SessionEnding
 	s.EndCode = CodeClosed
 	// The session takes no more turns, so a pending input starts none; the log keeps it.
-	return s, []Effect{EndSession{Code: CodeClosed}}
+	return s, []Effect{endSessionEffect(s)}
+}
+
+func endSessionEffect(s State) EndSession {
+	e := EndSession{Code: s.EndCode}
+	if s.EndCode == CodeClosed && len(s.Rewinds) != 0 {
+		e.RefusedRewinds = make([]int64, len(s.Rewinds))
+		for i, request := range s.Rewinds {
+			e.RefusedRewinds[i] = request.Seq
+		}
+	}
+	return e
 }
 
 // limitReached asks to stop the starting or running turn that reached its cost limit: it emits the
@@ -477,7 +487,21 @@ func rewindRequested(s State, e RewindRequested) (State, []Effect) {
 	copy(rewinds, s.Rewinds)
 	rewinds[len(s.Rewinds)] = RewindReq{Seq: e.Seq, To: e.To}
 	s.Rewinds = rewinds
-	if s.Phase == Starting || s.Phase == Running {
+	switch s.Phase {
+	case Starting:
+		// A rewind fences turn_started. Keep the number and a standing cancel
+		// until the next turn starts, but do not re-emit a cancel for this idle turn.
+		s.Phase = Idle
+		s.Cancel = Cancelled
+		s.Calling = false
+		s.Waiting = slices.Concat(s.Started, s.Taken, s.Joined, s.Waiting)
+		s.Started, s.Taken, s.Joined = nil, nil, nil
+		var effects []Effect
+		for _, id := range killList(s.Calls) {
+			effects = append(effects, KillTool{Call: id})
+		}
+		return appendRewind(s, effects)
+	case Running:
 		return stopTurn(s, CodeCancelled)
 	}
 	return maybeRewind(s)
@@ -548,6 +572,9 @@ func sessionEnded(s State) (State, []Effect) {
 	if s.Session != SessionEnding {
 		return s, nil
 	}
+	s.Rewinds = nil
+	s.RewindWriting = false
+	s.Reappending = nil
 	if s.Parent == "" {
 		s.Session = SessionClosed
 		return s, nil
@@ -700,7 +727,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 	}
 	switch s.Session {
 	case SessionEnding:
-		effects = append(effects, EndSession{Code: s.EndCode})
+		effects = append(effects, endSessionEffect(s))
 	case SessionPublishing:
 		effects = append(effects, PublishChildEnd{Parent: s.Parent})
 	}

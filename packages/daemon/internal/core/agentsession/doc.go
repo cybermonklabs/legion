@@ -108,13 +108,16 @@
 // owed Compact and stops an open turn with context_overflow (see Stopping a turn). With no open
 // turn, an owed rewind can go ahead; otherwise the next input tries again.
 //
-// Rewinding. Only a root that is not one-turn can rewind. Requests stop a turn as a cancel does
-// and wait in log order. A rewind starts no turn.
+// Rewinding. Only a root that is not one-turn can rewind. Requests wait in log order and stop a
+// running turn as a cancel does. The log refuses turn_started while a rewind waits, so a request
+// withdraws a starting turn, returning its inputs to Waiting without giving back its turn number.
 // When idle, with no compaction or unresolved tool call, Rewind lists the waiting wake inputs.
 // No new input can reach the log between that effect and the checkpoint it writes: after a crash
 // Recovered can send the same list. Rewound removes exactly the listed inputs. The log commits
 // the replacement inputs in the same transaction; the next rewind waits until the driver has
-// fed them so its list includes any replacement wake inputs. A close clears pending rewinds.
+// fed them so its list includes any replacement wake inputs. If a close commits first, the
+// session's end lists the unfinished rewind requests as refused. They stay in the core until
+// session_ended commits so recovery can write the same outcome.
 // The checkpoint state omits the rewind extension when all its fields are zero. An older driver
 // refuses any stored checkpoint with the extension, even if the rewind has since finished.
 //

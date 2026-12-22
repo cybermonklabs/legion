@@ -481,7 +481,6 @@ func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliat
 // once, and the hold changes nothing for them. No model call runs when a stop is decided: the
 // loop feeds nothing while one runs, and a cancel, close or rewind request stops the call in catchUp.
 func (s *session) apply(e core.Event) []core.Effect {
-	s.state = discardUncommittedStart(s.state, e)
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
 	}
@@ -625,7 +624,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 			break
 		}
 		if ce, err := s.translate(ev); err == nil && ce != nil {
-			st, _ = core.Step(discardUncommittedStart(st, ce), ce)
+			st, _ = core.Step(st, ce)
 		}
 		f = f.add(ev, s.planned)
 	}

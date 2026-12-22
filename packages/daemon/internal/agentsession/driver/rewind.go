@@ -3,7 +3,6 @@ package driver
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -12,19 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
-
-// A rewind can win the log's row lock before an emitted StartTurn. Only a committed
-// turn_started takes its inputs; leave the speculative turn's inputs for the rewind to copy.
-func discardUncommittedStart(st core.State, e core.Event) core.State {
-	if _, ok := e.(core.RewindRequested); ok && st.Phase == core.Starting &&
-		st.Session == core.SessionOpen && st.Parent == "" && !st.OneTurn {
-		st.Turn--
-		st.Phase = core.Idle
-		st.Waiting = slices.Concat(st.Started, st.Waiting)
-		st.Started = nil
-	}
-	return st
-}
 
 func (s *session) rewind(e core.Rewind) error {
 	ctx, log := s.ctx(), s.log()
@@ -64,7 +50,11 @@ func (s *session) rewind(e core.Rewind) error {
 		return err
 	}
 	checkpoint.Raw = ev.Raw
-	if err := s.writeEvent(checkpoint); err != nil {
+	err = s.writeEvent(checkpoint)
+	if errors.Is(err, sessionlog.ErrClosing) {
+		return s.catchUp()
+	}
+	if err != nil {
 		return err
 	}
 	return s.sendRewindCloses(rw.RequestSeq, rw.ToSeq, rw.ClosedChildren)

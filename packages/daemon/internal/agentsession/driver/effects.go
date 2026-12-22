@@ -22,7 +22,7 @@ const mayHaveRunText = "This call may have run: its process started, but after t
 func (s *session) do(eff core.Effect) error {
 	switch e := eff.(type) {
 	case core.StartTurn:
-		if e.Turn > s.state.Turn {
+		if s.state.Phase != core.Starting || e.Turn != s.state.Turn {
 			return nil
 		}
 		err := s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs)})
@@ -63,7 +63,9 @@ func (s *session) do(eff core.Effect) error {
 	case core.Rewind:
 		return s.rewind(e)
 	case core.EndSession:
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
+		body := s.sessionEnded(e.Code)
+		body.RefusedRewinds = e.RefusedRewinds
+		if err := s.write(event.KindSessionEnded, body); err != nil {
 			return err
 		}
 		return s.closeChildren()
