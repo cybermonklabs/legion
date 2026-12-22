@@ -936,6 +936,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
+          "handoffCommit": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
           "pass": 1
         }
       },
@@ -1084,6 +1085,7 @@
             "pluginContract": 46,
             "updateState": "none"
           },
+          "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2
         }
       },

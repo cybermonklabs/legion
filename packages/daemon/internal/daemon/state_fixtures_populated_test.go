@@ -427,9 +427,11 @@ func populatedRecord(s *seeding) {
 			State: record.PullRequestOpen, MergeState: record.MergeStateBlocked},
 		{Issue: "LEGION-210", Repo: "acme/widgets", Number: 1243, HeadSHA: "c4a7f0b36d2e18a95f7b0c43e62d1a8f94b7e305", State: record.PullRequestOpen},
 		{Issue: "LEGION-218", Repo: "acme/widgets", Number: 1251, HeadSHA: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-			State: record.PullRequestOpen, HeadUpdatedAt: at(22, 8, 58, 40)},
+			State: record.PullRequestOpen, HeadUpdatedAt: at(22, 8, 58, 40),
+			Approval: &record.Approval{Yes: true, Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"}},
 		{Issue: "LEGION-219", Repo: "zeta/tools", Number: 642, HeadSHA: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 			State: record.PullRequestOpen, MergeState: record.MergeStateBehind, HeadUpdatedAt: at(20, 14, 5, 33), StateReadAt: at(22, 9, 16, 12),
+			Approval: &record.Approval{Yes: true, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 			CheckRuns: []record.AttemptRun{
 				{Name: "test", ID: 38230245501, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 				{Name: "lint", ID: 38230245502, Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
@@ -565,13 +567,15 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		{Issue: "LEGION-218", Role: claim.RoleImplementer, Claim: token("LEGION-218", claim.RoleImplementer),
 			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"},
 		{Issue: "LEGION-218", Role: claim.RoleReviewer, Claim: token("LEGION-218", claim.RoleReviewer), Pass: 1,
-			Decision: &record.ReviewDecision{State: "approved", Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063"}},
+			HandoffCommit: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063", Verdict: "pass", CompletedAt: at(22, 9, 7, 21),
+			Decision: &record.ReviewDecision{State: "approved", Head: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063", Entry: 1}},
 		{Issue: "LEGION-219", Role: claim.RoleImplementer, Claim: token("LEGION-219", claim.RoleImplementer),
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
 		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2,
-			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
+			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", Verdict: "pass", CompletedAt: at(20, 16, 42, 58),
+			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", Entry: 2,
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
 		// checker's run entry, which stepAtWork's waiting start carries and stepHeld's failed
