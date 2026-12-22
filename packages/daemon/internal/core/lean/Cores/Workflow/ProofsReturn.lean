@@ -418,8 +418,9 @@ theorem WriteShape.takeMerge {st q : Stepping} {t : Task}
     (h : WriteShape st q (taskIndex st.s.tasks t.id).1 t) (step : LineStep) (claim : String) (ended : Notice) :
     WriteShape st (Workflow.takeMerge q t step claim ended) (taskIndex st.s.tasks t.id).1 t := by
   have hi := EnterShape.index (t := t) h
+  obtain ⟨agents, hAgents⟩ := forgetRunningAgent_eq q t.id
   unfold Workflow.takeMerge
-  simp only [Id.run_bind, Id.run_pure]
+  simp only [hAgents, Id.run_bind, Id.run_pure]
   rw [hi]
   write_shape h
 
@@ -566,10 +567,9 @@ theorem mootOwed_attests (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdraw
 
 theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
     (takeMerge q t step claim ended).s.attests = q.s.attests := by
+  obtain ⟨agents, hAgents⟩ := forgetRunningAgent_eq q t.id
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals simp only [emit_attests, tellEnded_attests]
+  simp only [hAgents, Id.run_bind, Id.run_pure, emit_attests, tellEnded_attests]
 
 theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) :
     (holdsStart st t mb c ended).2.s.attests = st.s.attests := by

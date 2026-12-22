@@ -201,14 +201,19 @@ theorem start_names_lacking : NamesLacking lackingWhy := by
 asks no read of a task whose work is on main. Its stepping is the rounds that make done each task whose attestation is
 complete, and nothing more. -/
 def AsksNoMergedRead (gate : Stepping → Nat → Bool × Stepping) : Prop :=
-  ∀ st ti, onMain ((finishAttested st).s.tasks.getD ti default) = true → (gate st ti).2 = finishAttested st
+  ∀ st ti, let F := finishAttested st
+    onMain (taskOf F.s.tasks (F.s.tasks.getD ti default).id).1 = true →
+    (gate st ti).2 = F
 
 /-- The copy's gate asks no read of merged work. -/
 theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
   intro st ti h
   rw [mergeAttested_reads]
   dsimp only
-  rw [if_pos h]
+  have hr : (mergeGateJudgement (finishAttested st).s ((finishAttested st).s.tasks.getD ti default).id).2 = false := by
+    unfold mergeGateJudgement
+    split <;> simp [h]
+  simp [hr]
 
 /-! ## Row 12: nobody is told that merged work failed -/
 

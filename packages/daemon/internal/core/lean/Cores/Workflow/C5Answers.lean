@@ -385,10 +385,11 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
     rw [hgetD]
     exact hbusy
   have hO : ¬ AwaitAgentRepeat.Owing s e.agentStart n (stepAt t t.«at»).1 := by
-    unfold AwaitAgentRepeat.Owing
+    unfold AwaitAgentRepeat.Owing stillOwesStart
     rw [hgetD]
     intro hany
-    obtain ⟨o, ho, hp⟩ := List.any_eq_true.1 hany
+    simp only [Bool.and_eq_true] at hany
+    obtain ⟨o, ho, hp⟩ := List.any_eq_true.1 hany.2
     simp only [Bool.and_eq_true, beq_iff_eq] at hp
     exact howed o ho ⟨hp.1.1.1, hp.1.1.2, hrole ▸ hp.1.2, hp.2⟩
   have hwaits : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = e.agentStart.task →

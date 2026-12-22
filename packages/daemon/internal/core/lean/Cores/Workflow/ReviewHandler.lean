@@ -1,4 +1,4 @@
-import Cores.Workflow.GateRules
+import Cores.Workflow.Step
 
 /-!
 # The engine's review handler, as a write the runner applies (INFRA-6532)
@@ -429,8 +429,9 @@ def arrived (st : Stepping) : Stepping := { st with s.movedAt := st.«at» }
 
 /-- What `startMove` (`engine_transition.go:333-338`) writes of the core's on the task at `ti`, which has just moved to
 its place: the starting role's handoff cleared (`clearHandoff`, the copy's `enteredRow`), and with it a linked pull
-request's decision on an entry into reviewing (`review.go:1134-1136`); and the take of a merge already made into
-verifying (`takesMergeAtMove`). The start itself is handed off and writes nothing of the core's (FactNext §5 item 1).
+request's decision on an entry into reviewing (`review.go:1134-1136`); and the take of a merge already
+made (`takesMergeAtMove`). That take ends the task and enters verifying only on the last take.
+The start itself is handed off and writes nothing of the core's (FactNext §5 item 1).
 LEGION's decision of 2026-12-17 22:45Z, the seven obsolete holds, deletes the children's and the retro's holds of the
 move (`no-obsolete-hold-for-go.md`: `engine_transition.go:211-261`), so none holds it. -/
 def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
@@ -445,9 +446,10 @@ def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   if step.phase == Merging && takesMergeAtMove st.s t then
-    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
-    st := { st with s.mergerOwed := ran && entry.given,
-                    s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+    let entry := entryRun st.s.runs t.id t.«at» step.role
+    let debt := mergerDebtAfterTake st.s.mergerOwed t.id entry
+    let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
+    st := { st with s.mergerOwed := debt, s.tasks := putTask st.s.tasks ti { t with state } }
   return st
 
 /-- `transition(TriggerReviewApproved)` (`engine_transition.go:47-49`, its body `transitionReporting` `:56-354`) on the
@@ -732,8 +734,6 @@ def reviewFact (s : State) («at» : Core.Time) (v : ReviewFact) : State :=
 
 namespace ReviewHandler
 
-open SettleAttest
-
 /-! ## The route: the reviewer's own request for changes before it completes -/
 
 def implStep : LineStep :=
@@ -799,7 +799,7 @@ theorem handler_leaves_unstood :
     (rowAt afterReview.rows "m" 1 Reviewer).decision.person = false ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviewedHead = "m1" ∧
     (rowAt afterReview.rows "m" 1 Reviewer).reviews = [{ claim := "LEG-9/reviewer", head := "m1", entry := 1 }] ∧
-    ¬ WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
+    ¬ SettleAttest.WorkStandsDoc afterReview (afterReview.tasks.getD 1 default) ∧
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     afterReview.movedAt = 200 := by

@@ -86,8 +86,8 @@ func TestLean_owed_start_not_checked_again(t *testing.T) {
 var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
 	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
 	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
-	"Workflow.SnapshotFault.snapshot_without_y_breaks", "Workflow.MergerHandOff.two_starts_owed",
-	"Workflow.MergerHandOff.two_starts_by_theorem", "Workflow.MergerHandOff.owed_beside_live_start")
+	"Workflow.SnapshotFault.snapshot_without_y_breaks", "Workflow.MergerHandOff.b_waits_for_a",
+	"Workflow.MergerHandOff.b_starts_once_after_a_done", "Workflow.MergerHandOff.owed_beside_live_start")
 
 func TestLean_handoff_decides_one_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
@@ -105,11 +105,11 @@ func TestLean_SnapshotFault_snapshot_with_y_by_theorem(t *testing.T) {
 func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
 }
-func TestLean_MergerHandOff_two_starts_owed(t *testing.T) {
-	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_owed")
+func TestLean_MergerHandOff_b_waits_for_a(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MergerHandOff.b_waits_for_a")
 }
-func TestLean_MergerHandOff_two_starts_by_theorem(t *testing.T) {
-	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_by_theorem")
+func TestLean_MergerHandOff_b_starts_once_after_a_done(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MergerHandOff.b_starts_once_after_a_done")
 }
 func TestLean_MergerHandOff_owed_beside_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.MergerHandOff.owed_beside_live_start")
@@ -155,6 +155,30 @@ func TestLean_Faults_StaleEntryReowes_refutes(t *testing.T) {
 }
 func TestLean_Faults_StaleEntryReowes_control(t *testing.T) {
 	staleEntryReowes.Check(t, "Workflow.Faults.StaleEntryReowes.control")
+}
+
+var severalMerges = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SeveralMerges",
+	"Workflow.Faults.SeveralMerges.merger_exemption_refutes", "Workflow.Faults.SeveralMerges.merger_exemption_control",
+	"Workflow.Faults.SeveralMerges.clear_all_debts_refutes", "Workflow.Faults.SeveralMerges.clear_all_debts_control",
+	"Workflow.Faults.SeveralMerges.always_verifying_refutes", "Workflow.Faults.SeveralMerges.always_verifying_control")
+
+func TestLean_Faults_SeveralMerges_merger_exemption_refutes(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.merger_exemption_refutes")
+}
+func TestLean_Faults_SeveralMerges_merger_exemption_control(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.merger_exemption_control")
+}
+func TestLean_Faults_SeveralMerges_clear_all_debts_refutes(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.clear_all_debts_refutes")
+}
+func TestLean_Faults_SeveralMerges_clear_all_debts_control(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.clear_all_debts_control")
+}
+func TestLean_Faults_SeveralMerges_always_verifying_refutes(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.always_verifying_refutes")
+}
+func TestLean_Faults_SeveralMerges_always_verifying_control(t *testing.T) {
+	severalMerges.Check(t, "Workflow.Faults.SeveralMerges.always_verifying_control")
 }
 
 var startAlwaysWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartAlwaysWaits",

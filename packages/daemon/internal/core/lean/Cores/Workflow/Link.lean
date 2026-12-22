@@ -109,8 +109,9 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 40 => marked AgentOccupant b
   | 41 => marked AgentWaiter b
   | 42 => marked AgentWaitIdentity b
-  | 43 => marked Forward b
-  | 44 => marked ReadForward b
+  | 43 => marked MergerDebt b
+  | 44 => marked Forward b
+  | 45 => marked ReadForward b
   | _ => none
 
 end Workflow.Link

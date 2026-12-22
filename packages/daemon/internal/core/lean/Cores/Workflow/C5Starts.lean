@@ -852,8 +852,8 @@ theorem KeepsStarts.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {k
   ok_unfold [Workflow.keepAttestations]
   repeat' keeps_step
 
-theorem KeepsStarts.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsStarts a x) :
-    KeepsStarts a (mergerCompleted x r entry) := by
+theorem KeepsStarts.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsStarts a x) :
+    KeepsStarts a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' keeps_step
 
@@ -1038,7 +1038,7 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     unfold takenWith
     exact KeepsStarts.closeOwed (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
   | keep _ _ _ ih => exact KeepsStarts.keepAttestations ih
-  | merger _ _ ih => exact KeepsStarts.mergerCompleted (KeepsStarts.mk ih rfl rfl rfl)
+  | merger _ _ _ ih => exact KeepsStarts.mergerCompleted ih
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | rows _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
   | lateReview _ _ _ _ _ ih => exact KeepsStarts.tellLateReview ih
