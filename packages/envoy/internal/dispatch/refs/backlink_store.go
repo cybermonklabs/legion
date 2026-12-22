@@ -51,6 +51,27 @@ var backlinkStoredSQL = `
 		when d.catalog_rows = (` + backlinkCatalogRowsSQL("$4", "$5", "$6") + `) then true
 		else d.catalog_fingerprint = public.issue_backlink_count_fingerprint_of($4, $5, $6) end`
 
+// backlinkStoredColumnSQL is the stored read as one value, its statement as a scalar subquery: the
+// count, or null where the statement answers no row. Its arguments are the statement's, $1 the
+// issue's key, so a statement of the issue's row that binds the key at $1 and nothing past it
+// carries it as a column (WithStoredBacklinkCount).
+var backlinkStoredColumnSQL = `(` + backlinkStoredSQL + `)`
+
+// StoredBacklinkCountRow is a statement of one issue's row that carries the stored read of the
+// issue's count as its last column: one WithStoredBacklinkCount made, which
+// QueueStoredBacklinkCountRow queues with the stored read's arguments.
+type StoredBacklinkCountRow struct {
+	statement string
+}
+
+// WithStoredBacklinkCount is the statement row makes with the stored read's column: row takes the
+// column, led by the comma that puts it after the row's own columns, and answers a statement of
+// one issue's row whose $1 is the issue's key and which binds nothing past $1, where the stored
+// read binds its own arguments. The text never differs, so a caller makes it once, at start.
+func WithStoredBacklinkCount(row func(column string) string) StoredBacklinkCountRow {
+	return StoredBacklinkCountRow{statement: row(",\n\t\t       " + backlinkStoredColumnSQL)}
+}
+
 // storedBacklinkCountStatement is the stored read of issue key's count under definition, a
 // definition made of build, for the reader credential names, as every visibility predicate binds
 // it (VisibilityArg): the statement and its arguments, credential at $3. It reads the catalog's G2

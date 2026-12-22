@@ -2139,14 +2139,15 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
 // issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
-// count, the stored read of that count where the process holds a definition (backlinkCountForm).
-// Without a definition it reads the live count unless the form is stored or none. A key no issue
-// carries is what the issue row's callback records, answered as that row's pgx.ErrNoRows - 404
-// NOT_FOUND - once the batch has closed: a callback that returned the error would close the batch
-// on it, and pgx invalidates every statement of a batch whose Close answers an error in the
-// connection's statement and description caches (invalidateCachesOnBatchResultsError), so one 404
-// would cost that connection the whole read's prepared statements. The other callbacks run against
-// an issue with no row, answer empty lists, and readIssue drops them with the rest of the read.
+// count, the stored read of that count, a column of the issue row, where the process holds a
+// definition (backlinkCountForm). Without a definition it reads the live count unless the form is
+// stored or none. A key no issue carries is what the issue row's callback records, answered as
+// that row's pgx.ErrNoRows - 404 NOT_FOUND - once the batch has closed: a callback that returned
+// the error would close the batch on it, and pgx invalidates every statement of a batch whose
+// Close answers an error in the connection's statement and description caches
+// (invalidateCachesOnBatchResultsError), so one 404 would cost that connection the whole read's
+// prepared statements. The other callbacks run against an issue with no row, answer empty lists,
+// and readIssue drops them with the rest of the read.
 // Outside a cut, batch 1 also reads the issue's pull request (issuePullRequestStatement).
 // An issue with none answers no row, and its callback takes that row's pgx.ErrNoRows as no
 // pull request rather than returning it, for the reason above.
@@ -2326,8 +2327,9 @@ var everyIssueReadPart = issueReadParts{
 // backlinkCountForm is the form of its own backlink count an issue read asks for, GET
 // /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). Every form that reads a count
 // reads the count kept in the background (refs, backlink_store.go) of the definition the process
-// holds (Deps.BacklinkCounts) in batch 1, in the live statement's place, and the forms differ
-// only in what they answer where none of that definition is stored for the issue.
+// holds (Deps.BacklinkCounts) in batch 1, as a column of the issue's row in the live statement's
+// place, and the forms differ only in what they answer where none of that definition is stored
+// for the issue.
 type backlinkCountForm int
 
 const (
@@ -2457,23 +2459,49 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 // artifacts nor the open asks names nothing for the second batch and sends none. A key no issue
 // carries answers pgx.ErrNoRows.
 // A read that answers the issue names on its request's line where its backlink count came from
-// (accesslog.NoteCountSource): stored, live, or none for a read that sent neither statement.
+// (accesslog.NoteCountSource): stored, live, or none for a read that read neither.
 func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string, parts issueReadParts) (issueRead, error) {
 	var read issueRead
 	var links []model.ExternalLink
 	issueCounts := map[string]int{}
 	missing := false
+	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
+	// no history and which the answer leaves out (issueAtTheCut).
+	_, atCut := asof.CutFrom(ctx)
+	// The issue's own backlink count, in the form the read asks for (backlinkCountForm), is the
+	// stored read of the process's definition, a column of the row's statement. A process that
+	// holds no definition has no stored count to read, so it sends the live statement in this batch
+	// in every requested count form but stored.
+	var definition refs.BacklinkDefinition
+	storedRead := false
+	if parts.referencedByCount && !atCut {
+		definition, storedRead = s.backlinkDefinition()
+	}
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
-		issue, progress, err := scanIssueRow(row)
+	scanRow := func(row pgx.Row, extra ...any) error {
+		issue, progress, err := scanIssueRow(row, extra...)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
 			return nil
 		}
 		read.issue, read.progress = issue, progress
 		return err
-	})
+	}
+	var stored refs.StoredBacklinkCount
+	if storedRead {
+		statement := issueRowStoredCountStatement
+		if parts.progress {
+			statement = issueRowWithProgressStoredCountStatement
+		}
+		refs.QueueStoredBacklinkCountRow(first, statement, key, definition.ID, who, &stored, func(row pgx.Row, count **int) error {
+			return scanRow(row, count)
+		})
+	} else {
+		first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+			return scanRow(row)
+		})
+	}
 	first.Queue(issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := scanExternalLinks(rows)
 		links = scanned
@@ -2505,9 +2533,6 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return err
 		})
 	}
-	// At a cut the read reads neither the design gates nor the issue's backlink count, which keep
-	// no history and which the answer leaves out (issueAtTheCut).
-	_, atCut := asof.CutFrom(ctx)
 	if parts.pullRequest && !atCut {
 		// pull_request_heads keeps only each pull request's present state, so a read at a cut does
 		// not read it. An issue no pull request is attributed to answers no row, which the read
@@ -2540,28 +2565,16 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.commentCount)
 		})
 	}
-	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the stored
-	// read of the process's definition. A process that holds no definition has no stored count to
-	// read, so it sends the live statement here in every requested count form but stored.
-	var stored refs.StoredBacklinkCount
-	liveFirst, storedRead := false, false
-	if parts.referencedByCount && !atCut {
-		definition, held := s.backlinkDefinition()
-		switch {
-		case held:
-			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
-			storedRead = true
-		case parts.countForm != backlinkCountStored:
-			// The count's selectivity varies greatly by issue. Its custom plan sees the
-			// actual key, and extra sort memory avoids spilling large tuple histories. Both
-			// settings are local to this batch's implicit transaction (queueLocalSetting); work_mem
-			// is per sort or hash operation, not a bound on the whole read.
-			queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
-			queueLocalSetting(first, "work_mem", "8MB")
-			if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
-				return issueRead{}, err
-			}
-			liveFirst = true
+	liveFirst := parts.referencedByCount && !atCut && !storedRead && parts.countForm != backlinkCountStored
+	if liveFirst {
+		// The count's selectivity varies greatly by issue. Its custom plan sees the actual key,
+		// and extra sort memory avoids spilling large tuple histories. Both settings are local to
+		// this batch's implicit transaction (queueLocalSetting); work_mem is per sort or hash
+		// operation, not a bound on the whole read.
+		queueLocalSetting(first, "plan_cache_mode", "force_custom_plan")
+		queueLocalSetting(first, "work_mem", "8MB")
+		if err := refs.QueueBacklinkCounts(ctx, first, who, "issue", []string{key}, nil, issueCounts); err != nil {
+			return issueRead{}, err
 		}
 	}
 	if err := s.deps.Store.Pool.SendBatch(ctx, first).Close(); err != nil {
@@ -2721,18 +2734,33 @@ func readIssueRows(ctx context.Context, q queryer, statement string, keys []stri
 // scanIssueRow decodes, the progress columns as the constants of no progress
 // (issueProgressColumnsUnread), so the read counts no child. It is the row of GET
 // /api/v2/issues/{key} without include=progress, the Legion daemon's boot read
-// (?exclude=artifacts) among them, which answers every other field of the row, and that read's
-// first queued statement (readIssueParts), whose callback records a missing issue for the read to
-// answer as this row's pgx.ErrNoRows whatever the rest of the batch found. The text is built once,
-// at start, rather than on every read: its component, repository and priority terms are
-// package-level values of their own, so the concatenation is work a request would repeat for a
-// statement that never differs, and pgx caches a prepared plan per statement text.
+// (?exclude=artifacts) among them, which answers every other field of the row, and the first
+// queued statement of a read that reads no stored count (readIssueParts), whose callback records a
+// missing issue for the read to answer as this row's pgx.ErrNoRows whatever the rest of the batch
+// found. The text is built once, at start, rather than on every read: its component, repository
+// and priority terms are package-level values of their own, so the concatenation is work a request
+// would repeat for a statement that never differs, and pgx caches a prepared plan per statement
+// text.
 var issueRowStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
 
 // issueRowWithProgressStatement is issueRowStatement with the issue's progress, its direct
 // children counted (issueProgressLateral): the row of GET /api/v1/issues/{key} (getIssue), of GET
 // /api/v2/issues/{key} with include=progress, and of PATCH's answer (loadIssueWithProgress).
 var issueRowWithProgressStatement = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+
+// issueRowStoredCountStatement and issueRowWithProgressStoredCountStatement are issueRowStatement
+// and issueRowWithProgressStatement with the stored read of the issue's backlink count as their
+// last column (refs.WithStoredBacklinkCount): the row of a read that reads the stored count
+// (readIssueParts), which so sends no statement of its own for it. A read at a cut reads no count,
+// so they have no form at a cut.
+var (
+	issueRowStoredCountStatement = refs.WithStoredBacklinkCount(func(column string) string {
+		return issueRowSelect(`select $1::text as key`, column, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false)
+	})
+	issueRowWithProgressStoredCountStatement = refs.WithStoredBacklinkCount(func(column string) string {
+		return issueRowSelect(`select $1::text as key`, column, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false)
+	})
+)
 
 // issueRowAdvancesTermsAtCut are the `advances` terms of the issue row at a cut (asof): which
 // priorities were live at the cut (prioritiesLiveAtCutTerm) in place of priority_nodes, which
@@ -2792,14 +2820,15 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
 // issueRowSelect is the text of every issue row statement - issueRowStatement and
-// issueRowWithProgressStatement, their forms at a cut, and the key-array form issueRowsStatement -
-// so all of them read every column alike: subjects is the term of the keys whose chains the terms
-// climb, links the columns after every one scanIssueRow scans ("" for none), where the issues the
-// statement answers, advances the terms that answer `advances`, components the terms that answer
-// `comp`, progress the lateral that counts the issue's direct children for its progress
-// (issueProgressLateral, or issueProgressLateralAtCut at a cut), or "" for a row that answers the
-// progress columns as the constants of no progress (issueProgressColumnsUnread), which scan the
-// same and count nothing, and atCut selects the historical decisions document predicate.
+// issueRowWithProgressStatement, their forms at a cut and with the stored count, and the key-array
+// form issueRowsStatement - so all of them read every column alike: subjects is the term of the
+// keys whose chains the terms climb, links the columns after every one scanIssueRow scans ("" for
+// none), where the issues the statement answers, advances the terms that answer `advances`,
+// components the terms that answer `comp`, progress the lateral that counts the issue's direct
+// children for its progress (issueProgressLateral, or issueProgressLateralAtCut at a cut), or ""
+// for a row that answers the progress columns as the constants of no progress
+// (issueProgressColumnsUnread), which scan the same and count nothing, and atCut selects the
+// historical decisions document predicate.
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
@@ -2916,7 +2945,8 @@ func scanIssuePullRequest(row pgx.Row) (*issuePullRequest, error) {
 // progress the read carries beside it, which is none for a row read without its progress
 // (issueRowStatement). ExternalLinks is left nil: issueExternalLinksStatement carries them, run
 // after this row or queued beside it. extra receives the columns a row carries after those, which
-// issueRowsStatement's rows do (issueRowLinksColumn).
+// issueRowsStatement's rows do (issueRowLinksColumn), and the rows that carry the stored count
+// (issueRowStoredCountStatement).
 func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, error) {
 	var issue model.Issue
 	var createdBy []byte

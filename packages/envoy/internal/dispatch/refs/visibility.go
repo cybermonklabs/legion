@@ -430,25 +430,29 @@ func backlinkCredentials() map[string]any {
 	return credentials
 }
 
-// StoredBacklinkCountStatement is the stored read of issue key's count under definition, a
-// definition of this build, for who: the statement and its arguments, $3 who's credential as every
-// visibility predicate binds it (VisibilityArg). ScanStoredBacklinkCount reads its rows.
-func StoredBacklinkCountStatement(key, definition string, who model.Actor) (string, []any) {
-	return storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
-}
-
-// QueueStoredBacklinkCount queues the stored read in b and reads its answer into into, for a read
-// that sends it beside its other statements.
-func QueueStoredBacklinkCount(b *pgx.Batch, key, definition string, who model.Actor, into *StoredBacklinkCount) {
-	statement, args := StoredBacklinkCountStatement(key, definition, who)
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		return ScanStoredBacklinkCount(rows, into)
+// QueueStoredBacklinkCountRow queues row in b for issue key, bound with the arguments of the stored
+// read of key's count under definition, a definition of this build, for who: $1 the key and $3
+// who's credential as every visibility predicate binds it (VisibilityArg). scan reads the row and
+// its last column into count, and into is the stored count that column answers: none where it is
+// null, or where scan reads no row.
+func QueueStoredBacklinkCountRow(b *pgx.Batch, row StoredBacklinkCountRow, key, definition string, who model.Actor, into *StoredBacklinkCount, scan func(row pgx.Row, count **int) error) {
+	_, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
+	b.Queue(row.statement, args...).QueryRow(func(answered pgx.Row) error {
+		var count *int
+		if err := scan(answered, &count); err != nil {
+			return err
+		}
+		if count != nil {
+			*into = StoredBacklinkCount{Count: *count, Stored: true}
+		}
+		return nil
 	})
 }
 
-// ReadStoredBacklinkCount sends the stored read alone.
+// ReadStoredBacklinkCount sends the stored read of issue key's count under definition, a
+// definition of this build, for who, alone.
 func ReadStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
-	statement, args := StoredBacklinkCountStatement(key, definition, who)
+	statement, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return StoredBacklinkCount{}, fmt.Errorf("read the stored backlink count of %s: %w", key, err)

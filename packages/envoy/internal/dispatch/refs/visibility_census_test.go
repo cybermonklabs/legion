@@ -136,8 +136,8 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 // rule's bound side, and the code-rule analyzer storereads holds each name to an exported read of
 // this package that takes a viewer.
 var readsOfStoredCounts = map[string]string{
-	"QueueStoredBacklinkCount": storedBacklinkCountReason,
-	"ReadStoredBacklinkCount":  storedBacklinkCountReason,
+	"QueueStoredBacklinkCountRow": storedBacklinkCountReason,
+	"ReadStoredBacklinkCount":     storedBacklinkCountReason,
 }
 
 // storedBacklinkCountReason is why the stored read of an issue's backlink count binds no
@@ -728,18 +728,23 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		})
 	})
 	family("StoredBacklinkCount", func(recorder *recordingQueryer, record recordCall) {
-		// The stored read of an issue's backlink count (backlink_store.go), sent alone and
-		// queued, under a definition no row names, so it answers none: the statement is what the
-		// census reads. The queued half's statement is recorded as QueueBacklinkCounts' is, and
-		// the batch sent.
+		// The stored read of an issue's backlink count (backlink_store.go), sent alone and as the
+		// last column of an issue row's statement queued in a batch, under a definition no row
+		// names, so it answers none: the statement is what the census reads. The row here is the
+		// key alone, so the queued statement holds nothing beside the stored read for the rule to
+		// judge; it is recorded as QueueBacklinkCounts' is, and the batch sent.
 		record("ReadStoredBacklinkCount", "ReadStoredBacklinkCount of CORE-1", func() error {
 			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", "no-such-definition", who)
 			return err
 		})
-		record("QueueStoredBacklinkCount", "QueueStoredBacklinkCount of CORE-1", func() error {
+		record("QueueStoredBacklinkCountRow", "QueueStoredBacklinkCountRow of CORE-1", func() error {
 			batch := &pgx.Batch{}
+			row := WithStoredBacklinkCount(func(column string) string { return `select $1::text` + column })
 			var stored StoredBacklinkCount
-			QueueStoredBacklinkCount(batch, "CORE-1", "no-such-definition", who, &stored)
+			QueueStoredBacklinkCountRow(batch, row, "CORE-1", "no-such-definition", who, &stored, func(answered pgx.Row, count **int) error {
+				var key string
+				return answered.Scan(&key, count)
+			})
 			for _, queued := range batch.QueuedQueries {
 				recorder.statements = append(recorder.statements, queued.SQL)
 			}
