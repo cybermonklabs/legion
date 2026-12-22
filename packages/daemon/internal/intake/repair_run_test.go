@@ -80,6 +80,72 @@ func losePastThree(t *testing.T, r *lossRig, handler Handler) {
 	})
 }
 
+func TestAReplayOfAHeldRepairRecordWaitsForRelease(t *testing.T) {
+	t.Parallel()
+	for _, run := range []bool{false, true} {
+		name := "single event"
+		if run {
+			name = "first event of a run"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newLossRig(t)
+			ctx := t.Context()
+			const issue = "CAPTURE-3"
+			at := time.Now()
+			event := r.h.issueEvent(5, issue, at)
+			r.h.put(5, issue, event)
+			msg := repairEventMessage(r.spec.Project, r.name, repairItemOf(r.spec, repairEvent{ID: 5, Issue: issue, Type: "issue.updated", CreatedAt: at}, event))
+			want := []string{"5"}
+			if run {
+				const later = "CAPTURE-4"
+				r.h.put(6, later, r.h.issueEvent(6, later, at))
+				msg = unreadableRunMessage(r.spec.Project, r.name, unreadableRun{after: 4, through: 6})
+				want = append(want, "6")
+			}
+			var given record.IntakeFailure
+			if err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				failed, err := records.NoteFailure(ctx, tx, msg, 2, "the original repair failed", at)
+				if err != nil {
+					return err
+				}
+				var gaveUp bool
+				given, gaveUp, err = records.GiveUpIntakeMessage(ctx, tx, r.spec.Project, failed.ID, record.GiveUpBound, "the original repair failed", at)
+				if err == nil && !gaveUp {
+					return fmt.Errorf("repair failure %d was not given up", failed.ID)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			replay := giveUpsOf(t, r.pool, r.spec, seqWrites())
+			replay.held = func(key string) bool { return key == issue }
+			selector := record.IntakeSelector{ID: given.ID}
+			answer, err := replay.Replay(ctx, selector, "operator")
+			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed || answer.Remaining != 1 ||
+				!strings.Contains(answer.Replayed[0].Error, (&ReplayHeldError{Issue: issue}).Error()) {
+				t.Errorf("replay with admission holding %s = %+v, %v; want it refused and its record still open", issue, answer, err)
+			}
+			if applied := writeHandlers(t, r.pool); len(applied) != 0 {
+				t.Errorf("replay applied %v before the hold was released; want none", applied)
+			}
+			var records int
+			if err := r.pool.QueryRow(ctx, `select count(*) from intake_failures where project = $1 and origin = 'repair'`, r.spec.Project).Scan(&records); err != nil || records != 1 {
+				t.Fatalf("repair records during the hold = %d, %v; want only the original record", records, err)
+			}
+			replay.held = func(string) bool { return false }
+			answer, err = replay.Replay(ctx, selector, "operator")
+			if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayApplied || answer.Remaining != 0 {
+				t.Fatalf("replay after release = %+v, %v; want it applied and its record closed", answer, err)
+			}
+			if applied := writeHandlers(t, r.pool); !slices.Equal(applied, want) {
+				t.Fatalf("after release replay applied %v, want %v", applied, want)
+			}
+		})
+	}
+}
+
 // A replay of a run reads the run alone, so an event past it that the log still cannot read does
 // not fail the replay: with events 5 and 9 unreadable, the repair gives up each as its own run;
 // event 5 then reads again while event 9 does not, and a replay of event 5's run applies it.

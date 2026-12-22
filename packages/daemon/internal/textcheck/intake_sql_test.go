@@ -42,9 +42,11 @@ func TestTheIntakeSQLWalkFindsAStatementOutsideTheStoreLayer(t *testing.T) {
 	root := t.TempDir()
 	statement := "select event_id from " + "processed_events where source = $1"
 	files := map[string]string{
-		"internal/record/read.go": "package record\n\nconst read = `" + statement + "`\n",
+		"internal/record/read.go": "package record\n\nconst read = `" + statement + "`\nconst readEpoch = `select 1 from intake_epochs`\n",
 		"internal/intake/read.go": "package intake\n\n// " + statement + "\nconst table = \"processed_events\"\n\n" +
 			"func read(column string) string {\n\treturn \"select \" + column + \" from \" + table +\n\t\t\" join processed_events using (source)\"\n}\n",
+		"internal/intake/split.go": "package intake\n\nconst split = \"select 1 from intake_\" + \"epochs\"\n" +
+			"const other = \"select 1 from intake_\" + \"epochs_archive\"\n",
 		"internal/intake/read_test.go": "package intake\n\nconst inTest = `" + statement + "`\n",
 		"internal/daemon/boot.go":      "package daemon\n\nfunc census() string {\n\treturn `" + statement + "`\n}\n",
 	}
@@ -58,9 +60,10 @@ func TestTheIntakeSQLWalkFindsAStatementOutsideTheStoreLayer(t *testing.T) {
 		}
 	}
 	exempt := map[string]string{"internal/daemon/boot.go census": "planted", "internal/daemon/gone.go read": "planted"}
-	got := intakeSQLOutsideTheStore(t, root, []string{"processed_events", "intake_failures"}, exempt)
+	got := intakeSQLOutsideTheStore(t, root, []string{"processed_events", "intake_epochs", "intake_failures"}, exempt)
 	want := []string{
 		filepath.ToSlash(filepath.Join(root, "internal/intake/read.go")) + ":7 read sends a statement on processed_events outside the store layer",
+		filepath.ToSlash(filepath.Join(root, "internal/intake/split.go")) + ":3  sends a statement on intake_epochs outside the store layer",
 		"internal/daemon/gone.go read: exempt, but it sends no statement on an intake table any more; take it out of the exemptions",
 		"the walk saw no statement on intake_failures in the store layer, so it cannot say none is outside it",
 	}
