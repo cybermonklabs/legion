@@ -132,18 +132,19 @@
 -- (its title's enqueue, through 0073's trigger), then artifacts and artifact_versions. The
 -- migration still holds each table's lock while it waits for the next, so a writer that takes two
 -- of these tables in another order closes a cycle with it. The lock_timeout below, 500 ms, is
--- shorter than deadlock_timeout (1 s by default), so against any such writer the migration gives
--- up first, before either deadlock check runs: it fails with 55P03 having applied nothing, the
--- writer finishes, and pgmigrate retries within the run's shared budget, then at the next boot
--- if exhausted (internal/pgmigrate/doc.go). It gives up first against every such writer: the
--- server's own, the earlier build's while it serves during a rolling deployment, and an external
--- writer's. An uncancellable vacuum holder through every
--- first-lock attempt can still fail boot. Other sessions cannot reach the four new tables before
--- commit. Once
--- applied, a write that refreshes an issue holds that issue's state row until it commits, so two
--- writers of one issue's inputs take that row in turn; the writes of Dispatch that change an
--- issue's text take its embeddings row first (embeddings_enqueue), as the embed commit does, so
--- each takes the two rows in one order.
+-- shorter than deadlock_timeout (1 s by default), so the migration's own deadlock check never runs,
+-- and against such a writer (the server's own, the earlier build's while it serves during a rolling
+-- deployment, or an external writer's) the migration usually gives up first: it fails with 55P03
+-- having applied nothing, the writer finishes, and pgmigrate retries within the run's shared
+-- budget, then at the next boot if exhausted (internal/pgmigrate/doc.go). lock_timeout bounds each
+-- wait alone, so where the migration's waits for the tables before the writer's put its request for
+-- the writer's table 500 ms to 1 s after the writer began to wait for the migration, the writer's
+-- deadlock check runs first and ends the writer with 40P01. An uncancellable vacuum holder through
+-- every first-lock attempt can still fail boot. Other sessions cannot reach the four new tables
+-- before commit. Once applied, a write that refreshes an issue holds that issue's state row until
+-- it commits, so two writers of one issue's inputs take that row in turn; the writes of Dispatch
+-- that change an issue's text take its embeddings row first (embeddings_enqueue), as the embed
+-- commit does, so each takes the two rows in one order.
 --
 -- Each statement changes only the catalog: SET lock_timeout; CREATE TABLE including its storage
 -- parameters; CREATE INDEX on a new table; CREATE FUNCTION in plpgsql or sql; and CREATE TRIGGER.
