@@ -396,7 +396,9 @@ func cutoverSuspendAndForget(t *testing.T, r *controllerInboundRig, previous str
 
 func cutoverStartSuccessor(t *testing.T, r *controllerInboundRig, previous string) controllerInboundObserver {
 	t.Helper()
-	controllerFeedOperator(t, r, "stop", nil)
+	// The operator already forgot the previous session. Resume starts a new one now
+	// rather than waiting for two keeper sweeps after retiring the claim.
+	controllerFeedOperator(t, r, "resume", nil)
 	var successor string
 	r.await("a new controller to claim the role after "+previous, paneReady, func() bool {
 		holder, state, err := r.roleHolder(r.controller)
