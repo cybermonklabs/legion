@@ -33,7 +33,6 @@ go_library(
         "//packages/envoy/internal/lint/goingauthorrule",
         "//packages/envoy/internal/lint/headcuts",
         "//packages/envoy/internal/lint/headsreads",
-        "//packages/envoy/internal/lint/historytypes",
         "//packages/envoy/internal/lint/indexwriters",
         "//packages/envoy/internal/lint/issuecolumns",
         "//packages/envoy/internal/lint/issueroute",

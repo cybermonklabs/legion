@@ -20,9 +20,8 @@ import (
 
 // TestProjectedServiceAccountTokenIsTradedAndRenewed drives one client from its first trade
 // through one renewal, with nothing of the caller restarted in between. The client reads a clock
-// of the test's own, which stands still, so the wait it takes before the renewal is exactly
-// RenewBefore ahead of the token's expiry, however long the trade and onToken took on the
-// machine's clock.
+// of the test's own, which stands still, so the wait it takes before the renewal is exactly half
+// the token's life, however long the trade and onToken took on the machine's clock.
 func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -47,13 +46,12 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	landed := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
 	waits := make(chan time.Duration, 4)
 	client, err := New(Config{
-		BrokerURL:   broker.Address(),
-		Key:         testKey(t),
-		Subject:     NewProjectedToken(path),
-		Session:     "example-worker-session",
-		RenewBefore: 5 * time.Minute,
-		HTTP:        &http.Client{Transport: ownTransport(t)},
-		Now:         func() time.Time { return landed },
+		BrokerURL: broker.Address(),
+		Key:       testKey(t),
+		Subject:   NewProjectedToken(path),
+		Session:   "example-worker-session",
+		HTTP:      &http.Client{Transport: ownTransport(t)},
+		Now:       func() time.Time { return landed },
 		After: func(d time.Duration) <-chan time.Time {
 			waits <- d
 			released := make(chan time.Time, 1)
@@ -117,8 +115,8 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 	}
 	select {
 	case wait := <-waits:
-		if wait != (lifetime-300)*time.Second {
-			t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+		if want := lifetime * time.Second / 2; wait != want {
+			t.Errorf("the client waited %s before renewing, want %s: half the token's life", wait, want)
 		}
 	default:
 		t.Fatal("the client renewed with no wait: Run never called After")

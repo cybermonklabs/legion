@@ -4,6 +4,29 @@ import { sha256Hex } from "./sha256";
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
 
+/** Literal namespaces that may omit `notifications.` in a subscription or unsubscription. */
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+/** Use the listener's spelling before local follow filtering and warning matching. */
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
 /**
  * The project token of a message name that belongs to no project: an agent message or a role
  * lane outside every project, such as a lead role's. A project key matches `PROJECT_KEY_PATTERN`
@@ -59,6 +82,23 @@ export type LegionStateSubject<Token extends string = string> =
  * `notifications.legion.*.state`. */
 export function legionStateSubject<Token extends string>(token: Token): LegionStateSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
+}
+
+export type MergeBotRunSubject<
+  Token extends string = string,
+  Event extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
+
+/** An event of a merge bot runner's run for the Legion deployment whose project token is `token`
+ * (`legionProjectToken`): `started`, `finished` or `unavailable`, as
+ * `notifications.legion.<token>.mergebot.run.<event>`. The runner publishes the family, and
+ * the merge bot reads it on its durable of the notification stream. `*` in both places names the
+ * whole family, as a grant or a reader writes it. */
+export function mergeBotRunSubject<Token extends string, Event extends string>(
+  token: Token,
+  event: Event
+): MergeBotRunSubject<Token, Event> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.mergebot.run.${event}`;
 }
 
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
@@ -539,6 +579,7 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | MergeBotRunSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject
