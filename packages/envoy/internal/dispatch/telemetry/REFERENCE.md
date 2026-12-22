@@ -1617,7 +1617,7 @@ Migration `20261222063453_stage_visit_versions`. LINUX-2194 R16's "The workflow 
 
 ### events.stage_visit_versions
 
-Each stage visit of each issue (`events.stage_visits`, read from its stored row in `events.issue_timeline_rows`, so as far behind as "Each issue's timeline" says) with its workflow version. A farm stage's `Stage started: <stage> <launch>` comment names the commit its launcher rendered the stage's role file from on a line `Role files: <commit>`, and the worker's resolved base for the issue-type files on a line `Base: <commit>`; a visit that such a comment starts takes both. A comment with no `Role files:` line, or an empty one, gives its visit no version. A Legion daemon records no role-file commit for its steps, and the store holds no list of the commits that changed the role files, so a visit that a step record, a phase or a hand-off starts has no version either: each such visit reads `missing` with its reason. A reader filters by `project` and `issue_key`, which reach both reads by their tables' sort keys.
+Each stage visit of each issue (`events.stage_visits`, read from its stored row in `events.issue_timeline_rows`, so as far behind as "Each issue's timeline" says) with its workflow version. A farm stage's `Stage started: <stage> <launch>` comment names the commit its launcher rendered the stage's role file from on a line `Role files: <commit>`, and the worker's resolved base for the issue-type files on a line `Base: <commit>`. The version is both commits: a visit that such a comment starts reads `role_files` where the comment gives both, and `missing` otherwise, with a reason that names each line that is absent or empty; it still gives whichever commit the comment names. The comment's body is the one it was created with: an edit of the comment changes nothing here, as `events.issue_facts` keeps `comment.created`'s body alone. A Legion daemon records no role-file commit for its steps, and Legion's store holds no list of the commits that changed the role files, so a visit that a step record, a phase or a hand-off starts reads `missing` too. A reader filters by `project` and `issue_key`, which reach both reads by their tables' sort keys.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1628,10 +1628,10 @@ Each stage visit of each issue (`events.stage_visits`, read from its stored row 
 | `vid` | `String` | As `events.stage_visits`: `comment/<id>` for a visit a `Stage started` comment starts. |
 | `started_at` | `Nullable(DateTime64(3, 'UTC'))` | As `events.stage_visits`. |
 | `start_record` | `String` | As `events.stage_visits`. |
-| `workflow_version` | `String` | The `Role files:` commit of the visit's `Stage started` comment; empty where it is missing. |
-| `base` | `String` | The `Base:` commit of that comment; empty where the comment gives none, or no such comment starts the visit. |
-| `version_source` | `LowCardinality(String)` | `role_files` where the comment gives the version; `missing` otherwise. |
-| `missing_reason` | `String` | Why the version is missing: `its Stage started comment has no Role files line`, `its Stage started comment gives an empty Role files line`, or `no record of the visit names the role files` (a Legion step, phase or hand-off); empty where it is not. |
+| `workflow_version` | `String` | The `Role files:` commit of the visit's `Stage started` comment; empty where the comment has no such line, an empty one, or no such comment starts the visit. |
+| `base` | `String` | The `Base:` commit of that comment; empty where the comment has no such line, an empty one, or no such comment starts the visit. |
+| `version_source` | `LowCardinality(String)` | `role_files` where the comment gives both a `Role files:` and a `Base:` commit; `missing` otherwise. |
+| `missing_reason` | `String` | Why the version is missing: `its Stage started comment has ` followed by each gap, joined by ` and ` (`no Role files line`, `an empty Role files line`, `no Base line`, `an empty Base line`), or `no record of the visit names the role files` (a Legion step, phase or hand-off); empty where the version is complete. |
 
 ### events.stage_visit_versions_public
 
