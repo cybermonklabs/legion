@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "coldmigration_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "cpu_linux.go",
+        "cpu_other.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration",
     visibility = ["//visibility:private"],
     deps = [
@@ -29,17 +33,11 @@ go_test(
     # prints its time before the deadline ends it.
     deadline = 180,  # keep
     embed = [":coldmigration_lib"],
-    # The store's tests pay a cold migration under -race on this runner class, so the time that
-    # counts is a race build's.
+    # The store's tests pay a cold migration under -race, so the CPU time that counts is a race
+    # build's. The test measures CPU time (main.go), which other tests running beside it leave
+    # about as it is, so it needs neither the runner to itself nor a fresh reading on each run: its
+    # result is reused until the migrations or the store change.
     race = "on",  # keep
     services = ["postgres"],  # keep
-    # exclusive-if-local: Bazel runs it alone in its leg, since a wall-clock bound fails when other targets
-    # load the runner and its Postgres. external: a time is a reading of the runner that no input
-    # of the key holds, so each leg that runs it takes the time again rather than a cached result.
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "external",
-    ],  # keep
     deps = ["//packages/envoy/internal/testpg/testdb"],
 )

@@ -15,13 +15,13 @@ import (
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
 // A cold migration of Dispatch's whole set, on an empty database the command makes from
-// template1, takes at most the bound in this race-built test binary. Its log prints the binary's
-// build information, the count of migrations, the time and the bound, so a reader of the log can
-// tell whether the time counts without a second run.
+// template1, uses at most the bound of CPU time, in the server's processes and this race-built
+// test binary. Its log prints the binary's build information, the count of migrations, the CPU
+// time and the bound, so a reader of the log can tell whether the time counts without a second
+// run. CPU time, unlike wall time, holds on a machine running other tests beside this one.
 func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
-	// Each module's Go tests aim at 60 s on CI's runner, and the store's tests build their
-	// templates from one cold migration on this runner class: a migration over a third of that
-	// leaves them less than 40 s.
+	// Each module's Go tests aim at 60 s, and the store's tests build their templates from one
+	// cold migration: a migration over a third of that leaves them less than 40 s.
 	const bound = 20 * time.Second
 	server := os.Getenv(databaseURLEnv)
 	if server == "" {
