@@ -2356,7 +2356,7 @@ GROUPS = [
         "TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker",
         "TestControllerTickOfABootedWorkflowNamesTheSilentWorker",
         "TestControllerTickReadsChildrenOfAnotherProject",
-        "TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection",
+        "TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection",
         "TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires",
         "TestDaemonBootDeliversWorkWhenTheSavedSessionIsMissing",
         "TestDaemonBootRecoversACompletionWithNoWorkRevision",
