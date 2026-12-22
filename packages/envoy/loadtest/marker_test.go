@@ -51,7 +51,8 @@ func TestMarkerRoundTripsOnlyForItsRun(t *testing.T) {
 // only its own commit rows.
 func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 	const first, second = 111111111, 222222222
-	at := time.Unix(0, 1500*msNs)
+	const millis = int64(time.Millisecond)
+	at := time.Unix(0, 1500*millis)
 	read := []commitTagRow{
 		{EventID: 10, Type: "comment.created", Tag: markerTag(first, 1), At: &at},
 		{EventID: 11, Type: "comment.created", Tag: markerTag(first, 2), At: &at},
@@ -62,8 +63,8 @@ func TestARunCountsOnlyItsOwnCommitRows(t *testing.T) {
 		t.Fatalf("commits %+v, want only event 20, the second run's marker 1", commits)
 	}
 	writes := []writeRec{
-		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
-		{Marker: 2, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 2000 * msNs, Response: 2100 * msNs, Status: 201},
+		{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 1000 * millis, Response: 1100 * millis, Status: 201},
+		{Marker: 2, Kind: kindComment, Issue: "LGA-1", InWindow: true, Arrival: 2000 * millis, Response: 2100 * millis, Status: 201},
 	}
 	got, _ := (deliveryJoin{writes: writes, commits: commits, watchers: map[string]int{"LGA-1": 1}, durationS: 10}).join()
 	if got.Offered != 2 || got.Committed != 1 {
