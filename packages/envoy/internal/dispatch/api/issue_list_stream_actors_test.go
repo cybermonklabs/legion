@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // A stream keeps the actors of its current block alone: each fetch decodes its rows' actors into a
@@ -36,7 +36,7 @@ func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 	}
 	stream := issueStream{
 		blockSize: 2,
-		issues:    make([]model.IssueSummary, 0, 2),
+		issues:    make([]displaymodel.IssueSummary, 0, 2),
 		actors:    make(actorDecodeCache),
 	}
 	stream.targets = stream.row.targets()

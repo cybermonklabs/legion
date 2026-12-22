@@ -151,8 +151,8 @@ func (end *daemonEnd) read(conn net.Conn) {
 }
 
 // codeReturned reports that the code under test returned err, so a wait for its next connection
-// ends now rather than at the test binary's deadline. Whatever runs the code calls it once the code
-// (Run, the process running it, or the shim) has returned.
+// ends now rather than when testwait.Receive gives up. Whatever runs the code calls it once the
+// code (Run, the process running it, or the shim) has returned.
 func (end *daemonEnd) codeReturned(err error) {
 	end.mu.Lock()
 	defer end.mu.Unlock()
@@ -198,10 +198,10 @@ func (end *daemonEnd) stop() {
 	}
 }
 
-// next is the code under test's next connection, opened with what names. It waits for that
-// opening alone, and the one bound of the wait is the test binary's deadline (testwait.Receive);
-// code that returns first, or opens a connection with a modelled frame that is no opening, fails
-// the test at once, naming what it returned or the frame. The test's cleanup closes the connection.
+// next is the code under test's next connection, opened with what names. It waits for that opening
+// alone, with testwait.Receive; code that returns first, or opens a connection with a modelled
+// frame that is no opening, fails the test at once, naming what it returned or the frame. The
+// test's cleanup closes the connection.
 func (end *daemonEnd) next(t *testing.T, what string) arrival {
 	t.Helper()
 	got := testwait.Receive(t, "a connection to "+end.Addr().String()+" that opens with "+what, end.arrivals)

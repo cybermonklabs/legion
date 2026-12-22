@@ -143,6 +143,7 @@ fixture() {
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" "$root/.github/tar-build" "$root/.github/ci-tools" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
+    "$root/packages/envoy/infra/frontdoor-tailscale" \
     "$root/packages/daemon/docker" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
@@ -225,6 +226,10 @@ YAML
   cat > "$root/.github/ci-tools/ci-tools.Dockerfile" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the CI tools
+YAML
+  cat > "$root/packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the front-door tailscaled
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -917,7 +922,7 @@ check "and the pgvector-textsearch row" \
 check "with the branch dispatch as their remedy" \
   "$(contains "$out" 'Dispatch .github/workflows/image-publish.yaml on this branch')"
 
-echo "case: rule 12 — the worker's tar stage builds on the tar-build row alone"
+echo "case: rule 13 — the worker's tar stage builds on the tar-build row alone"
 # Rule 6 accepts a FROM on any row's digest, so the tree mode passes a tar stage on another
 # row. The package mode holds that stage to the tar-build row, whose image alone main builds.
 root=$(fixture tar-stage-other-row)
@@ -957,7 +962,7 @@ check "the package mode refuses a worker Dockerfile with no tar stage" "$(is "$s
 check "naming the tar-build row it must build on" \
   "$(contains "$out" "packages/daemon/docker/worker.Dockerfile:1: this Dockerfile names no stage tar, and .github/ci-images.yaml holds the row built from $TAR_DOCKERFILE ($TAR_BUILD)")"
 
-echo "case: rule 12 — tar-checked cannot take a different base"
+echo "case: rule 13 — tar-checked cannot take a different base"
 root=$(fixture tar-checked-good)
 tar_row "$root" "$TAR_BUILD"
 tar_stage "$root" "$TAR_BUILD"

@@ -2671,3 +2671,35 @@ func TestTheV2TotalsRequirePastEndForEveryCycledValue(t *testing.T) {
 		}
 	}
 }
+
+// writeFixtureJSON writes v as JSON to path.
+func writeFixtureJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
+// comment ids every event kind needs, and its own spec document.
+func planFixtureSeed(n int) seedFile {
+	sf := seedFile{Projects: []string{"LGA"}}
+	for i := range n {
+		sf.Issues = append(sf.Issues, seedIssue{
+			Key:                fmt.Sprintf("LGA-%03d", i+1),
+			Project:            "LGA",
+			ArtifactID:         fmt.Sprintf("20000000-0000-4000-8000-%012d", i+1),
+			SpecName:           specName,
+			SpecBytes:          4000,
+			Quotes:             []string{fmt.Sprintf("Requirement LGA-%03d-R1 holds", i+1)},
+			AnchoredCommentIDs: []string{fmt.Sprintf("30000000-0000-4000-8000-%012d", i+1)},
+			PlainCommentIDs:    []string{fmt.Sprintf("40000000-0000-4000-8000-%012d", i+1)},
+			Route:              "session:" + sessionID(i),
+		})
+	}
+	return sf
+}

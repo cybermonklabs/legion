@@ -535,6 +535,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -683,9 +690,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_merges.refused_kind":  {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+
+	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
+
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
 	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},

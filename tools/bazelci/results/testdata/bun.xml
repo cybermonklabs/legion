@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="4" assertions="3" failures="1" skipped="1" time="0.00935553">
+  <testsuite name="a/x.test.ts" file="a/x.test.ts" tests="3" assertions="2" failures="1" skipped="1" time="0.00210942" hostname="runner">
+    <testsuite name="group" file="a/x.test.ts" line="2" tests="2" assertions="2" failures="1" skipped="0" time="0" hostname="runner">
+      <testcase name="same name" classname="group" time="0.000018" file="a/x.test.ts" line="2" assertions="1" />
+      <testcase name="fails" classname="group" time="0.000413" file="a/x.test.ts" line="2" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: 2&#10;Received: 1&#10;&#10;      at a/x.test.ts:2:108&#10;</failure>
+      </testcase>
+    </testsuite>
+    <testcase name="skipped" classname="" time="0" file="a/x.test.ts" line="3" assertions="0">
+      <skipped />
+    </testcase>
+  </testsuite>
+  <testsuite name="b/x.test.ts" file="b/x.test.ts" tests="1" assertions="1" failures="0" skipped="0" time="0.00026767" hostname="runner">
+    <testsuite name="group" file="b/x.test.ts" line="2" tests="1" assertions="1" failures="0" skipped="0" time="0" hostname="runner">
+      <testcase name="same name" classname="group" time="0.000011" file="b/x.test.ts" line="2" assertions="1" />
+    </testsuite>
+  </testsuite>
+</testsuites>

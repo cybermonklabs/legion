@@ -24,9 +24,8 @@
 //
 // The rule reads each statement as package sqltext folds it, in every non-test file of the
 // module. A test inserts events directly on purpose (a backlog to page through, a row shape to
-// serve), so test files are outside it. Writers names the files allowed an insert, each with the
-// number of inserts it holds, so an insert that moves out of the fold's reach is reported rather
-// than passing unseen.
+// serve), so test files are outside it. Writers gives the expected count for each admitted file;
+// an insert that moves out of the fold's reach is reported rather than passing unseen.
 package eventinsert
 
 import (
@@ -47,24 +46,26 @@ import (
 // holds another number of them than its entry says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "eventinsert",
-	Doc:      "reports an insert of a row of events in a non-test file outside internal/dispatch/events/broker.go, the file of events.Broker.Append, and the fixture seeders of eventinsert.Writers, and a file of eventinsert.Writers that holds another number of inserts the fold can see than its entry says",
+	Doc:      "reports event inserts in non-test files outside eventinsert.Writers and files whose number of detected inserts differs from the census",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
 
 // Writers is each non-test file of the module allowed to insert a row of events, by its path
 // within packages/envoy, with the number of such inserts it holds. The broker's is the one a write
-// phase queues (events.Broker.QueueAppendWithLogins). The others are fixture seeders, each an
-// ordinary package rather than a _test.go file only because Go cannot share test-only code across
+// phase queues (events.Broker.QueueAppendWithLogins). Three are fixture seeders, each an ordinary
+// package rather than a _test.go file only because Go cannot share test-only code across
 // packages: legiontest bulk-inserts a synthetic Legion history into a test database; listseed
 // (the roster's events, the big issue's, and each ask's ask.opened) seeds the list pages' corpus,
 // which the api package's page tests clone; and issuelistseed (each issue's events, and the private
 // project's access changes) seeds the issue list's corpus, which the issue-list tests write into a
 // database of their own. The load stack writes both corpora before its measured run opens any
-// subscription to the log. A file whose count changes (an insert moved, grew, or was written
-// around a value the fold cannot resolve) is reported, so the entry is updated or the insert goes
-// back through Append.
+// subscription to the log. The command bar evaluation seed records and orders its history before
+// the server opens the database; fixtureimports prohibits importing that seed into the server. A
+// file whose count changes (an insert moved, grew, or was written around a value the fold cannot
+// resolve) is reported, so the entry is updated or the insert goes back through Append.
 var Writers = map[string]int{
+	"going/eval/write.go":                                              1,
 	"internal/dispatch/events/broker.go":                               1,
 	"internal/dispatch/legion/legiontest/legiontest.go":                1,
 	"internal/dispatch/store/storetest/issuelistseed/issuelistseed.go": 4,
@@ -98,10 +99,9 @@ func run(pass *analysis.Pass) (any, error) {
 				held[site.Path]++
 				continue
 			}
-			report.Reportf(pass, statement.Expr.Pos(), "an insert of a row of events outside %s, the only file allowed one beside the fixture seeders of eventinsert.Writers: %q. "+
+			report.Reportf(pass, statement.Expr.Pos(), "an insert of a row of events outside eventinsert.Writers: %q. "+
 				"Append the event through events.Broker.Append, which takes its transaction id before the insert draws the event's id, as the safe horizon every reader of the log by id needs (events/horizon.go), "+
-				"and allocates the owner's seq under the owner's row lock",
-				"internal/dispatch/events/broker.go", statement.Text)
+				"and allocates the owner's seq under the owner's row lock", statement.Text)
 		}
 	}
 	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")

@@ -324,6 +324,11 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
+in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
+`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+`//packages/dispatch:bun_test_web_sign_out`.
+
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
 (`web/tsconfig.app.json`), its unit tests (`web/tsconfig.test.json`), the scripts and build
@@ -442,12 +447,15 @@ fake Envoy, so restart the command to reseed it. `bun run build:web` while it ru
 SPA, which the server reads from `web/dist` on each request. `docker rm -f -v dispatch-pg` removes
 the container, its anonymous data volume and every database in it.
 
-## Acceptance run against the deployed image
+## Acceptance run against an image built from this tree
 
-The `dispatch.acceptance.compose.yml` Compose file builds a Dispatch image from this tree and runs
-it for Playwright with its own Postgres volume and database. It signs `alice` and `bob` in through
-the dev sign-in route, as the local harness does. It also uses an acceptance-only agent token,
-disabled NATS, and a private loopback fake Envoy with no token. `FAKE_ENVOY_PORT` and
+The `dispatch.acceptance.compose.yml` Compose file builds the `dispatchd-test` stage of
+`packages/envoy/docker/Dockerfile` from this tree and runs it for Playwright with its own Postgres
+volume and database. It builds the server with `-tags testhooks` and the web app with
+`DISPATCH_TEST_HOOKS=1`, so browser rows can read the page's query activity. The release image sets
+neither. It signs `alice` and `bob` in through the dev sign-in route, as the local harness does. It
+also uses an acceptance-only agent token, disabled NATS, and a private loopback fake Envoy with no
+token. `FAKE_ENVOY_PORT` and
 `ENVOY_IMAGE_TAG` are its only required inputs: the acceptance service derives its `ENVOY_URL`
 from `FAKE_ENVOY_PORT`, so it is the one harness port this recipe sets, and `e2e:deployed` starts
 the fake listener on it. Before any row runs,
@@ -479,7 +487,7 @@ E2E_AGENT_TOKEN=acceptance-token \
 bun run e2e:deployed
 cd ../envoy/deploy/compose
 "${compose[@]}" down -v
-docker rmi "ghcr.io/cybermonklabs/legion/envoy:${acceptance_image_tag}"
+docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 ```
 
 `e2e/reset.ts` empties its database before each scenario. Always set
@@ -536,9 +544,11 @@ The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each 
 its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. A reading fails if a face its page draws does not load, if
-the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn
-in DejaVu Sans; it loads no face its page does not draw. The rows run
+`JetBrains Mono` in DejaVu Sans Mono. Each document a row loads makes those faces as `FontFace`s
+from the files' bytes, so it requests no font file, and the row routes none: a routed page has
+Chromium send every request through Playwright and keep none in its cache. A reading fails if a
+face is missing from its document or its bytes did not load, or if the sheet that opens the stacks
+with them never reached the page. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other;
@@ -1008,7 +1018,8 @@ The report counts missing and malformed accept timings, inconsistent order, and 
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
 Current reports require all five delivery parts and every named press's server parts for
 both cohorts, even when the count is zero.
-Current reports use `Timing report format: 5.` in the same Markdown table.
+Current reports use `Timing report format: 6.` and include `Server GET /api/v1/comments/{id}`
+for Inbox opens. The checker still accepts formats 3–5 without that row.
 
 Display uses the live frame's `publishedAt` stamp from the session and `relayedAt` stamp from Dispatch.
 Both are epoch milliseconds. Subtract `publishedAt` from `relayedAt`.
@@ -1126,12 +1137,12 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 5 for both historical and post-roll reports, and each format a published record holds.
+`--check-record` validates timing report format 6 for current reports, and each older format a published record holds.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.
 Each record must hold every row its own format requires.
-In format 5, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
+In formats 5 and 6, when the prelude lists two or more `- Server build <commit>, browser asset <asset>` deployments, every row must have per-build rows labelled exactly by those builds and assets plus the unattributed share, in that row's window, with counts and runs over the bound that add up to that row's; a record with its per-build rows removed fails.
 The checker matches these shares by step, part and cohort, not by physical row order.
 The per-build rows need no reviewed cause: a cause is owed only where their whole row's p90 is over its target.
 It reads an `over 15 s` figure, an `at least <n> ms` median and the count of runs over the bound,

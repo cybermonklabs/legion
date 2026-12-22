@@ -153,7 +153,8 @@ type readEntry struct {
 
 // docsCompactionNote is the WriteNote of every read that reads a document's live text through
 // the document service (docs.Service's Text, TextWithBlocks, TextWithToken,
-// TextWithTokenAndBlocks, Blocks and BlockPath, each through its readDocument).
+// TextWithSchemaVersion, TextWithTokenAndBlocks, Blocks and BlockPath, each through its
+// readDocument).
 const docsCompactionNote = "Writes nothing itself. A cold read of a document whose stored history holds more than one doc_updates row queues the document on the document service's compaction queue (noteStoredUpdates), and the queue's worker compacts it later on its own context: it updates and deletes doc_updates and deletes doc_compaction_owed, as the hourly sweep does for every due document, whoever reads it. A compaction changes nothing a reader reads."
 
 // issueContinuationWriteNote is the WriteNote of the two continued issue lists, GET /api/v2/issues
@@ -231,7 +232,7 @@ const asOfCallerDescription = "This route describes the caller now and keeps no 
 	"GET /api/v1/whoami and GET /api/v2/me both report the caller's current identity for this token. " +
 	"The reads of several records pass that token to each single read named. " +
 	"Other GET reads that hold no history, except caller-introspection routes, refuse it with 403 " + contracts.DispatchAsOfTokenNotServed + ". " +
-	"GET /ws/live also returns that refusal."
+	"GET /ws/live and GET /ws/doc/{room} also return that refusal."
 
 // asOfMemberReadsDescription is what the reads of several records say of as_of and of a
 // read-only token that carries a cut. Both mounts decode the query, so both refuse as_of as an

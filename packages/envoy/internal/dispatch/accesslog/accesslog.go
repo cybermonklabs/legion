@@ -30,6 +30,8 @@
 // carries none.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
 // reads user_agent, status, elapsed_ms and bytes as adjacent fields; nothing goes between them.
+// With Dispatch's test hooks enabled, a request's line also carries request_started_at: the UTC
+// wall-clock time at entry to the server's root handler, independent of the clock for elapsed_ms.
 //
 // A websocket's heartbeat resolves its caller again on a context [Detached] from the line,
 // so the line names the caller the socket was admitted as.
@@ -610,6 +612,16 @@ func (s *sourceRead) Read(p []byte) (int, error) {
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
 // connection's deadlines reaches it through this wrapper.
 func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
+
+type requestStartKey struct{}
+
+// RecordRequestStart stamps each request at the server's root handler, where Dispatch installs
+// it only when test hooks are enabled. Handler and Refused read the same timestamp.
+func RecordRequestStart(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestStartKey{}, time.Now())))
+	})
+}
 
 // Handler serves one route and logs the request when it ends. route is the route's own pattern
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
@@ -1599,6 +1611,9 @@ const (
 
 	fieldContinuation = "continuation"
 
+	// fieldRequestStartedAt is the real wall-clock start, only on requests stamped at the root.
+	fieldRequestStartedAt = "request_started_at"
+
 	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
 	// member answered a server fault, which write never emits.
 	fieldMemberOf = "member_of"
@@ -1725,9 +1740,8 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 			}
 		}
 	}
-	// The Inbox fields come after every other field, on a signed-in person's request that
-	// succeeded: a refused, failed, aborted or closed request (499) names none of what its
-	// handler noted.
+	// The Inbox fields appear only on a signed-in person's successful request. A refused,
+	// failed, aborted or closed request (499) names none of what its handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
@@ -1750,6 +1764,10 @@ func (rec *recorder) write(r *http.Request, address string, end time.Time, abort
 	}
 	if page := continuationPage(rec.route, query); page != "" {
 		attrs = append(attrs, fieldContinuation, page)
+	}
+	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
+		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
+		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}
 	if rec.stream.stopWatch != nil {
 		rec.stream.stopWatch()

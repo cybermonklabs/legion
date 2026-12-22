@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -436,7 +437,7 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 					if !dec.More() {
 						t.Fatalf("expected at least one issue while held before fetch 2")
 					}
-					var first model.IssueSummary
+					var first displaymodel.IssueSummary
 					if err := dec.Decode(&first); err != nil {
 						t.Fatalf("decode first issue while held before fetch 2: %v", err)
 					}
@@ -982,7 +983,7 @@ func requireCutListing(t *testing.T, body []byte, n, block int) {
 	}
 	whole := 0
 	for dec.More() {
-		var issue model.IssueSummary
+		var issue displaymodel.IssueSummary
 		if err := dec.Decode(&issue); err != nil {
 			break
 		}
@@ -1140,7 +1141,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("late chain-past-cap: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1171,7 +1172,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("late malformed claim: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1260,7 +1261,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("terminated backend: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1313,7 +1314,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("statement_timeout: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1359,7 +1360,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("stream bound passed: panic=%v status=%d, want http.ErrAbortHandler", panicked, rec.Code)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1390,7 +1391,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("write error: panic=%v, want http.ErrAbortHandler", panicked)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(sink.Body.Bytes(), &parsed); err == nil {
 			t.Errorf("expected cut JSON body, got valid array of %d issues", len(parsed))
 		}
@@ -1595,7 +1596,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		if panicked != http.ErrAbortHandler {
 			t.Fatalf("client close after the first write: panic=%v, want http.ErrAbortHandler, which cuts the body", panicked)
 		}
-		var parsed []model.IssueSummary
+		var parsed []displaymodel.IssueSummary
 		if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err == nil || rec.Body.Len() == 0 {
 			t.Errorf("the client's close left a body of %d bytes that is a whole array (%v), want the first block alone, cut", rec.Body.Len(), err)
 		}
@@ -1663,7 +1664,7 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 				if !bytes.HasSuffix(rec.Body.Bytes(), []byte("]\n")) {
 					t.Errorf("body does not end with ]\\n: %q", rec.Body.String())
 				}
-				got := decodeBody[[]model.IssueSummary](t, rec)
+				got := decodeBody[[]displaymodel.IssueSummary](t, rec)
 				if len(got) != tc.wantCount {
 					t.Fatalf("got %d issues, want %d", len(got), tc.wantCount)
 				}
@@ -1821,7 +1822,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("single listing: status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	listed := decodeBody[[]model.IssueSummary](t, rec)
+	listed := decodeBody[[]displaymodel.IssueSummary](t, rec)
 	if len(listed) != 4 {
 		t.Fatalf("got %d issues, want 4", len(listed))
 	}
@@ -1866,7 +1867,7 @@ func TestAStreamResolvesAStaleRosterBeforeItHoldsAConnection(t *testing.T) {
 				errs <- fmt.Errorf("reader %d: status=%d body=%s", idx, w.Code, w.Body.String())
 				return
 			}
-			var items []model.IssueSummary
+			var items []displaymodel.IssueSummary
 			if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil {
 				errs <- fmt.Errorf("reader %d: decode: %v", idx, err)
 				return
@@ -2033,7 +2034,7 @@ func TestEveryUnpagedListingFormStreams(t *testing.T) {
 	}
 	// Read a valid as_of cut slightly after seeding.
 	cut := time.Now().UTC().Format(time.RFC3339)
-	cursor := priorityPageCursorOf(model.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
+	cursor := priorityPageCursorOf(displaymodel.IssueSummary{Key: parentKey, Status: "todo", Rank: "a", CreatedAt: time.Now().UTC()})
 
 	// Build the inventory table covering every query tag of issueListQuery.
 	type formRow struct {
