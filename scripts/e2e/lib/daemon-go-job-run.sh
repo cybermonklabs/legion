@@ -199,7 +199,7 @@ daemon_go_main() {
   postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
   # Bun's SQL client (including Oh My Pi's session store) requires the verifier strength
   # of //bazel/postgres:server_bun. Create a login just for those steps, not a third server.
-  if jq -e 'any(.steps[]; .database == "postgres_bun")' "$config" >/dev/null; then
+  if jq -e 'any(.steps[] | (.runs // [.])[]; .database == "postgres_bun")' "$config" >/dev/null; then
     if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
       -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
       echo "could not create the PostgreSQL login for Bun's SQL client" >&2

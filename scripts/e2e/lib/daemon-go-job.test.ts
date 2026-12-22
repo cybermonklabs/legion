@@ -231,6 +231,7 @@ while [ $# -gt 0 ]; do
     case "$2" in
       "show "*) printf '%s\\n' "\${shown[\${2#show }]-}";;
       *rolsuper*) printf '%s|en_US.utf8|en_US.utf8|c\\n' "\${PG_SUPER:-t}";;
+      *"CREATE ROLE postgres_bun"*) if [ -n "\${FAKE_PG_BUN_ROLE_FILE:-}" ]; then : > "$FAKE_PG_BUN_ROLE_FILE"; fi;;
     esac
     shift
   fi
@@ -2777,7 +2778,9 @@ go_test_part(
     const initdbArgs =
       server?.env.find((entry) => entry.name === "POSTGRES_INITDB_ARGS")?.value?.split(/\s+/) ?? [];
     expect(
-      initdbArgs.filter((arg, index) => initdbArgs[index - 1] === "-c" && arg.startsWith("scram_iterations="))
+      initdbArgs.filter(
+        (arg, index) => initdbArgs[index - 1] === "-c" && arg.startsWith("scram_iterations=")
+      )
     ).toEqual([`scram_iterations=${bazelScramIterations}`]);
     expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
     const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
@@ -4027,7 +4030,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"T
   }
 });
 
-test("the runner routes pg_stat and Bun steps without changing the default login", () => {
+test.each([false, true])("the runner routes pg_stat and Bun (mixed-only: %s)", (mixedOnly) => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -4039,6 +4042,10 @@ test("the runner routes pg_stat and Bun steps without changing the default login
     join(bin, "go"),
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [[ "\${LEGION_TEST_PG_DSN-}" == postgres://postgres_bun:* && ! -f "$FAKE_PG_BUN_ROLE_FILE" ]]; then
+  echo "Bun tests ran before the PostgreSQL role was created" >&2
+  exit 1
+fi
 printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" "\${LEGION_E2E_PG_DSN-}" "\${DISPATCH_PG_STAT_DATABASE_URL-}" "from=\${DISPATCH_TEST_DATABASE_URL_FROM-}" >> "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
 case "\${*: -1}" in
   ./internal/admit) echo '{"Action":"pass","Package":"example.test/daemon/internal/admit","Test":"TestPlain"}' ;;
@@ -4066,19 +4073,23 @@ esac
       timeout: "60m",
       ...postgresConfig,
       steps: [
-        { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] },
-        {
-          dir: "packages/daemon",
-          packages: ["./internal/intake"],
-          tests: ["TestFake"],
-          database: "postgres_bun",
-        },
-        {
-          dir: "packages/daemon",
-          packages: ["./internal/intake"],
-          tests: ["TestFake"],
-          database: "pg_stat",
-        },
+        ...(!mixedOnly
+          ? [
+              { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] },
+              {
+                dir: "packages/daemon",
+                packages: ["./internal/intake"],
+                tests: ["TestFake"],
+                database: "postgres_bun",
+              },
+              {
+                dir: "packages/daemon",
+                packages: ["./internal/intake"],
+                tests: ["TestFake"],
+                database: "pg_stat",
+              },
+            ]
+          : []),
         {
           dir: "packages/daemon",
           packages: ["./internal/admit", "./internal/answer"],
@@ -4098,6 +4109,7 @@ esac
       ...process.env,
       DISPATCH_TEST_DATABASE_URL: "",
       BROKER_TEST_DATABASE_URL: "",
+      FAKE_PG_BUN_ROLE_FILE: join(dir, "bun-role-created"),
       PATH: `${bin}:${process.env.PATH}`,
     },
     stdout: "pipe",
@@ -4109,11 +4121,18 @@ esac
   const bunDatabase = ciDatabase.replace("postgres://postgres:", "postgres://postgres_bun:");
   const bunExported = `${bunDatabase}\n${bunDatabase}\n${bunDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
   const expected = `${exported}from=\n${bunExported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`;
-  expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(expected.repeat(2));
-  expect(readFileSync(join(out, "verdict.tsv"), "utf8").split("\n").slice(3)).toEqual([
-    "4\tTestPlain\tPASS\t./internal/admit",
-    "4\tTestBun\tPASS\t./internal/answer",
-    "4\tTestStats\tPASS\t./internal/answer",
+  expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
+    expected.repeat(mixedOnly ? 1 : 2)
+  );
+  const n = mixedOnly ? 1 : 4;
+  expect(
+    readFileSync(join(out, "verdict.tsv"), "utf8")
+      .split("\n")
+      .slice(n - 1)
+  ).toEqual([
+    `${n}\tTestPlain\tPASS\t./internal/admit`,
+    `${n}\tTestBun\tPASS\t./internal/answer`,
+    `${n}\tTestStats\tPASS\t./internal/answer`,
     "",
   ]);
 });
