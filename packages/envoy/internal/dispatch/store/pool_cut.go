@@ -225,10 +225,12 @@ func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResult
 // the batch has answered it is closed, since its text holds the cut and each cut would leave
 // another prepared statement on the connection (boundArgs). The close is a protocol message, which
 // a transaction a statement of the batch aborted still takes, and a failed prepare closes the
-// statements prepared before it too. One statement escapes that close: one whose prepare failed
-// after Postgres had parsed it, at its description. pgx keeps the name it gave it to itself and
-// closes it only at that connection's next Prepare, so that one statement outlives the batch until
-// then. No statement of batch may carry a query mode among its arguments.
+// statements prepared before it too. Each close has readRollbackTimeout of its own; a close that
+// fails leaves its statement on the server and in pgx's statements of the connection, so the
+// connection is closed then and its pool discards it. One statement escapes that close: one whose
+// prepare failed after Postgres had parsed it, at its description. pgx keeps the name it gave it to
+// itself and closes it only at that connection's next Prepare, so that one statement outlives the
+// batch until then. No statement of batch may carry a query mode among its arguments.
 func Pipeline(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) error {
 	if cut, atCut := tx.(*cutTx); atCut {
 		return cut.pipeline(ctx, batch)
@@ -240,12 +242,13 @@ func (t *cutTx) pipeline(ctx context.Context, batch *pgx.Batch) error {
 	conn := t.Tx.Conn()
 	var prepared []string
 	defer func() {
-		// A connection that cannot take the close is broken, and pgx closes it: nothing of the
-		// statement outlives it.
-		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
-		defer cancel()
 		for _, sql := range prepared {
-			_ = conn.Deallocate(closing, sql)
+			if err := deallocateAtCut(ctx, conn, sql); err != nil {
+				closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+				_ = conn.Close(closing)
+				cancel()
+				return
+			}
 		}
 	}()
 	pipelined := &pgx.Batch{}
@@ -263,6 +266,14 @@ func (t *cutTx) pipeline(ctx context.Context, batch *pgx.Batch) error {
 		pipelined.Queue(bound, queued.Arguments...).Fn = queued.Fn
 	}
 	return t.Tx.SendBatch(ctx, pipelined).Close()
+}
+
+// deallocateAtCut closes the statement sql that a pipeline at a cut prepared on conn, on a context
+// the end of ctx does not end, bounded by readRollbackTimeout, as endRead's rollback is.
+func deallocateAtCut(ctx context.Context, conn *pgx.Conn, sql string) error {
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackTimeout)
+	defer cancel()
+	return conn.Deallocate(closing, sql)
 }
 
 func (t *cutTx) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {

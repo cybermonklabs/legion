@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,7 +53,7 @@ func (c *statementCounter) record(statements ...sentStatement) {
 
 func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.record(sentStatement{sql: data.SQL, args: data.Args})
-	return ctx
+	return context.WithValue(ctx, statementCounterQueryKey{}, true)
 }
 
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -70,13 +73,20 @@ func (c *statementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 // TracePrepareEnd, which pgx calls with the context TracePrepareStart answered.
 type statementCounterPrepareKey struct{}
 
+// statementCounterQueryKey marks the context of a query TraceQueryStart counted.
+type statementCounterQueryKey struct{}
+
+// TracePrepareStart marks a prepare made on its own. A prepare pgx makes inside a query is that
+// query's description, which TraceQueryStart counted, so its failure is no statement of its own.
 func (c *statementCounter) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	if _, inQuery := ctx.Value(statementCounterQueryKey{}).(bool); inQuery {
+		return ctx
+	}
 	return context.WithValue(ctx, statementCounterPrepareKey{}, data.SQL)
 }
 
 func (c *statementCounter) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
-	if data.Err != nil {
-		sql, _ := ctx.Value(statementCounterPrepareKey{}).(string)
+	if sql, alone := ctx.Value(statementCounterPrepareKey{}).(string); alone && data.Err != nil {
 		c.record(sentStatement{sql: sql, prepareErr: data.Err})
 	}
 }
@@ -96,6 +106,48 @@ func (c *statementCounter) count(since int, text, first string) int {
 	count := 0
 	for _, statement := range c.sent[since:] {
 		if strings.Contains(statement.sql, text) && len(statement.args) > 0 && fmt.Sprint(statement.args[0]) == first {
+			count++
+		}
+	}
+	return count
+}
+
+// statementCounter counts a statement whose prepare failed once: one pgx prepares inside a query,
+// which the query counted as it started, and one a pipeline at a cut prepares on its own
+// (store.Pipeline), which no batch then sends.
+func TestTheStatementCounterCountsAStatementWhosePrepareFailedOnce(t *testing.T) {
+	t.Parallel()
+	counter := &statementCounter{}
+	database := storetest.TracedStore(t, storetest.Open(t), counter)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `select no_such_column_at_present where $1::text = ''`, "first"); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("the query of no column answered %v, want its prepare's 42703", err)
+	}
+	atCut := asof.WithCut(ctx, databaseCut(t, database))
+	tx, err := database.Pool.Begin(atCut)
+	if err != nil {
+		t.Fatalf("begin at the cut: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	batch := &pgx.Batch{}
+	batch.Queue(`select no_such_column_at_a_cut from comments`)
+	if err := store.Pipeline(atCut, tx, batch); !store.ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("the pipeline of no column answered %v, want its prepare's 42703", err)
+	}
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	for _, text := range []string{"no_such_column_at_present", "no_such_column_at_a_cut"} {
+		if sent := countContaining(counter.sent, text); sent != 1 {
+			t.Errorf("the counter recorded the statement of %s %d times, want once: %+v", text, sent, counter.sent)
+		}
+	}
+}
+
+// countContaining is how many of sent hold text.
+func countContaining(sent []sentStatement, text string) int {
+	count := 0
+	for _, statement := range sent {
+		if strings.Contains(statement.sql, text) {
 			count++
 		}
 	}

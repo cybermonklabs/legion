@@ -1467,12 +1467,9 @@ func (s *server) searchLeftOf(share, left time.Duration) searchBound {
 //     cutBound, no fallback. A failed SAVEPOINT or setting before it ends the search with its error;
 //     the read's 57014 ends the search, spent; the read's other failures, its lock bound's 55P03
 //     among them, answer false and the search goes on (embeddingProjectKeysFilled).
-//   - The ROLLBACK TO that ends the savepoint goes alone: in a subtransaction a failure aborted,
-//     Postgres runs nothing but a rollback, so a setting before it would fail and skip it. It runs
-//     under an earlier setting, the read's own after a read that answered, the one before the
-//     SAVEPOINT after a statement inside the savepoint failed, and D. It undoes every setting made
-//     inside the savepoint, so the RELEASE after it has a setting of its own. Its 57014 is spent
-//     and names cutBound; an error of the savepoint's end ends the search.
+//   - The ROLLBACK TO that ends the savepoint goes alone, under the setting before it, and D
+//     (endEmbeddingProjectKeysFilledReadAtACut says why); the RELEASE after it has a setting of its
+//     own. Its 57014 is spent and names cutBound; an error of the savepoint's end ends the search.
 //   - The meaning statement, its row iteration and rows.Err: right after searchShareLeft in one
 //     pipeline (queryWithin), the least of its share and what is left. What that setting answered
 //     gives the bound in force (searchLeftOf): below the share, the deadline, spent, naming
@@ -3215,7 +3212,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 			} else {
-				trace.noteVectorSet(s.deps.Embedder.Identity())
+				// The vector set is noted where the meaning statement is about to read it
+				// (runMeaningSearch): a statement before it can end the search, which then read none.
 				embedding = readyEmbedding(vector)
 			}
 			if embedding != nil {
@@ -4016,11 +4014,17 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) (boo
 		return false, errors.Join(endErr, err)
 	}
 	if err != nil {
-		s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-			"error", err)
-		return false, nil
+		return s.unreadEmbeddingProjectKeysFill(err)
 	}
 	return done, nil
+}
+
+// unreadEmbeddingProjectKeysFill answers a progress read that failed, short of a bound that ends
+// the search: the fill is not known to be done, so the search reads by each arm's own owner.
+func (s *server) unreadEmbeddingProjectKeysFill(err error) (bool, error) {
+	s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
+		"error", err)
+	return false, nil
 }
 
 // embeddingProjectKeysFilledAtACut is embeddingProjectKeysFilled on a search transaction at a cut,
@@ -4063,9 +4067,7 @@ func (s *server) embeddingProjectKeysFilledAtACut(ctx context.Context, tx pgx.Tx
 	if ended := s.searchEndedUnder(ctx, err, deadline); searchBoundSpent(ended) {
 		return false, ended
 	}
-	s.log().Warn("dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress, so it searched by each arm's own owner",
-		"error", err)
-	return false, nil
+	return s.unreadEmbeddingProjectKeysFill(err)
 }
 
 // endEmbeddingProjectKeysFilledReadAtACut ends the progress read's savepoint on a search

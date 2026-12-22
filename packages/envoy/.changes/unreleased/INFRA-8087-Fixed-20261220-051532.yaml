@@ -17,7 +17,10 @@ body: |-
   Each statement of the progress read runs the same way, except its `ROLLBACK TO`, which runs alone
   under the setting before it. The search sends two such settings before its meaning or keyword
   statement. A search of the present is unchanged. A read of a document's blocks no longer reads
-  the document's versions, reviews and open approval asks, which its answer does not carry.
+  the list of the document's versions, its reviews and its open approval asks, which its answer
+  does not carry; at a past time it still reads the version in force then. A request's access-log
+  line counts a batch whose statements could not be described once in `db_calls`, where it counted
+  it twice.
 time: 2026-12-20T05:15:32Z
 custom:
   Issue: INFRA-8087

@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1784,8 +1783,17 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 //     (statementCancellingItself), so Postgres raises a real 57014 on that one statement
 //     inside the savepoint, and the row requires the read itself to have got that 57014;
 //   - the meaning and the keyword statement wait on a table the row locks, which nothing else
-//     the search runs reads, and the row cancels their backend once it is queued behind that lock;
+//     the search runs reads, and the row cancels their backend once it is queued behind that lock
+//     (cancelOnceQueued);
 //   - the begin runs on a context the search's own deadline has already ended, so pgx sends none.
+//
+// Which bound the meaning statement runs under, its share or what is left of the deadline, depends
+// on how long the search ran before the statement's setting, so each meaning row runs on a server
+// whose bounds decide it (cutBoundsOf): a whole bound past any run with a 9 s share keeps the share
+// in force however slow the setup, and a keyword budget below the 200 ms the progress read then
+// waits out its lock bound (embeddingProjectKeysFilledLockWait) leaves less than the share, so what
+// is left is in force however fast the machine is. Each runs the meaning search through
+// runMeaningSearch, so the label is the one its setting's answer gives (searchLeftOf).
 //
 // A statement no test can end for real, such as a begin an operator's cancel ends while the
 // search's deadline has not passed, is the labelling function's own row with that input. The fill
@@ -1813,7 +1821,7 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	}
 	keywordsAtCut := parametersOn(atCut)
 	keywordsAtCut.keywordsOnly = true
-	ended := &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"}
+	ended := boundEndedTheStatement()
 	refused := &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "permission denied"}
 	// pastItsDeadline is a context the search's own deadline has ended (searchDeadline's cause).
 	pastItsDeadline := func(t *testing.T) context.Context {
@@ -1876,16 +1884,22 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 	// before it reads, and cancels the statement's backend once it is queued behind that lock.
 	cancelledOnceQueued := func(lock string, search func() error) func(*testing.T, string) statementEnded {
 		return func(t *testing.T, _ string) statementEnded {
-			holder := holdLockOn(t, database, lock)
-			answered := make(chan error, 1)
-			go func() { answered <- search() }()
-			pid := backendQueuedBehind(t, database, holder, answered)
-			if _, err := database.Pool.Exec(present, "select pg_cancel_backend($1)", int64(pid)); err != nil {
-				t.Fatalf("cancel backend %d: %v", pid, err)
-			}
-			err := testwait.Receive(t, "the search whose statement the row cancelled", answered)
-			_ = holder.Rollback(present)
-			return statementEnded{err: err}
+			return statementEnded{err: cancelOnceQueued(t, database, lock, search)}
+		}
+	}
+	// cutBoundsOf is a server of deps whose whole bound and keyword budget at a cut are whole and
+	// keyword.
+	cutBoundsOf := func(whole, keyword time.Duration) *server {
+		pinned := directServer(deps)
+		pinned.cutStatementBound, pinned.searchCutKeywordBudget = whole, keyword
+		return pinned
+	}
+	underItsShare := cutBoundsOf(pastTheRun+share, pastTheRun)
+	belowItsShare := cutBoundsOf(pastTheRun, 100*time.Millisecond)
+	meaningSearchOn := func(served *server) func() error {
+		return func() error {
+			_, err := served.runMeaningSearch(atCut, parametersOn(atCut), readyEmbedding(queryVector()))
+			return err
 		}
 	}
 	labelled := func(ctx func(*testing.T) context.Context, err error, under searchBound) func(*testing.T, string) statementEnded {
@@ -1942,12 +1956,16 @@ func TestEachStatementOfASearchTransactionAnswersItsBound(t *testing.T) {
 			fails: true, timeout: true, bound: whole, spent: true},
 		{name: "at a cut, the savepoint's RELEASE", caller: atCut, ends: embeddingProjectKeysFilledRelease, end: inTheProgressRead(atCut),
 			fails: true, timeout: true, bound: whole, spent: true},
-		{name: "at a cut, the meaning statement", caller: atCut, ends: "the meaning statement, queued behind embeddings",
-			end: cancelledOnceQueued("lock table embeddings in access exclusive mode", func() error {
-				_, err := served.runMeaningSearch(atCut, parametersOn(atCut), readyEmbedding(queryVector()))
-				return err
-			}),
+		{name: "at a cut, the meaning statement under its share", caller: atCut, ends: "the meaning statement, queued behind embeddings",
+			end:   cancelledOnceQueued("lock table embeddings in access exclusive mode", meaningSearchOn(underItsShare)),
 			fails: true, timeout: true, bound: share, fallback: true},
+		{name: "at a cut, the meaning statement under what is left of the deadline", caller: atCut,
+			ends: "the meaning statement, queued behind embeddings once the progress read waited out its lock bound",
+			end: func(t *testing.T, ends string) statementEnded {
+				defer holdLock(t, database, "lock table embeddings_project_key_backfill in access exclusive mode")()
+				return cancelledOnceQueued("lock table embeddings in access exclusive mode", meaningSearchOn(belowItsShare))(t, ends)
+			},
+			fails: true, timeout: true, bound: pastTheRun, spent: true},
 		{name: "at a cut, the meaning statement's rows once its share was in force", caller: atCut, ends: "the statement's rows",
 			end:   labelled(on(atCut), ended, served.searchLeftOf(share, share)),
 			fails: true, timeout: true, bound: share, fallback: true},
@@ -2167,19 +2185,37 @@ type statementEnded struct {
 // the statement at its bound, and the sleep only bounds a cancel that never came.
 const statementCancellingItself = `select case when pg_cancel_backend(pg_backend_pid()) then pg_sleep(5) end`
 
-// holdLockOn is holdLock answering the transaction that holds lock, which a wait for a backend
-// queued behind it reads (backendQueuedBehind).
-func holdLockOn(t *testing.T, database *store.Store, lock string) pgx.Tx {
+// holdLockOn opens a transaction that runs lock and holds it until the test ends, and answers that
+// transaction, which a wait for a backend queued behind it reads (backendQueuedBehind); holdLock
+// answers its release instead.
+func holdLockOn(t *testing.T, database *store.Store, lock string, args ...any) pgx.Tx {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the holding transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), lock); err != nil {
+	if _, err := tx.Exec(context.Background(), lock, args...); err != nil {
 		t.Fatalf("take %q: %v", lock, err)
 	}
 	return tx
+}
+
+// cancelOnceQueued runs search while lock is held, cancels the backend that queues behind it
+// (backendQueuedBehind), so Postgres ends that one statement with 57014, and answers what search
+// answered once the lock is let go.
+func cancelOnceQueued[T any](t *testing.T, database *store.Store, lock string, search func() T) T {
+	t.Helper()
+	holder := holdLockOn(t, database, lock)
+	answered := make(chan T, 1)
+	go func() { answered <- search() }()
+	pid := backendQueuedBehind(t, database, holder, answered)
+	if _, err := database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
+		t.Fatalf("cancel backend %d: %v", pid, err)
+	}
+	answer := testwait.Receive(t, "the search whose statement the test cancelled", answered)
+	_ = holder.Rollback(context.Background())
+	return answer
 }
 
 // deadlineRecords is a tracer that holds, once, the answer of the deadline record hold names (its
@@ -2216,11 +2252,8 @@ func (d *deadlineRecords) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pg
 }
 
 func (d *deadlineRecords) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	prefix, _, _ := strings.Cut(searchDeadlineSetting(0), "+ 0)")
-	milliseconds, recorded := strings.CutPrefix(data.SQL, prefix+"+ ")
-	milliseconds, _, _ = strings.Cut(milliseconds, ")")
-	value, err := strconv.ParseInt(milliseconds, 10, 64)
-	if !recorded || err != nil {
+	recorded, isRecord := renderedValue(searchDeadlineSetting, data.SQL)
+	if !isRecord {
 		return
 	}
 	d.mu.Lock()
@@ -2228,7 +2261,7 @@ func (d *deadlineRecords) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	if hold {
 		d.held = true
 	} else if data.SQL != d.hold {
-		d.fallback, d.found, d.fallbackAt = time.Duration(value)*time.Millisecond, true, time.Now()
+		d.fallback, d.found, d.fallbackAt = recorded, true, time.Now()
 	}
 	d.mu.Unlock()
 	if hold {
@@ -2305,7 +2338,11 @@ func (tx *boundEndsOneStatementTx) SendBatch(ctx context.Context, batch *pgx.Bat
 		if tx.substitute != "" {
 			fn := queued.Fn
 			sent.Queue(tx.substitute, queued.Arguments...).Fn = func(results pgx.BatchResults) error {
-				tx.got = fn(results)
+				if fn == nil {
+					_, tx.got = results.Exec()
+				} else {
+					tx.got = fn(results)
+				}
 				return tx.got
 			}
 			return sentBatch{err: store.Pipeline(ctx, tx.Tx, sent)}

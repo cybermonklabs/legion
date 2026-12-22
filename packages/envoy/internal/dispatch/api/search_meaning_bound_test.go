@@ -748,39 +748,52 @@ func searchTransactionEnds(sql string) bool {
 
 // backendStatement is one statement a traced pool started and the backend process it ran on
 // (conn.PgConn().PID()). storetest.StatementRecorder records the text alone, and which
-// transaction a statement ran in is a fact of the backend it ran on.
+// transaction a statement ran in is a fact of the backend it ran on. batch numbers the batch it
+// was sent in, the first batch the recorder saw 1, and is 0 for a statement sent alone: a setting
+// holds the statement after it to its bound only where both go in one pipeline, with no round
+// trip between them.
 type backendStatement struct {
-	pid uint32
-	sql string
+	pid   uint32
+	sql   string
+	batch int
 }
 
 // backendStatements records every statement started on the pool it traces (storetest.Traced),
 // in the order they started, each with its backend: a batch's one by one, in the order pgx reads
-// their results, which is the order it sent them.
+// their results, which is the order it sent them, each with its batch's number.
 type backendStatements struct {
-	mu   sync.Mutex
-	seen []backendStatement
+	mu      sync.Mutex
+	seen    []backendStatement
+	batches int
 }
 
-func (b *backendStatements) record(conn *pgx.Conn, sql string) {
+// backendBatchKey carries a batch's number from TraceBatchStart to its TraceBatchQuery calls,
+// which pgx makes with the context TraceBatchStart answered.
+type backendBatchKey struct{}
+
+func (b *backendStatements) record(conn *pgx.Conn, sql string, batch int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.seen = append(b.seen, backendStatement{pid: conn.PgConn().PID(), sql: sql})
+	b.seen = append(b.seen, backendStatement{pid: conn.PgConn().PID(), sql: sql, batch: batch})
 }
 
 func (b *backendStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	b.record(conn, data.SQL)
+	b.record(conn, data.SQL, 0)
 	return ctx
 }
 
 func (b *backendStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (b *backendStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.batches++
+	return context.WithValue(ctx, backendBatchKey{}, b.batches)
 }
 
-func (b *backendStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	b.record(conn, data.SQL)
+func (b *backendStatements) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, _ := ctx.Value(backendBatchKey{}).(int)
+	b.record(conn, data.SQL, batch)
 }
 
 func (b *backendStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
@@ -855,26 +868,16 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
 }
 
-// statementBefore is the statement the backend of seen[at] ran right before it, or "" where it
-// ran none.
-func statementBefore(seen []backendStatement, at int) string {
-	for earlier := at - 1; earlier >= 0; earlier-- {
-		if seen[earlier].pid == seen[at].pid {
-			return seen[earlier].sql
-		}
-	}
-	return ""
-}
-
 // leftMissingBefore says which statement of the transaction of seen[at], after the record of its
-// deadline (searchDeadlineSetting(whole)) and up to seen[at], ran with no setting of what is left
-// of that deadline right before it on its backend (searchStatementLeft, or its share form,
-// searchShareLeft), and is empty where none did. The ROLLBACK TO that ends the progress read's
-// savepoint goes alone (endEmbeddingProjectKeysFilledReadAtACut).
-func leftMissingBefore(seen []backendStatement, at int, whole time.Duration) string {
-	share, _, _ := strings.Cut(searchShareLeft(time.Millisecond), "least(1, ")
-	left := func(sql string) bool { return sql == searchStatementLeft || strings.HasPrefix(sql, share+"least(") }
-	var ran []string
+// deadline (searchDeadlineSetting(whole)), ran without its setting right before it on its
+// backend, in one pipeline with it, and is empty where none did: seen[at] after last, the setting
+// it runs under, and each statement before it after searchStatementLeft, since the share's setting
+// before a statement of the setup or the progress read would hold it to that share, where it runs
+// under what is left. A setting needs none before it - searchStatementLeft, and last, which
+// queryWithin also runs alone before its pipeline - and the ROLLBACK TO that ends the progress
+// read's savepoint goes alone (endEmbeddingProjectKeysFilledReadAtACut).
+func leftMissingBefore(seen []backendStatement, at int, whole time.Duration, last string) string {
+	var ran []backendStatement
 	for earlier := at; earlier >= 0; earlier-- {
 		if seen[earlier].pid != seen[at].pid {
 			continue
@@ -882,16 +885,29 @@ func leftMissingBefore(seen []backendStatement, at int, whole time.Duration) str
 		if searchTransactionBegins(seen[earlier].sql) {
 			break
 		}
-		ran = append(ran, seen[earlier].sql)
+		ran = append(ran, seen[earlier])
 	}
 	slices.Reverse(ran)
-	record := slices.Index(ran, searchDeadlineSetting(whole))
+	record := slices.IndexFunc(ran, func(statement backendStatement) bool { return statement.sql == searchDeadlineSetting(whole) })
 	if record < 0 {
 		return fmt.Sprintf("its transaction recorded no deadline %s past its begin (%q)", whole, searchDeadlineSetting(whole))
 	}
 	for index := record + 1; index < len(ran); index++ {
-		if !left(ran[index]) && ran[index] != embeddingProjectKeysFilledUndo && !left(ran[index-1]) {
-			return fmt.Sprintf("its transaction ran %.80q with %.80q right before it", ran[index], ran[index-1])
+		statement, before, want := ran[index], ran[index-1], searchStatementLeft
+		switch {
+		case index == len(ran)-1:
+			want = last
+		case statement.sql == searchStatementLeft || statement.sql == last:
+			continue
+		case statement.sql == embeddingProjectKeysFilledUndo:
+			if statement.batch != 0 {
+				return fmt.Sprintf("its transaction ran %q in a pipeline, where it goes alone", statement.sql)
+			}
+			continue
+		}
+		if before.sql != want || before.batch == 0 || before.batch != statement.batch {
+			return fmt.Sprintf("its transaction ran %.80q (batch %d) with %.80q (batch %d) right before it, want %.80q in one pipeline with it",
+				statement.sql, statement.batch, before.sql, before.batch, want)
 		}
 	}
 	return ""
@@ -1269,6 +1285,7 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 	left := store.StatementTimeoutSetting(SearchStatementBound - time.Millisecond)
 	countLeft := store.StatementTimeoutSetting(SearchStatementBound - 2*time.Millisecond)
 	waitLeft := store.StatementTimeoutSetting(SearchStatementBound - 200*time.Millisecond)
+	sent := func(pid uint32, sql string) backendStatement { return backendStatement{pid: pid, sql: sql} }
 	cases := []struct {
 		name       string
 		seen       []backendStatement
@@ -1276,14 +1293,14 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 		from       string
 		refuse     bool
 	}{
-		{"the bound the read left", []backendStatement{{1, read}, {1, reset + left}, {1, page}}, 0, 2, searchReadName, false},
-		{"the page before the read", []backendStatement{{1, page}, {1, read}, {1, reset + left}}, -1, 0, searchReadName, true},
-		{"a fresh whole bound", []backendStatement{{1, read}, {1, reset + store.StatementTimeoutSetting(SearchStatementBound)}, {1, page}}, 0, 2, searchReadName, true},
-		{"the bound on another backend", []backendStatement{{1, read}, {2, reset + left}, {1, page}}, 0, 2, searchReadName, true},
-		{"the bound the count left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, page}}, 2, 4, searchCountName, false},
-		{"no bound after the count", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, page}}, 2, 3, searchCountName, true},
-		{"the bound the wait left", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, countLeft}, {1, waitLeft}, {1, page}}, 2, 5, searchCountName, false},
-		{"a longer bound after the wait", []backendStatement{{1, read}, {1, reset + left}, {1, count}, {1, waitLeft}, {1, countLeft}, {1, page}}, 2, 5, searchCountName, true},
+		{"the bound the read left", []backendStatement{sent(1, read), sent(1, reset+left), sent(1, page)}, 0, 2, searchReadName, false},
+		{"the page before the read", []backendStatement{sent(1, page), sent(1, read), sent(1, reset+left)}, -1, 0, searchReadName, true},
+		{"a fresh whole bound", []backendStatement{sent(1, read), sent(1, reset+store.StatementTimeoutSetting(SearchStatementBound)), sent(1, page)}, 0, 2, searchReadName, true},
+		{"the bound on another backend", []backendStatement{sent(1, read), sent(2, reset+left), sent(1, page)}, 0, 2, searchReadName, true},
+		{"the bound the count left", []backendStatement{sent(1, read), sent(1, reset+left), sent(1, count), sent(1, countLeft), sent(1, page)}, 2, 4, searchCountName, false},
+		{"no bound after the count", []backendStatement{sent(1, read), sent(1, reset+left), sent(1, count), sent(1, page)}, 2, 3, searchCountName, true},
+		{"the bound the wait left", []backendStatement{sent(1, read), sent(1, reset+left), sent(1, count), sent(1, countLeft), sent(1, waitLeft), sent(1, page)}, 2, 5, searchCountName, false},
+		{"a longer bound after the wait", []backendStatement{sent(1, read), sent(1, reset+left), sent(1, count), sent(1, waitLeft), sent(1, countLeft), sent(1, page)}, 2, 5, searchCountName, true},
 	}
 	for _, c := range cases {
 		if why := boundLeftBetween(c.seen, c.fromAt, c.at, c.from); (why != "") != c.refuse {
@@ -1294,17 +1311,21 @@ func TestBoundLeftBetweenRefusesAPageBeforeTheReadAndAFreshBound(t *testing.T) {
 
 // A search at a cut runs its statements in transactions beginKeywordRead and beginMeaningRead open,
 // under one deadline and the same connection check as a search of the present. Each scan records
-// its deadline, the whole bound at a cut (15 s) past its begin on Postgres's clock
+// its deadline, the server's whole bound at a cut past its begin on Postgres's clock
 // (searchDeadlineSetting), and its last setting leaves statement_timeout at what is left of that
-// deadline, at most 15 s. The setting right before the meaning statement (searchShareLeft) then
-// holds it to its 9 s share, the 15 s less the 6 s a search at a cut keeps for the keyword
-// statement its meaning timeout falls back to (searchBoundsAtACut), and the one right before the
-// keyword statement (searchStatementLeft) to what is left. At a cut the store refuses the list of
-// statements beginSearchScan sends the settings in at the present (asof.Bind), so they go in one
-// pipeline there (setSearchScanAtACut): a scan whose settings went in one Exec would fail to begin
-// here. Each scan is begun on a context that carries a cut, and its settings are read inside it,
-// the meaning scan's two index settings with them, and the server's own defaults on the pool after
-// it: every setting is local to the transaction.
+// deadline, at most the whole bound. The setting right before the keyword statement
+// (searchStatementLeft) holds it to what is left, and the one right before the meaning statement
+// (searchShareLeft) to the less of its share and what is left (searchBoundsAtACut). Which of those
+// two is less depends on how long the transaction ran before the setting, so each meaning row pins
+// it with bounds a server of its own takes: a whole bound past any run, of which the keyword budget
+// leaves the meaning statement 9 s, keeps the share in force however long the begin took; and a
+// keyword budget of 100 ms, which the row waits out twice over before the setting, leaves less than
+// the share, so what is left is in force however fast the machine is. At a cut the store refuses
+// the list of statements beginSearchScan sends the settings in at the present (asof.Bind), so they
+// go in one pipeline there (setSearchScanAtACut): a scan whose settings went in one Exec would fail
+// to begin here. Each scan is begun on a context that carries a cut, and its settings are read
+// inside it, the meaning scan's two index settings with them, and the server's own defaults on the
+// pool after it: every setting is local to the transaction.
 func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
@@ -1317,25 +1338,33 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 	atCut := asof.WithCut(context.Background(), cut)
 	cutSearch := searchParameters{text: "orrery", project: "ORRERY", limit: searchDefaultLimit, viewer: everyProjectViewer,
 		versions: &store.TextVersions{Cut: cut.Time()}}
-	served := directServer(deps)
-	whole := served.cutBound()
-	meaningShare, _ := served.searchBounds(atCut)
+	const share, keywordBelowTheWait = 9 * time.Second, 100 * time.Millisecond
 	for _, scan := range []struct {
-		name    string
-		begin   func(context.Context) (pgx.Tx, error)
-		left    string
-		bound   string
-		meaning bool
+		name string
+		// whole and keyword are the server's whole bound and keyword budget at a cut, zero for
+		// production's.
+		whole, keyword time.Duration
+		meaning        bool
+		// wait is how long the row waits between the begin and the statement's own setting.
+		wait time.Duration
+		// bound is the statement_timeout Postgres shows once that setting ran, empty where that is
+		// what was left of the deadline, below the share for a meaning statement.
+		bound string
 	}{
-		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginKeywordRead(ctx, cutSearch, whole)
-		}, searchStatementLeft, "", false},
-		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
-			return served.beginMeaningRead(ctx, cutSearch, whole)
-		}, searchShareLeft(meaningShare), "9s", true},
+		{name: "keyword"},
+		{name: "meaning, under its share", whole: pastTheRun + share, keyword: pastTheRun, meaning: true, bound: "9s"},
+		{name: "meaning, under what is left of the deadline", whole: pastTheRun, keyword: keywordBelowTheWait, meaning: true, wait: 2 * keywordBelowTheWait},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
-			tx, err := scan.begin(atCut)
+			served := directServer(deps)
+			served.cutStatementBound, served.searchCutKeywordBudget = scan.whole, scan.keyword
+			whole := served.cutBound()
+			meaningShare, _ := served.searchBounds(atCut)
+			begin, setting := served.beginKeywordRead, searchStatementLeft
+			if scan.meaning {
+				begin, setting = served.beginMeaningRead, searchShareLeft(meaningShare)
+			}
+			tx, err := begin(atCut, cutSearch, whole)
 			if err != nil {
 				t.Fatalf("begin the %s scan at a cut: %v", scan.name, err)
 			}
@@ -1355,13 +1384,23 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 			if _, check := showSearchScanSettings(t, tx, "once the "+scan.name+" scan at a cut has begun"); check != "1s" {
 				t.Fatalf("client_connection_check_interval = %q once the %s scan at a cut has begun, want 1s", check, scan.name)
 			}
-			if _, err := tx.Exec(context.Background(), scan.left); err != nil {
+			if scan.wait > 0 {
+				testwait.Pause(scan.wait)
+			}
+			if _, err := tx.Exec(context.Background(), setting); err != nil {
 				t.Fatalf("set the %s statement's bound at a cut: %v", scan.name, err)
 			}
 			timeout, _ := showSearchScanSettings(t, tx, "inside the "+scan.name+" scan at a cut")
-			if _, left := left("once its statement's bound is set"); scan.bound != "" && timeout != scan.bound || left <= 0 || left > float64(whole.Milliseconds()) {
-				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want %s, or what is left of the deadline where that is empty",
-					timeout, left, scan.name, scan.bound)
+			_, inForce := left("once its statement's bound is set")
+			switch {
+			case inForce <= 0 || inForce > float64(whole.Milliseconds()):
+				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want at most what is left of the %s deadline",
+					timeout, inForce, scan.name, whole)
+			case scan.bound != "" && timeout != scan.bound:
+				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want %s", timeout, inForce, scan.name, scan.bound)
+			case scan.bound == "" && scan.meaning && inForce >= float64(meaningShare.Milliseconds()):
+				t.Fatalf("statement_timeout = %q (%v ms) for the %s statement at a cut, want what was left of the deadline, below the %s share",
+					timeout, inForce, scan.name, meaningShare)
 			}
 			if scan.meaning {
 				var efSearch, iterativeScan string
@@ -1388,26 +1427,27 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // The search route reports a statement at a cut the server ended as it reports one of the present
 // (TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAMeaningStatementTheServerEnded):
 // 503 SEARCH_TIMEOUT, naming the bound of the statement that ran out, and no result. Each row ends
-// the one statement it holds, under production's bounds. The search runs while a table its
-// statement reads is held: message_blocks for the keyword statement at a cut, whose page read
-// names it (searchPageAndTailReading) as the present one's does (holdKeywordStatements), and
-// embeddings for the meaning one (holdMeaningStatements). Nothing a search at a cut runs before
-// its statement reads either: the reach of the keyword table (store.TextVersionsAt), the key
-// lookup, the numnode check and the fill's progress read. Once the statement's backend is queued
-// behind that lock, the row cancels it (pg_cancel_backend), so Postgres ends that statement and no
-// other.
+// the one statement it holds. The search runs while a table its statement reads is held:
+// message_blocks for the keyword statement at a cut, whose page read names it
+// (searchPageAndTailReading) as the present one's does (holdKeywordStatements), and embeddings for
+// the meaning one (holdMeaningStatements). Nothing a search at a cut runs before its statement
+// reads either: the reach of the keyword table (store.TextVersionsAt), the key lookup, the numnode
+// check and the fill's progress read. Once the statement's backend is queued behind that lock, the
+// row cancels it (pg_cancel_backend), so Postgres ends that statement and no other
+// (cancelOnceQueued).
 //
 // A keyword statement at a cut runs under what is left of the search's one deadline, so its 503
-// names the whole bound at a cut, 15 s. A meaning statement runs under its 9 s share, which leaves
-// the keyword statement its timeout falls back to the other 6 s (searchBoundsAtACut): its 57014
-// names that share and starts the fallback, which finds no hit for a word only the issue's vector
-// answers, so the 503 names the meaning statement's 9 s. It holds on each path that runs one of
-// them - keywords only, keywords because no embedder answered, and meaning - for the statement
-// built for a search that ranks first and for the one built for a search that reads whole (a
-// search narrowed by its author), for a search naming the issue's kind, and for a meaning search
-// naming the issue's project, which reads the fill's progress first. Each search is first answered
-// at the cut on this server, so the 503 after it is the statement the row ended and not a broken
-// fixture.
+// names the whole bound at a cut. A meaning statement runs under the less of its share and what is
+// left of that deadline, and which is less depends on how long the search ran before it, so the
+// server's whole bound is past any run and its keyword budget leaves the meaning statement a 9 s
+// share: the share is in force however slow the setup. Its 57014 names that share and starts the
+// fallback, which finds no hit for a word only the issue's vector answers, so the 503 names the
+// meaning statement's 9 s. It holds on each path that runs one of them - keywords only, keywords
+// because no embedder answered, and meaning - for the statement built for a search that ranks
+// first and for the one built for a search that reads whole (a search narrowed by its author), for
+// a search naming the issue's kind, and for a meaning search naming the issue's project, which
+// reads the fill's progress first. Each search is first answered at the cut on this server, so the
+// 503 after it is the statement the row ended and not a broken fixture.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."
@@ -1418,7 +1458,8 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 		}},
 		refused: "quillmotor",
 	}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, cutStatementBound: pastTheRun + 9*time.Second})
+	served.searchCutKeywordBudget = pastTheRun
 	issue := createInteractionIssue(t, handler, "CUTBOUND", title, spec)
 	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, served)
@@ -1457,19 +1498,11 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 			if search.meaning {
 				lock, bound = "lock table embeddings in access exclusive mode", share
 			}
-			holder := holdLockOn(t, database, lock)
-			answered := make(chan *httptest.ResponseRecorder, 1)
-			go func() {
+			ended := cancelOnceQueued(t, database, lock, func() *httptest.ResponseRecorder {
 				recorder := httptest.NewRecorder()
 				handler.ServeHTTP(recorder, aliceSearch(context.Background(), search.path, query))
-				answered <- recorder
-			}()
-			pid := backendQueuedBehind(t, database, holder, answered)
-			if _, err := database.Pool.Exec(context.Background(), "select pg_cancel_backend($1)", int64(pid)); err != nil {
-				t.Fatalf("cancel backend %d: %v", pid, err)
-			}
-			ended := testwait.Receive(t, "the search whose statement the row cancelled", answered)
-			_ = holder.Rollback(context.Background())
+				return recorder
+			})
 			requireSearchTimedOut(t, ended, bound, issue.Key)
 		})
 	}
@@ -1724,15 +1757,14 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 // setting, recorded its deadline that bound past its begin (searchDeadlineSetting), and ran the 1 s
 // check that the client is still connected; in which every statement after that record, the
 // settings and the progress read's statements among them, ran right after a setting of what is
-// left of the deadline but the ROLLBACK TO that ends the read's savepoint, which goes alone
-// (leftMissingBefore); and whose statement right before it on its backend holds it to what is left
-// (statementBefore): searchShareLeft at the meaning statement's 9 s share, which leaves the
-// keyword statement its meaning timeout falls back to the other 6 s (searchBoundsAtACut), and
-// searchStatementLeft for a keyword statement, whose bound is the deadline itself. At a cut the
-// settings go in a statement each in one pipeline (setSearchScanAtACut), so they are read across
-// the statements after the begin (unboundedBecause, apart). The store binds each statement at a
-// cut to the cut (asof.Bind), so the text the tracer records is the bound one, which this test
-// makes the same way. The embeddings project_key fill
+// left of the deadline, in one pipeline with it, but the ROLLBACK TO that ends the read's
+// savepoint, which goes alone; and whose own statement ran right after the setting that holds it
+// to its bound, in one pipeline with it (leftMissingBefore): searchShareLeft at the meaning
+// statement's share, and searchStatementLeft for a keyword statement, whose bound is the deadline
+// itself. At a cut the settings go in a statement each in one pipeline (setSearchScanAtACut), so
+// they are read across the statements after the begin (unboundedBecause, apart). The store binds
+// each statement at a cut to the cut (asof.Bind), so the text the tracer records is the bound one,
+// which this test makes the same way. The embeddings project_key fill
 // is recorded done, so a meaning search at the cut naming the project runs the scoped statement
 // (meaningStatementAtACut).
 //
@@ -1905,10 +1937,8 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 				ran[name]++
 				if why := unboundedBecause(seen, at, true, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
-				} else if why := leftMissingBefore(seen, at, whole); why != "" {
+				} else if why := leftMissingBefore(seen, at, whole, text.left); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
-				} else if before := statementBefore(seen, at); before != text.left {
-					t.Errorf("%s, run %d of this search: its backend ran %q right before it, want %q", name, ran[name], before, text.left)
 				} else {
 					covered[name] = true
 				}
@@ -2117,8 +2147,6 @@ func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int 
 // that set no bound does not read the bound an earlier transaction on the same backend set.
 func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, bool) {
 	const setting = "set local statement_timeout = "
-	share, _, _ := strings.Cut(searchShareLeft(time.Millisecond), "least(1, ")
-	share += "least("
 	for earlier := at - 1; earlier >= 0; earlier-- {
 		event := events[earlier]
 		if event.ended || event.pid != events[at].pid {
@@ -2127,19 +2155,37 @@ func searchTimeoutBefore(events []statementTraceEvent, at int) (time.Duration, b
 		if searchTransactionBegins(event.sql) {
 			return 0, false
 		}
-		milliseconds, set := strings.CutPrefix(event.sql, setting)
-		if !set {
-			milliseconds, set = strings.CutPrefix(event.sql, share)
+		if share, set := renderedValue(searchShareLeft, event.sql); set {
+			return share, true
 		}
+		milliseconds, set := strings.CutPrefix(event.sql, setting)
 		if !set {
 			continue
 		}
 		milliseconds, _, _ = strings.Cut(milliseconds, ";")
-		milliseconds, _, _ = strings.Cut(milliseconds, ",")
 		value, err := strconv.ParseInt(milliseconds, 10, 64)
 		return time.Duration(value) * time.Millisecond, err == nil
 	}
 	return 0, false
+}
+
+// renderedValue reads back the whole milliseconds render, a statement built around a duration,
+// wrote into sql: the run of digits after the text render writes before 1 ms and before 2 ms
+// alike, where rendering those milliseconds gives sql again whole.
+func renderedValue(render func(time.Duration) string, sql string) (time.Duration, bool) {
+	one, two := render(time.Millisecond), render(2*time.Millisecond)
+	common := 0
+	for common < len(one) && common < len(two) && one[common] == two[common] {
+		common++
+	}
+	digits, found := strings.CutPrefix(sql, one[:common])
+	end := strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' })
+	if !found || end <= 0 {
+		return 0, false
+	}
+	milliseconds, err := strconv.ParseInt(digits[:end], 10, 64)
+	value := time.Duration(milliseconds) * time.Millisecond
+	return value, err == nil && render(value) == sql
 }
 
 // searchBackendState is the state pg_stat_activity shows for backend pid of the test's own

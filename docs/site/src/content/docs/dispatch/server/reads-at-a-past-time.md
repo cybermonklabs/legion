@@ -136,13 +136,14 @@ A post deleted after the cut gives no hit and no snippet.
 If a wording restore [left no event](#fields-left-out-at-a-cut), the keyword leg finds the ask by the wording of its newest event at the cut.
 Its hit leaves out its `snippet`, and its `snippet_tree` for a request that sends `Dispatch-Trees: 1`, and names them in `Dispatch-As-Of-Absent`.
 The meaning leg keeps the window of an ask only where the ask's text at the cut is its present text, so it does not find such an ask while its present text is the wording that the restore gave back.
-Its keyword statement has the same 15 s bound as a search of the present, and its meaning statement 9 s of it.
-A meaning statement that runs out falls back to the keyword statement at the cut under the other 6 s (`searchBoundsAtACut`, `search.go`), so its two statements together run within the 15 s.
+A search at a cut runs under one deadline: the same 15 s bound as a search of the present, counted from the begin of its transaction on PostgreSQL's clock (`searchDeadlineSetting`, `search.go`).
+Each of its statements runs under what is left of that deadline, and its meaning statement under the less of its 9 s share and what is left (`searchShareLeft`, `searchBoundsAtACut`).
+A meaning statement that its share ended falls back to the keyword statement at the cut, under what is left of the same deadline and at most the other 6 s, so its two statements together run within the 15 s.
 It keeps that split whatever `DISPATCH_SEARCH_HEDGE_AFTER` is: the keyword statement that setting starts beside a running meaning statement is a search of the present's alone (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)).
 The keyword statement at a cut reads the keyword table of past text and took 2.9 s on production's data, where a search of the present gives its fallback 1 s.
 While the meaning statement at a cut held the whole 15 s, such a search on production answered `503 SEARCH_TIMEOUT` and found nothing, and a fallback of 1 s after it cannot hold a keyword statement of 2.9 s.
 As at the present, a nonempty fallback page is answered with `degraded: "meaning_timeout"`, and an empty or failed one with `503 SEARCH_TIMEOUT` (`GET /api/v1/search` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-That 503's message names the bound that ran out, 9 s for the meaning statement at a cut.
+That 503's message names the bound that ran out: 9 s where the meaning statement's share ended it, and 15 s where the deadline ended a statement, which no keyword statement follows.
 Before the fill of the keyword table reaches the cut, a search at that cut is `409 AS_OF_SEARCH_NOT_FILLED`, and it reads no row.
 Where the fill has reached a time, its message names that time, and so does the `Dispatch-As-Of-Filled-Through` header (`contracts.DispatchAsOfFilledThroughHeader`).
 Where the fill has reached no time yet, its message says so, and the answer carries no such header.

@@ -24,13 +24,18 @@ import (
 // pgx ends a statement where its caller is done with it: an Exec when it answers, a Query when its
 // rows close, so the caller's reading and scanning of the rows is inside its time, a batch when its
 // results close, and a copy when it ends. A statement pgx prepares first (its statement cache) is
-// prepared inside that span, so a prepare is never counted on its own, while a transaction's begin
-// and commit are statements of their own. A batch counts each of its queries. A wait for a
-// connection runs from the start of the pool's Acquire to the connection it hands over, so it
-// takes in the time to open one when the pool opens one for it. The overwrite that
-// argumentReleaser runs at a release runs on a context of its own and is counted nowhere, and so
-// are the explicit Prepare and Deallocate of a pipeline at a cut (cutTx.pipeline): pgx traces a
-// Prepare only to a PrepareTracer, which requestTimer is not, and a Deallocate to no tracer.
+// prepared inside that span, so that prepare is never counted on its own, while a transaction's
+// begin and commit are statements of their own. A prepare made outside any statement's span, as
+// the explicit Prepare of a pipeline at a cut is (cutTx.pipeline), is that statement's time too,
+// from its send to its answer, though the statement itself runs later, in the batch: a prepare
+// that answered adds its time and no call, since the batch counts the statement, and one that
+// failed, after which the batch is never sent, adds its time and the statement's one call. A
+// batch counts each of its queries once, though pgx ends a batch whose description failed early
+// twice (pgx v5.13.0 conn.go:968-974, then its results' Close). A wait for a connection runs from
+// the start of the pool's Acquire to the connection it hands over, so it takes in the time to
+// open one when the pool opens one for it. The overwrite that argumentReleaser runs at a release
+// runs on a context of its own and is counted nowhere, and so is the Deallocate that closes a
+// pipeline's prepared statement after its batch: pgx traces a Deallocate to no tracer.
 //
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
 // a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that
@@ -47,15 +52,18 @@ func withRequestTime(tracer pgx.QueryTracer) pgx.QueryTracer {
 	return multitracer.New(requestTimer{}, tracer)
 }
 
-// timedSpan is the context a request's statement, batch, copy or acquire runs under: the context
-// it was started with, the request's Timing, when it started and how many statements it sends. It
-// is one allocation, made only for a request's context, and its end finds it among the context's
-// values (timedSpanOf).
+// timedSpan is the context a request's statement, batch, copy, acquire or lone prepare runs under:
+// the context it was started with, the request's Timing, when it started and how many statements it
+// sends. It is one allocation, made only for a request's context, and its end finds it among the
+// context's values (timedSpanOf).
 type timedSpan struct {
 	context.Context
 	timing     *accesslog.Timing
 	started    time.Time
 	statements int
+	// prepare marks a span TracePrepareStart opened, which its TracePrepareEnd alone ends.
+	prepare bool
+	ended   bool
 }
 
 type timedSpanKey struct{}
@@ -82,8 +90,17 @@ func timedSpanOf(ctx context.Context) *timedSpan {
 
 func endStatements(ctx context.Context) {
 	if span := timedSpanOf(ctx); span != nil {
-		span.timing.AddDatabase(time.Since(span.started), span.statements)
+		span.end(span.statements)
 	}
+}
+
+// end adds the span's time and calls statements to its request's line, the first time it ends.
+func (s *timedSpan) end(statements int) {
+	if s.ended {
+		return
+	}
+	s.ended = true
+	s.timing.AddDatabase(time.Since(s.started), statements)
 }
 
 // TraceQueryStart implements pgx.QueryTracer: Query, QueryRow and Exec.
@@ -115,6 +132,31 @@ func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.T
 
 func (requestTimer) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
 	endStatements(ctx)
+}
+
+// TracePrepareStart implements pgx.PrepareTracer. A prepare inside a statement's span is that
+// statement's description, which its own span already times.
+func (requestTimer) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	if timedSpanOf(ctx) != nil {
+		return ctx
+	}
+	if span, timed := startTimed(ctx, 0).(*timedSpan); timed {
+		span.prepare = true
+		return span
+	}
+	return ctx
+}
+
+func (requestTimer) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareEndData) {
+	span := timedSpanOf(ctx)
+	if span == nil || !span.prepare {
+		return
+	}
+	calls := 0
+	if data.Err != nil {
+		calls = 1
+	}
+	span.end(calls)
 }
 
 func (requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {

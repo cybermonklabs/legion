@@ -586,23 +586,8 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 // test can stop requests at a known point and let them through together.
 func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
 	t.Helper()
-	tx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the holding transaction: %v", err)
-	}
-	if _, err := tx.Exec(context.Background(), lock, args...); err != nil {
-		_ = tx.Rollback(context.Background())
-		t.Fatalf("take %q: %v", lock, err)
-	}
-	released := false
-	release = func() {
-		if !released {
-			released = true
-			_ = tx.Rollback(context.Background())
-		}
-	}
-	testcleanup.Add(t, release)
-	return release
+	tx := holdLockOn(t, database, lock, args...)
+	return sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
 }
 
 // lockWaiters counts the backends of this test's own database that wait on a lock. Scoped to
