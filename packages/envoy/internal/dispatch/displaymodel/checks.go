@@ -42,7 +42,7 @@ type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
 	NoRole   bool                      `json:"no_role,omitempty"`
-	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches,not_yet_due"`
+	Reason   string                    `json:"reason,omitempty" enum:"pass_and_fail,fail,no_result,not_placed,read_failed,program_not_named,no_deploy,deploy_not_merged,no_result_from_deploy,no_pull_request_on_branches"`
 	Subjects []model.PassStandsSubject `json:"subjects,omitempty"`
 	Results  []string                  `json:"results,omitempty"`
 	Commit   string                    `json:"commit,omitempty"`
@@ -52,12 +52,10 @@ type CheckPassStands struct {
 // CheckResult is one result recorded against a `check` block of an issue's Verification
 // document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
 // of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
-// CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded, so
-// a read can tell a result whose check has been reworded since: one whose check's digest and
-// version both moved, since a block respelled by another renderer version takes a new digest
-// and keeps its changed version (refs.BlockIndexing.KeepRespelled). CommitStands,
-// CheckWordsMoved and Retracted are read when the results are read and are absent from the
-// record's own answer. Role is the role that the recording session held on IssueKey when the
+// CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded.
+// A block respelled by another renderer can have a new digest and keep its changed version
+// (refs.BlockIndexing.KeepRespelled). CommitStands, CheckWordsMoved and Retracted are
+// absent from the record's own answer. Role is the role that the recording session held on IssueKey when the
 // result was recorded, as the Legion daemon published it (issue_role_session_holders). It is ""
 // for a person or a session with no role. When proven sessions are on, it is also "" if the
 // credential did not prove the session or the daemon did not publish the holder with its own
@@ -111,12 +109,8 @@ type CheckResult struct {
 	// ObservedTree is the ProseMirror tree Observed is shown as, present only on the results read
 	// for a caller that sent `Dispatch-Trees: 1`.
 	ObservedTree DisplayTree `json:"observed_tree,omitempty"`
-	// CommitStands is where this result's commit stands against what its check compared with,
-	// and CheckWordsMoved whether the check's words moved after the result was recorded, which
-	// CheckSHA256 and CheckVersion beside the check's SHA256 and Version decide: the words moved
-	// where both differ (api's comparisonReader.answer says why). They are two facts and two
-	// fields: a result at the compared commit under an older wording is both, and one word for
-	// both would hide which.
+	// CommitStands is where the commit stands against the check's basis. CheckWordsMoved is
+	// independent: changing only branches can change the basis without changing the words.
 	CommitStands    *model.ResultCommitStands   `json:"commit_stands,omitempty"`
 	CheckWordsMoved *bool                       `json:"check_words_moved,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
@@ -171,6 +165,6 @@ type CheckBlock struct {
 	// no_pull_request_on_branches means no open or merged pull request is on a branch the
 	// check applies to: one it names, or, when it names none, one no check names.
 	ComparedWith    []model.CheckBasis `json:"compared_with"`
-	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string             `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 	PassStands      CheckPassStands    `json:"pass_stands"`
 }
