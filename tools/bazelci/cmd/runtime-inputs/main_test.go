@@ -47,7 +47,7 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 }
 
 // browser prints what services prints for the maps runtimeinputs.BrowserService returns, from the
-// shard job's environment and the lane it is given.
+// shard job's environment.
 func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	images := map[string]any{"dispatch-browser": "example/browser@sha256:aaaa"}
 	settings := map[string]any{"dispatch-browser": map[string]any{
