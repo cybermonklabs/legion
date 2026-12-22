@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +18,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
+
+func TestV1ReferencesRefuseBeforeReadingIssueDetails(t *testing.T) {
+	t.Parallel()
+	trace := &speedTrace{}
+	handler, db, _ := newTestServer(t, testServerOptions{tracer: trace})
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private notes")
+	seedExec(t, db, "restrict VAULT", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	read := func(key, login string, status int) []speedStatement {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), countedRead{}, true)
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/"+key+"/references", nil)
+		request.Header.Set("X-Dispatch-User", login)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("%s reading %s returned %d: %s", login, key, response.Code, response.Body.String())
+		}
+		statements, _ := trace.take()
+		return statements
+	}
+	details := func(s speedStatement) bool { return s.sql == issueExternalLinksStatement }
+	if owner := read(issue.Key, "alice", http.StatusOK); !slices.ContainsFunc(owner, details) {
+		t.Fatal("owner control did not read external links")
+	}
+	hidden := read(issue.Key, "bob", http.StatusNotFound)
+	missing := read("VAULT-999", "bob", http.StatusNotFound)
+	if len(hidden) == 0 || len(hidden) != len(missing) || slices.ContainsFunc(hidden, details) || slices.ContainsFunc(missing, details) {
+		t.Errorf("hidden/missing queries: %d/%d, want equal work and no detail reads", len(hidden), len(missing))
+	}
+}
 
 func TestV1IssueListAppliesProjectSightBeforePaging(t *testing.T) {
 	t.Parallel()

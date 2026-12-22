@@ -749,12 +749,14 @@ func TestLegionIssueLiveRefusesMissingAndHiddenBeforeResume(t *testing.T) {
 }
 
 type legionAdmissionProbe struct {
+	statements  atomic.Int32
 	resolutions atomic.Int32
 	failNext    atomic.Bool
 	failed      atomic.Bool
 }
 
 func (p *legionAdmissionProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	p.statements.Add(1)
 	if data.SQL != access.VisibleProjectsSQL {
 		return ctx
 	}
@@ -777,17 +779,24 @@ func TestLegionIssueAdmissionResolvesSightForMissingAndHiddenKeys(t *testing.T) 
 	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
 	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
 	seedExec(t, database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	var wanted int32
 	for _, key := range []string{issue.Key, "VAULT-999"} {
 		conn := newFakeLiveConn()
 		frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
 		frame.caller = model.BrowserActor("bob")
 		before := probe.resolutions.Load()
+		allBefore := probe.statements.Load()
 		if rig.hub.Subscribe(conn, frame) {
 			t.Fatalf("%s took a subscription", key)
 		}
 		conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
 		if reads := probe.resolutions.Load() - before; reads != 1 {
 			t.Errorf("%s resolved access %d times, want once", key, reads)
+		}
+		if count := probe.statements.Load() - allBefore; count == 0 || (wanted != 0 && count != wanted) {
+			t.Errorf("%s ran %d queries; hidden and missing keys must run the same queries", key, count)
+		} else {
+			wanted = count
 		}
 	}
 }
@@ -819,6 +828,80 @@ func TestLegionIssueReconnectRecoversFromAdmissionFailure(t *testing.T) {
 	recovered := reconnected.snapshot(t, legionIssueSub)
 	requireSameBody(t, "recovered Legion snapshot", recovered.Body,
 		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/legion"))
+}
+
+func TestLegionIssuePendingAdmissionKeepsSocketAndHubInSync(t *testing.T) {
+	t.Parallel()
+	probe := &legionAdmissionProbe{}
+	rig := newLiveSocketRig(t, testServerOptions{tracer: probe}, nil)
+	issue := createInteractionIssue(t, rig.handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, rig.database, "restrict VAULT", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	socketOf := func(login string) *liveSocket {
+		caller := model.BrowserActor(login)
+		socket := newLiveSocket(t.Context(), nil, caller.Credential, nil)
+		socket.actor = caller
+		t.Cleanup(socket.cancel)
+		t.Cleanup(func() { rig.served.deliveryHub.Close(socket) })
+		return socket
+	}
+	admit := func(socket *liveSocket, sub, key string, resume json.RawMessage, fail bool) any {
+		t.Helper()
+		frame := deliverySubscribe(sub, legionIssueSubscription(key))
+		frame.Resume = resume
+		probe.failed.Store(false)
+		probe.failNext.Store(fail)
+		rig.served.subscribeLive(socket, frame)
+		if fail && !probe.failed.Load() {
+			t.Fatal("control did not fail the initial access read")
+		}
+		return testwait.Receive(t, "the answer for "+sub, socket.queue)
+	}
+	owner := socketOf("alice")
+	snapshot, ok := admit(owner, "owner", issue.Key, nil, false).(DeliveryLiveSnapshot)
+	if !ok {
+		t.Fatal("owner did not receive its positive-control snapshot")
+	}
+	ownerAgain := socketOf("alice")
+	bad := admit(ownerAgain, "bad", issue.Key, json.RawMessage(`{"seq":"bad","revs":{}}`), true)
+	if refusal, ok := bad.(LiveError); !ok || refusal.Code != "INVALID_FRAME" || ownerAgain.subs["bad"] != nil {
+		t.Errorf("pending admission parsed the bad resume incorrectly: %#v", bad)
+	}
+	bob := socketOf("bob")
+	for _, key := range []string{issue.Key, "VAULT-999"} {
+		answer := admit(bob, key, key, nil, true)
+		if refusal, ok := answer.(LiveError); !ok || refusal.Code != "ISSUE_NOT_FOUND" {
+			t.Errorf("%s returned %#v, want ISSUE_NOT_FOUND without the owner's cached body", key, answer)
+		}
+		hub := rig.served.deliveryHub
+		hub.mu.Lock()
+		generation := hub.generation
+		var retained *deliverySub
+		if generation != nil {
+			retained = generation.conns[bob][key]
+		}
+		hub.mu.Unlock()
+		if bob.subs[key] == nil || retained == nil {
+			t.Errorf("%s refusal must leave both maps holding the subscription", key)
+		}
+	}
+	validResume, err := json.Marshal(DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame := admit(ownerAgain, "retry", issue.Key, validResume, true); frame == nil {
+		t.Fatal("retry did not answer")
+	} else if _, ok := frame.(DeliveryLiveSnapshot); !ok {
+		t.Errorf("authorized retry returned %#v, want a fresh snapshot", frame)
+	}
+	hub := rig.served.deliveryHub
+	hub.mu.Lock()
+	generation := hub.generation
+	original, pending := generation.conns[owner]["owner"], generation.conns[ownerAgain]["retry"]
+	separate := original != nil && pending != nil && original.view != pending.view
+	hub.mu.Unlock()
+	if !separate {
+		t.Error("retry reused another connection's cached view")
+	}
 }
 
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an
