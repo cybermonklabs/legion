@@ -174,6 +174,24 @@ stop_stack() {
 
 admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
+# A stopped server can still have PostgreSQL sessions until its shutdown
+# reaches the pools. Never test by killing database sessions: wait for the
+# exact fixture database to be idle, or report that the stack did not stop.
+clone_fixture_database() {
+  local target=$1 source=$2 active second
+  for second in $(seq 1 45); do
+    active=$(psql "$database_url" -X -Atq -v ON_ERROR_STOP=1 \
+      -c "select count(*) from pg_stat_activity where datname = '$source'") || return 1
+    if [ "$active" = 0 ]; then
+      admin_sql "create database $target template $source"
+      return
+    fi
+    sleep 1
+  done
+  echo "fixture server for $source still has $active PostgreSQL sessions after stop" >&2
+  return 1
+}
+
 # cleanup stops what the run started and prints the run's last line through lib/run-verdict.sh. A
 # pass drops the run's databases and its work directory. A failure keeps the databases the run
 # created, and names them, and keeps provenance.json, manifest.json and github-seed.json in the
@@ -245,12 +263,16 @@ need_before=''
 # The head's cold read seeds the template of the cold read after expiry and sets the delay proxy's
 # hold, so a run that chooses any delayed cell makes it.
 need_read_seed=''
+need_legacy_warm=''
+need_old_attribution=''
 for line in "${cells[@]}"; do
   read -r _ server template db <<<"$line"
   [ "$server" != prior ] || need_prior=1
   [ "$server" != before ] || need_before=1
   [ "$template" != prior ] || need_prior=1 need_prior_seed=1
   if [ "$template" = read ] || [ "$db" = delayed ]; then need_read_seed=1; fi
+  [ "$template" != read ] || need_legacy_warm=1
+  case "$line" in c9g-seeded-*) need_old_attribution=1 ;; esac
 done
 note "${#cells[@]} cells chosen${RESULTS_MANY_HEADS_CELLS:+ by RESULTS_MANY_HEADS_CELLS=$RESULTS_MANY_HEADS_CELLS}"
 # The run's databases, named for this run alone, on the server DATABASE_URL names; the
@@ -619,14 +641,16 @@ if [ -n "$need_prior_seed" ]; then
   # The prior build migrates a copy of the baseline's seed forward and writes on it what the cells
   # that start from its writes read; the head migrates each copy of that as it boots.
   admin_sql "drop database if exists $prior_db with (force)" || fail "could not drop a database of an earlier run"
-  admin_sql "create database $prior_db template $seed_db" || fail "could not copy the seeded database for the prior build"
+  clone_fixture_database "$prior_db" "$seed_db" || fail "could not copy the seeded database for the prior build"
   prior_created=1
-  start_stack "$evidence_root/seed-prior" "$prior_bin" "$prior_url"
-  driver_db=$prior_url
-  status=0
-  driver seed-prior "$evidence_root/seed-prior/stack.json" || status=$?
-  stop_stack
-  [ "$status" -eq 0 ] || fail "the prior build's seed stopped with status $status; see $evidence_root/seed-prior/logs"
+  if [ -n "$need_old_attribution" ]; then
+    start_stack "$evidence_root/seed-prior" "$prior_bin" "$prior_url"
+    driver_db=$prior_url
+    status=0
+    driver seed-prior "$evidence_root/seed-prior/stack.json" || status=$?
+    stop_stack
+    [ "$status" -eq 0 ] || fail "the prior build's seed stopped with status $status; see $evidence_root/seed-prior/logs"
+  fi
   timed seed-prior "$prior_started"
   pass
 fi
@@ -640,8 +664,18 @@ if [ -n "$need_read_seed" ]; then
   # takes the far reconcile interval every head server of a cell takes (results-many-heads.ts,
   # farReconcileInterval), so no reconcile pass runs inside the read.
   admin_sql "drop database if exists $read_db with (force)" || fail "could not drop a database of an earlier run"
-  admin_sql "create database $read_db template $seed_db" || fail "could not copy the seeded database for the head's cold read"
+  clone_fixture_database "$read_db" "$seed_db" || fail "could not copy the seeded database for the head's cold read"
   read_created=1
+  if [ -n "$need_legacy_warm" ]; then
+    # The new GET cannot leave old discovery answers. Seed those real
+    # pre-cutover records with the legacy reader before the candidate calibrates.
+    start_stack "$evidence_root/seed-legacy-read" "$base_bin" "$read_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
+    driver_db=$read_url
+    status=0
+    driver seed-legacy-read "$evidence_root/seed-legacy-read/stack.json" || status=$?
+    stop_stack
+    [ "$status" -eq 0 ] || fail "the legacy warm read stopped with status $status; see $evidence_root/seed-legacy-read/logs"
+  fi
   start_stack "$evidence_root/seed-read" "$head_bin" "$read_url" DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
   driver_db=$read_url
   status=0
@@ -690,7 +724,7 @@ for line in "${cells[@]}"; do
   esac
   admin_sql "drop database if exists $cell_db with (force)" || fail "could not drop the last cell's database"
   cell_created=''
-  admin_sql "create database $cell_db template $from" || fail "could not copy the seeded database"
+  clone_fixture_database "$cell_db" "$from" || fail "could not copy the seeded database"
   cell_created=1
   dir=$evidence_root/cells/$id
   start_fakes "$dir"

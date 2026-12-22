@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "completed": {
+      "type": "integer"
+    },
+    "error": {
+      "type": "string"
+    },
+    "exhausted": {
+      "type": "boolean"
+    },
+    "phase": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "completed",
+    "exhausted",
+    "phase"
+  ],
+  "type": "object"
+}

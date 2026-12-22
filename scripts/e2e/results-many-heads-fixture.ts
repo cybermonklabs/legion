@@ -963,7 +963,7 @@ export function historyCaseOf(keys: HistoryKeys): HistoryCase {
     shape: Omit<HistoryShape, "base_sha">
   ) =>
     open(name, number, "never", {
-      body: sharedBody,
+      body: "This pull request carries a share of the long-running work.",
       head_ref: `work/history-${number}`,
       history: shape,
       messages: trailered(plain(count), keys.held_oldest, keys.held_newest),

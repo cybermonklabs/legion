@@ -1794,7 +1794,8 @@ const fake = {
       if (repo === undefined || base === undefined || head === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      const commits = repo.branch_commits?.[base] ?? [];
+      const branches = repo.branch_commits ?? {};
+      const commits = branches[base] ?? Object.values(branches).find((commits) => commits.at(-1) === base) ?? [];
       const held = commits.indexOf(head);
       return Response.json({
         status: held === -1 ? "diverged" : held === commits.length - 1 ? "identical" : "behind",

@@ -100,7 +100,6 @@ import {
   historyPeakProblems,
   historyRateLimitMessage,
   historyReadMessage,
-  historyStopMessage,
   historyStopProblems,
   historyTimingProblems,
   hungCauseProblems,
@@ -709,7 +708,6 @@ function historyCellsOf(): Cell[] {
       cell({
         history,
         id: `c9f-${name}-closed-prior`,
-        judge: { kind: "recorded" },
         plan: "9f",
         reads: [historyRead(issue)],
         server: "prior",
@@ -1384,6 +1382,50 @@ interface ReadRecord {
   };
 }
 
+/** Evidence from the real POST endpoint, before the fake's counters are reset for the GET. */
+interface WriterRun {
+  readonly file: string;
+  readonly writes: readonly {
+    readonly key: string;
+    readonly log_id: string;
+    readonly wall_ms: number;
+  }[];
+  readonly hold_recorded: boolean;
+}
+
+function discoverySends(snapshot: JsonObject): { sends: number; counted: boolean } {
+  const routes = objectOf(snapshot.routes);
+  const total = numberOf(objectOf(snapshot.totals).requests);
+  let all = 0;
+  let sends = 0;
+  let counted =
+    snapshot.routes !== null && typeof snapshot.routes === "object" &&
+    !Array.isArray(snapshot.routes) && total !== null;
+  for (const [route, bucket] of Object.entries(routes)) {
+    for (const entry of Object.values(objectOf(bucket))) {
+      const requests = numberOf(objectOf(entry).requests);
+      if (requests === null || requests < 1) {
+        counted = false;
+        continue;
+      }
+      all += requests;
+      if (route === "commit_pulls" || route === "pull" || route === "pull_commits" ||
+          route === "compare_history" || route === "repository") {
+        sends += requests;
+      }
+    }
+  }
+  return { counted: counted && all === total, sends };
+}
+
+function getDiscoveryProblems(snapshot: JsonObject): string[] {
+  const { counted, sends } = discoverySends(snapshot);
+  const problems: string[] = [];
+  if (!counted) problems.push("no reconciled GitHub request counters");
+  if (sends !== 0) problems.push(`GET sent ${sends} GitHub discovery requests`);
+  return problems;
+}
+
 /** One read loaded back for judging: its record, what it printed, and its answers parsed. */
 interface LoadedRead {
   readonly record: ReadRecord;
@@ -1769,9 +1811,9 @@ function hangOf(kind: HangKind, manifest: Manifest): Hang {
   const history = (route: string, key: string | null): Hang => ({
     causes: [
       {
-        dependency: dependencies.history,
+        dependency: dependencies.commitPulls,
         errors: tries,
-        names: { number: String(a3.number) },
+        names: { commit: a3.head },
         repo: manifest.history.repo,
       },
     ],
@@ -1906,6 +1948,13 @@ function delaysOf(cell: Cell): Readonly<Record<string, unknown>> {
 /** The history pull requests whose envelopes a cell publishes before its reads, through
  *  Delivery's intake. */
 function envelopesOf(cell: Cell): HistoryPullName[] {
+  if (cell.server === "head") {
+    if (cell.history === "merged31") return ["long_a", "long_b", "long_c", "sized"];
+    if (cell.history === "sized") return ["sized"];
+    if (cell.history === "closed-a8") return ["closed_a8"];
+    if (cell.history === "closed-a10") return ["closed_a10"];
+    if (cell.history === "a10") return ["a10"];
+  }
   if (cell.history === "intake") return ["a3", "a4", "a5"];
   if (cell.history === "a15") return ["a15"];
   if (cell.history === "intake-width") return ["width"];
@@ -1915,6 +1964,10 @@ function envelopesOf(cell: Cell): HistoryPullName[] {
 /** The history pull requests whose stored head rows a cell's judge reads. */
 function judgedPullsOf(cell: Cell): HistoryPullName[] {
   switch (cell.history) {
+    case "merged31":
+      return ["long_a", "long_b", "long_c", "sized"];
+    case "sized":
+      return ["sized"];
     case "read-through":
       return ["a3", "a4", "a5", "a7"];
     case "intake":
@@ -1972,6 +2025,12 @@ interface PublishedEnvelope {
   readonly number: number;
   readonly event_id: string;
   readonly published_ms: number;
+}
+
+/** An intake's fake counters end at the head write, before any results POST or GET. */
+interface HistoryIntake extends PublishedEnvelope {
+  readonly file: string;
+  readonly stored_ms: number;
 }
 
 /** Publishes each named history pull request's envelope and waits, bounded by `waitMs`, for the
@@ -2067,40 +2126,36 @@ async function reconcileEvidenceOf(stack: Stack, manifest: Manifest): Promise<Re
   };
 }
 
+function historyCallsOf(snapshot: JsonObject, pull: HistoryManifest["pulls"][HistoryPullName]) {
+  return objectsOf(snapshot.log).filter((entry) =>
+    entry.route === "compare_history"
+      ? entry.key === pull.compare_key
+      : (entry.route === "pull_commits" || entry.route === "pull") && entry.key === pull.key
+  );
+}
+
 /** What the intake-width cell keeps of its intake of the width pull request, once the intake
  *  stored its head row, which it writes once, after its history read: the moment the driver
  *  published the envelope; the row's completeness and the moment a whole read marked it
  *  (attribution_whole_read_at, the database's clock_timestamp() at the write, which runs on the
- *  runner's clock as the driver does); and the fake's counts since the envelope, kept as
- *  intake.github-requests.json: the peak of compare pages in flight, the list and compare pages
- *  asked, and when the last history call of the pull request ended. */
+ *  runner's clock as the driver does); and the fake's counts since the envelope. */
 async function intakeWidthEvidenceOf(
-  stack: Stack,
   manifest: Manifest,
-  published: readonly PublishedEnvelope[]
+  intake: HistoryIntake,
+  requests: JsonObject
 ): Promise<IntakeWidthEvidence> {
   const width = manifest.history.pulls.width;
-  const announced = published.find((each) => each.name === "width")?.published_ms;
-  if (announced === undefined) {
-    throw new Error(`the cell published no envelope of #${width.number}`);
-  }
+  const announced = intake.published_ms;
   const row = await psql(
     databaseUrl,
     `select attribution_complete, round(extract(epoch from attribution_whole_read_at) * 1000) from pull_request_heads where lower(repo) = lower('${manifest.history.repo}') and number = ${width.number}`
   );
-  const requests = await fixture(stack, "GET", "/__fixture/requests");
-  writeJson(join(stack.cell_dir, "intake.github-requests.json"), requests);
+  const historyEnds = historyCallsOf(requests, width)
+    .map((entry) => numberOf(entry.t1) ?? 0)
+    .filter((t1) => t1 > 0);
   const routes = objectOf(requests.routes);
   const pagesOf = (route: string, key: string | null) =>
     key === null ? 0 : Object.keys(objectOf(objectOf(objectOf(routes[route])[key]).pages)).length;
-  const historyEnds = objectsOf(requests.log)
-    .filter((entry) =>
-      entry.route === "compare_history"
-        ? entry.key === width.compare_key
-        : (entry.route === "pull_commits" || entry.route === "pull") && entry.key === width.key
-    )
-    .map((entry) => numberOf(entry.t1) ?? 0)
-    .filter((t1) => t1 > 0);
   const [complete = "", wholeRead = ""] = row.split("|");
   return {
     announced_ms: announced,
@@ -2126,15 +2181,14 @@ async function historyMetricsOf(stack: Stack): Promise<Record<string, number>> {
   return githubCallsByInstallation(text, "commit_history");
 }
 
-/** Waits for the rate reading's line before the core reset of the history installation, bounded
- *  by `rateReadingWithinMs` after the first core read the fake recorded, and answers that
- *  moment. */
-async function awaitRateReading(stack: Stack, manifest: Manifest): Promise<number | null> {
-  const first = numberOf(
-    objectOf(objectOf(await fixture(stack, "GET", "/__fixture/requests")).rate_limit)
-      .first_core_read_ms
-  );
-  if (first === null) return null;
+/** Waits for the rate reading before the core reset of the history installation, bounded
+ *  by rateReadingWithinMs after the first core read the writer's snapshot recorded. */
+async function awaitRateReading(
+  stack: Stack,
+  manifest: Manifest,
+  first: number | null
+): Promise<void> {
+  if (first === null) return;
   const installation = String(manifest.history.installation);
   while (Date.now() < first + rateReadingWithinMs) {
     const read = logLinesOf(readFileSync(stack.server_log, "utf8")).some(
@@ -2146,7 +2200,6 @@ async function awaitRateReading(stack: Stack, manifest: Manifest): Promise<numbe
     if (read) break;
     await Bun.sleep(1_000);
   }
-  return first;
 }
 
 /** The SQL the reconcile cell runs on its copy of the baseline's seed before its server starts,
@@ -2249,8 +2302,8 @@ async function prepareReread(
   const changed = await psql(
     databaseUrl,
     how === "pull-unproven"
-      ? `with changed as (update pull_request_heads set attribution_source = 'title_body' where ${row} returning 1) select count(*) from changed`
-      : `with changed as (update pull_request_heads set merged_at = null, attribution_rule = 1 where ${row} returning 1) select count(*) from changed`
+      ? `with changed as (update pull_request_heads set attribution_source = 'title_body', checked_at = null where ${row} returning 1) select count(*) from changed`
+      : `with changed as (update pull_request_heads set merged_at = null, attribution_rule = 1, checked_at = null where ${row} returning 1) select count(*) from changed`
   );
   if (changed !== "1") {
     throw new Error(
@@ -2295,9 +2348,48 @@ async function beforeServer(id: string, stack: Stack): Promise<void> {
   const reread = cell.hang ?? cell.diagnosis?.dependency;
   if (reread === "pull-unproven" || reread === "pull-merge") {
     await prepareReread(reread, stack, manifest);
+    if (cell.server === "head") {
+      await fixture(stack, "PUT", "/__fixture/faults", faultsOfCell(cell, manifest));
+      await psql(databaseUrl, "delete from duty_passes where lease = 'delivery-reconcile' or starts_with(lease, 'delivery-reconcile/')");
+      settings.DISPATCH_TEST_RECONCILE_AT_START = "1";
+    }
   }
   if (cell.coldRead !== undefined) await prepareColdRead(cell.coldRead, stack, manifest);
   for (const [name, value] of Object.entries(settings)) console.log(`${name}=${value}`);
+}
+
+interface ReconcileReread {
+  readonly file: string;
+  readonly read_id: string;
+  readonly elapsed_ms: number | null;
+}
+
+/** Capture the boot pass before clearing the fake for GET. The base seed has no delivery
+ *  settings, so this log marker follows the pass's pull request refreshes. */
+async function reconcileRereadOf(stack: Stack, manifest: Manifest): Promise<ReconcileReread> {
+  const deadline = Date.now() + 120_000;
+  const done = "dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run";
+  while (!logLinesOf(readFileSync(stack.server_log, "utf8")).some((line) => line.msg === done)) {
+    if (Date.now() >= deadline) throw new Error("the boot reconcile did not finish its head refresh pass");
+    await Bun.sleep(250);
+  }
+  const number = manifest.targets.merged_reread;
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  const file = "reread.github-requests.json";
+  writeJson(join(stack.cell_dir, file), requests);
+  const calls = objectsOf(requests.log).filter(
+    (entry) => entry.route === "pull" && entry.key === `${manifest.own}#${number}`
+  );
+  const start = numberOf(calls[0]?.t0 ?? null);
+  const end = numberOf(calls.at(-1)?.t1 ?? null);
+  return {
+    file,
+    read_id: await psql(databaseUrl, `
+      select coalesce(attribution_incomplete_by, '') from pull_request_heads
+      where lower(repo) = lower('${manifest.own}') and number = ${number}
+    `),
+    elapsed_ms: start === null || end === null || end <= 0 ? null : end - start,
+  };
 }
 
 /** Has the prior build write what the cells that start from its writes read
@@ -2344,7 +2436,7 @@ async function seedPrior(stack: Stack): Promise<void> {
  *  calls as a cell's do, so its request line's db_ms over db_calls is this runner's own cost of a
  *  statement, which sets the delay proxy's hold (holdForStatementCost), kept in
  *  <work>/calibration.json and the evidence directory's. */
-async function seedRead(stack: Stack): Promise<void> {
+async function seedRead(stack: Stack, calibrate = true): Promise<void> {
   const started = Date.now();
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const nats = await connect({ name: "results-many-heads-seed-read", servers: stack.nats_url });
@@ -2360,6 +2452,17 @@ async function seedRead(stack: Stack): Promise<void> {
   });
   const requests = await fixture(stack, "GET", "/__fixture/requests");
   writeJson(join(stack.cell_dir, "read.github-requests.json"), requests);
+  if (!calibrate) {
+    const sent = numberOf(objectOf(objectOf(objectOf(requests.totals).routes).commit_pulls).requests) ?? 0;
+    const covered = Number(await psql(databaseUrl, `
+      select count(*) from commit_pull_reads where answered and answered_whole_at is not null
+    `));
+    if (sent === 0 || covered === 0) {
+      throw new Error(`legacy warm read sent ${sent} discovery requests and stored ${covered} answered keys`);
+    }
+    note(`legacy warm read sent ${sent} discovery requests and stored ${covered} answered keys`);
+    return;
+  }
   // The request line follows the answer by a moment.
   const issuePrefix = `/issues/${encodeURIComponent(manifest.issue)}/`;
   const deadline = Date.now() + 10_000;
@@ -2415,10 +2518,8 @@ function rateLimitGate(manifest: Manifest): Record<string, unknown> {
   };
 }
 
-/** Waits, bounded, for the server to record the installation's hold (`github_rate_limits`, the
- *  ledger every process reads before it sends), then releases the requests the gate holds. It
- *  answers what it saw, for the cell's notes. The order is the gate's, not a delay's. */
-async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string> {
+/** Releases the fake's gate only after checking whether the real writer recorded the hold. */
+async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<boolean> {
   const scope = `installation:${heldInstallation(manifest)}`;
   const deadline = Date.now() + 45_000;
   let seen = "";
@@ -2433,9 +2534,208 @@ async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string
     await Bun.sleep(100);
   }
   await fixture(stack, "POST", "/__fixture/gate/release");
-  return seen === "1"
-    ? `the server recorded the hold of ${scope}, and the gate was released after it`
-    : `the server recorded no hold of ${scope} within 45 s (${seen}); the gate was released anyway`;
+  return seen === "1";
+}
+
+/** Repo/commit keys the old GET discovered. The auxiliary check invokes the same production
+ *  writer without adding, retracting or changing the order of results on the judged issue. */
+function writerKeysOf(cell: Cell, manifest: Manifest): string[] {
+  if (cell.server !== "head") return [];
+  const t = manifest.targets;
+  switch (cell.fault) {
+    case "5a":
+    case "5b":
+    case "5f":
+    case "5i":
+      return [t.unannounced_head];
+    case "5b2":
+      return [t.unannounced_head, ...t.closed_history];
+    case "5c":
+      return [...t.closed_history];
+    case "5g":
+      return [t.merged_only_revealing];
+  }
+  if (cell.hang === "commit-pulls" || cell.diagnosis?.dependency === "commit-pulls") {
+    return [t.unannounced_head];
+  }
+  if (cell.hang === "commit-list" || cell.hang === "compare" ||
+      cell.diagnosis?.dependency === "history" || cell.diagnosis?.dependency === "pull" ||
+      cell.diagnosis?.dependency === "commit-list") {
+    return [`${manifest.history.repo}@${manifest.history.pulls.a3.head}`];
+  }
+  const h = manifest.history;
+  switch (cell.history) {
+    case "claim":
+      return [t.unannounced_head];
+    case "overlap":
+      return [t.unannounced_head, t.merged_only_revealing];
+    case "merged31": {
+      const history = historyCaseOf(h.issues);
+      // Intake proves the wide histories. The result writer records the association of
+      // each historical result SHA with its pull requests; intake only sees the current head.
+      return historyPullOf(history.pulls, "merged31").earlier_heads.map((sha) => `${h.repo}@${sha}`);
+    }
+    case "sized":
+      return [`${h.repo}@${h.sized_result}`];
+    case "read-through":
+      return (["a3", "a4", "a5", "a7"] as const).map((name) => `${h.repo}@${h.pulls[name].head}`);
+    case "closed-a8":
+      return [`${h.repo}@${h.pulls.closed_a8.head}`];
+    case "closed-a10":
+      return [`${h.repo}@${h.pulls.closed_a10.head}`];
+    case "seeded-x":
+    case "seeded-y":
+      return [`${h.repo}@${h.seeded_result}`];
+    default:
+      return [];
+  }
+}
+
+async function createWriterIssue(stack: Stack, repo: string): Promise<string> {
+  const base = stack.dispatch_url;
+  const title = "Record results to exercise the evidence writer";
+  const created = await callJson(base, "POST", "/api/v1/issues", {
+    Cookie: await devSignIn(base, person),
+    Origin: new URL(base).origin,
+  }, {
+    force: true,
+    project: repo === historyRepo ? historyProject : project,
+    repo,
+    spec: `${title}.\n\n:::requirement{#r1}\nThe result records its pull-request evidence.\n:::\n`,
+    title,
+  });
+  const issue = textOf(created.key);
+  if (issue === "") throw new Error("the evidence writer's issue was not created");
+  await callJson(base, "POST", issuePath(issue, "/artifacts"), {
+    Authorization: `Bearer ${agentToken}`,
+  }, {
+    actor: { id: session, kind: "session" },
+    content: historyVerificationOf(issue, ["writer"]),
+    name: "verification.md",
+  });
+  await publishRoleHolders(base, agentToken, issue, { tester: session });
+  return issue;
+}
+
+async function runResultWriter(
+  stack: Stack,
+  issue: string,
+  keys: readonly string[],
+  cell: Cell,
+  manifest: Manifest,
+  gate: Record<string, unknown> | null,
+  name = "writer"
+): Promise<WriterRun> {
+  const otherIssue =
+    cell.history === "overlap" ? await createWriterIssue(stack, manifest.own) : undefined;
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  if (gate !== null) await fixture(stack, "PUT", "/__fixture/gate", gate);
+  const write = async (key: string, writeIssue = issue) => {
+    const path = issuePath(writeIssue, "/results");
+    const from = statSync(stack.server_log).size;
+    const start = performance.now();
+    const answer = await callJson(stack.dispatch_url, "POST", path, {
+      Authorization: `Bearer ${agentToken}`,
+    }, {
+      actor: { id: session, kind: "session" },
+      check: "writer",
+      commit: commitOf(key),
+      negative_control: "The same check failed with the change taken out.",
+      observed: `evidence writer for ${key}`,
+      role: "tester",
+      run: "bash scripts/e2e/results-many-heads.sh",
+      surface: "cli",
+      verdict: "pass",
+    });
+    const wall_ms = Math.round(performance.now() - start);
+    if (textOf(objectOf(answer.result).id) === "") {
+      throw new Error(`POST ${path} recorded no result at ${key}`);
+    }
+    let access: AccessLine | undefined;
+    const deadline = Date.now() + 2_000;
+    do {
+      access = accessLinesOf(stack.server_log, from).find((line) => line.path === path && line.status === 201);
+      if (access !== undefined) break;
+      await Bun.sleep(50);
+    } while (Date.now() < deadline);
+    return { key, log_id: access?.log_id ?? "", wall_ms };
+  };
+
+  const writes: WriterRun["writes"][number][] = [];
+  let hold_recorded = false;
+  if (gate !== null) {
+    const first = keys[0];
+    if (first === undefined || keys.length < 2) throw new Error("rate gate needs a writer and probes");
+    const [recorded, held] = await Promise.all([write(first), releaseOnceHeld(stack, manifest)]);
+    writes.push(recorded);
+    hold_recorded = held;
+    for (const key of keys.slice(1)) writes.push(await write(key));
+  } else if (cell.history === "overlap") {
+    // Distinct paths give each failure its own request ID. The later GETs still overlap.
+    const [first, second] = keys;
+    if (first === undefined || second === undefined || otherIssue === undefined) {
+      throw new Error("overlap needs two writers");
+    }
+    writes.push(await write(first), await write(second, otherIssue));
+  } else {
+    for (const key of keys) writes.push(await write(key));
+  }
+  if (cell.diagnosis?.dependency === "commit-list") {
+    const scope = `installation:${manifest.history.installation}`;
+    hold_recorded = (await psql(
+      databaseUrl, `select count(*) from github_rate_limits where scope = '${scope}' and until > now()`
+    )) === "1";
+  }
+  const file = `${name}.github-requests.json`;
+  writeJson(join(stack.cell_dir, file), await fixture(stack, "GET", "/__fixture/requests"));
+  return { file, hold_recorded, writes };
+}
+
+interface HistoryFillRun {
+  readonly requests: JsonObject;
+  readonly windows: readonly number[];
+}
+
+async function runColdHistoryFill(stack: Stack): Promise<HistoryFillRun> {
+  const base = stack.dispatch_url;
+  const cookie = await devSignIn(base, person);
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  const windows: number[] = [];
+  let before = 0;
+  for (let batch = 0; batch < 100; batch++) {
+    const result = await callJson(base, "POST", "/api/v1/results/_test/history-fill?limit=24", {
+      Cookie: cookie,
+      Origin: new URL(base).origin,
+    });
+    const requests = objectOf(await fixture(stack, "GET", "/__fixture/requests"));
+    const actual = numberOf(objectOf(requests.totals).requests);
+    if (actual === null || actual === undefined || actual < before) {
+      throw new Error("history fill has no monotonic count from the GitHub fixture");
+    }
+    const refused = textOf(result.error);
+    if (result.exhausted === true || refused.includes("history fill budget exhausted")) {
+      const sends = actual - before;
+      if (sends > 240) throw new Error(`history fill sent ${sends} calls in one 240-send window`);
+      windows.push(sends);
+      if (result.exhausted === true) {
+        writeJson(join(stack.cell_dir, "fill.github-requests.json"), requests);
+        writeJson(join(stack.cell_dir, "fill.windows.json"), windows);
+        return { requests, windows };
+      }
+      if (sends !== 240) throw new Error(`history fill exhausted after ${sends} actual sends, want 240`);
+      // Move only the synthetic ledger's clock. Evidence and the cursor remain
+      // those of the real writer; the fixture never inserts either.
+      await psql(databaseUrl, `
+        update github_read_budgets
+        set sends = array(select sent - interval '1 hour' from unnest(sends) as sent)
+        where scope like 'results-repair:%'
+      `);
+      before = actual;
+    } else if (refused !== "" || !numberOf(result.completed)) {
+      throw new Error(`history fill stopped at ${textOf(result.phase)}: ${refused || "no keys completed"}`);
+    }
+  }
+  throw new Error("history fill did not exhaust the fixture population");
 }
 
 // --- credentials -------------------------------------------------------------------------------
@@ -2563,12 +2863,13 @@ function jwtShaped(header: Record<string, string>, claims: Record<string, string
  *  /metrics counted by installation, the first core read the fake recorded, the reconcile's pass,
  *  and the intake-width cell's intake. */
 interface HistoryEvidence {
-  readonly envelopes: readonly PublishedEnvelope[];
+  readonly intakes: readonly HistoryIntake[];
   readonly rows_after_intake: Readonly<Record<string, StoredHead | null>>;
   readonly rows: Readonly<Record<string, StoredHead | null>>;
   readonly metrics: Readonly<Record<string, number>> | null;
   readonly first_core_read_ms: number | null;
   readonly reconcile: ReconcileEvidence | null;
+  readonly reread: ReconcileReread | null;
   readonly intake_width: IntakeWidthEvidence | null;
 }
 
@@ -2593,11 +2894,14 @@ interface StoredCell {
   readonly cpus: number;
   readonly judge: Judge;
   readonly reads: readonly ReadRecord[];
+  readonly writer_runs: readonly WriterRun[];
   readonly credentials: readonly CredentialRow[];
   readonly history: HistoryEvidence | null;
   readonly diagnosed: readonly DiagnosedRead[];
   /** A cold-read cell's five figures. */
   readonly cold_read: ColdReadFigures | null;
+  /** Real history writer peaks, measured before the GET's counters start. */
+  readonly cold_fill_peaks?: Readonly<Record<string, number>>;
   readonly notes: readonly string[];
   readonly problems: readonly string[];
   readonly ok: boolean;
@@ -2720,36 +3024,12 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
 
 const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
-/** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
- *  the own repository whose `before_merge` results the manifest places at no basis (or at the
- *  unannounced head) and whose commit-pulls the fake was never asked for, since the hold refused
- *  it unsent. A result of another check is compared with a branch, never discovered. */
-function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest): Set<string> {
-  const asked = objectOf(routes.commit_pulls);
-  const commits = new Set<string>();
-  if (record.github.gate_fired_key !== null) commits.add(commitOf(record.github.gate_fired_key));
-  const unannounced = commitOf(manifest.targets.unannounced_head);
-  const beforeMerge = new Set(
-    manifest.checks.filter((check) => check.when === "before_merge").map((check) => check.id)
-  );
-  for (const result of manifest.recorded) {
-    if (result.issue !== "main" || result.repo !== manifest.own) continue;
-    if (!beforeMerge.has(result.check)) continue;
-    const discovered = result.stands === "other_commit" || result.commit === unannounced;
-    if (discovered && asked[`${manifest.own}@${result.commit}`] === undefined) {
-      commits.add(result.commit);
-    }
-  }
-  return commits;
-}
-
 /** What failedDiscoveryProblems holds a head read of a commit-pulls fault to: the commits whose
  *  discovery failed, the repositories those discoveries are of, the own repository, the repository
  *  of each recorded result of a linked repository, and what else the fault may move. 5(a), 5(b)
  *  and 5(c) fail the commits their faults name, each of the own repository, and move nothing but
  *  what a failed discovery of the own repository moves: each `before_merge` check, and each own
- *  result of a branch check with its pass (failedDiscoveryProblems). 5(b2) fails the commits its
- *  gate's hold refused (`held`, heldCommits), in each repository the fake serves under the
+ *  gate's hold refused, in each repository the fake serves under the
  *  installation the gate holds, and may move c-ci's subjects and a branch check's pass. The
  *  fake answers each repository under the installation its seed names (`installation_id`, from
  *  manifest.installations), mints each installation a token of its own, and the gate holds a
@@ -2821,7 +3101,7 @@ function faultProblems(
   fault: FaultName,
   read: LoadedRead,
   firstRead: LoadedRead,
-  routes: JsonObject,
+  writer: WriterRun | undefined,
   oracle: JsonValue | undefined,
   base: JsonValue | undefined,
   manifest: Manifest
@@ -2881,37 +3161,112 @@ function faultProblems(
     return atAnswerProblems(answer, manifest.at_open);
   }
   if (oracle === undefined) return [];
-  if (fault === "5b2") {
-    const problems: string[] = [];
-    if (read.record.github.gate_fired_key === null) {
-      problems.push(
-        "the gate never fired: no commit-pulls request was made under the own installation"
-      );
-    }
-    if (read.record.github.after_release > 0) {
-      problems.push(
-        `${read.record.github.after_release} requests under the held installation were sent after its hold was recorded`
-      );
-    }
-    const held = heldCommits(routes, read.record, manifest);
-    return problems.concat(
-      failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest, held))
-    );
-  }
-  const keys = fault === "5c" ? t.closed_history : [t.unannounced_head];
-  const problems = failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest));
-  const want = fault === "5a" ? 3 : 1;
-  const asked = objectOf(routes.commit_pulls);
-  for (const key of keys) {
-    const requests = numberOf(objectOf(asked[key]).requests) ?? 0;
-    if (requests !== want) {
-      problems.push(`commit_pulls ${key}: ${requests} requests, want ${want}, one fetch`);
-    }
-  }
+  const write = writer?.writes[0];
+  const held =
+    fault === "5b2" && writer !== undefined
+      ? new Set(writer.writes.map(({ key }) => commitOf(key)))
+      : undefined;
+  const problems = failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest, held));
+  if (write === undefined) problems.push("no result writer ran before GET");
   if (fault === "5i" && (read.record.form === "full" || read.record.form === "brief")) {
     problems.push(
       ...headReadFailedWordsProblems(answer, read.stdout, readFailedWordsRuleOf(fault, manifest))
     );
+  }
+  return problems;
+}
+
+function writerSnapshot(dir: string, writer: WriterRun | undefined): JsonObject {
+  return writer === undefined
+    ? {}
+    : objectOf(parsedJson(readFileSync(join(dir, writer.file), "utf8")));
+}
+
+/** A successful POST alone proves nothing: check the actual sends and the candidate GET's
+ *  cause, linked to the writer request, not merely a generic missing-record message. */
+function writerFaultProblems(
+  cell: Cell,
+  dir: string,
+  writer: WriterRun,
+  reads: readonly LoadedRead[],
+  lines: readonly LogFields[]
+): string[] {
+  const snapshot = writerSnapshot(dir, writer);
+  const problems = oncePerKeyProblems(snapshot.routes);
+  const { counted, sends } = discoverySends(snapshot);
+  if (!counted || sends === 0) problems.push("the writer recorded no reconciled discovery sends");
+  if ((numberOf(objectOf(snapshot.peak_in_flight)["*"]) ?? 0) !== 1) {
+    problems.push("the POST writer's GitHub peak was not exactly one");
+  }
+  const routes = objectOf(snapshot.routes);
+  const asked = objectOf(routes.commit_pulls);
+  for (const write of writer.writes) {
+    if (write.log_id === "") problems.push(`the writer of ${write.key} has no request log ID`);
+    if (write.wall_ms >= clientBoundMs) {
+      problems.push(`the writer of ${write.key} took ${write.wall_ms} ms, past ${clientBoundMs} ms`);
+    }
+  }
+  const fault = cell.fault;
+  if (fault === "5b2") {
+    const first = writer.writes[0]?.key;
+    const fired = objectOf(objectOf(snapshot.gate).fired);
+    if (!writer.hold_recorded || first === undefined || fired.key !== first) {
+      problems.push("the rate gate did not record a hold from the writer's commit-pulls request");
+    }
+    const escaped = objectsOf(snapshot.log).filter((entry) => entry.gate === "after_release");
+    if (escaped.length > 0) {
+      problems.push(`${escaped.length} REST requests under the held installation escaped after release`);
+    }
+    for (const { key } of writer.writes.slice(1)) {
+      if ((numberOf(objectOf(asked[key]).requests) ?? 0) !== 0) {
+        problems.push(`writer commit_pulls ${key}: a hold probe sent a request after release`);
+      }
+    }
+  }
+  if (fault === "5a" || fault === "5b" || fault === "5b2" ||
+      fault === "5c" || fault === "5g" || fault === "5i" ||
+      cell.history === "claim" || cell.history === "overlap") {
+    const attempts = fault === "5a" ? 3 : 1;
+    const status = fault === "5a" ? 502 : fault === "5b2" ? 403 : 500;
+    const keys = fault === "5b2" ? writer.writes.slice(0, 1) : writer.writes;
+    for (const key of new Set(keys.map((write) => write.key))) {
+      const counts = objectOf(asked[key]);
+      const requests = numberOf(counts.requests) ?? 0;
+      const matched = numberOf(objectOf(counts.statuses)[String(status)]) ?? 0;
+      if (requests !== attempts || matched !== attempts || counts.fetches !== 1) {
+        problems.push(
+          `writer commit_pulls ${key}: ${requests} sends (${matched} status ${status}), ${counts.fetches ?? 0} fetches; want ${attempts} sends of that status in one fetch`
+        );
+      }
+    }
+  }
+  if (fault === "5f") {
+    const key = manifest.targets.unannounced_commits;
+    const counts = objectOf(objectOf(routes.pull_commits)[key]);
+    if (counts.requests !== 1 || counts.fetches !== 1 || objectOf(counts.statuses)["500"] !== 1) {
+      problems.push(`writer pull_commits ${key}: want one fetch ending in status 500`);
+    }
+  }
+  if (fault === undefined) return problems;
+  for (const read of reads) {
+    if (read.record.form === "at-open") continue;
+    const answer = answerOf(read);
+    if (answer === undefined) continue;
+    const logID = read.record.request?.log_id ?? "";
+    for (const write of writer.writes) {
+      problems.push(...diagnosticsProblems(lines, [{
+        earlier: write.log_id,
+        log_id: logID,
+        name: `${read.record.form} GET after ${write.key}`,
+        not_known: notKnownChecks(answer),
+        target: {
+          repo: write.key.split("@")[0] ?? "",
+          names: { commit: commitOf(write.key) },
+          status: fault === "5a" ? 502 :
+            fault !== "5b2" ? 500 : write === writer.writes[0] ? 403 : undefined,
+        },
+      }]));
+    }
   }
   return problems;
 }
@@ -2927,12 +3282,14 @@ function walkProblems(
     key === null ? [] : Object.keys(objectOf(objectOf(objectOf(routes[route])[key]).pages));
   for (const name of names) {
     const pull = history.pulls[name];
-    const compared = pagesOf("compare_history", pull.compare_key).length;
-    const listed = pagesOf("pull_commits", pull.key).length;
-    if (compared !== pull.pages) {
-      problems.push(`#${pull.number}: ${compared} compare pages read, want ${pull.pages}`);
+    const compared = pagesOf("compare_history", pull.compare_key);
+    const listed = pagesOf("pull_commits", pull.key);
+    if (compared.length !== pull.pages || compared.some((page, i) => page !== String(i + 1))) {
+      problems.push(`#${pull.number}: compare pages read ${compared.join(",") || "none"}, want 1 through ${pull.pages}`);
     }
-    if (listed !== 3) problems.push(`#${pull.number}: ${listed} list pages read, want 3`);
+    if (listed.join(",") !== "1,2,3") {
+      problems.push(`#${pull.number}: list pages read ${listed.join(",") || "none"}, want 1,2,3`);
+    }
   }
   return problems;
 }
@@ -2970,31 +3327,51 @@ function hangVerdict(
   kind: HangKind,
   dir: string,
   read: LoadedRead,
-  manifest: Manifest
+  manifest: Manifest,
+  writer: WriterRun | undefined,
+  reread: ReconcileReread | null
 ): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead } {
   const hang = hangOf(kind, manifest);
-  const routes = routesOf(dir, read.record);
+  const getRoutes = routesOf(dir, read.record);
+  const snapshot = reread === null ? writerSnapshot(dir, writer) :
+    objectOf(parsedJson(readFileSync(join(dir, reread.file), "utf8")));
+  const routes = writer === undefined && reread === null ? getRoutes : objectOf(snapshot.routes);
   const lines = serverLinesOf(dir);
-  const diagnosed = diagnosedOf(read, "read");
+  const earlier = reread?.read_id ?? writer?.writes[0]?.log_id;
+  const historySource: DiagnosedTarget | undefined = kind === "commit-list" || kind === "compare"
+    ? {
+        repo: manifest.history.repo,
+        names: { number: String(manifest.history.pulls.a3.number) },
+        message: diagnosticFields.failedReadMessages[0],
+      }
+    : undefined;
+  const diagnosed = { ...diagnosedOf(read, "read", undefined, earlier), source: historySource };
   const answer = answerOf(read);
   const { key: hungKey, route } = hang.fault;
   const hung = Object.entries(objectOf(routes[route]))
-    .filter(([key]) => hungKey === undefined || hungKey === null || key === hungKey)
-    .map(([key, counts]) => `${key} ${JSON.stringify(objectOf(counts).statuses)}`);
+    .filter(([key]) => hungKey === undefined || hungKey === null || key === hungKey);
   const problems = [
-    ...boundProblems(read, routes, true),
-    ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
-      atMost: resultsReadCallCap,
+    ...boundProblems(read, getRoutes, true),
+    ...historyPeakProblems(writer === undefined
+      ? read.record.github.peak_compare_history_in_flight
+      : numberOf(objectOf(snapshot.peak_in_flight).compare_history) ?? 0, {
+      atMost: writer === undefined ? resultsReadCallCap : 1,
     }),
     ...answerBoundProblems(read.record.request?.elapsed_ms ?? null),
+    ...(writer === undefined && reread === null ? [] : [
+      ...answerBoundProblems(reread === null ? writer?.writes[0]?.wall_ms ?? null : reread.elapsed_ms),
+      ...oncePerKeyProblems({ [route]: Object.fromEntries(hung) }),
+      ...(hung.some(([, counts]) => (numberOf(objectOf(objectOf(counts).statuses)["0"]) ?? 0) > 0)
+        ? [] : [`the writer recorded no unanswered request to ${route} ${hungKey ?? ""}`]),
+    ]),
     ...(answer === undefined ? [] : readFailedProblems(answer, hang.checks)),
     ...diagnosticsProblems(lines, [diagnosed]),
-    ...hungCauseProblems(lines, diagnosed.log_id, hang.causes, hang.chained),
+    ...hungCauseProblems(lines, diagnosed.log_id, hang.causes, hang.chained, diagnosed.earlier),
   ];
   const causes = causeLinesOf(lines, diagnosed.log_id);
   const notes = [
     `request line: elapsed_ms ${read.record.request?.elapsed_ms ?? "none"}, log_id ${diagnosed.log_id || "none"}; the client's own time ${read.record.wall_ms} ms`,
-    `the hung route ${route}, its keys asked and their answers by status (0 for none): ${hung.join("; ") || "none"}`,
+    `the hung route ${route}, its keys asked and their answers by status (0 for none): ${hung.map(([key, counts]) => `${key} ${JSON.stringify(objectOf(counts).statuses)}`).join("; ") || "none"}`,
     ...causes.map(
       (line) =>
         `cause line: ${textOf(line.dependency)} of ${textOf(line.repo)}: ${textOf(line.error).slice(0, 200)}`
@@ -3012,7 +3389,8 @@ function historyVerdict(
   dir: string,
   loaded: readonly LoadedRead[],
   manifest: Manifest,
-  evidence: HistoryEvidence | null
+  evidence: HistoryEvidence | null,
+  writer: WriterRun | undefined
 ): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead[] } {
   const problems: string[] = [];
   const notes: string[] = [];
@@ -3030,8 +3408,36 @@ function historyVerdict(
     number: h.pulls[name].number,
     repo: h.repo,
   });
-  const pagesOf = (read: LoadedRead, route: string, key: string | null) =>
-    Object.keys(objectOf(objectOf(objectOf(routesOf(dir, read.record)[route])[key ?? ""]).pages));
+  const postSnapshot = writerSnapshot(dir, writer);
+  const intakes = new Map((evidence?.intakes ?? []).map((intake) => [intake.name, intake]));
+  const snapshots = new Map([...intakes.values()].map(({ name, file }) => [
+    name, objectOf(parsedJson(readFileSync(join(dir, file), "utf8"))),
+  ]));
+  const intakeOf = (name: HistoryPullName) => intakes.get(name);
+  const intakeSnapshot = (name: HistoryPullName) => snapshots.get(name) ?? {};
+  const intakeTimingOf = (name: HistoryPullName, snapshot: JsonObject): HistoryTiming => {
+    const intake = intakeOf(name);
+    const ends = historyCallsOf(snapshot, h.pulls[name])
+      .map((entry) => numberOf(entry.t1) ?? 0)
+      .filter((end) => end > 0);
+    return {
+      end: intake?.stored_ms ?? null,
+      last_history_end: ends.length === 0 ? null : Math.max(...ends),
+      start: intake?.published_ms ?? null,
+    };
+  };
+  const historyLineOf = (name: HistoryPullName) => {
+    const intake = intakeOf(name);
+    return lines.find((line) => {
+      const at = Date.parse(textOf(line.time));
+      return intake !== undefined && line.msg === historyReadMessage &&
+        textOf(line.repo).toLowerCase() === h.repo &&
+        textOf(line.number) === String(h.pulls[name].number) &&
+        at >= intake.published_ms && at <= intake.stored_ms;
+    });
+  };
+  const pagesOf = (routes: JsonObject, route: string, key: string | null) =>
+    Object.keys(objectOf(objectOf(objectOf(routes[route])[key ?? ""]).pages));
   /** The problem with a judged pull request's head row, which must credit `issue` ("" for
    *  nobody), and where `whole` holds, complete with a whole read's marker. */
   const credits = (
@@ -3057,23 +3463,38 @@ function historyVerdict(
     }
     return [];
   };
-  const timingOf = (read: LoadedRead): HistoryTiming => {
-    const answer = read.record.answers.at(-1);
-    return {
-      end: answer?.t_end ?? null,
-      last_history_end: read.record.github.last_history_end,
-      start: answer?.t0 ?? null,
-    };
+  const wholeIntakeProblems = (name: HistoryPullName) => {
+    const snapshot = intakeSnapshot(name);
+    const pull = h.pulls[name];
+    const row = evidence?.rows_after_intake[name];
+    const timing = intakeTimingOf(name, snapshot);
+    const peak = numberOf(objectOf(snapshot.peak_in_flight).compare_history) ?? 0;
+    const line = historyLineOf(name);
+    const counted = fieldNumber(line ?? {}, "calls");
+    const served = historyCallsOf(snapshot, pull).length;
+    const want = 3 + 1 + pull.pages;
+    notes.push(
+      `intake of #${pull.number}: event ${intakeOf(name)?.event_id ?? "missing"}, ${counted ?? "no"} logged history calls, compare peak ${peak}, timing ${JSON.stringify(timing)}`
+    );
+    return [
+      ...(row?.complete && row.marked ? [] : [`intake of #${pull.number} stored no whole attribution`]),
+      ...(line?.whole === true || line?.whole === "true" ? [] : [`intake of #${pull.number} logged no whole history`]),
+      ...(counted === want && served === want ? [] : [
+        `intake of #${pull.number}: ${counted ?? "no"} logged history calls, fake served ${served}, want ${want} each (3 list pages, 1 pull read, ${pull.pages} compare pages)`,
+      ]),
+      ...(pagesOf(objectOf(postSnapshot.routes), "compare_history", pull.compare_key).length === 0
+        ? [] : [`POST walked #${pull.number}'s compare after intake read it whole`]),
+      ...historyPeakProblems(peak, { atLeast: intakeHistoryWidth, atMost: intakeHistoryWidth }),
+      ...historyTimingProblems(timing, clientBoundMs),
+      ...walkProblems(objectOf(snapshot.routes), h, [name]),
+    ];
   };
-  const timed = (read: LoadedRead) => {
-    const { end, last_history_end: last, start } = timingOf(read);
-    if (start !== null) {
-      notes.push(
-        `the last history page ended ${last === null ? "never" : `${last - start} ms`} after the request started, which ended ${end === null ? "never" : `${end - start} ms`} after it`
-      );
-    }
-    return historyTimingProblems(timingOf(read), clientBoundMs);
-  };
+  for (const intake of evidence?.intakes ?? []) {
+    const snapshot = intakeSnapshot(intake.name);
+    const { counted, sends } = discoverySends(snapshot);
+    if (!counted || sends === 0) problems.push(`intake of #${intake.number} recorded no reconciled discovery sends`);
+    problems.push(...oncePerKeyProblems(snapshot.routes));
+  }
 
   for (const [index, read] of loaded.entries()) {
     const request = read.record.request;
@@ -3118,12 +3539,9 @@ function historyVerdict(
       if (control || first === undefined) break;
       const unknown = notKnownChecks(firstAnswer);
       if (unknown.length > 0) problems.push(`not known: ${unknown.join(", ")}`);
-      problems.push(
-        ...historyPeakProblems(first.record.github.peak_compare_history_in_flight, { atLeast: 2 }),
-        ...timed(first),
-        ...walkProblems(routesOf(dir, first.record), h, ["long_a", "long_b", "long_c", "sized"]),
-        ...historyStopProblems(lines)
-      );
+      for (const name of ["long_a", "long_b", "long_c", "sized"] as const) {
+        problems.push(...wholeIntakeProblems(name));
+      }
       break;
     }
     case "sized": {
@@ -3138,31 +3556,21 @@ function historyVerdict(
           `the result at ${h.sized_result.slice(0, 12)} stands ${result === undefined ? "nowhere" : standsOf(result)}, want other_commit: the sized pull request credits nobody`
         );
       }
-      problems.push(
-        ...timed(first),
-        ...walkProblems(routesOf(dir, first.record), h, ["sized"]),
-        ...historyStopProblems(lines)
-      );
+      problems.push(...wholeIntakeProblems("sized"));
       const want = 3 + 1 + h.pulls.sized.pages;
-      const counted = first.record.request?.github_history_calls ?? null;
-      if (counted !== first.record.github.history_calls || counted !== want) {
-        problems.push(
-          `the request line counts github_history_calls=${counted ?? "none"} and the fake served ${first.record.github.history_calls} history calls, want ${want} each: 3 list pages, the read of the pull request and ${h.pulls.sized.pages} compare pages`
-        );
-      }
       const metered = evidence?.metrics?.[String(h.installation)] ?? 0;
       notes.push(
         `/metrics counts commit_history calls by installation: ${JSON.stringify(evidence?.metrics ?? {})}`
       );
-      if (metered < (counted ?? 0)) {
+      if (metered < want) {
         problems.push(
-          `envoy_dispatch_github_requests_total{caller="commit_history",installation="${h.installation}"} is ${metered}, fewer than the request line's ${counted}`
+          `envoy_dispatch_github_requests_total{caller="commit_history",installation="${h.installation}"} is ${metered}, want at least ${want} from the intake`
         );
       }
       problems.push(
         ...rateReadingProblems(lines, {
           firstCoreReadMs: evidence?.first_core_read_ms ?? null,
-          historyCalls: counted ?? 0,
+          historyCalls: want,
           installation: h.installation,
           withinMs: rateReadingWithinMs,
         })
@@ -3205,11 +3613,20 @@ function historyVerdict(
           problems.push(...credits(each.name, credited, !control, "after the intake"));
         }
       }
+      if (!control) {
+        const walked = cases.slice(0, loaded.length).map(({ name }) => name);
+        if (cell.history === "read-through") {
+          problems.push(...walkProblems(objectOf(postSnapshot.routes), h, walked));
+        } else {
+          for (const name of walked) {
+            problems.push(...walkProblems(objectOf(intakeSnapshot(name).routes), h, [name]));
+          }
+        }
+      }
       const a7 = loaded[3];
       if (cell.history === "read-through" && !control && a7 !== undefined) {
         const statuses = objectOf(
-          objectOf(objectOf(routesOf(dir, a7.record).compare_history)[h.pulls.a7.compare_key ?? ""])
-            .statuses
+          objectOf(objectOf(objectOf(postSnapshot.routes).compare_history)[h.pulls.a7.compare_key ?? ""]).statuses
         );
         if ((numberOf(statuses["200"]) ?? 0) === 0) {
           problems.push(
@@ -3234,41 +3651,53 @@ function historyVerdict(
           `the result at #${a10.number}'s head stands ${result === undefined ? "nowhere" : standsOf(result)}, want unknown`
         );
       }
-      const a10Row = evidence?.rows.a10 ?? null;
-      if (a10Row === null || a10Row.complete) {
+      const a10Row = evidence?.rows_after_intake.a10 ?? null;
+      if (a10Row === null || a10Row.complete || a10Row.marked) {
         problems.push(
           `#${a10.number}'s head row is ${a10Row === null ? "not stored" : "complete"}, want stored incomplete: its compare's total passes ${maxHistoryCommits} commits`
         );
       }
-      const pages = pagesOf(first, "compare_history", a10.compare_key);
+      const pages = pagesOf(objectOf(intakeSnapshot("a10").routes), "compare_history", a10.compare_key);
       if (pages.join(",") !== "1") {
         problems.push(
           `#${a10.number}'s compare was read at pages ${pages.join(",") || "none"}, want page 1 alone`
         );
       }
-      diagnosed.push(
-        diagnosedOf(first, "read", { names: { number: String(a10.number) }, repo: h.repo })
-      );
+      diagnosed.push(diagnosedOf(
+        first, "read", { names: { number: String(a10.number) }, repo: h.repo },
+        intakeOf("a10")?.event_id ?? ""
+      ));
       break;
     }
     case "closed-a8":
     case "closed-a10": {
-      const unknown = notKnownChecks(firstAnswer);
-      if (unknown.length > 0) {
-        problems.push(
-          `not known: ${unknown.join(", ")}, where a closed pull request whose history is incomplete changes no comparison`
-        );
-      }
-      const beside = cell.judge.kind === "history" ? cell.judge.beside : undefined;
-      const besideRead = beside === undefined ? undefined : firstReadOf(beside);
-      const besideAnswer = besideRead === undefined ? undefined : answerOf(besideRead);
-      if (besideAnswer === undefined) {
-        problems.push(`${beside} holds no complete answer to compare with`);
-      } else if (firstAnswer !== null) {
-        const diff = answerDiff(firstAnswer, besideAnswer);
-        if (diff.length > 0) {
-          problems.push(`the answer differs from ${beside}'s: ${diff.slice(0, 3).join("; ")}`);
+      const [name, role, own] = cell.history === "closed-a8"
+        ? (["closed_a8", "w8", "own_w8"] as const)
+        : (["closed_a10", "w10", "own_w10"] as const);
+      const closed = h.pulls[name];
+      if (control) {
+        const asked = first === undefined ? {} : objectOf(routesOf(dir, first.record).commit_pulls);
+        if ((numberOf(objectOf(asked[`${h.repo}@${closed.head}`]).fetches) ?? 0) === 0) {
+          problems.push(`the legacy GET did not discover #${closed.number} via its result's commit`);
         }
+        break;
+      }
+      const row = evidence?.rows_after_intake[name];
+      const snapshot = intakeSnapshot(name);
+      if (row === undefined || row === null || row.complete || row.marked) {
+        problems.push(`intake did not leave #${closed.number} stored incomplete and unmarked`);
+      }
+      if (pagesOf(objectOf(snapshot.routes), "compare_history", closed.compare_key)[0] !== "1") {
+        problems.push(`intake made no compare read of #${closed.number}`);
+      }
+      const check = checkOfRole(firstAnswer, role);
+      const closedResult = objectsOf(check.results).find((result) => result.commit_sha === closed.head);
+      const ownHead = namesPullHead(check, pullOf(own));
+      const closedHead = namesPullHead(check, pullOf(name));
+      if (passOf(check) !== "yes" || !ownHead.basis || !ownHead.subject ||
+          closedHead.basis || closedHead.subject || closedResult === undefined ||
+          standsOf(closedResult) !== "other_commit" || notKnownChecks(firstAnswer).length !== 0) {
+        problems.push(`${role} did not keep its open head's pass and place the incomplete closed #${closed.number}'s result at other_commit`);
       }
       break;
     }
@@ -3289,8 +3718,7 @@ function historyVerdict(
         );
       }
       problems.push(...credits("seeded", h.issues.x_seeded, true, "after the reads"));
-      if (first === undefined) break;
-      const routes = routesOf(dir, first.record);
+      const routes = objectOf(postSnapshot.routes);
       const pulls = objectOf(routes.commit_pulls);
       const fetched = numberOf(objectOf(pulls[`${h.repo}@${h.seeded_result}`]).fetches) ?? 0;
       if (fetched !== 1) {
@@ -3298,8 +3726,8 @@ function historyVerdict(
           `the read fetched the pull requests of ${h.seeded_result.slice(0, 12)} ${fetched} times, want once: the prior build's settled answer holds off no read`
         );
       }
-      if (pagesOf(first, "compare_history", seeded.compare_key).length === 0) {
-        problems.push(`the read read no page of #${seeded.number}'s history`);
+      if (pagesOf(routes, "compare_history", seeded.compare_key).length === 0) {
+        problems.push(`the result writer read no page of #${seeded.number}'s history`);
       }
       break;
     }
@@ -3333,20 +3761,13 @@ function historyVerdict(
         break;
       }
       const unannounced = manifest.targets.unannounced_head;
-      // Read 2's cause is the claim read 1 failed, of the same commit's pull requests.
+      // Both candidate requests read the first POST's failed claim.
       const claimed: DiagnosedTarget = {
         names: { commit: commitOf(unannounced) },
         repo: manifest.own,
       };
-      const claimer = diagnosedOf(a, "read 1", claimed);
-      diagnosed.push(claimer, diagnosedOf(b, "read 2", claimed, claimer.log_id));
-      const pulls = objectOf(routesOf(dir, b.record).commit_pulls);
-      const asked = numberOf(objectOf(pulls[unannounced]).requests) ?? 0;
-      if (asked > 0) {
-        problems.push(
-          `read 2 asked GitHub for ${unannounced}'s pull requests ${asked} times, want none: read 1's failed claim holds it off`
-        );
-      }
+      const earlier = writer?.writes[0]?.log_id ?? "";
+      diagnosed.push(diagnosedOf(a, "read 1", claimed, earlier), diagnosedOf(b, "read 2", claimed, earlier));
       break;
     }
     case "overlap": {
@@ -3356,7 +3777,7 @@ function historyVerdict(
           diagnosedOf(read, `read ${index + 1}`, {
             names: { commit: commitOf(targets[index] ?? "") },
             repo: manifest.own,
-          })
+          }, writer?.writes[index]?.log_id ?? "")
         );
       }
       break;
@@ -3371,10 +3792,26 @@ function historyVerdict(
           `the intake stored #${a15.number} complete, want incomplete: its history read passed the intake's deadline`
         );
       }
-      const delivery = evidence?.envelopes.find((each) => each.name === "a15")?.event_id ?? "";
+      const timed = intakeTimingOf("a15", intakeSnapshot("a15"));
+      const delay = timed.end === null || timed.start === null ? null : timed.end - timed.start;
+      if (pagesOf(objectOf(intakeSnapshot("a15").routes), "compare_history", a15.compare_key).join(",") !== "1") {
+        problems.push(`#${a15.number}'s deadline fixture did not stop the intake at compare page 1`);
+      }
+      if (delay === null || delay < intakeHistoryDeadlineMs || delay >= answerBoundMs) {
+        problems.push(`#${a15.number}'s incomplete row was observed after ${delay ?? "unknown"} ms, want ${intakeHistoryDeadlineMs} to under ${answerBoundMs} ms after delivery`);
+      }
+      const delivery = intakeOf("a15")?.event_id ?? "";
       if (first !== undefined) {
         const target: DiagnosedTarget = { names: { number: String(a15.number) }, repo: h.repo };
         diagnosed.push(diagnosedOf(first, "read", target, delivery));
+        const causes = causeLinesOf(lines, first.record.request?.log_id ?? "");
+        if (!causes.some((line) =>
+          textOf(line.number) === String(a15.number) &&
+          textOf(line[diagnosticFields.earlierLogId]) === delivery &&
+          textOf(line[diagnosticFields.earlierError]).includes(ownDeadlineText)
+        )) {
+          problems.push(`GET did not retain the intake deadline error for #${a15.number}`);
+        }
       }
       break;
     }
@@ -3396,11 +3833,51 @@ function historyVerdict(
           : `expected at ${historyLatencyMs} ms a call: 44 calls in 25 rounds, ${intakeHistoryWidth} compare pages at a time, about 34 s, about 6 s inside the intake's ${intakeHistoryDeadlineMs} ms history deadline`
       );
       problems.push(...(control ? intakeWidthControlProblems : intakeWidthProblems)(intake));
+      if (!control) {
+        problems.push(
+          ...historyPeakProblems(intake.compare_peak, { atLeast: intakeHistoryWidth }),
+          ...walkProblems(objectOf(intakeSnapshot("width").routes), h, ["width"])
+        );
+      }
       break;
     }
     case "diagnosis": {
       if (cell.diagnosis !== undefined && first !== undefined) {
-        diagnosed.push(diagnosedOf(first, "read", diagnosisOf(cell.diagnosis, manifest).target));
+        const { fault, target } = diagnosisOf(cell.diagnosis, manifest);
+        const write = writer?.writes[0];
+        const reread = evidence?.reread;
+        if (reread !== null && reread !== undefined) {
+          const snapshot = objectOf(parsedJson(readFileSync(join(dir, reread.file), "utf8")));
+          const key = String(fault.key);
+          const statuses = objectOf(objectOf(objectOf(snapshot.routes).pull)[key]);
+          const expected = cell.diagnosis.status === 502 ? 3 : 1;
+          if (numberOf(objectOf(statuses.statuses)[String(cell.diagnosis.status)]) !== expected ||
+              numberOf(statuses.fetches) !== 1 || numberOf(statuses.requests) !== expected) {
+            problems.push(`the reconcile had no single fetch of ${key} with ${expected} status ${cell.diagnosis.status} response(s)`);
+          }
+          diagnosed.push(diagnosedOf(first, "read", target, reread.read_id));
+        } else if (write === undefined) {
+          diagnosed.push(diagnosedOf(first, "read", target));
+        } else {
+          const expected = cell.diagnosis.status === 502 ? 3 : 1;
+          const requests = objectOf(objectOf(objectOf(postSnapshot.routes)[String(fault.route)])[String(fault.key)]);
+          const status = cell.diagnosis.status;
+          if (numberOf(objectOf(requests.statuses)[String(status)]) !== expected ||
+              numberOf(requests.fetches) !== 1 || numberOf(requests.requests) !== expected) {
+            problems.push(`POST ${String(fault.route)} ${String(fault.key)} did not send ${expected} request(s) answering ${status} in one fetch`);
+          }
+          if (cell.diagnosis.dependency === "commit-list" && !writer?.hold_recorded) {
+            problems.push(`the POST history writer recorded no rate hold for installation ${h.installation}`);
+          }
+          const source = cell.diagnosis.dependency === "commit-list" ? target :
+            target.names.number !== undefined
+              ? { ...target, message: status === 429 ? historyRateLimitMessage : diagnosticFields.failedReadMessages[0] }
+              : undefined;
+          const getTarget = source === undefined ? target : {
+            repo: target.repo, names: { commit: commitOf(write.key) }, status,
+          };
+          diagnosed.push({ ...diagnosedOf(first, "read", getTarget, write.log_id), source });
+        }
       }
       notes.push(
         "a failed stored-heads read cannot be planted in the real process: api/results_diagnostics_test.go's rows prove it; a GitHub that never answers a route is cell 9m's"
@@ -3431,7 +3908,8 @@ function coldReadVerdict(
   cell: Cell,
   dir: string,
   read: LoadedRead | undefined,
-  manifest: Manifest
+  manifest: Manifest,
+  fill: HistoryFillRun | null
 ): { problems: string[]; notes: string[]; figures: ColdReadFigures | null } {
   if (read === undefined) return { figures: null, notes: [], problems: ["the cell kept no read"] };
   const request = read.record.request;
@@ -3459,17 +3937,22 @@ function coldReadVerdict(
     cell.coldRead === "first"
       ? manifest.cold_read.title_credited.map((number) => `${manifest.own}#${number}`)
       : [];
+  const writerRoutes = objectOf(fill?.requests.routes);
+  const writerPeaks = Object.fromEntries(
+    Object.entries(objectOf(fill?.requests.peak_in_flight)).map(([route, peak]) => [route, numberOf(peak) ?? 0])
+  );
+  if (fill !== null) notes.push(`history fill REST sends per window: ${fill.windows.join(", ")}; peaks ${JSON.stringify(writerPeaks)}`);
   return {
     figures,
     notes,
     problems: [
       ...boundProblems(read, routes, true),
       ...(answer === undefined ? [] : defaultAnswerProblems(answer, manifest)),
-      ...coldReadProblems(figures),
-      ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
-        atMost: resultsReadCallCap,
-      }),
-      ...coldReadRouteProblems(routes, { compared: manifest.cold_read.off_branch_commits, listed }),
+      ...(fill === null ? ["the candidate did not run its history fill"] : []),
+      ...coldReadProblems({ ...figures, peak_in_flight: writerPeaks }),
+      ...historyPeakProblems(writerPeaks.compare_history ?? 0, { atMost: resultsReadCallCap }),
+      ...coldReadRouteProblems(writerRoutes, { compared: manifest.cold_read.off_branch_commits, listed }),
+      ...oncePerKeyProblems(writerRoutes),
     ],
   };
 }
@@ -3483,7 +3966,9 @@ function judge(
   rows: readonly CredentialRow[],
   manifest: Manifest,
   evidence: HistoryEvidence | null,
-  liveServerLog: string
+  writers: readonly WriterRun[],
+  liveServerLog: string,
+  fill: HistoryFillRun | null
 ): {
   problems: string[];
   notes: string[];
@@ -3496,6 +3981,15 @@ function judge(
   const loaded = reads.map((record) => loadRead(dir, record));
   const first = loaded[0];
   const spec = cell.reads[0] ?? mainRead("full");
+  if (cell.server === "head") {
+    for (const file of new Set(reads.map((read) => read.github.file))) {
+      const snapshot = objectOf(parsedJson(readFileSync(join(dir, file), "utf8")));
+      problems.push(...getDiscoveryProblems(snapshot).map((problem) => `${file}: ${problem}`));
+    }
+    for (const writer of writers) {
+      problems.push(...writerFaultProblems(cell, dir, writer, loaded, serverLinesOf(dir)));
+    }
+  }
   const j = cell.judge;
   for (const read of loaded) {
     const answers = read.record.answers
@@ -3563,11 +4057,6 @@ function judge(
       if (!cause) {
         problems.push(`h-selectors: no missing-record cause for ${pull.repo}#${pull.number}`);
       }
-      const discovery = objectOf(routesOf(dir, first.record).commit_pulls);
-      const sends = Object.values(discovery).reduce(
-        (total, counts) => total + (numberOf(objectOf(counts).requests) ?? 0), 0
-      );
-      if (sends !== 0) problems.push(`GET sent ${sends} commit-to-pull-request discovery requests`);
     }
   } else if (j.kind === "equal") {
     const want = firstReadOf(j.to);
@@ -3609,7 +4098,7 @@ function judge(
         baseRecord === undefined ? undefined : loadRead(cellDirOf(baseId), baseRecord);
       const base = baseRead === undefined ? undefined : answerOf(baseRead);
       problems.push(...boundProblems(read, routes, true));
-      problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
+      problems.push(...faultProblems(j.fault, read, first ?? read, writers[0], oracle, base, manifest));
       if (j.fault === "5i" && read.record.form === "at-open") {
         if (baseRead === undefined) problems.push(`${baseId} holds no read to compare with`);
         else problems.push(...equalityProblems(read, baseRead, baseId, join(dir, "diff.txt")));
@@ -3687,7 +4176,18 @@ function judge(
       ...credentialProblems(loadCell(j.base)?.credentials ?? [], rows, credentialWants)
     );
   } else if (j.kind === "stop-control") {
-    const lines = serverLinesOf(dir);
+    const h = manifest.history;
+    const targets = cell.history === "merged31"
+      ? (["long_a", "long_b", "long_c", "sized"] as const)
+      : (["sized"] as const);
+    const compare = first === undefined ? {} : objectOf(routesOf(dir, first.record).compare_history);
+    if (!targets.some((name) =>
+      (numberOf(objectOf(compare[h.pulls[name].compare_key ?? ""]).requests) ?? 0) > 0
+    )) {
+      problems.push("the legacy GET requested no compare page of the history under test");
+    }
+    const numbers = new Set(targets.map((name) => String(h.pulls[name].number)));
+    const lines = serverLinesOf(dir).filter((line) => line.repo === h.repo && numbers.has(textOf(line.number)));
     const answered =
       first !== undefined &&
       first.record.code === 0 &&
@@ -3699,14 +4199,14 @@ function judge(
     if (first === undefined || cell.hang === undefined) {
       problems.push("the cell kept no read of a route GitHub never answers");
     } else {
-      const verdict = hangVerdict(cell.hang, dir, first, manifest);
+      const verdict = hangVerdict(cell.hang, dir, first, manifest, writers[0], evidence?.reread ?? null);
       problems.push(...verdict.problems);
       notes.push(...verdict.notes);
       diagnosed.push(verdict.diagnosed);
     }
   }
   if (cell.history !== undefined && j.kind !== "recorded" && j.kind !== "stop-control") {
-    const verdict = historyVerdict(cell, dir, loaded, manifest, evidence);
+    const verdict = historyVerdict(cell, dir, loaded, manifest, evidence, writers[0]);
     problems.push(...verdict.problems);
     notes.push(...verdict.notes);
     diagnosed.push(...verdict.diagnosed);
@@ -3733,7 +4233,7 @@ function judge(
   }
   let coldRead: ColdReadFigures | null = null;
   if (cell.coldRead !== undefined) {
-    const verdict = coldReadVerdict(cell, dir, first, manifest);
+    const verdict = coldReadVerdict(cell, dir, first, manifest, fill);
     problems.push(...verdict.problems);
     notes.push(...verdict.notes);
     coldRead = verdict.figures;
@@ -3764,50 +4264,112 @@ async function runCell(id: string, stack: Stack): Promise<void> {
         .filter((head) => head.repo !== manifest.own || head === pull)
         .map((head) => ({ url: `https://github.com/${head.repo}/pull/${head.number}` })),
     });
+  } else if (cell.server === "head" && cell.judge.kind === "equal" && cell.fault === undefined) {
+    // Successful comparisons on the stored reader get the same two heads
+    // that the legacy oracle discovers. The unrecorded control keeps #404 out.
+    const deferred = pullsOf(manifest.issue, manifest.merged_only_issue).filter(
+      (pull) => pull.repo === manifest.own && (pull.number === 404 || pull.number === 2010)
+    );
+    if (deferred.length !== 2) throw new Error("expected #404 and #2010 in the fixture");
+    for (const pull of deferred) {
+      await publishPullRequestEnvelope(nats, pull.repo, envelopeOf(pull), "results-many-heads-stored-pr");
+    }
+    const until = Date.now() + 60_000;
+    for (;;) {
+      const recorded = Number(await psql(databaseUrl, `
+        select count(*) from pull_request_heads
+        where repo = '${manifest.own}' and number in (404, 2010)
+          and state = 'open' and attribution_complete
+      `));
+      if (recorded === deferred.length) break;
+      if (Date.now() >= until) throw new Error(`intake stored ${recorded} of ${deferred.length} fixture heads`);
+      await Bun.sleep(250);
+    }
   }
   await Bun.sleep(1_000);
-  let faults = faultsOfCell(cell, manifest);
-  // The 9i cell holds the announced pull request's compare pages past the intake's history
-  // deadline; every other cell sets its delays for its reads.
+  const writerKeys = writerKeysOf(cell, manifest);
+  const writerIssue = writerKeys[0] === undefined
+    ? undefined
+    : await createWriterIssue(stack, writerKeys[0].split("@")[0] ?? "");
+  // A discovery failure in the own repository must not mark linked
+  // repositories incomplete. The legacy seed did not write coverage, so
+  // exercise the normal writer for the unaffected linked commits first.
+  if (cell.server === "head" && writerIssue !== undefined && cell.fault !== undefined && cell.fault !== "5g") {
+    const fixturePulls = pullsOf(manifest.issue, manifest.merged_only_issue);
+    const evidenceRepos = [manifest.own, ...manifest.linked];
+    for (const repo of evidenceRepos) {
+      const known = fixturePulls.find((pull) => pull.repo === repo && pull.announced && pull.state === "open");
+      if (known === undefined) throw new Error(`fixture has no known open pull request in ${repo}`);
+      await publishPullRequestEnvelope(nats, repo, { ...envelopeOf(known), default_branch: "main" }, "results-many-heads-repository");
+    }
+    const latest = Date.now() + 60_000;
+    for (;;) {
+      const count = Number(await psql(databaseUrl, `
+        select count(*) from results_default_branches
+        where branch = 'main' and repo in (${evidenceRepos.map((repo) => `'${repo}'`).join(",")})
+      `));
+      if (count === evidenceRepos.length) break;
+      if (Date.now() >= latest) throw new Error(`intake stored ${count} of ${evidenceRepos.length} default branches`);
+      await Bun.sleep(250);
+    }
+    const beforeMerge = new Set(manifest.checks.filter((check) => check.when === "before_merge").map((check) => check.id));
+    for (const [index, repo] of manifest.linked.entries()) {
+      const keys = [...new Set(manifest.recorded
+        .filter((result) => result.repo === repo && beforeMerge.has(result.check))
+        .map((result) => `${repo}@${result.commit}`))];
+      if (keys.length === 0) continue;
+      const seedIssue = await createWriterIssue(stack, repo);
+      await runResultWriter(stack, seedIssue, keys, cell, manifest, null, `linked-evidence-${index + 1}`);
+    }
+  }
+  const faults = faultsOfCell(cell, manifest);
+  const rereadKind = cell.hang ?? cell.diagnosis?.dependency;
+  const bootReread = cell.server === "head" && (rereadKind === "pull-unproven" || rereadKind === "pull-merge");
+  // The 9i cell holds compare page 1 beyond the intake's own history deadline.
   const firstDelays = cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell);
   const delays: Readonly<Record<string, unknown>>[] = [firstDelays];
   await fixture(stack, "PUT", "/__fixture/delays", firstDelays);
-  await fixture(stack, "PUT", "/__fixture/faults", faults);
+  if (!bootReread) await fixture(stack, "PUT", "/__fixture/faults", faults);
   const gate = cell.fault === "5b2" ? rateLimitGate(manifest) : null;
   const server = provenance.servers[cell.server];
   if (server === undefined) throw new Error(`provenance.json names no ${cell.server} server`);
   console.log(
     `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}${cell.template === "prior" ? " on the prior build's seed" : cell.template === "read" ? " on the head's cold read's seed" : ""}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no control delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}${cell.history === undefined ? "" : `, history case ${cell.history}`}${cell.hang === undefined ? "" : `, GitHub never answering ${cell.hang}`}${cell.coldRead === undefined ? "" : `, a ${cell.coldRead} cold read at production's latency`}`
   );
-  const envelopes = envelopesOf(cell);
-  let published: PublishedEnvelope[] = [];
-  let rowsAfterIntake: Record<string, StoredHead | null> = {};
-  if (envelopes.length > 0) {
-    // The fake's counts start at the envelopes, so the intake-width cell's are its intake's alone.
+  const intakes: HistoryIntake[] = [];
+  let metrics: Record<string, number> | null = null;
+  let firstCoreRead: number | null = null;
+  let intakeWidth: IntakeWidthEvidence | null = null;
+  for (const name of envelopesOf(cell)) {
+    // Give each writer its own fake window and wait for its head write before a reset.
     await fixture(stack, "PUT", "/__fixture/requests", {});
-    published = await publishHistoryEnvelopes(
-      nats,
-      manifest,
-      envelopes,
-      cell.history === "a15" ? 150_000 : 120_000
-    );
-    rowsAfterIntake = await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server);
+    const [published] = await publishHistoryEnvelopes(nats, manifest, [name], 120_000);
+    if (published === undefined) throw new Error(`no envelope published for ${name}`);
+    const stored_ms = Date.now();
+    const file = `intake-${name}.github-requests.json`;
+    const requests = await fixture(stack, "GET", "/__fixture/requests");
+    writeJson(join(stack.cell_dir, file), requests);
+    const intake = { ...published, file, stored_ms };
+    intakes.push(intake);
+    if (name === "width") intakeWidth = await intakeWidthEvidenceOf(manifest, intake, requests);
+    if (cell.history === "sized") {
+      metrics = await historyMetricsOf(stack);
+      firstCoreRead = numberOf(objectOf(requests.rate_limit).first_core_read_ms);
+    }
   }
-  await nats.close();
-  if (cell.history === "a15") {
-    // A marked record of an answer for #12015's head commit, standing an hour, holds the read off
-    // GitHub there, so it believes the row the intake left; a history read of its own would meet
-    // the 502 and name itself instead.
-    const a15 = manifest.history.pulls.a15;
-    await psql(
-      databaseUrl,
-      `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ('${manifest.history.repo}', '${a15.head}', now() + interval '1 hour', true, clock_timestamp()) on conflict (repo, sha) do update set not_before = excluded.not_before, answered = true, answered_whole_at = clock_timestamp()`
-    );
-    faults = [{ count: 1_000_000, key: a15.compare_key, route: "compare_history", status: 502 }];
+  const rowsAfterIntake = await storedHeadsOf(manifest.history, intakes.map(({ name }) => name), cell.server);
+  if (intakes.length > 0 && Object.keys(firstDelays).length > 0) {
     delays.push({});
     await fixture(stack, "PUT", "/__fixture/delays", {});
-    await fixture(stack, "PUT", "/__fixture/faults", faults);
   }
+  await nats.close();
+  const writers = writerIssue === undefined
+    ? []
+    : [await runResultWriter(stack, writerIssue, writerKeys, cell, manifest, gate)];
+  const reread = bootReread ? await reconcileRereadOf(stack, manifest) : null;
+  const fill = cell.server === "head" && cell.coldRead !== undefined
+    ? await runColdHistoryFill(stack)
+    : null;
   const reads: ReadRecord[] = [];
   const notes: string[] = [];
   let rows: CredentialRow[] = [];
@@ -3817,47 +4379,43 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     reads.push(...(await runReads(stack, manifest, provenance, cell.reads, "read")));
   } else {
     for (const [index, read] of cell.reads.entries()) {
-      if (index > 0 && cell.faultsEachRead === true) {
+      if (index > 0 && cell.faultsEachRead === true && writerIssue === undefined) {
         await fixture(stack, "PUT", "/__fixture/faults", faults);
       }
       let during: (() => Promise<void>) | undefined;
-      if (gate !== null) {
+      if (gate !== null && writerIssue === undefined) {
         await fixture(stack, "PUT", "/__fixture/gate", gate);
         during = async () => {
-          notes.push(await releaseOnceHeld(stack, manifest));
+          notes.push(`the legacy GET recorded the rate hold: ${await releaseOnceHeld(stack, manifest)}`);
         };
       }
       const name = cell.reads.length === 1 ? "read" : `read-${index + 1}`;
       reads.push(...(await runReads(stack, manifest, provenance, [read], name, during)));
     }
   }
-  let reconcile: ReconcileEvidence | null = null;
-  let metrics: Record<string, number> | null = null;
-  let firstCoreRead: number | null = null;
-  let intakeWidth: IntakeWidthEvidence | null = null;
-  if (cell.history === "reconcile") reconcile = await reconcileEvidenceOf(stack, manifest);
-  if (cell.history === "intake-width") {
-    intakeWidth = await intakeWidthEvidenceOf(stack, manifest, published);
-  }
+  const reconcile = cell.history === "reconcile" ? await reconcileEvidenceOf(stack, manifest) : null;
   if (cell.history === "sized" && cell.server === "head") {
-    metrics = await historyMetricsOf(stack);
-    firstCoreRead = await awaitRateReading(stack, manifest);
+    await awaitRateReading(stack, manifest, firstCoreRead);
   }
   const evidence: HistoryEvidence | null =
-    cell.history === undefined
+    cell.history === undefined && reread === null
       ? null
       : {
-          envelopes: published,
+          intakes,
           first_core_read_ms: firstCoreRead,
           intake_width: intakeWidth,
           metrics,
           reconcile,
+          reread,
           rows: await storedHeadsOf(manifest.history, judgedPullsOf(cell), cell.server),
           rows_after_intake: rowsAfterIntake,
         };
-  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence, stack.server_log);
+  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest, evidence, writers, stack.server_log, fill);
   const stored: StoredCell = {
     cold_read: verdict.cold_read,
+    ...(fill === null ? {} : { cold_fill_peaks: Object.fromEntries(
+      Object.entries(objectOf(fill.requests.peak_in_flight)).map(([route, peak]) => [route, numberOf(peak) ?? 0])
+    ) }),
     cpus: provenance.cpus,
     credentials: rows,
     delay_ms: cell.delayMs,
@@ -3875,6 +4433,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     problems: verdict.problems,
     reads,
     server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
+    writer_runs: writers,
   };
   writeJson(join(stack.cell_dir, "cell.json"), stored);
   for (const line of stored.notes) note(line);
@@ -3929,6 +4488,18 @@ function negativeControls(
       rejected: named.length > 0,
     });
   };
+  const discoveryCell = "c9b-sized-head";
+  const intake = loadCell(discoveryCell)?.history?.intakes.find(({ name }) => name === "sized");
+  const writerSnapshotAsGet = intake === undefined ? undefined : objectOf(
+    parsedJson(readFileSync(join(cellDirOf(discoveryCell), intake.file), "utf8"))
+  );
+  plant(
+    `${discoveryCell}'s GET counters replaced with the real intake's discovery sends`,
+    [discoveryCell],
+    writerSnapshotAsGet,
+    (value) => getDiscoveryProblems(objectOf(value)),
+    (problem) => problem.startsWith("GET sent ")
+  );
   const oracle = answerOfCell("c1-json");
   const removed = manifest.open_heads.at(-1);
   let withoutHead: JsonValue | undefined;
@@ -4205,14 +4776,15 @@ function negativeControls(
       problem.includes(`carries no ${earlierAt}`) || problem.includes(`carries no ${earlierError}`)
   );
   const timedCell = "c9a-merged31-head";
-  const timedAnswer = loadCell(timedCell)?.reads[0]?.answers.at(-1);
-  const timedStart = timedAnswer?.t0 ?? null;
+  const timedIntake = loadCell(timedCell)?.history?.intakes.find(({ name }) => name === "long_a");
   plant(
-    `${timedCell}'s last history page moved to 31 s after its request started`,
+    `${timedCell}'s last history page moved to 31 s after its envelope`,
     [timedCell],
-    timedStart === null
-      ? undefined
-      : { end: timedAnswer?.t_end ?? null, last: timedStart + 31_000, start: timedStart },
+    timedIntake === undefined ? undefined : {
+      end: timedIntake.stored_ms,
+      last: timedIntake.published_ms + 31_000,
+      start: timedIntake.published_ms,
+    },
     (value) => {
       const timing = objectOf(value);
       return historyTimingProblems(
@@ -4226,28 +4798,32 @@ function negativeControls(
     },
     (problem) => problem.includes("leaving under")
   );
-  // The sized read's judge, fed its own log with a line of its history read stopped at the
-  // deadline the side-by-side walk must never meet.
+  // Remove the last page from the sized intake's real snapshot; the walk must reject it.
   const sizedCell = "c9b-sized-head";
-  const sizedLines = linesOfCell(sizedCell);
+  const sizedIntake = loadCell(sizedCell)?.history?.intakes.find(({ name }) => name === "sized");
+  const sizedRoutes = sizedIntake === undefined ? undefined : objectOf(
+    objectOf(parsedJson(readFileSync(join(cellDirOf(sizedCell), sizedIntake.file), "utf8"))).routes
+  );
+  const sizedKey = manifest.history.pulls.sized.compare_key ?? "";
+  const sizedCompare = objectOf(sizedRoutes?.compare_history);
+  const sizedCounts = objectOf(sizedCompare[sizedKey]);
+  const sizedPages = objectOf(sizedCounts.pages);
+  const lastPage = String(manifest.history.pulls.sized.pages);
   plant(
-    `${sizedCell}'s log with a line of its history read stopped at the history deadline`,
+    `${sizedCell}'s writer counters with compare page ${lastPage} removed`,
     [sizedCell],
-    sizedLines === undefined
-      ? undefined
-      : [
-          ...sizedLines,
-          {
-            calls: "20",
-            level: "INFO",
-            msg: historyStopMessage,
-            number: String(manifest.history.pulls.sized.number),
-            pages_left: "12",
-            repo: manifest.history.repo,
-          },
-        ],
-    (value) => historyStopProblems(objectsOf(value)),
-    (problem) => problem.startsWith("a history read stopped at the results history deadline")
+    sizedRoutes === undefined ? undefined : {
+      ...sizedRoutes,
+      compare_history: {
+        ...sizedCompare,
+        [sizedKey]: {
+          ...sizedCounts,
+          pages: Object.fromEntries(Object.entries(sizedPages).filter(([page]) => page !== lastPage)),
+        },
+      },
+    },
+    (value) => walkProblems(objectOf(value), manifest.history, ["sized"]),
+    (problem) => problem.includes("compare pages read"),
   );
   // The cold-read judge, fed a head cell's own figures with one of them moved past its bound.
   const figuresOf = (value: JsonValue): ColdReadFigures => {
@@ -4275,15 +4851,17 @@ function negativeControls(
     (problem) => problem.includes("(elapsed_ms), past")
   );
   const expiredRead = "c9l-expired-read-head";
-  const expiredFigures = loadCell(expiredRead)?.cold_read ?? null;
+  const expiredCell = loadCell(expiredRead);
+  const expiredFigures = expiredCell?.cold_read ?? null;
+  const expiredWriterPeaks = expiredCell?.cold_fill_peaks;
   plant(
-    `${expiredRead}'s commit_pulls peak moved to 8 in flight, the build before's calls of one read`,
+    `${expiredRead}'s history writer commit_pulls peak moved to 8 in flight`,
     [expiredRead],
-    expiredFigures === null
+    expiredFigures === null || expiredWriterPeaks === undefined
       ? undefined
       : {
           ...expiredFigures,
-          peak_in_flight: { ...expiredFigures.peak_in_flight, commit_pulls: 8 },
+          peak_in_flight: { ...expiredWriterPeaks, commit_pulls: 8 },
         },
     (value) => coldReadProblems(figuresOf(value)),
     (problem) => problem.startsWith("commit_pulls peaked at 8 in flight, want at least")
@@ -4316,7 +4894,7 @@ function negativeControls(
               : line
           );
     const judged = (value: JsonValue) =>
-      hungCauseProblems(objectsOf(value), hungLogId, hang.causes, hang.chained);
+      hungCauseProblems(objectsOf(value), hungLogId, hang.causes, hang.chained, read?.earlier);
     plant(
       `${id}'s log with its cause lines of the route GitHub never answered naming another dependency`,
       [id],
@@ -4329,7 +4907,9 @@ function negativeControls(
       [id],
       hungLines((line) => ({
         ...line,
-        error: textOf(line.error)
+        [read?.earlier === undefined ? "error" : earlierError]: textOf(
+          line[read?.earlier === undefined ? "error" : earlierError]
+        )
           .replaceAll(githubDeadlineText, "status 500")
           .replaceAll(ownDeadlineText, "status 500"),
       })),
@@ -4343,7 +4923,7 @@ function negativeControls(
     [limited],
     linesOfCell(limited)?.filter((line) => line.msg !== historyRateLimitMessage),
     (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(limited)),
-    (problem) => problem.includes("no diagnostic line of its request names")
+    (problem) => problem.includes("no diagnostic line of its writer names")
   );
   for (const reread of ["c9o-pull-unproven-502-head", "c9o-pull-merge-502-head"]) {
     plant(
@@ -4598,7 +5178,7 @@ if (mode === "released") {
   }
   process.exit(0);
 }
-if (!["seed", "seed-prior", "seed-read", "before", "cell", "report"].includes(mode ?? "")) {
+if (!["seed", "seed-prior", "seed-read", "seed-legacy-read", "before", "cell", "report"].includes(mode ?? "")) {
   usage();
 }
 requireEnvironment();
@@ -4616,6 +5196,10 @@ if (mode === "seed") {
 } else if (mode === "seed-read") {
   await seedRead(readOwn<Stack>(first)).catch((error: unknown) =>
     stopped("the head's cold read", error)
+  );
+} else if (mode === "seed-legacy-read") {
+  await seedRead(readOwn<Stack>(first), false).catch((error: unknown) =>
+    stopped("the legacy warm read", error)
   );
 } else if (mode === "before") {
   await beforeServer(first, readOwn<Stack>(second ?? "")).catch((error: unknown) =>

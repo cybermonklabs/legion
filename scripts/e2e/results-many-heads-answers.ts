@@ -937,13 +937,15 @@ export interface DiagnosedTarget {
  *  and Delivery's line names the pull request (`repo`, `number`) whose history read met it. */
 function diagnosticLinesOf(lines: readonly LogFields[], logId: string): LogFields[] {
   if (logId === "") return [];
-  const { causeMessage, failedReadMessages } = diagnosticFields;
+  const { causeMessage, failedReadMessages, logId: logKey, readId } = diagnosticFields;
   return lines.filter(
     (line) =>
-      (line.msg === causeMessage || failedReadMessages.some((message) => line.msg === message)) &&
       atInfoOrAbove(line) &&
-      textOf(line[diagnosticFields.logId]) === logId &&
-      textOf(line.error) !== ""
+      textOf(line.error) !== "" &&
+      (line.msg === causeMessage
+        ? textOf(line[logKey]) === logId
+        : failedReadMessages.some((message) => line.msg === message) &&
+          (textOf(line[logKey]) === logId || textOf(line[readId]) === logId))
   );
 }
 
@@ -973,6 +975,7 @@ export interface DiagnosedRead {
   readonly log_id: string;
   readonly not_known: readonly string[];
   readonly target?: DiagnosedTarget;
+  readonly source?: DiagnosedTarget;
   readonly earlier?: string;
 }
 
@@ -1028,11 +1031,26 @@ export function diagnosticsProblems(
       }
     }
     const target = read.target;
-    if (
-      target !== undefined &&
-      !diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, target))
-    ) {
-      problems.push(`${read.name}: no diagnostic line of its request names ${targetText(target)}`);
+    if (target !== undefined) {
+      const matched = read.earlier === undefined
+        ? diagnosticLinesOf(lines, read.log_id).some((line) => namesTarget(line, target))
+        : causes.some((line) =>
+            textOf(line[earlierLogId]) === read.earlier &&
+            namesTarget(
+              { ...line, error: line[diagnosticFields.earlierError] ?? null },
+              { ...target, message: undefined }
+            )
+          );
+      if (!matched) {
+        problems.push(`${read.name}: no diagnostic line of its request names ${targetText(target)}`);
+      }
+    }
+    if (read.source !== undefined) {
+      const source = read.source;
+      if (read.earlier === undefined ||
+          !diagnosticLinesOf(lines, read.earlier).some((line) => namesTarget(line, source))) {
+        problems.push(`${read.name}: no diagnostic line of its writer names ${targetText(source)}`);
+      }
     }
     const earlier = read.earlier;
     if (earlier === undefined) continue;
@@ -1154,13 +1172,18 @@ export function hungCauseProblems(
   lines: readonly LogFields[],
   logId: string,
   causes: readonly HungCause[],
-  chained: readonly string[]
+  chained: readonly string[],
+  earlier?: string
 ): string[] {
   const mine = causeLinesOf(lines, logId);
+  const errorOf = (line: LogFields) => textOf(
+    earlier === undefined ? line.error : line[diagnosticFields.earlierError]
+  );
   const problems: string[] = [];
   for (const cause of causes) {
     const named = mine.filter(
       (line) =>
+        (earlier === undefined || textOf(line[diagnosticFields.earlierLogId]) === earlier) &&
         textOf(line.dependency) === cause.dependency &&
         textOf(line.repo) === cause.repo &&
         Object.entries(cause.names).every(([key, value]) => textOf(line[key]) === value)
@@ -1168,16 +1191,16 @@ export function hungCauseProblems(
     if (named.length === 0) {
       problems.push(`no cause line of its request names ${hungCauseText(cause)}`);
     } else if (
-      !named.some((line) => cause.errors.some((text) => textOf(line.error).includes(text)))
+      !named.some((line) => cause.errors.some((text) => errorOf(line).includes(text)))
     ) {
       problems.push(
-        `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${textOf(named[0]?.error)}`
+        `the cause line of ${hungCauseText(cause)} holds none of ${cause.errors.map((text) => `"${text}"`).join(", ")} in its error: ${named[0] === undefined ? "" : errorOf(named[0])}`
       );
     }
   }
   const cut = mine.some(
     (line) =>
-      chained.includes(textOf(line.dependency)) && textOf(line.error).includes(githubDeadlineText)
+      chained.includes(textOf(line.dependency)) && errorOf(line).includes(githubDeadlineText)
   );
   if (chained.length > 0 && !cut) {
     problems.push(
