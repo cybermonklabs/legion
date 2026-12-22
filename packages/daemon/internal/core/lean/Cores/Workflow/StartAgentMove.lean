@@ -937,54 +937,102 @@ namespace StartAgentMove
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, and
-the owed starts only shrink. -/
+/-- A live start stays live where its task keeps its state, hold, wait, id, place, line and reports taken,
+the owed starts only shrink, and each held start of its earlier self stays held. -/
 theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
     (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (h : LiveTask Y u) :
-    LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
+    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ht : u.groupTaken = u0.groupTaken)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hW : MemberWaitsAt X u0 → MemberWaitsAt Y u)
+    (h : LiveTask Y u) : LiveTask X u0 := by
+  obtain ⟨h1, h2, hg, h3⟩ := h
   have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with h3 | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl (hw ▸ h3)
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
+  refine ⟨hs ▸ h1, hh ▸ h2, ?_, ?_⟩
+  · rw [← grouped_congr hl ha, ← ha, show tookReport u0 u.«at» = tookReport u u.«at» by simp [tookReport, ht]]
+    exact hg
+  · rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
+    · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
+    · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
 
-/-- A change that puts one task at index `i`, keeping its id, adds no occupant and owes nothing new, is calm where the
-task it puts is a live start only as the task it replaces was, read from the same line, place and owner's retro. -/
+/-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
+queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
+the same line, place and owner's retro. -/
 theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
     (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hq : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
+    (hd : (X.tasks.map (·.id)).Nodup)
     (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
       u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
   intro u hu hl hres
-  have keep : u ∈ X.tasks → ∃ u0 ∈ X.tasks, u0.id = u.id ∧ u0.line = u.line ∧ u0.«at» = u.«at» ∧
-      u0.ownersRetro = u.ownersRetro ∧ LiveTask X u0 :=
-    fun hx => ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
   by_cases hi : i < X.tasks.length
   · rw [ht] at hu
-    rcases List.mem_or_eq_of_mem_set hu with hx | rfl
-    · exact keep hx
+    rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
     · exact hT hi hl hres
-  · rw [ht, List.set_eq_of_length_le (by omega)] at hu
-    exact keep hu
+    · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
+      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+      rintro ⟨w, hwm, h1, h2, h3⟩
+      exact ⟨w, by rw [hq]; exact hwm, h1, h2,
+        by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
+  · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
+    rw [hY] at hu
+    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    rintro ⟨w, hwm, h1, h2, h3⟩
+    exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
 
 /-- A task held for a verifying starts nothing: it keeps its state, its hold and every start owed to it, and a held
 task that is a live start was one before the hold, since the verifying wait is no empty wait. -/
 theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x ti).s := by
-  rcases waitVerifying_cases x ti with e | ⟨-, e⟩
+  rcases waitVerifying_cases x ti with e | ⟨hold, e⟩
   · rw [e]
     exact Calm.refl _
   · rw [e]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => h)
-      (fun hi hl _ => ⟨x.s.tasks.getD ti default,
-        (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]; exact List.getElem_mem hi),
-        rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩)
-    rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
-    · exact absurd hw (by show WaitVerifying ≠ ""; decide)
-    · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+    let old := x.s.tasks.getD ti default
+    let new := { old with wait := WaitVerifying }
+    let Y := { x.s with tasks := x.s.tasks.set ti new }
+    change Calm x.s Y
+    have hids : Y.tasks.map (·.id) = x.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
+    have hvalid (w : AgentWaiter) : invalidAgentWait Y w = invalidAgentWait x.s w := by
+      have hi := taskIndex_map hids w.task
+      unfold invalidAgentWait claimOf
+      rw [hi]
+      cases hlookup : taskIndex x.s.tasks w.task with
+      | mk j ok =>
+        cases ok
+        · simp [Y, hlookup]
+        · by_cases hj : j = ti
+          · subst j
+            have hfound : (taskIndex x.s.tasks w.task).2 = true := by rw [hlookup]
+            have hti := (C5Frames.taskIndex_found hfound).1
+            rw [hlookup] at hti
+            have step := C5Frames.getD_set_self (x := new) (show ti < x.s.tasks.length from hti)
+            have hOld : x.s.tasks.getD ti default = old := rfl
+            have ho : old.state = TaskPassed ∨ old.state = TaskRunning ∧ old.wait = WaitAttestation := by
+              simpa [holdable, old] using hold
+            rcases ho with hp | ⟨hr, hw⟩
+            · simp [Y, new, hlookup, step, hOld, hp,
+                memberStanding, TaskPassed, TaskRunning, TaskHeld, TaskAwaitingChildren, TaskHeldForChildren]
+            · simp [Y, new, hlookup, step, hOld, hr, hw,
+                memberStanding, WaitAttestation, WaitAgent, WaitVerifying]
+          · simp [Y, hlookup, SettleFrame.getD_set_ne hj]
+    refine ⟨rfl, rfl, rfl, hids, ?_⟩
+    intro u hu hl _
+    change u ∈ x.s.tasks.set ti new at hu
+    by_cases hti : ti < x.s.tasks.length
+    · rcases List.mem_or_eq_of_mem_set hu with hx | rfl
+      · refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl (fun _ h => h) ?_ hl⟩
+        rintro ⟨w, hwm, h1, h2, h3⟩
+        exact ⟨w, hwm, h1, h2, (hvalid w).trans h3⟩
+      · refine ⟨old, ?_, rfl, rfl, rfl, rfl, hl.1, hl.2.1, hl.2.2.1, ?_⟩
+        · rw [show old = x.s.tasks[ti] from by simp [old, List.getD_eq_getElem?_getD, hti]]
+          exact List.getElem_mem hti
+        · rcases hl.2.2.2 with ⟨hw, -⟩ | hO
+          · exact absurd hw (by decide : WaitVerifying ≠ "")
+          · exact Or.inr hO
+    · rw [List.set_eq_of_length_le (by omega)] at hu
+      refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl rfl (fun _ h => h) ?_ hl⟩
+      rintro ⟨w, hwm, h1, h2, h3⟩
+      exact ⟨w, hwm, h1, h2, (hvalid w).trans h3⟩
 
 end StartAgentMove
 

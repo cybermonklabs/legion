@@ -30,46 +30,6 @@ namespace StartAgentSettle
 
 /-! ## Changes that start nothing -/
 
-/-- A live start stays live where its task keeps its state, its hold, its wait, its id, its place and its line, the
-owed starts only shrink, and each held start of its earlier self stays held. -/
-theorem live_of {X Y : State} {u u0 : Task} (hs : u.state = u0.state)
-    (hh : u.agentHeldByChildren = u0.agentHeldByChildren) (hw : u.wait = u0.wait) (hi : u.id = u0.id)
-    (ha : u.«at» = u0.«at») (hl : u.line = u0.line) (ho : ∀ o ∈ Y.owed, o ∈ X.owed)
-    (hW : MemberWaitsAt X u0 → MemberWaitsAt Y u) (h : LiveTask Y u) : LiveTask X u0 := by
-  obtain ⟨h1, h2, h3⟩ := h
-  have hstep : stepAt u u.«at» = stepAt u0 u0.«at» := by unfold stepAt; rw [hl, ha]
-  refine ⟨hs ▸ h1, hh ▸ h2, ?_⟩
-  rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4, h5, h6⟩
-  · exact Or.inl ⟨hw ▸ h3, fun hX => h4 (hW hX)⟩
-  · exact Or.inr ⟨o, ho o hoY, h4.trans hi, h5.trans ha, h6.trans (by rw [hstep])⟩
-
-/-- A change that puts one task at index `i`, keeping its id, adds no occupant, owes nothing new and keeps the agent
-queue and the generation, is calm where the task it puts is a live start only as the task it replaces was, read from
-the same line, place and owner's retro. -/
-theorem calm_set {X Y : State} {i : Nat} {T : Task} (ht : Y.tasks = X.tasks.set i T)
-    (hid : (X.tasks.getD i default).id = T.id) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
-    (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed) (hq : Y.agentWaiters = X.agentWaiters) (hg : Y.generation = X.generation)
-    (hd : (X.tasks.map (·.id)).Nodup)
-    (hT : i < X.tasks.length → LiveTask Y T → Reserves Y T → ∃ u0 ∈ X.tasks, u0.id = T.id ∧ u0.line = T.line ∧
-      u0.«at» = T.«at» ∧ u0.ownersRetro = T.ownersRetro ∧ LiveTask X u0) : Calm X Y := by
-  refine ⟨hk, ha, hr, by rw [ht]; exact SettleFrame.map_id_set hid, ?_⟩
-  intro u hu hl hres
-  by_cases hi : i < X.tasks.length
-  · rw [ht] at hu
-    rcases set_cases hd hi hu with rfl | ⟨hx, hne⟩
-    · exact hT hi hl hres
-    · have hv : SameValidBut X Y T.id := SameValidBut.set hg ha ht hid
-      refine ⟨u, hx, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
-      rintro ⟨w, hwm, h1, h2, h3⟩
-      exact ⟨w, by rw [hq]; exact hwm, h1, h2,
-        by rw [hv w fun e => hne ((h1.symm.trans e).trans hid.symm)]; exact h3⟩
-  · have hY : Y.tasks = X.tasks := by rw [ht, List.set_eq_of_length_le (by omega)]
-    rw [hY] at hu
-    refine ⟨u, hu, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
-    rintro ⟨w, hwm, h1, h2, h3⟩
-    exact ⟨w, by rw [hq]; exact hwm, h1, h2, by rw [invalidAgentWait_congr hg hY ha]; exact h3⟩
-
 theorem getD_mem {l : List Task} {i : Nat} (hi : i < l.length) : l.getD i default ∈ l := by
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
   exact List.getElem_mem hi
@@ -94,7 +54,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   · have hYj : Y.tasks.getD j default = X.tasks.getD j default := hg.trans (by rw [hg] at h; exact h)
     rw [hg] at h
     rw [h] at hl ⊢
-    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
+    refine ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, StartAgentMove.live_of rfl rfl rfl rfl rfl rfl rfl ho ?_ hl⟩
     rintro ⟨w, hwm, h1, h2, h3⟩
     have hjw : (taskIndex X.tasks w.task).1 = j := by rw [h1, C5Frames.taskIndex_nodup hnd hjX]
     refine ⟨w, by rw [hq]; exact hwm, h1, h2, ?_⟩
@@ -207,7 +167,7 @@ theorem holdRetro_calm (x : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (
       y.s.runningAgents = x.s.runningAgents → y.s.owed = x.s.owed → y.s.agentWaiters = x.s.agentWaiters →
       y.s.generation = x.s.generation → Calm x.s y.s := by
     intro T' y ht hT hs hk ha hr ho hw hg
-    refine calm_set ht (hid.trans hT.symm) hk ha hr (fun o h => by rw [ho] at h; exact h) hw hg hd ?_
+    refine StartAgentMove.calm_set ht (hid.trans hT.symm) hk ha hr (fun o h => by rw [ho] at h; exact h) hw hg hd ?_
     intro _ hl _
     exact absurd (hs ▸ hl.1) heldForChildren_ne_running
   split <;> (unfold tellEnded; split) <;> exact hq _ _ rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -379,7 +339,7 @@ theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodu
   split
   · exact waitVerifying_calm x ti
   · rw [clearRejoinedRound_eq, mootOwed_eq]
-    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
+    refine StartAgentMove.calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
     rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
     · exact absurd hw waitJoin_ne
     · have hf := (List.mem_filter.1 ho).2
