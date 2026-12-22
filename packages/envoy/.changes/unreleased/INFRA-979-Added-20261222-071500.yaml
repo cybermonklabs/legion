@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  envoy-infra: a new component, `envoy-infra:aws:EventStore`, runs Legion's event store on AWS:
+  ClickHouse and its bus reader, Redpanda Connect, on one EC2 instance, with ClickHouse's data on a
+  gp3 EBS volume that is protected and kept on delete, so it outlives the instance. The instance
+  runs the files the `eventstore` package renders (Keeper inside the server, the `events`
+  Replicated database, replicated access storage and the four logins), and the reader signs in to
+  NATS with an nkey seed it reads from Secrets Manager. The store's group admits ports 8123 and
+  9000 from the `clients` and CIDR blocks it names alone. Its outputs are the HTTP URL, the native
+  address, and each login's name, password and password secret. `aws:Dispatch` takes a new
+  `eventStore` input (`url`, `schemaUser`, `schemaPasswordSecretArn`), which sets
+  `DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` and injects
+  `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the secret, and `aws:NatsService`'s users take
+  `clickHouse: true`, the reader's user, granted `core.ClickHousePermissions()`, as the GCP hubs'
+  do; `envoy-infra render nats-start-script` takes the same key.
+time: 2026-12-22T07:15:00Z
+custom:
+    Issue: INFRA-979
