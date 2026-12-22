@@ -16,6 +16,7 @@ namespace Workflow
 abbrev Phase := String
 
 def Admitted : Phase := "admitted"
+def AwaitingInclusion : Phase := "awaiting_inclusion"
 def Planning : Phase := "planning"
 def Implementing : Phase := "implementing"
 def Testing : Phase := "testing"

@@ -67,6 +67,7 @@
         "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
         "BoundHeads": null,
         "BoundReady": false,
+        "MergeWaitsForReport": false,
         "Line": [
           {
             "Phase": "planning",
@@ -175,6 +176,7 @@
         "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
         "BoundHeads": null,
         "BoundReady": false,
+        "MergeWaitsForReport": false,
         "Line": [
           {
             "Phase": "reviewing",
@@ -235,6 +237,7 @@
         "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
         "BoundHeads": null,
         "BoundReady": false,
+        "MergeWaitsForReport": false,
         "Line": [
           {
             "Phase": "accepting",
@@ -307,6 +310,7 @@
         "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
         "BoundHeads": null,
         "BoundReady": false,
+        "MergeWaitsForReport": false,
         "Line": [
           {
             "Phase": "reviewing",

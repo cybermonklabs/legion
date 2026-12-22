@@ -34,15 +34,6 @@ where
     | [] => [x]
     | y :: ys => if compare x y == .gt then y :: insert x ys else x :: y :: ys
 
-/-- Go's `claimOf` (`tree.go:232-242`): an owner-run retro uses the task's claim
-when it has one, otherwise the issue's own architect. -/
-def retroOwnerClaim (s : State) (t : Task) : String :=
-  if t.ownerClaim != "" then t.ownerClaim else s.ownArchitect
-
-def claimOf (s : State) (t : Task) (place : Int64) : String :=
-  let (step, _) := stepAt t place
-  if step.phase == Retro && t.ownersRetro then retroOwnerClaim s t else step.claim
-
 def openChildHolds (p : Phase) : Bool :=
   p == Planning || p == Implementing || p == Testing || p == Reviewing || p == StepPhase || p == Accepting
 
@@ -50,16 +41,11 @@ def childrenReturnPlace (t : Task) : Int64 := Id.run do
   let p := (stepAt t t.«at»).1.phase
   if !(p == Testing || p == Reviewing || p == StepPhase || p == Accepting) then
     return t.«at»
-  let mut implementing : Int64 := -1
-  let mut i : Int64 := 0
-  for step in t.line.take (stepCount t).toNatClampNeg do
-    if step.phase == Implementing then
-      implementing := i
-      break
-    i := i + 1
-  if implementing < 0 || t.«at» - 1 <= implementing then
+  if (stepAt t t.«at»).1.implements then
     return t.«at»
-  return implementing + 2
+  match implementationBefore t true t.line 1 with
+  | none => return t.«at»
+  | some implemented => return implemented + 1
 
 /-! ## The words -/
 
@@ -339,7 +325,8 @@ def tasksPhaseBesides (tasks : List Task) (besides : Option Nat) : Phase × Bool
 `workflow/scope.go:1179-1196`), over the core's tasks and the issue's own states: where the issue's wait on its open
 children holds a task's start, where its other tasks' work puts it while one of them runs, else awaiting_children;
 otherwise where its tasks put it, awaiting_person over admitted where its root waits on a person, verifying over
-admitted or done where its own state is verifying, done over admitted where its own state is done. -/
+admitted or done where its own state is verifying, done over admitted where its own state is done.
+A completed parts-only plan still in the workflow waits for its containing merge (`signoff.go:246–255`). -/
 def issueStanding (s : State) : Phase :=
   match s.tasks.findIdx? (·.state == TaskAwaitingChildren) with
   | some owner =>
@@ -350,6 +337,7 @@ def issueStanding (s : State) : Phase :=
     if p == Admitted && s.awaitingPerson then AwaitingPerson
     else if (p == Admitted || p == Done) && s.ownState == "verifying" then Verifying
     else if p == Admitted && s.ownState == "done" then Done
+    else if !s.outOfWorkflow && p == Done && s.partsOnly && s.ownState == "" then AwaitingInclusion
     else p
 
 /-- The first of the three holds on the issue's acceptance, in R8's order, with the issues it names (the engine's
