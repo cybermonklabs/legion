@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -389,7 +388,7 @@ func (e *Engine) lookChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return nil, "", "", err
 		}
-		if read.ReadAt.After(stored.Entered) {
+		if readCounted(read, stored, issue.Generation) {
 			facts, err := record.CloseCheckFacts(ctx, e.store, tx, issue, e.cfg.RepositoryRenames, answer.Results.Checks)
 			if err != nil {
 				return nil, "", "", err
@@ -412,7 +411,8 @@ func lookChecksOf(read *record.CheckRead) (checks []dispatch.CheckBlock, unread 
 	case read.Failure != "":
 		return nil, readFailedCause(read.Failure), answer
 	}
-	if err := json.Unmarshal(read.Answer, &answer); err != nil {
+	var ok bool
+	if answer, ok = record.DecodeCheckAnswer(read.Answer); !ok {
 		return nil, undecodedReadCause, record.CheckReadAnswer{}
 	}
 	for _, block := range answer.Results.Checks {
@@ -766,7 +766,7 @@ func (e *Engine) judgeCheckIssue(ctx context.Context, tx pgx.Tx, key string) err
 		return err
 	}
 	if record.OnNextChange(*issue) {
-		return e.judgeOpenChange(ctx, tx, *issue, nil)
+		return e.judgeOpenChange(ctx, tx, *issue, nil, false)
 	}
 	if issue.Phase != phase.Verifying {
 		return nil
