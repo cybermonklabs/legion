@@ -21,6 +21,7 @@ type Envelope = listenerwire.Envelope
 type EnvelopeFormat = listenerwire.EnvelopeFormat
 type UnsupportedEnvelopeFormatError = listenerwire.UnsupportedEnvelopeFormatError
 type EnvelopeSender = listenerwire.EnvelopeSender
+type EnvelopeGithubBodyOmitted = listenerwire.EnvelopeGithubBodyOmitted
 
 func ValidateWire(raw []byte) error {
 	var fields map[string]json.RawMessage

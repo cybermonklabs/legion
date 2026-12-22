@@ -22,6 +22,10 @@ set -euo pipefail
 # fixturebuckets, which must stand beside the listener
 # (//packages/envoy:dispatch_e2e_verified_github_binaries holds both in one directory, and
 # scripts/e2e/dispatch-github-verified.sh builds both into one for a run outside Bazel).
+#
+# DISPATCH_E2E_GITHUB_BODIES=1 (e2e/harness-github-events.ts) is read before the sweep and set
+# again after it as ENVOY_GITHUB_BODIES=on, so the listener carries GitHub's body on each non-CI
+# envelope (e2e/github-bodies.multiprocess.e2e.ts); unset or empty, it carries none.
 : "${DISPATCH_E2E_LISTENER_BIN:?DISPATCH_E2E_LISTENER_BIN must name the envoy-listener built from this head}"
 : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the stack bus (e2e/harness-bus.ts) the listener publishes to}"
 : "${DISPATCH_E2E_GITHUB_WEBHOOK_SECRET:?DISPATCH_E2E_GITHUB_WEBHOOK_SECRET must give the throwaway webhook secret of this stack}"
@@ -49,6 +53,14 @@ if ! [[ "$nats_urls" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]]; then
   exit 2
 fi
 webhook_secret="$DISPATCH_E2E_GITHUB_WEBHOOK_SECRET"
+case "${DISPATCH_E2E_GITHUB_BODIES:-}" in
+"") bodies="" ;;
+1) bodies=on ;;
+*)
+  echo "run-github-listener.sh: DISPATCH_E2E_GITHUB_BODIES must be 1 or unset, not ${DISPATCH_E2E_GITHUB_BODIES}" >&2
+  exit 2
+  ;;
+esac
 api_token="$(openssl rand -hex 32)"
 machine_id="dispatch-e2e-github-$$"
 path="$PATH"
@@ -62,5 +74,6 @@ export PATH="$path" TMPDIR="$tmp" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent 
   NATS_URLS="$nats_urls" ENVOY_NATS_REPLICAS=1 ENVOY_WEBHOOKS=github ENVOY_VERDICT_APP_ID=1 \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" ENVOY_API_TOKEN="$api_token" \
   ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0
+if [ -n "$bodies" ]; then export ENVOY_GITHUB_BODIES="$bodies"; fi
 "$provisioner" -url "$nats_urls" >&2
 exec "$listener_bin"
