@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -65,7 +66,7 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		return nil, nil, nil, err
 	}
 	standing := make(map[string]RunWait)
-	declaredAt := make(map[string]map[StepPlace]struct{})
+	declaredAt := make(map[string]declaredRuns)
 	for _, run := range open {
 		issue, ours := byKey[run.Ref.Issue()]
 		if !ours || run.Wait == nil {
@@ -80,9 +81,10 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 		}
 		if _, kept := standing[issue.Key]; !kept {
 			standing[issue.Key] = *run.Wait
-			declaredAt[issue.Key] = make(map[StepPlace]struct{})
+			declaredAt[issue.Key] = declaredRuns{places: make(map[StepPlace]struct{}), claims: make(map[claim.Token]struct{})}
 		}
-		declaredAt[issue.Key][run.Ref.Place()] = struct{}{}
+		declaredAt[issue.Key].places[run.Ref.Place()] = struct{}{}
+		declaredAt[issue.Key].claims[run.Claim] = struct{}{}
 	}
 	owedOf := make(map[string][]OwedStart)
 	for _, start := range owed {
@@ -120,22 +122,33 @@ func readDeclaredWaits(ctx context.Context, tx pgx.Tx, store Store, project stri
 	return standing, beside, returns, nil
 }
 
-// atWorkBeside is the phase of each act of issue beside the runs at declared, whose workers
-// declared a wait: each start it owes (owed), which waits for its slot, and each running step it
-// stands at (Issue.Running) that is not held and whose run at its own place (RunningStep.At)
-// declared no wait. A step of a join stands at its own place, so the reviewer of tester+reviewer
-// is at work while the tester waits. A step whose start waits for its agent, its join or an
-// attestation is no running step: what it waits on is at work, or waits.
-func atWorkBeside(issue Issue, owed []OwedStart, declared map[StepPlace]struct{}) []phase.Phase {
+// declaredRuns is where the runs of one issue whose workers declared a standing wait stand
+// (Run.Ref.Place) and the claims they run on.
+type declaredRuns struct {
+	places map[StepPlace]struct{}
+	claims map[claim.Token]struct{}
+}
+
+// atWorkBeside is the phase of each act of issue beside its declared runs: each start it owes
+// (owed), which waits for its slot, that stands (OwedStart.Stands) at the issue's generation and
+// is not of a claim whose worker declared the wait, since the resume of a waiting worker keeps
+// its wait; and each running step it stands at (Issue.Running) that is not held and whose run at
+// its own place (RunningStep.At) declared no wait. A step of a join stands at its own place, so
+// the reviewer of tester+reviewer is at work while the tester waits. A step whose start waits for
+// its agent, its join or an attestation is no running step: what it waits on is at work, or waits.
+func atWorkBeside(issue Issue, owed []OwedStart, declared declaredRuns) []phase.Phase {
 	var at []phase.Phase
 	for _, start := range owed {
+		if _, waits := declared.claims[start.Claim]; !start.Stands || start.Generation != issue.Generation || waits {
+			continue
+		}
 		at = append(at, start.Phase)
 	}
 	for _, step := range issue.Running {
 		if step.Held {
 			continue
 		}
-		if _, waits := declared[step.At.StepPlace(step.Task)]; !waits {
+		if _, waits := declared.places[step.At.StepPlace(step.Task)]; !waits {
 			at = append(at, step.Phase)
 		}
 	}

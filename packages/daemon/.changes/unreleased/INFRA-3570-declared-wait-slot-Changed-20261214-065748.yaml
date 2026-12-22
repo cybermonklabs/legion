@@ -1,10 +1,12 @@
 kind: Changed
 body: >-
   A phase worker's declared wait now gives its issue's admission slot back, as a wait on a
-  `blocked_by` link does, and the next issue in the line can take it. The waiting line's reason
-  names the worker's wait in its own words, and `admission.blocked` does not list it as an issue.
-  When the wait ends (its time, news or new work), the issue takes its slot back at once, even when
-  no slot is free.
+  `blocked_by` link does, and the next issue in the line can take it, but only while every other
+  act of the issue that needs the slot waits too: a start the issue owes, or another task's
+  running step whose worker declared no wait, keeps the slot. The waiting line's reason names the
+  worker's wait in its own words, and `admission.blocked` does not list it as an issue. When the
+  wait ends (its time, news or new work), or another act of the issue needs the slot, the issue
+  takes its slot back at once, even when no slot is free.
 time: 2026-12-14T06:57:48Z
 custom:
     Issue: INFRA-3570

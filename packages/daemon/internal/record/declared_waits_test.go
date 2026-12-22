@@ -12,9 +12,10 @@ import (
 // only while nothing it does beside it keeps a slot under the facts' rule. A running step whose
 // run declared no wait keeps it where its phase keeps a slot: a reviewer, the later step of a join
 // at its own place, a merge or the owner's acceptance under a live binding, or a merge under a
-// rule that keeps the slot in merging. So does a start the issue owes, which waits for its slot. A
-// merge or the owner's acceptance with no binding, and a held step, keep none, and the issue gives
-// its slot back for y's wait.
+// rule that keeps the slot in merging. So does a start the issue owes, which waits for its slot,
+// unless it is the resume of the declaring worker, its step no longer stands, or it is of an
+// earlier generation. A merge or the owner's acceptance with no binding, and a held step, keep
+// none, and the issue gives its slot back for y's wait.
 func TestADeclaredWaitGivesTheSlotBackOnlyWhileEveryActThatNeedsTheSlotWaits(t *testing.T) {
 	const key = "LEGION-1"
 	stepAt := func(position int) TaskPlace { return TaskPlace{Kind: PlaceStep, Position: position} }
@@ -31,6 +32,13 @@ func TestADeclaredWaitGivesTheSlotBackOnlyWhileEveryActThatNeedsTheSlotWaits(t *
 	heldReviewer := reviewer
 	heldReviewer.Held = true
 	mergingRule := SlotRule{Name: "keeps-merging", KeepsSlotIn: []phase.Phase{phase.Implementing, phase.Merging}}
+	yClaim := claim.Token("legion-legion-legion-1-implementer")
+	owedReview := OwedStart{Issue: key, Phase: phase.Reviewing, Generation: 1, Claim: "legion-legion-legion-1-reviewer", Stands: true}
+	yResume := OwedStart{Issue: key, Phase: phase.Implementing, Generation: 1, Claim: yClaim, Stands: true}
+	staleReview := owedReview
+	staleReview.Stands = false
+	earlierReview := owedReview
+	earlierReview.Generation = 0
 	for _, row := range []struct {
 		name     string
 		running  []RunningStep
@@ -42,8 +50,13 @@ func TestADeclaredWaitGivesTheSlotBackOnlyWhileEveryActThatNeedsTheSlotWaits(t *
 	}{
 		{name: "the declaring step alone", running: []RunningStep{y}, declared: []StepPlace{yWaits}, waits: true},
 		{name: "another task's reviewer at work", running: []RunningStep{y, reviewer}, declared: []StepPlace{yWaits}},
-		{name: "a start the issue owes", running: []RunningStep{y}, owed: []OwedStart{{Issue: key, Phase: phase.Reviewing}},
-			declared: []StepPlace{yWaits}},
+		{name: "a start the issue owes", running: []RunningStep{y}, owed: []OwedStart{owedReview}, declared: []StepPlace{yWaits}},
+		{name: "the resume of the declaring worker", running: []RunningStep{y}, owed: []OwedStart{yResume}, declared: []StepPlace{yWaits},
+			waits: true},
+		{name: "an owed start whose step no longer stands", running: []RunningStep{y}, owed: []OwedStart{staleReview},
+			declared: []StepPlace{yWaits}, waits: true},
+		{name: "an owed start of an earlier generation", running: []RunningStep{y}, owed: []OwedStart{earlierReview},
+			declared: []StepPlace{yWaits}, waits: true},
 		{name: "the later step of a join at its own place", running: []RunningStep{tester, joined},
 			declared: []StepPlace{tester.At.StepPlace("a")}},
 		{name: "control: both steps of the join declared", running: []RunningStep{tester, joined},
@@ -61,9 +74,9 @@ func TestADeclaredWaitGivesTheSlotBackOnlyWhileEveryActThatNeedsTheSlotWaits(t *
 			if row.bound {
 				issue.SlotBinding = &SlotBinding{Tree: key, Generation: 1}
 			}
-			declared := make(map[StepPlace]struct{}, len(row.declared))
+			declared := declaredRuns{places: make(map[StepPlace]struct{}), claims: map[claim.Token]struct{}{yClaim: {}}}
 			for _, place := range row.declared {
-				declared[place] = struct{}{}
+				declared.places[place] = struct{}{}
 			}
 			facts := LineFacts{DeclaredWaits: map[string]RunWait{key: {ID: "y-wait", WaitingOn: "CI on head-42"}}, Rule: row.rule}
 			if beside := atWorkBeside(issue, row.owed, declared); len(beside) > 0 {
