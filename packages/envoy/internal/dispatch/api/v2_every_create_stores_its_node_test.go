@@ -195,6 +195,17 @@ var v2CreateCalls = map[string]v2CreateCall{
 	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
 	// as every row that can create no such row is (noObject).
 	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// A direct post and a session's answer to one are comments of the session's direct
+	// conversation, whose node stands between the person and the session, as a direct message's
+	// does. One row serves each at both versions (declareRow), so neither path is a route postCalls
+	// holds: the post is sent as postCalls sends a direct message, and the answer as the session
+	// answering the fixture's direct message, whose attempt the relay has sent to it.
+	"POST /api/v2/agents/{session_id}/comments": {postCall: postCall{succeeds: true, body: map[string]any{"body": "A direct post.", "delivery": "btw"}}},
+	"POST /api/v2/comments/{id}/direct-replies": {
+		postCall: postCall{succeeds: true, session: true, body: map[string]any{
+			"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Answered directly."}},
+		id: func(f everyKindFixture) string { return f.message },
+	},
 	// The outage route opens the project's one outage issue, with its spec, and records the
 	// obligation as a comment on it. Only /api/v2 serves it (declareRow, onlyV2), and only the
 	// project's own proven daemon may call it, so a join is sent as the daemon of the fixture's

@@ -321,6 +321,9 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	if err := hydrateCommentReplyBlocks(ctx, c.s.deps.Store.Pool, everyReader, &comment); err != nil {
+		return resolvedDelivery{}, nil, fmt.Errorf("read the block comment %s answers for its frame: %w", comment.ID, err)
+	}
 	event := mentionFrameEvent(c.created, comment)
 	if comment.IssueKey == nil && comment.ArtifactID == nil {
 		sides := []model.Comment{comment}

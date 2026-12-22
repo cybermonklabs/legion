@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -239,11 +238,12 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 }
 
 // A re-index of an edited message leaves its blocks stamped at the edit and not at the moment the
-// message was sent: refs.ReindexOwed reads a message's text at coalesce(edited_at, created_at),
-// as it reads a comment's and an ask's (refs/rebuild.go, sourceText). What the queue holds a row
-// for is a build whose grammar reads the stored body otherwise, so the message is left as such a
-// build left it: one block's stored sum is not the sum this build reads, and one block this build
-// reads is stored by nothing.
+// message was sent. A message is the comment with its id, whose blocks the message routes write
+// and refs.ReindexOwed reads at coalesce(edited_at, created_at), as it reads every comment's and
+// ask's text (refs/rebuild.go, sourceText). What the queue holds a row for is a build whose
+// grammar reads the stored body otherwise, so the post is left as such a build left it: one
+// block's stored sum is not the sum this build reads, and one block this build reads is stored by
+// nothing.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -255,27 +255,28 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
 	for _, statement := range []string{
-		`update message_blocks set text_sha256 = 'the older grammar''s sum' where message_id = $1 and block_id = 'b2'`,
-		`delete from message_blocks where message_id = $1 and block_id = 'b3'`,
+		`update comment_blocks set text_sha256 = 'the older grammar''s sum' where comment_id = $1 and block_id = 'b2'`,
+		`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, message.ID); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
 
-	owed := oweBlockGrammar(t, database, "message", message.ID)
+	owed := oweBlockGrammar(t, database, "comment", message.ID)
 	if indexed, err := refs.ReindexOwed(ctx, database.Pool, owed, testOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
 	}
 
 	// b1, which neither the edit nor the re-index rewrote, still stands at the moment the message
 	// was sent; b2, whose text this build reads otherwise, changed at the edit and keeps the
-	// made_at it was sent with; b3, the row this re-index wrote first, was made at the edit.
+	// made_at it was sent with; the row this re-index wrote first, under the next id the comment
+	// gives (b4: a comment gives no block id twice, and the edit gave b3), was made at the edit.
 	rows, err := database.Pool.Query(ctx, `
-		select b.block_id, b.made_at = m.created_at, b.made_at = m.edited_at,
-		       b.changed_at = m.created_at, b.changed_at = m.edited_at
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.message_id = $1 and b.position is not null order by b.position
+		select b.block_id, b.made_at = c.created_at, b.made_at = c.edited_at,
+		       b.changed_at = c.created_at, b.changed_at = c.edited_at
+		from comment_blocks b join comments c on c.id = b.comment_id
+		where b.comment_id = $1 and b.position is not null order by b.position
 	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the blocks of the re-indexed message: %v", err)
@@ -303,7 +304,7 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the blocks of the re-indexed message: %v", err)
 	}
-	const want = "b1:sent/sent b2:sent/edited b3:edited/edited"
+	const want = "b1:sent/sent b2:sent/edited b4:edited/edited"
 	if got := strings.Join(stamps, " "); got != want {
 		t.Fatalf("the re-indexed message's blocks stand at %q, want %q (<id>:<made_at>/<changed_at>)", got, want)
 	}
@@ -434,53 +435,9 @@ func TestBadCarriedIDsAreRefused(t *testing.T) {
 	requireCommentBlocks(t, database, comment.ID, "valid", "b2@1 b1@1", 2)
 }
 
-// messageBlockLayout reads a message's current blocks in body order as <id>:<type>:<excerpt>,
-// failing the test while the message is still owed an index, or when a block's making and
-// changing times are not the message's created_at.
-func messageBlockLayout(t *testing.T, database *store.Store, messageID string) string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select b.block_id, b.type, b.excerpt, b.made_at = m.created_at and b.changed_at = m.created_at
-		       and b.node_id = 'message/' || m.id::text || '#' || b.block_id
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.message_id = $1 and b.position is not null order by b.position
-	`, messageID)
-	if err != nil {
-		t.Fatalf("read the blocks of message %s: %v", messageID, err)
-	}
-	defer rows.Close()
-	parts := []string{}
-	for rows.Next() {
-		var id, nodeType, excerpt string
-		var facts bool
-		if err := rows.Scan(&id, &nodeType, &excerpt, &facts); err != nil {
-			t.Fatalf("scan a block of message %s: %v", messageID, err)
-		}
-		if !facts {
-			t.Fatalf("block %s of message %s: made_at, changed_at or node_id disagree with the message", id, messageID)
-		}
-		parts = append(parts, id+":"+nodeType+":"+excerpt)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the blocks of message %s: %v", messageID, err)
-	}
-	var owed bool
-	var sum *string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select owed_at is not null, body_sha256 from message_block_state where message_id = $1
-	`, messageID).Scan(&owed, &sum); err != nil {
-		t.Fatalf("read the block state of message %s: %v", messageID, err)
-	}
-	if owed || sum == nil {
-		t.Fatalf("message %s is owed a block index after its write (owed=%v, body_sha256=%v)", messageID, owed, sum)
-	}
-	return strings.Join(parts, " | ")
-}
-
-// commentBlockExcerpts reads a comment's current blocks in body order as <id>:<type>:<excerpt>, as
-// messageBlockLayout reads a message's, failing the test while the comment is still owed an index,
-// or when a block's making and changing times are not the comment's created_at or its node is not
-// the comment's.
+// commentBlockExcerpts reads a comment's current blocks in body order as <id>:<type>:<excerpt>,
+// failing the test while the comment is still owed an index, or when a block's making and changing
+// times are not the comment's created_at or its node is not the comment's.
 func commentBlockExcerpts(t *testing.T, database *store.Store, commentID string) string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -521,23 +478,19 @@ func commentBlockExcerpts(t *testing.T, database *store.Store, commentID string)
 	return strings.Join(parts, " | ")
 }
 
-// blockOf reports whether node is a block of the comment or message kind id: the source a
-// graph read lists for a mention the item writes, in place of the item (R7).
+// blockOf reports whether node is a block of the item of kind id: the source a graph read lists
+// for a mention the item writes, in place of the item (R7).
 func blockOf(node model.GraphNode, kind, id string) bool {
 	return node.Kind == "block" && node.Parent != nil && node.Parent.Kind == kind && node.Parent.ID == id
 }
 
-// itemBlockRefs reads the block mentions of a comment or message as <block>-><to_kind>:<to_id>,
-// failing the test when a row's from_node is not its block's node id.
+// itemBlockRefs reads the block mentions of comment itemID as <block>-><to_kind>:<to_id>, failing
+// the test when a row's from_node is not its block's node id, <kind>/<id>#<block>.
 func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []string {
 	t.Helper()
-	table, column := "comment_block_refs", "comment_id"
-	if kind == "message" {
-		table, column = "message_block_refs", "message_id"
-	}
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id, to_kind, to_id, from_node = $2 || '/' || `+column+`::text || '#' || block_id
-		from `+table+` where `+column+` = $1 order by block_id, to_kind, to_id
+		select block_id, to_kind, to_id, from_node = $2 || '/' || comment_id::text || '#' || block_id
+		from comment_block_refs where comment_id = $1 order by block_id, to_kind, to_id
 	`, itemID, kind)
 	if err != nil {
 		t.Fatalf("read the block mentions of %s %s: %v", kind, itemID, err)
@@ -561,10 +514,12 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 	return found
 }
 
-// Every write of a message indexes its blocks in its own transaction: an issue message, a
-// session's reply to a targeted one, a direct message (blocks, but no mention), the session's
-// reply to it, and a session's delivery callback reply to a comment. (Each copy of a broadcast is
-// covered in TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
+// Every write of a message indexes its blocks in its own transaction, as the comment with its id
+// that each message route writes: an issue message, a session's reply to a targeted one, a direct
+// message and the session's reply to it, whose block links the comment side holds as it holds a
+// moved direct post's (the base indexed none for a message with no issue), and a session's
+// delivery callback reply to a comment. (Each copy of a broadcast is covered in
+// TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest.)
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -573,10 +528,10 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	cited := "dispatch://" + issue.Key
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo cites " + cited + "."}, "alice")
-	if got := messageBlockLayout(t, database, message.ID); got != "b1:paragraph:One. | b2:paragraph:Two cites "+cited+"." {
+	if got := commentBlockExcerpts(t, database, message.ID); got != "b1:paragraph:One. | b2:paragraph:Two cites "+cited+"." {
 		t.Fatalf("issue message blocks = %q", got)
 	}
-	if got := itemBlockRefs(t, database, "message", message.ID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
+	if got := itemBlockRefs(t, database, "comment", message.ID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
 		t.Fatalf("issue message block mentions = %v, want b2 -> the issue", got)
 	}
 
@@ -590,7 +545,7 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("targeted reply: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 	replyID := decodeBody[model.Message](t, reply).ID
-	if got := messageBlockLayout(t, database, replyID); got != "b1:paragraph:Yes. | b2:bullet_list:- tests pass\n- docs done" {
+	if got := commentBlockExcerpts(t, database, replyID); got != "b1:paragraph:Yes. | b2:bullet_list:- tests pass\n- docs done" {
 		t.Fatalf("targeted reply blocks = %q", got)
 	}
 
@@ -601,11 +556,11 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("direct message: status=%d body=%s", direct.Code, direct.Body.String())
 	}
 	directID := decodeBody[model.Message](t, direct).ID
-	if got := messageBlockLayout(t, database, directID); got != "b1:paragraph:Direct one. | b2:paragraph:Direct two cites "+cited+"." {
+	if got := commentBlockExcerpts(t, database, directID); got != "b1:paragraph:Direct one. | b2:paragraph:Direct two cites "+cited+"." {
 		t.Fatalf("direct message blocks = %q", got)
 	}
-	if got := itemBlockRefs(t, database, "message", directID); len(got) != 0 {
-		t.Fatalf("direct message block mentions = %v, want none", got)
+	if got := itemBlockRefs(t, database, "comment", directID); strings.Join(got, ",") != "b2->issue:"+issue.Key {
+		t.Fatalf("direct message block mentions = %v, want b2 -> the issue", got)
 	}
 	directReply := bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+directID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "planner"}, "attempt": 1, "body": "Direct answer cites " + cited + ".",
@@ -614,11 +569,11 @@ func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 		t.Fatalf("direct reply: status=%d body=%s", directReply.Code, directReply.Body.String())
 	}
 	directReplyID := decodeBody[model.Message](t, directReply).ID
-	if got := messageBlockLayout(t, database, directReplyID); got != "b1:paragraph:Direct answer cites "+cited+"." {
+	if got := commentBlockExcerpts(t, database, directReplyID); got != "b1:paragraph:Direct answer cites "+cited+"." {
 		t.Fatalf("direct reply blocks = %q", got)
 	}
-	if got := itemBlockRefs(t, database, "message", directReplyID); len(got) != 0 {
-		t.Fatalf("direct reply block mentions = %v, want none", got)
+	if got := itemBlockRefs(t, database, "comment", directReplyID); strings.Join(got, ",") != "b1->issue:"+issue.Key {
+		t.Fatalf("direct reply block mentions = %v, want b1 -> the issue", got)
 	}
 
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -789,7 +744,8 @@ func TestACommentEditNamesItsMovedHeadAndItsMovedLinks(t *testing.T) {
 // mention of it, from the block of the comment that holds the link, and reads the block with its
 // whole text and R12's facts; ?to= its item lists the same edge at the block. A block the item
 // does not hold answers 404, and a message block pinned to a revision is no reference. A reply
-// that names a block of the item read is listed once, under that block, and belongs to it.
+// that names a block of the item read is listed once, under that block, and belongs to it. A
+// message is the comment with its id, so its address names that comment and its blocks.
 func TestABlockOfACommentIsAddressable(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -843,12 +799,13 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
 	mRef := "dispatch://" + issue.Key + "/message/" + message.ID
+	mCommentRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	z := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Re " + mRef + "#b-b2."}, "alice")
 	messageBlock := readGraph(t, handler, url.Values{"to": {mRef + "#b-b2"}})
-	if node := messageBlock.Node; node.Kind != "block" || node.ID != "message/"+message.ID+"#b2" || node.Text != "Two." ||
-		node.Parent == nil || node.Parent.Kind != "message" || node.Parent.ID != message.ID || node.ParentVersion != nil ||
-		node.MadeAt == nil || !node.MadeAt.Equal(message.CreatedAt) {
-		t.Fatalf("?to= message block b2 reads the node %#v", node)
+	if node := messageBlock.Node; node.Kind != "block" || node.ID != "comment/"+message.ID+"#b2" || node.Ref != mCommentRef+"#b-b2" || node.Text != "Two." ||
+		node.Parent == nil || *node.Parent != (model.NodeParent{Kind: "comment", ID: message.ID, Ref: mCommentRef}) ||
+		node.ParentVersion == nil || *node.ParentVersion != 1 || node.MadeAt == nil || !node.MadeAt.Equal(message.CreatedAt) {
+		t.Fatalf("?to= message block b2 reads the node %#v, want block b2 of comment %s at revision 1", node, message.ID)
 	}
 	if len(messageBlock.Edges) != 1 || messageBlock.Edges[0].Node.ID != "comment/"+z.ID+"#b1" {
 		t.Fatalf("?to= message block b2 lists %#v, want the mention from comment %s", messageBlock.Edges, z.ID)
@@ -888,8 +845,8 @@ func TestABlockOfACommentIsAddressable(t *testing.T) {
 	if len(messageReplies) != 1 || messageReplies[0].Node.ID != messageReply || messageReplies[0].Block == nil || messageReplies[0].Block.BlockID != "b2" {
 		t.Fatalf("?to= the message lists the replies %#v, want the reply once, under block b2", messageReplies)
 	}
-	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "message/" + message.ID + "#b2", Ref: mRef + "#b-b2"}) {
-		t.Fatalf("the message reply's parent = %#v, want block b2 of message %s", parent, message.ID)
+	if parent := messageReplies[0].Node.Parent; parent == nil || *parent != (model.NodeParent{Kind: "block", ID: "comment/" + message.ID + "#b2", Ref: mCommentRef + "#b-b2"}) {
+		t.Fatalf("the message reply's parent = %#v, want block b2 of the message's comment %s", parent, message.ID)
 	}
 }
 
@@ -976,13 +933,14 @@ func describeRevision(revision *int) string {
 	return fmt.Sprint(*revision)
 }
 
-// The blocks routes list a comment's or message's current blocks in body order: each block's id,
-// type, whole text, reference, and where it stands in the stored body in UTF-16 code units (an
-// emoji counts two, as a JavaScript string index does); a comment's revision and each block's
-// changed revision and time, which a message has none of. An item owed an index, or indexed from
-// another body than it stores, reads indexed false with no blocks, and the read leaves it owed. A
-// message is read under GET /api/v1/messages/{id}'s rule: a session reads a direct message's
-// blocks only in a conversation it is in, and they have no reference.
+// The blocks routes list a comment's current blocks in body order: each block's id, type, whole
+// text, reference, and where it stands in the stored body in UTF-16 code units (an emoji counts
+// two, as a JavaScript string index does); the comment's revision and each block's changed
+// revision and time. An item owed an index, or indexed from another body than it stores, reads
+// indexed false with no blocks, and the read leaves it owed. A message is the comment with its
+// id, so the message route answers that comment's blocks, read under GET /api/v1/messages/{id}'s
+// rule: a session reads a direct message's blocks only in a conversation it is in, and they have
+// no reference.
 func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	t.Parallel()
 	handler, database, direct, reply, _ := directConversationFrom(t, "alice")
@@ -1086,39 +1044,27 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	stale, _ := read("a comment indexed from another body", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("a comment indexed from another body", stale, "comment", comment.ID, new(2), false, "")
 
-	// An issue message: its blocks have references and no revision; nor has the message.
+	// An issue message: the message route answers its comment's blocks, as the comment route does.
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One 😀.\n\nTwo."}, "alice")
-	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
+	messageRef := "dispatch://" + issue.Key + "/comment/" + message.ID
 	onIssue, raw := read("an issue message", "/api/v1/messages/"+message.ID+"/blocks", false)
-	requireRead("an issue message", onIssue, "message", message.ID, nil, true,
-		"b1:paragraph:0-7:0:One 😀.:"+messageRef+"#b-b1 | b2:paragraph:9-13:0:Two.:"+messageRef+"#b-b2")
-	var fields struct {
-		Revision json.RawMessage              `json:"revision"`
-		Blocks   []map[string]json.RawMessage `json:"blocks"`
-	}
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-		t.Fatalf("an issue message: decode %s: %v", raw, err)
-	}
-	if fields.Revision != nil || len(fields.Blocks) != 2 {
-		t.Fatalf("an issue message: %s, want two blocks and no revision", raw)
-	}
-	for _, block := range fields.Blocks {
-		if _, changed := block["changed_revision"]; changed || block["changed_at"] != nil {
-			t.Fatalf("an issue message: %s, want no block's changed revision or time", raw)
-		}
+	requireRead("an issue message", onIssue, "comment", message.ID, new(1), true,
+		"b1:paragraph:0-7:1:One 😀.:"+messageRef+"#b-b1 | b2:paragraph:9-13:1:Two.:"+messageRef+"#b-b2")
+	if _, asComment := read("the issue message's comment", "/api/v1/comments/"+message.ID+"/blocks", false); raw != asComment {
+		t.Fatalf("an issue message: the message route answers %s, want the comment route's %s", raw, asComment)
 	}
 
 	// A direct message is read as its conversation is: a human reads it, a bearer as a session
 	// in it, never as another session. Its blocks have no reference.
 	directBlocks := "/api/v1/messages/" + direct.ID + "/blocks"
-	const directLayout = "b1:paragraph:0-23:0:Where is the dashboard?:"
+	const directLayout = "b1:paragraph:0-23:1:Where is the dashboard?:"
 	human, raw := read("a human reading a direct message", directBlocks, true)
-	requireRead("a human reading a direct message", human, "message", direct.ID, nil, true, directLayout)
+	requireRead("a human reading a direct message", human, "comment", direct.ID, new(1), true, directLayout)
 	if strings.Contains(raw, `"ref"`) {
 		t.Fatalf("a direct message: %s, want no reference anywhere", raw)
 	}
 	inIt, _ := read("its session", directBlocks+"?session=s1", false)
-	requireRead("its session", inIt, "message", direct.ID, nil, true, directLayout)
+	requireRead("its session", inIt, "comment", direct.ID, new(1), true, directLayout)
 	if response := reply("On it."); response.Code != http.StatusCreated {
 		t.Fatalf("s1's reply: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -1135,12 +1081,12 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a non-uuid message id: status=%d body=%s, want 400 MESSAGE_ID_INPUT", malformed.Code, malformed.Body.String())
 	}
 
-	if _, err := database.Pool.Exec(context.Background(), `update message_block_state set owed_at = now() where message_id = $1`, message.ID); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, message.ID); err != nil {
 		t.Fatalf("owe the message an index: %v", err)
 	}
 	owedMessage, _ := read("an owed message", "/api/v1/messages/"+message.ID+"/blocks", true)
-	requireRead("an owed message", owedMessage, "message", message.ID, nil, false, "")
-	stillOwed("an owed message", "message_block_state", "message_id", message.ID)
+	requireRead("an owed message", owedMessage, "comment", message.ID, new(1), false, "")
+	stillOwed("an owed message", "comment_block_state", "comment_id", message.ID)
 }
 
 // A direct message has no address, so none of its blocks can be named: the references route

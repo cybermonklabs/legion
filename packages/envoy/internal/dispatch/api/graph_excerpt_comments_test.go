@@ -524,6 +524,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
 	comment := createReferenceAPIComment(t, handler, issue.Key, body)
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
+	// A message's address names the comment with its id, so a read of the message, cited by that
+	// address, lists the comment and its block.
 	for _, source := range []struct{ kind, id string }{
 		{"comment", comment.ID},
 		{"message", message.ID},
@@ -536,8 +538,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 				query            url.Values
 				piece            bool
 			}{
-				{"head", source.kind, source.id, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citing.ID}, "kind": {"mentions"}}, false},
-				{"block", "block", source.kind + "/" + source.id + "#b1", url.Values{"to": {ref}, "kind": {"part_of"}}, true},
+				{"head", "comment", source.id, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citing.ID}, "kind": {"mentions"}}, false},
+				{"block", "block", "comment/" + source.id + "#b1", url.Values{"to": {ref}, "kind": {"part_of"}}, true},
 			} {
 				t.Run(mode.name, func(t *testing.T) {
 					for read := 1; read <= 2; read++ {

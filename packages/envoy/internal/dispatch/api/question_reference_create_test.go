@@ -131,14 +131,15 @@ func TestANewReplysQuestionReferenceResolvesAgainstItsThreadsDocument(t *testing
 	}
 }
 
-// An issue message belongs to its issue's spec, and its row's insert is queued with the rest of
-// the write (createStoredMessage), so its `#q1` is resolved from what that row will hold.
+// An issue message is the comment with its id that the message route writes on the issue, with
+// its row's insert queued with the rest of the write (postIssueMessage, writeComment), so its
+// `#q1` is resolved from what that row will hold and stored as the comment's edge.
 func TestANewIssueMessagesQuestionReferenceResolvesAgainstItsIssuesSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, issue, question := settledQuestionFixture(t, "A new message citing a question")
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Answered by #q1."}, "alice")
-	if edges := questionEdges(t, database, "message", message.ID, question); edges != 1 {
+	if edges := questionEdges(t, database, "comment", message.ID, question); edges != 1 {
 		t.Fatalf("the new message's `#q1` edges to %s = %d, want 1", question, edges)
 	}
 }
