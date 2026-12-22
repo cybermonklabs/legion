@@ -472,11 +472,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
-  Some fields use deploy order instead of acknowledgement: deploy Dispatch before the daemon for plan tasks' `needs`, `attesters` and `block_id`, and attestations' `task_block_id` and `attester_block_id`.
-  Dropping `needs` changes only the steps read, not what Legion runs (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`).
-  An older Dispatch leaves `attesters` at `null` (unrecorded), not `[]` (none needed), and keys verdicts by slug, so a recreated task can show its predecessor's verdict.
-  A same-version plan write fills `attesters` and plan `block_id` (`workflowstore.PutPlan`), and the attestation read hides verdicts whose IDs do not match the plan.
-  Require Dispatch's block identity check only after both releases serve the IDs (`docs/rollbacks/20261221211005_attestation_block_identity.md`).
+  An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
+  The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
+  A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
+  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+  Block IDs (`block_id`, `task_block_id`, `attester_block_id`) rest on it too and gate the check (`docs/rollbacks/20261221211005_attestation_block_identity.md`): an older Dispatch keeps verdicts under the slug; a newer one fills only plan-task IDs and hides verdicts whose IDs differ from the plan's.
   The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
