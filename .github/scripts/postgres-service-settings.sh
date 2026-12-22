@@ -89,7 +89,7 @@
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
 #     transaction at a time, so 10 is room enough.
-#   pg_textsearch.compress_segments = off, as production's Cloud SQL database flag sets it.
+#   pg_textsearch.compress_segments = off for the test service; production sets no such flag.
 #     pg_textsearch 1.5.1's compressed posting reader reads a fixed 898 bytes from where a posting
 #     block starts, past the segment's end for a block near it, and an index holding such a block
 #     refuses every read and vacuum of it with XX000 "Invalid logical page" until REINDEX

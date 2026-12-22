@@ -11,6 +11,12 @@ on:
       - 'automation/merge-bot/**'
   schedule:
     - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      labels:
+        description: Space-separated Bazel test labels
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -39,7 +45,7 @@ jobs:
             kind=pull-request
           else
             kind=merged-range
-            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
               anchor=HEAD^
             elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
               anchor=$PUSH_BEFORE
@@ -94,6 +100,8 @@ jobs:
           printf 'Bazel-diff selected %s target patterns.\n' "$(wc -l < "$selected")"
 
       - name: Build and test
+        env:
+          TEST_LABELS: ${{ inputs.labels }}
         run: |
           set -euxo pipefail
           mkdir -p "$BEP_DIR"
@@ -110,6 +118,24 @@ jobs:
               --test_size_filters=small --build_event_json_file="$BEP_DIR/bep.json" || status=$?
             # Bazel exits 4 if none of the affected targets is an eligible test.
             if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$TEST_LABELS" == *$'\n'* || "$TEST_LABELS" == *$'\r'* ]]; then
+              echo 'Enter the test labels on one line.' >&2
+              exit 2
+            fi
+            read -r -a labels <<< "$TEST_LABELS"
+            if (( ${#labels[@]} == 0 )); then
+              echo 'Enter at least one Bazel test label.' >&2
+              exit 2
+            fi
+            for label in "${labels[@]}"; do
+              if [[ ! "$label" =~ ^(@@?[[:alnum:]_.+~-]+)?//[[:graph:]]*$ ]]; then
+                printf 'Not an absolute Bazel target label: %s\n' "$label" >&2
+                exit 2
+              fi
+            done
+            bazel test "${bazel_flags[@]}" --nocache_test_results \
+              --build_event_json_file="$BEP_DIR/bep.json" "${labels[@]}"
           elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             bazel test //... "${bazel_flags[@]}" --build_tests_only \
               --test_size_filters=enormous --build_event_json_file="$BEP_DIR/bep.json"
