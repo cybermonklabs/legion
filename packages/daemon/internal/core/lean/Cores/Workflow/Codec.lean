@@ -497,7 +497,7 @@ instance : Wire State where
     Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
     Wire.put x.evidence <| Wire.put x.told <| Wire.put x.pullRequest <| Wire.put x.implementer <|
     Wire.put x.movedAt <| Wire.put x.tasks <| Wire.put x.runs <| Wire.put x.rows <|
-    Wire.put x.applied <| Wire.put x.owed <| Wire.put x.lastEffect <| Wire.put x.planRoles <|
+    Wire.put x.applied <| Wire.put x.owed <| Wire.put x.lastEffect <|
     Wire.put x.outOfWorkflow <| Wire.put x.ownArchitect <| Wire.put x.childrenWait <|
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
@@ -524,7 +524,6 @@ instance : Wire State where
     let (applied, bs) ← Wire.get (α := List Applied) bs
     let (owed, bs) ← Wire.get (α := List Owed) bs
     let (lastEffect, bs) ← Wire.get (α := Core.EffectID) bs
-    let (planRoles, bs) ← Wire.get (α := List String) bs
     let (outOfWorkflow, bs) ← Wire.get (α := Bool) bs
     let (ownArchitect, bs) ← Wire.get (α := String) bs
     let (childrenWait, bs) ← Wire.get (α := ChildrenWait) bs
@@ -544,7 +543,7 @@ instance : Wire State where
     let (openStep, bs) ← Wire.get (α := StepEntry) bs
     let (lostWorkers, bs) ← Wire.get (α := List LostWorker) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
-      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
+      pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
       mergeCannotLand, openStep, lostWorkers⟩, bs)
@@ -716,7 +715,8 @@ instance : Wire Tell where
 
 instance : Wire LateReview where
   put x rest := Wire.put x.claim <| Wire.put x.role <| Wire.put x.task <| Wire.put x.reviewed <|
-    Wire.put x.report <| Wire.put x.reviewHead <| Wire.put x.reviewBody rest
+    Wire.put x.report <| Wire.put x.reviewHead <| Wire.put x.reviewBody <|
+    Wire.put x.reworkHead <| Wire.put x.reworkPlace rest
   get bs := do
     let (claim, bs) ← Wire.get (α := String) bs
     let (role, bs) ← Wire.get (α := String) bs
@@ -725,7 +725,9 @@ instance : Wire LateReview where
     let (report, bs) ← Wire.get (α := Handoff) bs
     let (reviewHead, bs) ← Wire.get (α := String) bs
     let (reviewBody, bs) ← Wire.get (α := String) bs
-    pure (⟨claim, role, task, reviewed, report, reviewHead, reviewBody⟩, bs)
+    let (reworkHead, bs) ← Wire.get (α := String) bs
+    let (reworkPlace, bs) ← Wire.get (α := Int64) bs
+    pure (⟨claim, role, task, reviewed, report, reviewHead, reviewBody, reworkHead, reworkPlace⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ReadInputs where
@@ -1116,15 +1118,15 @@ instance : Mark State where
     Mark.mark (p + 10) x.told, Mark.mark (p + 11) x.pullRequest, Mark.mark (p + 12) x.implementer,
     Mark.mark (p + 13) x.movedAt, Mark.mark (p + 14) x.tasks, Mark.mark (p + 15) x.runs,
     Mark.mark (p + 16) x.rows, Mark.mark (p + 17) x.applied, Mark.mark (p + 18) x.owed,
-    Mark.mark (p + 19) x.lastEffect, Mark.mark (p + 20) x.planRoles,
-    Mark.mark (p + 21) x.outOfWorkflow, Mark.mark (p + 22) x.ownArchitect,
-    Mark.mark (p + 23) x.childrenWait, Mark.mark (p + 24) x.childrenWaitedAt,
-    Mark.mark (p + 25) x.openChildren, Mark.mark (p + 26) x.beneath, Mark.mark (p + 27) x.resting,
-    Mark.mark (p + 28) x.linked, Mark.mark (p + 29) x.closeHeld,
-    Mark.mark (p + 30) x.entries, Mark.mark (p + 31) x.agentWaiters,
-    Mark.mark (p + 32) x.runningAgentsKnown, Mark.mark (p + 33) x.runningAgents,
-    Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand,
-    Mark.mark (p + 37) x.openStep, Mark.mark (p + 38) x.lostWorkers⟩
+    Mark.mark (p + 19) x.lastEffect,
+    Mark.mark (p + 20) x.outOfWorkflow, Mark.mark (p + 21) x.ownArchitect,
+    Mark.mark (p + 22) x.childrenWait, Mark.mark (p + 23) x.childrenWaitedAt,
+    Mark.mark (p + 24) x.openChildren, Mark.mark (p + 25) x.beneath, Mark.mark (p + 26) x.resting,
+    Mark.mark (p + 27) x.linked, Mark.mark (p + 28) x.closeHeld,
+    Mark.mark (p + 29) x.entries, Mark.mark (p + 30) x.agentWaiters,
+    Mark.mark (p + 31) x.runningAgentsKnown, Mark.mark (p + 32) x.runningAgents,
+    Mark.mark (p + 33) x.openRuns, Mark.mark (p + 34) x.treeWaits, Mark.mark (p + 35) x.mergeCannotLand,
+    Mark.mark (p + 36) x.openStep, Mark.mark (p + 37) x.lostWorkers⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -1181,7 +1183,7 @@ instance : Mark Tell where
 instance : Mark LateReview where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.task,
     Mark.mark (p + 4) x.reviewed, Mark.mark (p + 5) x.report, Mark.mark (p + 6) x.reviewHead,
-    Mark.mark (p + 7) x.reviewBody⟩
+    Mark.mark (p + 7) x.reviewBody, Mark.mark (p + 8) x.reworkHead, Mark.mark (p + 9) x.reworkPlace⟩
 
 instance : Mark ReadInputs where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attempt, Mark.mark (p + 3) x.position,

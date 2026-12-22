@@ -63,7 +63,7 @@ import (
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage and
 // LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
-// the scratch image of the release this module links and the clustered hub runs. CI's test-arm64
+// the scratch image of the upstream release of the version this module requires. CI's test-arm64
 // and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
 // (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
 // mid-run; keep it a single-line string constant.
@@ -105,8 +105,11 @@ var (
 // operator's NATS_NKEY_SEED or NATS_NKEY_SEED_FILE never reaches the tests' clients. A test that
 // means to pass a seed sets it itself.
 func init() {
-	os.Unsetenv(seedVariable)
-	os.Unsetenv("NATS_NKEY_SEED_FILE")
+	for _, name := range []string{seedVariable, "NATS_NKEY_SEED_FILE"} {
+		if err := os.Unsetenv(name); err != nil {
+			panic(fmt.Sprintf("testnats: clear %s from the environment: %v", name, err))
+		}
+	}
 }
 
 // Main runs the package's tests through m, then shuts the shared server down and removes its store
@@ -793,10 +796,18 @@ func (s *Server) Reload(t testing.TB, config string) error {
 // which every server start and reload in the process takes too (serverOptions). Any other server's
 // reload keeps that lock for as long as the reload takes, which can be longer than a test's request
 // waits, so the clients are never held while the reload waits for it: when another goroutine holds
-// the lock once the clients are still, the reload lets them go, waits for the lock while they send,
-// and then holds them still again.
+// the lock once the clients are still, the reload lets them go, takes the lock while they send,
+// and then holds them still again under it.
 func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserver.Options, end waitEnd) error {
 	t.Helper()
+	locked := false
+	// A failed hold, barrier or awaitServed ends this goroutine through t.Fatalf; this lets the
+	// lock taken below go then.
+	defer func() {
+		if locked {
+			flagsMu.Unlock()
+		}
+	}()
 	for {
 		release, err := s.relay.hold(t, end)
 		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
@@ -812,15 +823,15 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 			release()
 			t.Fatalf("hold the NATS server's clients still for its reload: %v", err)
 		}
-		if flagsMu.TryLock() {
+		if locked || flagsMu.TryLock() {
+			locked = true
 			err = srv.ReloadOptions(opts)
-			flagsMu.Unlock()
 			release()
 			return err
 		}
 		release()
 		flagsMu.Lock()
-		flagsMu.Unlock()
+		locked = true
 	}
 }
 
@@ -1149,6 +1160,20 @@ func until[T any](t testing.TB, end waitEnd, what string, read func() (T, bool))
 	}
 	return value
 }
+
+// untilErr keeps an attempt's error only for until's failure output: once read holds, the error
+// is the expected outcome, not a fault for the caller to handle.
+func untilErr(t testing.TB, end waitEnd, what string, read func() (error, bool)) {
+	t.Helper()
+	until(t, end, what, func() (errReading, bool) {
+		err, holds := read()
+		return errReading{err}, holds
+	})
+}
+
+type errReading struct{ err error }
+
+func (r errReading) String() string { return fmt.Sprintf("%+v", r.err) }
 
 // receive waits for one receive from ch (a value, or the close of ch, which gives the zero value)
 // and returns it. It is testwait.Receive with end (boundOf) in place of the shared wait's give-up,
@@ -1773,7 +1798,7 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 		what = fmt.Sprintf("NATS at %s to admit a client with no credential", uri)
 	}
 	end := boundOf(t)
-	until(t, end, what, func() (error, bool) {
+	untilErr(t, end, what, func() (error, bool) {
 		conn, err := natsgo.Connect(uri, natsgo.NoReconnect(), endDial(end))
 		switch {
 		case err == nil:
@@ -1921,8 +1946,7 @@ func (d endDialer) Dial(network, address string) (net.Conn, error) {
 	}
 	dialed.deadline = deadline
 	if err := dialed.SetDeadline(deadline); err != nil {
-		conn.Close()
-		return nil, err
+		return nil, errors.Join(err, conn.Close())
 	}
 	return dialed, nil
 }
@@ -2093,7 +2117,7 @@ func Context(t testing.TB) context.Context {
 // fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
-	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {
+	untilErr(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {
 		err := check()
 		return err, err == nil
 	})
