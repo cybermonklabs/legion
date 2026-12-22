@@ -39,13 +39,13 @@ const (
 	goingGrantSignInExpired = "SIGN_IN_EXPIRED"
 	// goingGrantTokenRevoked is a personal token revoked, or no longer its person's.
 	goingGrantTokenRevoked = "TOKEN_REVOKED"
+	goingGrantTokenExpired = "TOKEN_EXPIRED"
 	// goingGrantMembershipEnded is a person the deployment's membership check no longer admits.
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
 )
 
 // goingGrantEnded refuses a call of a run whose grant no longer names its person, and Reason says
-// why: goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked or
-// goingGrantMembershipEnded.
+// why.
 type goingGrantEnded struct {
 	Reason string
 }
@@ -58,6 +58,8 @@ func (e goingGrantEnded) Error() string {
 		return "SIGN_IN_EXPIRED: the sign-in this run acts with has expired"
 	case goingGrantTokenRevoked:
 		return "TOKEN_REVOKED: the agent token this run acts with was revoked"
+	case goingGrantTokenExpired:
+		return "TOKEN_EXPIRED: the agent token this run acts with has expired"
 	case goingGrantMembershipEnded:
 		return "MEMBERSHIP_ENDED: the person this run acts for may no longer use Dispatch"
 	}
@@ -186,8 +188,8 @@ func (s *server) goingMembershipStands(ctx context.Context, login string) error 
 	return err
 }
 
-// goingTokenCaller is the caller of a token grant, while its token's row is unrevoked and still
-// the grant's person's: the person, as a sign-in's call is, with the token's credential - the
+// goingTokenCaller is the caller of a token grant while the token is unexpired,
+// unrevoked and still the grant's person's: the person, with the token's credential and
 // scopes its row holds now, which the route's scope gate reads - and an act naming the token. So
 // each change of the run is the person's own, as every route records a person, and its history
 // names the token and the command bar; a route the token's scopes do not open refuses the call as
@@ -199,11 +201,12 @@ func (s *server) goingTokenCaller(ctx context.Context, grant goingGrant, run str
 	var owner, name string
 	var scopes []string
 	var revokedAt *time.Time
+	var expired bool
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select owner, name, scopes, revoked_at
+		select owner, name, scopes, revoked_at, expires_at <= statement_timestamp()
 		from agent_tokens
 		where id = $1::uuid
-	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt)
+	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The grant goes with its token's row, so this is a row deleted since the grant was read.
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
@@ -213,6 +216,9 @@ func (s *server) goingTokenCaller(ctx context.Context, grant goingGrant, run str
 	}
 	if revokedAt != nil || model.CanonicalLogin(owner) != grant.login {
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
+	}
+	if expired {
+		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenExpired}
 	}
 	person := model.Actor{
 		Kind:       "user",
