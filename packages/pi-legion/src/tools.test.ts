@@ -2976,6 +2976,7 @@ test("read_goal_context returns the three cuts using the root architect's state 
   const board = fakeDispatchFetch({
     routes: {
       [`/api/v1/issues/${root}`]: { primary_artifact_id: "spec" },
+      "/api/v1/artifacts/spec": { slug: "spec" },
       "/api/v1/artifacts/spec/reviews": [
         { version: 3, state: "approved", kind: "person", actor: { kind: "user", id: "approver" } },
       ],
