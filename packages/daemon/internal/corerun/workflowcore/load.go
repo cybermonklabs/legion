@@ -73,6 +73,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if issue == nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the record holds no such issue", subject)
 	}
+	if e.Kind == workflow.EventEntryApplied {
+		return c.loadEntry(ctx, tx, *issue, e.Entry, kept.Minted)
+	}
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return workflow.State{}, err
@@ -982,4 +985,55 @@ func clockOf(t core.Time) time.Time {
 		return time.Time{}
 	}
 	return time.UnixMilli(int64(t)).UTC()
+}
+
+// EntryApplied changes no standing and opens no obligations. Load just its observation, without
+// running the plan refusal or reading the triggering task's work.
+func (c Core) loadEntry(ctx context.Context, tx pgx.Tx, issue record.Issue, entry workflow.EntryApplied, minted core.EffectID) (workflow.State, error) {
+	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), LastEffect: minted,
+		OutOfWorkflow: !record.InWorkflow(issue)}
+	if entry.Generation != s.Generation {
+		return s, nil
+	}
+	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return s, err
+	}
+	l := line{steps: record.TodaysSteps, phases: phase.Order}
+	if stored != nil {
+		task, found := stored.TaskOf(entry.Task)
+		if !found || task.State == record.TaskLeft {
+			return s, nil
+		}
+		// The observed task's terminal place is on its own line even if another task is
+		// the final sink. It is the actual stored standing, not a choice of merge policy.
+		merges := task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro
+		steps := stored.Steps[entry.Task]
+		l = line{task: task, planned: true, steps: steps}
+		if merges && stored.RetroBesideMerge {
+			l.phases = append(record.Line(steps, false), phase.Merging)
+		} else {
+			l.phases = record.Line(steps, merges)
+		}
+	} else if entry.Task != "" {
+		return s, nil
+	}
+	if l.at(issue) != entry.Place || entry.Place == 0 {
+		return s, nil
+	}
+	state := l.state(issue, false)
+	if state == workflow.TaskDone || state == workflow.TaskVerifying {
+		return s, nil
+	}
+	lineSteps, err := l.lineSteps(issue.Project, issue.Key)
+	if err != nil {
+		return s, err
+	}
+	s.Tasks = []workflow.Task{{ID: entry.Task, At: entry.Place, State: state, Line: lineSteps}}
+	s.Lingers, err = record.TreeLingers(ctx, c.store, tx, issue.Tree)
+	if err != nil {
+		return s, err
+	}
+	err = c.flow.EntryFacts(ctx, tx, issue, stored, entry, &s)
+	return s, err
 }

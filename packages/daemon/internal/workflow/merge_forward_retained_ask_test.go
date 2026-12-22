@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -123,7 +124,7 @@ func TestARetainedMergeForwardAskIsWithdrawnFromItsTasksPreviousWorker(t *testin
 			}
 
 			onTask(t, pool, engine, key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-				if err := engine.mergeForwardOnEntry(ctx, tx, s); err != nil {
+				if err := engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove); err != nil {
 					return err
 				}
 				pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)

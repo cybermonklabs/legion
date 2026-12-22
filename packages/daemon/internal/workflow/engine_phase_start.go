@@ -49,12 +49,12 @@ type mergeEntryWrites struct {
 
 // entryStart is the work left after writing a move or a held release.
 type entryStart struct {
-	into              phase.Phase
-	role              claim.Role
-	start             record.WaitedStart
-	notices           []record.Notice
-	skipsMergeForward bool
-	entry             mergeEntryWrites
+	into    phase.Phase
+	role    claim.Role
+	start   record.WaitedStart
+	notices []record.Notice
+	kind    coreworkflow.EntryKind // zero for an ordinary move
+	entry   mergeEntryWrites
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
 	pull taskPull
@@ -142,7 +142,7 @@ func (e *Engine) writeEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 }
 
 // finishEntryStart gives the selected retro on the same pull request as the merge start, then
-// queues news and notices, applies merge forward unless skipped, and takes an existing merge
+// queues news and notices, raises the core's entry observation, and takes an existing merge
 // where closeMerged can do so. A handed merger start reaches this only after the core writes
 // the start or saves its agent wait.
 func (e *Engine) finishEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move entryStart, linkHolds bool) error {
@@ -160,10 +160,12 @@ func (e *Engine) finishEntryStart(ctx context.Context, tx pgx.Tx, s TaskScope, p
 			return err
 		}
 	}
-	if !move.skipsMergeForward {
-		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
-			return err
-		}
+	kind := move.kind
+	if kind == "" {
+		kind = coreworkflow.EntryMove
+	}
+	if err := e.raiseEntry(ctx, tx, s, kind); err != nil {
+		return err
 	}
 	if !mergeClosesAtMove(pr, move.into) {
 		return nil

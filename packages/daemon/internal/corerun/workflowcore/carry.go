@@ -126,6 +126,13 @@ var carriers = map[workflow.EffectKind]carrier{
 	}},
 	workflow.EffectSignOffCredit:    {early: true, carry: Core.queueSignOffCredit},
 	workflow.EffectRetroBesideMerge: {early: true, carry: Core.queueEntryRetro},
+	workflow.EffectMergeForward: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.WriteEntryForward(ctx, tx, issue, f.Step.Task, f.Forward)
+	}},
 }
 
 // awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
