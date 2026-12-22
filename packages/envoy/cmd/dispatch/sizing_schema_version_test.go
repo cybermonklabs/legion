@@ -59,7 +59,7 @@ func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int
 // exit is held only to having taken the census (not 2).
 func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	reads := pmdoc.SchemaVersion()
 	for _, row := range []struct {
 		name       string

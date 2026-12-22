@@ -352,6 +352,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2"},
 	{route: "GET /api/v2/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
 	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	// Reads projects, project_access and access_group_members (projectExclusionRosterSQL); no artifact or version.
+	{route: "GET /api/v2/projects/{key}/exclusion-roster", class: noVersion, handler: "(*server).getProjectExclusionRoster"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
 	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
 	{route: "GET /api/v2/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
@@ -382,6 +384,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/settings/text-model", class: noVersion, handler: "(*server).getTextModelSetting"},
 	{route: "GET /api/v2/source-maps/{file}", class: noVersion, handler: "(*server).getSourceMap"},
 	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
+	// Reads workflow_tuples, workflow_nodes and issues (workflowChangesStatement); no artifact or version.
+	{route: "GET /api/v2/workflow-changes", class: noVersion, handler: "(*server).getWorkflowChanges"},
 	{route: "GET /api/v2/words", class: noVersion, handler: "(*server).getReaderWords"},
 }
 
