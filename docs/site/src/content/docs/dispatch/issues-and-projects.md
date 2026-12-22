@@ -427,6 +427,13 @@ stop working at once.
   that commit is one of the compared commits, and whether the check's words moved after the result
   was recorded. A retracted result shows as retracted with its reason, and counts as no evidence.
 
+  When tests declare a check, Dispatch uses the test reports to decide it. The tab shows the
+  deciding CI run and attempt, each test's outcome and tag revision, and whether that revision
+  is current or stale. If no report can decide, the tab says why. When two reports from one
+  attempt disagree, the history shows both, even if one names no test for this check.
+  Agent results remain visible but do not count while tests declare the check.
+  [Test reports](/legion/dispatch/server/test-reports/) explains what counts and how to submit a report.
+
   The results route, the check-state settler and the merge bot's gate decide which `before_merge`
   checks apply to a pull request by one rule (`checkapply.ChecksForPR`):
 
