@@ -23,8 +23,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The rig of the read-back tests: the daemon reads each delivered
@@ -260,6 +262,9 @@ func (p *refusingClearPool) BeginTx(ctx context.Context, options pgx.TxOptions) 
 	return refusingClearTx{Tx: tx, pool: p}, nil
 }
 
+// Project is the project of the pool p wraps (pg.ProjectOf).
+func (p *refusingClearPool) Project() string { return pg.ProjectOf(p.TxPool) }
+
 // refusingClearTx is a transaction of refusingClearPool's.
 type refusingClearTx struct {
 	pgx.Tx
@@ -304,7 +309,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	pool := &refusingClearPool{TxPool: store.NewPool(raw)}
+	pool := &refusingClearPool{TxPool: testpg.ForProject(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
 		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
 			remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}}

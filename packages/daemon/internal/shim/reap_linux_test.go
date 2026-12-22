@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapHelperEnv carries the plan of TestReapingShimHelper, the test binary re-executed to run one
-// shim.Run in a process of its own: a shim with Config.ReapOrphans makes its process a subreaper
-// and reaps every exited child it does not wait for itself, which in the test binary would take
-// the children of the package's other tests. It is no LEGION_ variable, which fixtureenv's Guard
-// would take out of the helper before it reads it.
-const reapHelperEnv = "SHIM_REAPER_TEST_HELPER"
-
 // reapHelperPlan is the helper's shim: the stub daemon's socket, the fake Oh My Pi's environment,
 // and whether the shim reaps orphans.
 type reapHelperPlan struct {
@@ -142,8 +135,7 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	return h
 }
 
-// wait waits for the helper and answers the status its shim.Run returned. Its one bound is the
-// test binary's deadline (testwait.Receive), as the package's other waits since #5417.
+// wait waits for the helper with testwait.Receive and answers the status its shim.Run returned.
 func (h *reapHelper) wait(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, "the helper's shim to end", h.done)
