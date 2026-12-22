@@ -38,6 +38,7 @@ CONTAINERS = [test for tests in CONTAINER_PARTS.values() for test in tests]
 go_test(
     name = "event-jobs_test",
     srcs = [
+        "codesurvival_answers_test.go",
         "codesurvival_fixture_test.go",
         "codesurvival_live_test.go",
         "codesurvival_reserve_test.go",
