@@ -1211,6 +1211,11 @@ theorem KeepsMain.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   simp only [Bool.and_eq_true, beq_iff_eq] at hf
   exact ⟨hf.1, hf.2⟩
 
+/-- The return's receipt changes no task. -/
+theorem KeepsMain.receipt {a x : Stepping} {id attester : String} {place : Int64} (h : KeepsMain a x) :
+    KeepsMain a (markedEvidence x id attester place) :=
+  KeepsMain.mk h rfl
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsMain a p) : KeepsMain a (returnInputStep p t row carried id) := by
@@ -1221,12 +1226,16 @@ theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   · have hT : TaskMain a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) := by
       unfold returnedInput
       exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
-    exact KeepsMain.markAgentWait (KeepsMain.oweFailedFrom
-      (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT) (by
-        show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
-        have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
-        rw [hid, ← h.index, Rows.taskIndex_getD_self]
-        exact hT)))
+    have he : EnterMain a (returnedInput p.s id) := by
+      show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
+      have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
+      rw [hid, ← h.index, Rows.taskIndex_getD_self]
+      exact hT
+    apply KeepsMain.receipt
+    apply KeepsMain.markAgentWait
+    apply KeepsMain.oweFailedFrom
+    refine KeepsMain.enter ?_ he
+    exact KeepsMain.put (KeepsMain.leftFrom h) rfl hT
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsMain a p) :

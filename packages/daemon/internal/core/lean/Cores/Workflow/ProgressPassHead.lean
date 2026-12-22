@@ -1015,8 +1015,9 @@ theorem good_markReturned {ev : List Attestation} {ts : List Task} {input attest
       · exact h a List.mem_cons_self
       · exact htail x hx
     · intro x hx
-      rcases List.mem_cons.mp hx with rfl | hx
-      · exact h a List.mem_cons_self
+      rcases List.mem_cons.mp hx with heq | hx
+      · subst x
+        exact h a List.mem_cons_self
       · exact ih htail x hx
 
 /-- The return, marked or not (`returnInput`'s `mark`): the marked one writes the receipt (`good_markReturned`). -/

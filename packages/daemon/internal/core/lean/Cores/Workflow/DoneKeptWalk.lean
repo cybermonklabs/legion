@@ -735,6 +735,11 @@ theorem KeepsPast.goesOnFailed {a x : Stepping} {ti : Nat} {c : Handoff} {n : No
     (h : KeepsPast a x) : KeepsPast a (goesOnFailed x ti c n w) :=
   KeepsPast.moveOn h
 
+/-- The return's receipt changes no task or plan field. -/
+theorem KeepsPast.receipt {a x : Stepping} {id attester : String} {place : Int64} (h : KeepsPast a x) :
+    KeepsPast a (markedEvidence x id attester place) :=
+  KeepsPast.mk h rfl rfl
+
 /-- One failed input's return: its task written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
     (h : KeepsPast a p) : KeepsPast a (returnInputStep p t row carried id) := by
@@ -743,9 +748,15 @@ theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-    exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
-        (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+    have hp : TaskPast a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) :=
+      TaskPast.notDone (h.task _) rfl hs
+    have he : EnterPast a (returnedInput p.s id) :=
+      EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs
+    apply KeepsPast.receipt
+    apply KeepsPast.markAgentWait
+    apply KeepsPast.oweFailedFrom
+    refine KeepsPast.enter ?_ he
+    exact KeepsPast.put (KeepsPast.leftFrom h) rfl rfl hp
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsPast a p) :
