@@ -703,14 +703,21 @@ def oweFailedFrom (effects : List Effect) («from» : Nat) (id : String) (place 
 (Go's `waitVerifying` condition). -/
 def holdable (t : Task) : Bool := t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation
 
+/-- The verifying hold changes nothing for an ineligible task or one already waiting for verification. -/
+def skipWaitVerifying (t : Task) : Bool :=
+  !holdable t || t.wait == WaitVerifying
+
 /-- Go's `waitVerifying` (`attest.go`): the task at `ti`, where it passed or runs waiting for its attestation, waits for
 the verifying that holds its rejoin or its return (`WaitVerifying`), so its next move, the end of that verifying, is
-read from the task. Any other task keeps its wait. The settle that finds no task verifying ends the wait
-(`releaseVerifying`; LEGION's rule and ruling (a)). -/
+read from the task. The wait clears that task's running-agent rows (`attest.go:1268`). Any other task keeps its wait
+and reservation. The settle that finds no task verifying ends the wait (`releaseVerifying`). -/
 def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
-  if (!holdable (st.s.tasks.getD ti default) || (st.s.tasks.getD ti default).wait == WaitVerifying) = true
+  if skipWaitVerifying (st.s.tasks.getD ti default)
   then st
-  else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
+  else
+    let t := st.s.tasks.getD ti default
+    let st := forgetRunningAgent st t.id
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := WaitVerifying } }
 
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, the start its entry owes or holds there carrying `why`: where `place`
