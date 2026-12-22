@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -332,7 +333,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	natsURL := workflowNATS(t)
 	kube := newIssueSandboxAPI()
 	kube.serve(t)
-	cfg := workflowConfig(t, natsURL)
+	cfg := workflowConfigOn(t, natsURL, controllerSandboxDispatch)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	apiSocket := takeHeldSocket(t, net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.Port)))
@@ -372,6 +373,28 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 	// the shutdown's own lines.
 	t.Cleanup(r.printLogsOnFailure)
 	return r
+}
+
+// controllerSandboxDispatch is workflowDispatch that also answers the project's outage writes
+// (POST /api/v2/projects/<project>/legion-outages and what follows that path), as Dispatch does.
+// The rig runs no Envoy listener, so the controller's tick notice fails, and the notice core joins
+// that failure to the project's outage item.
+func controllerSandboxDispatch(t *testing.T, project string) string {
+	t.Helper()
+	outages := "/api/v2/projects/" + project + "/legion-outages"
+	return workflowDispatchWith(t, project, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != outages && !strings.HasPrefix(r.URL.Path, outages+"/") {
+			return false
+		}
+		if key := r.Header.Get(dispatch.IdempotencyKeyHeader); key != "" {
+			w.Header().Set(dispatch.IdempotencyKeyHeader, key)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(map[string]string{"issue": project + "-1"}); err != nil {
+			t.Errorf("answer the outage write %s %s: %v", r.Method, r.URL.Path, err)
+		}
+		return true
+	})
 }
 
 // boot runs the daemon on the rig's configuration as it stands, returning once it answers
