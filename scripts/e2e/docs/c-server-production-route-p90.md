@@ -71,6 +71,7 @@ A `gcloud` read that succeeds passes its error output, such as a warning, throug
 
 ## Its test
 
-`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints for each route's query the JSON list of entries a row gives it (entries of the text form, of the JSON form, a mixed list, and near misses) and records the arguments it was given, so a row checks the whole filter each read sends.
-Its rows hold the nearest rank, for each percentile and for a database column, at sizes where an index of round(p × (n − 1)) picks another value (one rank low for the 90th percentile of 26, 28 and 29 values and the 99th of 70, one rank high for the 50th of 28); the limit; a `gcloud` that fails and one that cannot start; the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`; and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
+`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints for each route's query the JSON list of entries a row gives it (entries of the text form, of the JSON form, a mixed list, and near misses) and records the arguments it was given.
+Its rows check nearest-rank percentiles, including when some lines omit database values; incomplete reads at the entry limit; `gcloud` failures; lines without a numeric elapsed time; that the text form, the JSON form and a mixed list read alike; and that the captured text line and the captured JSON line count together.
+One row also checks that each query uses its route's window and project, and that the output matches the earlier format.
 `bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.

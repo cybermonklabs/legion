@@ -308,6 +308,9 @@ function requestLog({ fields, entry, message: lineMessage }: LogFields): Request
       case ROUTES.ask:
         if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
         break;
+      case ROUTES.comment:
+        if (!text(/^\/api\/v1\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        break;
       case ROUTES.artifactComments:
         if (!text(/^\/api\/v1\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
         break;

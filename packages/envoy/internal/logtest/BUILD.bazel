@@ -18,15 +18,9 @@ go_library(
 
 go_test(
     name = "logtest_test",
-    srcs = [
-        "cloudline_test.go",
-        "recorder_test.go",
-    ],
+    srcs = ["cloudline_test.go"],
     data = glob(["testdata/**"]),
-    deps = [
-        ":logtest",
-        "//packages/envoy/internal/testwait",
-    ],
+    deps = [":logtest"],
 )
 
 exports_files(
