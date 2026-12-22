@@ -396,6 +396,8 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
+A lower layer that may be ready but whose readiness was not read leaves those ranks unread, so a layer above it that is not in the queue is never free: it is held, or it is not judged and names that layer's unread fact.
+A layer that a read fact keeps from being ready, such as a required check that failed at its head or no approval, changes nothing.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
 The window recomputes this on each pass.

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The merge window no longer frees a layer of a stack while a layer below it may be ready but
+  its readiness was not read. A stack is judged at the ranks of its ready layers, so an unread
+  layer leaves those ranks unread: each layer above it that is not in the queue is now held, or
+  Not judged on that layer's unread fact, where it could be judged free at its own rank before.
+  A layer that a read fact keeps from being ready (a required check that failed at its head, or
+  no approval) changes no verdict, and nothing changes where every layer's readiness was read.
+time: 2026-12-22T18:45:56Z
+custom:
+    Issue: stack-unread-layer

@@ -222,6 +222,11 @@ type window struct {
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
 	runSources [][]int
+	// readyUnread is whether each pull request may be ready but its readiness names a fact not
+	// read: no fact read settles it not ready (settledNotReady), and it holds a queue place or the
+	// approval evidence of its repository's mode, either of them perhaps not read
+	// (approvalEvidence).
+	readyUnread []bool
 	// atHead is the places of the pull requests at each head.
 	atHead map[string][]int
 	// flying is whether each pull request is a member of a group of the merge bot in flight at
@@ -238,7 +243,7 @@ func newWindow(s Snapshot) *window {
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
 	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), readyUnread: make([]bool, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
@@ -256,9 +261,11 @@ func newWindow(s Snapshot) *window {
 			}
 		}
 		w.priority[i] = w.approvalRank(p, w.readiness[i])
-		if settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks) {
+		settled := settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
+		if settled {
 			w.priority[i] = rankExcluded
 		}
+		w.readyUnread[i] = w.readiness[i].Unread != "" && !settled && (p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p))
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.sources[i].judged = []int{i}
@@ -879,7 +886,10 @@ func (w *window) unreadFact(q int) (string, string) {
 // judge is subject i's verdict before subjects at a shared head are combined. A subject of a
 // repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
 // with the repository's unread-since text first so the title remains stable. A repository not
-// read yet is Not judged within the bound; a queued subject stays queued either way.
+// read yet is Not judged within the bound; a queued subject stays queued either way. A layer below
+// the subject in its run that may be ready, its readiness not read (readyUnread), leaves the ranks
+// the run is judged at (runRanks) not read, so the subject, as with its own readiness not read, is
+// Not judged at best, on that layer's fact.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
@@ -910,6 +920,11 @@ func (w *window) judge(i int, a Answers) judgement {
 		unread.add(reason, "")
 	}
 	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
+	for _, layer := range w.chain[i][:len(w.chain[i])-1] {
+		if w.readyUnread[layer] {
+			unread.add(w.readiness[layer].Unread, w.readiness[layer].Cause)
+		}
+	}
 	subjectUnread := len(unread.names) > 0
 	asked := w.questions(i)
 	var holders []Holder
