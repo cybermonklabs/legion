@@ -56,21 +56,17 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	}
 }
 
-// Under a role file's `mode: replace`, the file takes the place of the role's own parts, and a
-// launch keeps of Legion's text the parts its role shares, which tell it its task, its handoff and
-// its `legion` operations, each whole. The architect has its own replace test because it keeps
-// its operations part as well. Other issue roles keep the pod part then the common part. The
-// controller keeps the common part then its launch part, not its own part.
 func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)
 	for _, role := range ComposedRoles() {
-		if role == claim.RoleArchitect {
-			continue
-		}
 		t.Run(string(role), func(t *testing.T) {
 			parts, err := composer.ComposeReplaced(role)
-			checkJoins(t, source, parts.RolePromptPaths, err, []string{podPart, commonPart})
+			want := []string{podPart, commonPart}
+			if role == claim.RoleArchitect {
+				want = []string{"architect-operations.md", "pod.md", "common.md"}
+			}
+			checkJoins(t, source, parts.RolePromptPaths, err, want)
 		})
 	}
 	for _, row := range controllerRows {

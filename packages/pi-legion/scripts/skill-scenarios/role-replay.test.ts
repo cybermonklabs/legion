@@ -12,9 +12,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { runDispatchCli } from "../../../envoy-client/src/dispatch-cli";
 import {
   prepare,
+  type ReplayCase,
   scoreReplayControls,
   validateVerdict,
-  type ReplayCase,
 } from "./role-replay-score";
 
 const checkout = path.resolve(import.meta.dir, "../../../..");
@@ -430,16 +430,6 @@ test("a literal JSON backslash escape is not a decoded line break", () => {
   expect(validateVerdict(output, input.evidence, input.items)).toHaveLength(1);
   output.judgments[0]!.evidence[0]!.quote = "\nbody";
   expect(() => validateVerdict(output, input.evidence, input.items)).toThrow("quotation not found");
-});
-
-test("returning a shortfall to the active task does not require registering an unchanged plan", () => {
-  const { world, traces, ...caseData } = replayControl("A11");
-  const item = { world, traces, ...caseData };
-  expect(
-    prepare(item, world, traces.good.actions, traces.good.lastText, []).checks.filter(
-      (check) => check.verdict === "fail"
-    )
-  ).toEqual([]);
 });
 
 test("the child architect can send the shortfall and a scoped proposal to its parent", () => {

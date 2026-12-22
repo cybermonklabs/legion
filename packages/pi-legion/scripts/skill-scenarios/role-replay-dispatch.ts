@@ -1,5 +1,4 @@
 #!/usr/bin/env -S bun --no-install
-import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import type * as DispatchCli from "../../../envoy-client/src/dispatch-cli";
@@ -7,6 +6,7 @@ import type * as DispatchCommand from "../../../envoy-client/src/dispatch-comman
 import type * as DispatchFiles from "../../../envoy-client/src/dispatch-file-text";
 import type * as DispatchOwner from "../../../envoy-client/src/dispatch-owner";
 import { artifactSlug } from "./dispatch-model";
+import { hex, text } from "./replay-values";
 
 const replayUrl = "https://replay.invalid";
 
@@ -56,10 +56,6 @@ type BoardWrite = {
   labels_add?: string[];
 };
 type Reply = { code: number; stdout?: string; stderr?: string };
-
-function text(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
 
 function absoluteSetting(name: string): string {
   const value = process.env[name];
@@ -154,7 +150,7 @@ export function readReplayDocuments(world: Pick<World, "issue" | "documents">, r
     : [];
   return fixtures.map((doc) => {
     const slug = artifactSlug(doc.name);
-    const digest = createHash("sha256").update(`${key}/${slug}`).digest("hex");
+    const digest = hex(`${key}/${slug}`);
     const id =
       doc.id && /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(doc.id)
         ? doc.id
@@ -490,9 +486,8 @@ async function main(args: string[]): Promise<Reply> {
       };
     }
 
-    // The argument metadata and the CLI verdict must see the same bytes, especially for stdin.
     const reads = new Map<string, { text: string } | { error: unknown }>();
-    const readText = (path: string): string => {
+    const readArgumentTextOnce = (path: string): string => {
       let read = reads.get(path);
       if (read === undefined) {
         try {
@@ -505,7 +500,9 @@ async function main(args: string[]): Promise<Reply> {
       if ("error" in read) throw read.error;
       return read.text;
     };
-    const parsed = outside ? { kind: "help" as const } : parseCommand(args, { readText });
+    const parsed = outside
+      ? { kind: "help" as const }
+      : parseCommand(args, { readText: readArgumentTextOnce });
     const fields = parsed.kind === "call" ? parsed.args : {};
     row.fields = fields;
     const refText = text(fields.ref);
@@ -543,7 +540,7 @@ async function main(args: string[]): Promise<Reply> {
       },
       {
         cwd: process.cwd(),
-        readText,
+        readText: readArgumentTextOnce,
         stdout: (output) => {
           stdout += output;
         },

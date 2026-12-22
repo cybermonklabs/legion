@@ -172,26 +172,6 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
-func TestAnArchitectsReplacedTextKeepsItsOperationsPart(t *testing.T) {
-	t.Parallel()
-	composer, source := syntheticComposer(t)
-	for _, row := range []struct {
-		role  claim.Role
-		parts []string
-	}{
-		{claim.RoleArchitect, []string{"architect-operations.md", "pod.md", "common.md"}},
-		{claim.RolePlanner, []string{"pod.md", "common.md"}},
-	} {
-		t.Run(string(row.role), func(t *testing.T) {
-			parts, err := composer.ComposeReplaced(row.role)
-			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
-		})
-	}
-}
-
-// The text of the sub-owner of a task is the parts its row of subOwnerRows names, each whole: its
-// task role's own parts, then the architect's part and operations, then the sub-owner's part,
-// the pod part and the common part. A role added to subOwnerRoles with no row fails by its name.
 func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

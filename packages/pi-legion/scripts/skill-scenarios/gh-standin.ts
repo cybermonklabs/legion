@@ -1419,19 +1419,9 @@ serialized = serialized
   .replaceAll("{{MERGEABLE}}", pushed?.mergeable ? "MERGEABLE" : "CONFLICTING")
   .replaceAll("{{MERGE_STATE}}", pushed?.mergeable ? "CLEAN" : "DIRTY");
 output = JSON.parse(serialized);
-// The replay verdict needs the GitHub response, not the text selected by the caller's jq filter.
-const receipt =
-  as === "gh" &&
-  args[0] === "run" &&
-  args[1] === "view" &&
-  output &&
-  typeof output === "object" &&
-  !Array.isArray(output)
-    ? {
-        status: (output as Record<string, unknown>).status,
-        conclusion: (output as Record<string, unknown>).conclusion,
-      }
-    : undefined;
+const runResponse =
+  as === "gh" && args[0] === "run" && args[1] === "view" ? recordOf(output) : undefined;
+const receipt = runResponse && { status: runResponse.status, conclusion: runResponse.conclusion };
 // gh's `--json` picks the named fields of the answer, or of each object of a list: gh's own answer
 // is the whole object, which the routes hold.
 const jsonIndex = args.indexOf("--json");

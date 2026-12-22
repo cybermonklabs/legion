@@ -20,7 +20,13 @@ import {
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
-import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
+import {
+  isScoredScenario,
+  ROLE_REPLAY_GROUPS,
+  roleReplayControlArms,
+  SCORED_SCENARIOS,
+  type ScoredScenario,
+} from "./scored-scenarios";
 
 /** Every scenario score.ts scores from a batch (`rig.sh batch`, cmd_batch's list). */
 export const BATCH_SCENARIOS = [
@@ -97,19 +103,13 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   ...FORWARD_WORLDS,
 };
 
-/** A run's name read into its fields. */
 export const ROLE_REPLAY_ARMS = [
   "old",
   "new",
-  ...["shared", "architect", "controller", "workers"].flatMap((group) => [
-    `ctl-${group}`,
-    `loss-${group}`,
-  ]),
+  ...ROLE_REPLAY_GROUPS.flatMap(roleReplayControlArms),
 ] as const;
 export interface RunFields {
   readonly scenario: string;
-  /** Its case: one of RUN_CASES[scenario], "" for a scenario whose runs carry none, and undefined
-   * for a name of a scenario of RUN_CASES that names none of its cases. */
   readonly case: string | undefined;
 
   readonly label: string;

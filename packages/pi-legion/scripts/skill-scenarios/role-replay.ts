@@ -4,9 +4,9 @@ import { runDaemonPane } from "./daemon-pane";
 import { RIG_WORLD } from "./rig-world";
 import { type ReplayCase, scoreReplayCommand } from "./role-replay-score";
 import { ROLE_REPLAY_ARMS, runFields } from "./run-names";
+import { isRoleReplayGroup } from "./scored-scenarios";
 import { contentText, modelFailure, session } from "./transcript";
 
-const GROUPS = ["shared", "architect", "controller", "workers"];
 const WORKERS = ["planner", "implementer", "tester", "reviewer", "merger"];
 const POOL = path.join(import.meta.dir, "worlds/role-replay/cases.json");
 type Row = Record<string, unknown>;
@@ -35,7 +35,7 @@ const rows = (file: string): Row[] =>
         .map((line) => JSON.parse(line));
 
 function casesIn(pool: ReplayCase[], group: string | undefined, id: string | undefined) {
-  if (group && !GROUPS.includes(group)) throw new Error(`unknown replay group ${group}`);
+  if (group && !isRoleReplayGroup(group)) throw new Error(`unknown replay group ${group}`);
   if (!group && !id)
     throw new Error("set SKILL_SCENARIOS_ROLE_REPLAY_CASE or SKILL_SCENARIOS_ROLE_REPLAY_GROUP");
   const selected = pool.filter(
@@ -457,7 +457,8 @@ async function main([command, ...args]: string[]) {
   if (command === "production" && args.length >= 1) return production(args[0]!, args.slice(1));
   if (command === "arm" && args.length === 1) {
     const arm = process.env.SKILL_SCENARIOS_ROLE_REPLAY_ARM || args[0]!;
-    if (!ROLE_REPLAY_ARMS.includes(arm)) throw new Error(`unknown replay arm ${arm}`);
+    if (!ROLE_REPLAY_ARMS.some((candidate) => candidate === arm))
+      throw new Error(`unknown replay arm ${arm}`);
     return void console.log(arm);
   }
   const pool = json(POOL) as ReplayCase[];

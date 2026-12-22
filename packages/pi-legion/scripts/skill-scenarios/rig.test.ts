@@ -348,6 +348,8 @@ cmd_batch_scored "$2" 1 old`,
       {
         SKILL_SCENARIOS_SMOKE: "1",
         SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_CASES: "held-case",
+        SKILL_SCENARIOS_CASE_FAMILY: "claude",
         SKILL_SCENARIOS_ROLE_REPLAY_CASE: "A01",
       }
     );

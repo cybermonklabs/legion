@@ -171,6 +171,18 @@ export const SCORED = {
     labelSkill: null,
   },
 } as const satisfies Record<string, ScoredFacts>;
+
+export const ROLE_REPLAY_GROUPS = ["shared", "architect", "controller", "workers"] as const;
+export type RoleReplayGroup = (typeof ROLE_REPLAY_GROUPS)[number];
+
+export function isRoleReplayGroup(value: unknown): value is RoleReplayGroup {
+  return ROLE_REPLAY_GROUPS.some((group) => group === value);
+}
+
+export function roleReplayControlArms(group: RoleReplayGroup) {
+  return [`ctl-${group}`, `loss-${group}`] as const;
+}
+
 export type ScoredScenario = keyof typeof SCORED;
 /** The scored scenarios, in SCORED's order. */
 export const SCORED_SCENARIOS: readonly string[] = Object.keys(SCORED);

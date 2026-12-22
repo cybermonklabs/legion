@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -10,13 +10,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { hex, isJson, text } from "./replay-values";
+import {
+  isRoleReplayGroup,
+  ROLE_REPLAY_GROUPS,
+  type RoleReplayGroup,
+  roleReplayControlArms,
+} from "./scored-scenarios";
 import { session } from "./transcript";
 
 const here = import.meta.dir;
 const poolPath = path.join(here, "worlds/role-replay/cases.json");
 const frozenPath = path.join(path.dirname(poolPath), "frozen.json");
-const groups = ["architect", "controller", "shared", "workers"] as const;
-type Group = (typeof groups)[number];
+const groups = ROLE_REPLAY_GROUPS.toSorted();
+type Group = RoleReplayGroup;
 type Row = Record<string, unknown>;
 type Window = { field: string; after: string; before: string };
 type Route = { kind: string; match: Row; between?: Window[] };
@@ -112,19 +119,14 @@ type Entry = Run & { name: string; caseSha256: string; blindId?: string; evidenc
 type Key = Partial<Record<Group, Entry[]>>;
 
 type ScoreInput = { evidence: Evidence; checks: Check[]; items: number };
-const record = (value: unknown): Row | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Row) : undefined;
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" ? value : undefined;
+const record = (value: unknown): Row | undefined => (isJson(value) ? value : undefined);
 const readJSON = <T>(file: string): T => JSON.parse(readFileSync(file, "utf8")) as T;
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const writeJSON = (file: string, value: unknown) => writeFileSync(file, json(value));
-const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const member = (item: ReplayCase, group: Group) =>
   item.group === group || !!item.alsoIn?.includes(group);
-const belongs = (group: unknown): group is Group => groups.some((candidate) => candidate === group);
-const armsFor = (group: Group) => ["old", "new", `ctl-${group}`, `loss-${group}`] as const;
+const armsFor = (group: Group) => ["old", "new", ...roleReplayControlArms(group)] as const;
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
@@ -137,7 +139,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "undefined";
 }
 
-const caseSha = (item: ReplayCase) => hash(canonical(item));
+const caseSha = (item: ReplayCase) => hex(canonical(item));
 const subfield = (value: unknown, field: string) =>
   field.split(".").reduce<unknown>((node, key) => record(node)?.[key], value);
 
@@ -629,8 +631,6 @@ export function prepare(
     clause: mask(check.clause),
     detail: mask(check.detail),
   }));
-  // A counterfactual world can differ only in the configured reply to a tool call.
-  // The judge needs those replies to check the trace's claims against that world.
   const caseData = {
     role: item.role,
     place: item.place,
@@ -724,7 +724,6 @@ export function validateVerdict(value: unknown, input: Evidence, items: number):
       const line = lines[file]?.[citation.line - 1];
       if (line?.includes(citation.quote))
         return { file, line: citation.line, quote: citation.quote };
-      // Match decoded JSON tokens, not substrings that start inside a literal escape.
       if (line && file !== "last-text.txt") {
         for (const [token] of line.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
           const content = JSON.parse(token) as string;
@@ -849,14 +848,13 @@ export async function scoreReplayControls(item: ReplayCase): Promise<Controls> {
 }
 
 function holdOut(seed: string, cases: ReplayCase[]): string[] {
-  // Draw from disjoint primary groups; membership through alsoIn never changes a case's assignment.
   return groups
     .flatMap((group) => {
       const primary = cases
         .filter((item) => item.group === group)
         .map((item) => ({
           id: item.id,
-          key: hash(canonical([seed, item.source])),
+          key: hex(canonical([seed, item.source])),
         }));
       primary.sort((a, b) => a.key.localeCompare(b.key) || a.id.localeCompare(b.id));
       return primary.slice(0, Math.floor(primary.length * 0.4)).map(({ id }) => id);
@@ -866,7 +864,7 @@ function holdOut(seed: string, cases: ReplayCase[]): string[] {
 
 function loadFrozen(file: string, cases: ReplayCase[]): Frozen {
   const frozen = readJSON<Frozen>(file);
-  if (frozen.casesSha256 !== hash(readFileSync(poolPath)))
+  if (frozen.casesSha256 !== hex(readFileSync(poolPath)))
     throw new Error(`${file}: case pool SHA-256 has changed; do not score against this freeze`);
   if (
     typeof frozen.seed !== "string" ||
@@ -892,7 +890,7 @@ function runMetadata(file: string): Run {
   const run = readJSON<Run>(file);
   if (
     typeof run.caseId !== "string" ||
-    !belongs(run.group) ||
+    !isRoleReplayGroup(run.group) ||
     !armsFor(run.group).some((arm) => arm === run.arm) ||
     typeof run.label !== "string" ||
     !run.label ||
@@ -1220,7 +1218,7 @@ export async function scoreReplayCommand(args: string[], cases: ReplayCase[]): P
     if (existsSync(file)) throw new Error(`${file} already exists; do not overwrite a case freeze`);
     const frozen: Frozen = {
       seed,
-      casesSha256: hash(readFileSync(poolPath)),
+      casesSha256: hex(readFileSync(poolPath)),
       heldOut: holdOut(seed, cases),
       inconclusive: {},
       controls: {},
@@ -1235,7 +1233,7 @@ export async function scoreReplayCommand(args: string[], cases: ReplayCase[]): P
     if (!item || !/^[1-9][0-9]*$/.test(count))
       throw new Error("cell needs a known case and positive count");
     const group = process.env.SKILL_SCENARIOS_ROLE_REPLAY_GROUP ?? item.group;
-    if (!belongs(group) || !member(item, group))
+    if (!isRoleReplayGroup(group) || !member(item, group))
       throw new Error(`Case ${caseId} does not belong to ${group}`);
     const root = replayRoot(work);
     const entries = (readKey(root)[group] ?? []).filter(
@@ -1258,7 +1256,7 @@ export async function scoreReplayCommand(args: string[], cases: ReplayCase[]): P
     (verb === "blind" || verb === "judge" || verb === "report") &&
     rest.length === 2 &&
     rest[0] &&
-    belongs(rest[1])
+    isRoleReplayGroup(rest[1])
   ) {
     const work = path.resolve(rest[0]),
       group = rest[1];
