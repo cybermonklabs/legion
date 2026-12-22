@@ -953,7 +953,7 @@ principal holds, live or lapsed, that no declared handover names (`BROKER_SESSIO
 whose names are moving sessions' ids), and that the configuration neither fixes nor reserves. A
 name of any other shape, such as a role name, is no child. The first such trade binds the name in
 `pod_session_registrars` to that registration's registrar, and records the pod and the session
-it is a child of (migration 0067). From then on the name is that pod's: the pod trades under it
+it is a child of (migration 0068). From then on the name is that pod's: the pod trades under it
 while its registration of that session is live, and another pod is refused it,
 `pod_session_not_registered:`. So a child ends with its pod's registration: a release or a lapse
 of that registration refuses every child of it, a registration of the pod for another session
@@ -1100,7 +1100,7 @@ only once no broker replica of an older build takes registrations, because such 
 neither checks the binding nor sets the registrar, and another daemon's write through it can
 extend a lapsed registration that the daemon a name is bound to wrote, which the newer replicas'
 exchange then honours.
-Rolling the broker back past the release that brought migration 0067 ends every session pod's
+Rolling the broker back past the release that brought migration 0068 ends every session pod's
 child sessions and admits nothing more: an older broker reads a child's binding as an ordinary
 binding with no registration, so it refuses each child's trade `pod_session_not_registered:`,
 which the client trades again on. The migration's trigger stays and clears a child's marks at

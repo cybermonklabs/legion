@@ -8,7 +8,7 @@ body: |-
   Oh My Pi mints a session id (a lowercase UUID) that no registrar has bound, no registration and
   no declared handover names, and no principal holds, while the pod holds exactly one live
   registration that names no key (a session pod's own session), and binds the name to that
-  registration's registrar as that pod's child (migration 0067). The child's token names the pod's
+  registration's registrar as that pod's child (migration 0068). The child's token names the pod's
   own subject, person and projects, it trades only while that registration is live, another pod is
   refused its name, its claim takes no name another principal holds, and its token never gains
   `issue-create`. Any registration of the name, by a broker of any build, ends the child and frees

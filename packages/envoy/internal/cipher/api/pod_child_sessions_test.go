@@ -289,7 +289,7 @@ func TestAChildSessionTakesOnlyANameNobodyHasUsed(t *testing.T) {
 }
 
 // TestAnOlderReplicasRegistrationOfAChildsIdEndsTheChild: while the broker rolls, a replica of a
-// build before migration 0067 writes a registrar's registration of a child's id knowing nothing of
+// build before migration 0068 writes a registrar's registration of a child's id knowing nothing of
 // the binding's child marks. Daemon A registers pod P for S, and P trades under its child C. A's
 // registration of pod Q for C then lands through an older replica, written here by hand as that
 // build writes it: a row of oauth_pod_sessions naming A, and no write of the binding. The row's

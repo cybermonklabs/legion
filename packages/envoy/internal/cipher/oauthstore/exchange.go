@@ -442,7 +442,7 @@ type PodEvidence struct {
 // verified with no Issuer, both are cleared, so no earlier pod's evidence outlives a write of a
 // pod whose issuer the broker could not name. Old broker writers omit those columns and neither
 // require nor erase them. The row's write itself clears the binding's child pod and parent session
-// (migration 0067's trigger, PodSessionChild): a registrar's registration of a name a session
+// (migration 0068's trigger, PodSessionChild): a registrar's registration of a name a session
 // pod's child bound makes it an ordinary binding of that registrar's, so the registration alone
 // decides which pods write under it.
 func (s *Store) RegisterPodSession(ctx context.Context, registrar string, verified PodEvidence, podUID, session, jkt string, generation int64) (PodSessionRegistration, error) {
@@ -655,7 +655,7 @@ func (s *Store) PodSessionRegistered(ctx context.Context, podUID, session, jkt s
 // is admitted under the parent's registrar. A name with any other binding is refused: it belongs to
 // the registrar that bound it, and only that registrar's registration of a pod admits the pod. Any
 // write of a registration of the name, of any pod and by a broker of any build, clears the child
-// marks (migration 0067's trigger on oauth_pod_sessions), so a name a registrar has registered is
+// marks (migration 0068's trigger on oauth_pod_sessions), so a name a registrar has registered is
 // no child again, also once that registration lapses and is swept. A name with no binding is
 // admitted only when nothing has used it: no principal holds it, live or lapsed
 // (oauth_session_bindings, which a box's and every other trade's claim writes), and no pod has a
