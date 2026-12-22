@@ -408,7 +408,7 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
 `corerun/workflowcore/events.go:126-160`), no held start a merge's (`NoMergeWaits`, kept beside `RunsApart` so the
 contract keeps its shape for the proofs that read its parts by position), and every need naming a task of the plan
-(`plan.Validate` refuses a `needs` word that names no task). -/
+(`plan.Validate` refuses a `needs` word that names no task, `packages/daemon/internal/plan/validate.go:297-300`). -/
 def ContractBase (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
