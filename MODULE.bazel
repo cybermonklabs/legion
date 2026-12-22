@@ -1024,8 +1024,8 @@ http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_
 http_file(
     name = "owner_client_archive",
     downloaded_file_path = "owner-client.tar.gz",
-    sha256 = "9f91dfb017a53249b3aa7d713e66622d1d6d1d917c1aac090244cca5306f801f",
-    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/1ce4023779d7c834ab06514a97b948d4ed34a27b"],
+    sha256 = "c1fe8554c9ebafd658ce794294e140c59dd4084920f24a80bdadb46fba163f52",
+    urls = ["https://codeload.github.com/cybermonklabs/legion/tar.gz/f497fcca64d5e445134391e829bdbe1ea206efcd"],
 )
 
 owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
