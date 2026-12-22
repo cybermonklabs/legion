@@ -25,6 +25,8 @@
             <grants>
                 <query>GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* WITH GRANT OPTION</query>
                 <query>GRANT CREATE ROLE, CLUSTER ON *.*</query>
+                <query>GRANT ALTER ROLE ON legion_reader</query>
+                <query>GRANT ALTER ROLE ON legion_dispatch_reader</query>
             </grants>
         </legion_schema>
         <legion_connect>

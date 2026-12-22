@@ -91,7 +91,7 @@ const keptBytesPerRowAtMost = 96
 // costs at most keptBytesPerRowAtMost bytes a row. The test logs the measured bytes a row and the
 // heap the consumer's budget of rows takes at that cost, which the pull request records.
 //
-// Not parallel: it reads the process's heap, which another test's allocations would move.
+//nolint:paralleltest // it reads the process's heap, which another test's allocations would move.
 func TestTheKeptInputsCostWhatTheBudgetSays(t *testing.T) {
 	from := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	before := heapInUse()
