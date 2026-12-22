@@ -3,6 +3,7 @@
 -- replaces: 20261101182447_document_search.up.sql sha256:2e1fdfe5dbb7e9f13287d0bf8094bcf85bf91145a4c8fc45f7bf3bb079e5d948
 -- replaces: 20261101182447_document_search.up.sql sha256:8fa604915a1c378399c69e9d34d79be5f9f8df050b781fce248374d04d5a8f59
 -- replaces: 20261101182447_document_search.up.sql sha256:e7ea01d05918bc2caea2bee6db466d28fb6083a4c2e96dd1313b20c9b9075ea8
+-- replaces: 20261101182447_document_search.up.sql sha256:6095fa01d7bbfcda784a65c29573c2b18b1b0614c14d149606a8f9f419cbaeda
 -- One row for each document, holding the search vector of its latest version, with a GIN index
 -- over that vector. Before it, search's document arm tested every document's latest version
 -- through a lateral join over artifacts, because artifact_versions.search has no
@@ -18,8 +19,10 @@
 -- vector the index is on. A document's project, kind and issue come from a join to artifacts.
 --
 -- No foreign key to artifacts or artifact_versions: creating this table locks neither existing
--- table. When written, a foreign key would also have subjected the referenced table to the
--- then-current migration-size policy.
+-- table. When this migration was written, the pre-deploy census sized each table a `references`
+-- points at, and a migration holding a create table was not exempt from its size limit, so a key
+-- to artifact_versions, above that limit, would have refused every deploy carrying this
+-- migration. Dispatch has no pre-deploy census now.
 --
 -- No trigger deletes a row of this table. Nothing is lost without a foreign key to artifacts:
 -- every reader of this table joins artifacts on a.kind = 'doc', so a row whose document no longer
@@ -29,9 +32,6 @@
 -- The table is `document_search (artifact_id, number, created_at, search)` and its GIN index is
 -- `document_search_vector`. Before the release the related-item check and the related-terms probe
 -- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`.
---
--- When written, the migration preflight did not exempt CREATE TABLE; this explains the
--- historical separation.
 --
 -- Both statements lock only the new table, which other sessions cannot reach before commit; they
 -- lock neither `artifacts` nor `artifact_versions`. The new table is empty and the migration

@@ -14,9 +14,9 @@
 --   answered    false when the listener failed or did not answer: every route then reads unknown
 --               and the agents list answers 503 on every process until expires_at, rather than
 --               each process waiting out the listener's silence of its own.
---   sessions    the live sessions as the listener listed them, each an envoy.Session (session_id,
---               title, dir, machine_id, host, roles, capabilities, last_seen); '[]' when not
---               answered.
+--   sessions    the sessions as the listener listed them, live and unresponsive alike
+--               (envoy.Client.Sessions asks with include=unresponsive), each an envoy.Session
+--               (envoy/client.go) with its state; '[]' when not answered.
 --   sent_at     when the call that got this answer was sent, by the database's clock. An answer
 --               is stored only over an older one (`where route_roster.sent_at < excluded.sent_at`),
 --               so a slow call that answers after a later one never replaces the newer answer.
@@ -32,6 +32,7 @@
 -- agree on a route and on the agents list. Rolling back past it is an
 -- image rollback alone.
 -- replaces: 0159_route_roster.up.sql sha256:fe220ed46c2d5627651c7498e32f39b81c976de7d9650190a5bc448f242c455f
+-- replaces: 0159_route_roster.up.sql sha256:e8cd5e5d14897a6be268995ada57b49e13cd0609a8bcd507f0ad9893a82158b5
 create table route_roster (
     id boolean primary key default true check (id),
     answered boolean not null,

@@ -14,9 +14,9 @@
 -- 3337 MB, 200,000 versions, 40,000 documents), with every row it wrote uncommitted for those
 -- 35.5 s. 20261101182454's trigger is live by the time it runs, so a version write to a document
 -- the statement had already written ran `insert … on conflict (artifact_id) do update` on that
--- key and waited for the whole statement. That writer holds its issue row (`for no key update`)
--- and its document's room for the whole wait, every other write on that issue queues behind it,
--- and an API writer sets no lock_timeout. A committed batch holds such a key for one batch
+-- key and waited for the whole statement. That writer held its issue row (`for no key update`)
+-- and its document's room for the whole wait, every other write on that issue queued behind it,
+-- and an API writer set no lock_timeout. A committed batch holds such a key for one batch
 -- instead.
 --
 -- One row, as 0154's cursor is one row, and the same singleton primary key keeps it one.
@@ -29,6 +29,7 @@
 -- `document_search_backfill` inserts one progress row and locks only the table it creates.
 -- replaces: 20261101182501_document_search_backfill.up.sql sha256:d25090c2d9b4857ddb01a0e02ba6dafb31e484075759b65b652e4db80f9bc242
 -- replaces: 20261101182501_document_search_backfill.up.sql sha256:bc5ec13047391e181d50673a03636880d8c399c8dd88cb0f963e9f366e498c0d
+-- replaces: 20261101182501_document_search_backfill.up.sql sha256:f95afb3c86527eef8a1ea1e058bed18fd8fbc5234e3ebf7b56922ad3ced9b6cf
 -- The old fill read `insert … select distinct on (artifact_id) … from
 -- artifact_versions where markdown is not null order by artifact_id, number desc`. A later release
 -- moved the version writer to the issue's owner lock (`store.LockOwner`); the writer described

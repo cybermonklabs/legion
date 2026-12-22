@@ -12,14 +12,19 @@
 --   check_block_id     the check block's id within it.
 --   check_version      document_blocks.changed_version of that block when the result was
 --                      recorded: the document version whose words the result proves.
---   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read
---                      compares it with the block's digest now: a check whose words changed
---                      since makes every result recorded against the older words older too.
---   role               who recorded it (implementer, tester, reviewer): at most 32 characters
---                      of [a-z-], the grammar the pull-request body line prints.
+--   check_sha256       document_blocks.text_sha256 of that block at the same moment. A read of
+--                      the results compares it and check_version with the block's digest and
+--                      changed version now: where both differ, the check's words moved since,
+--                      and the read answers check_words_moved true on each result recorded
+--                      against the older words (api/results_comparison.go checkWordsMoved). A
+--                      read at a cut leaves check_words_moved out.
+--   role               who recorded it (implementer, tester, reviewer). This migration's check
+--                      takes at most 32 characters of [a-z-]; later migrations changed the check
+--                      (below). The pull-request body line prints a stored role as written.
 --   surface, run       where a person reaches the change and the command that proved it.
 --   observed           what the command printed.
---   commit_sha         the 40-hex commit the check ran at.
+--   commit_sha         the commit the check ran at: 40 hex digits as this migration checks it;
+--                      20261221052955 also admits a SHA-256 repository's 64 (commitid.Valid).
 --   negative_control   the deliberately broken input and the refusal seen.
 --   failed, skipped, excluded
 --                      how many cases the run failed, skipped and excluded; a pass counting any
@@ -27,28 +32,40 @@
 --   verdict            'pass' or 'fail'.
 --   screenshots        dispatch:// references to image documents of the recording issue or of
 --                      the check's issue.
---   session, actor     the session that recorded it ('' for a person) and the actor as stored
---                      everywhere else.
+--   session, actor     the session that recorded it ('' for a person) and the actor as jsonb
+--                      (model.Actor), the shape events.actor holds. Some tables, such as
+--                      write_suggestions and related_checks, store an actor as actor_kind and
+--                      actor_id text instead.
 --   event_seq          the seq of the result.recorded event on the check's issue, so a reader
 --                      can find the event a row was written by.
 -- Nothing updates a row: a result is a record of one run, and another run is another row.
 --
--- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one
+-- A new table: nothing existing is read or rewritten. Its foreign keys take SHARE ROW EXCLUSIVE
+-- on issues and artifacts until the commit, so a write of either table waits for the commit and a
+-- read does not. The runner's first lock, SHARE UPDATE EXCLUSIVE, covers both tables too and
+-- conflicts with no plain read or write (`internal/pgmigrate/doc.go`). The release before this
+-- one neither reads nor writes the table, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261102122200_check_results.up.sql sha256:b921c3fda08ec1a9b0b8e0a263704d01c5a9a2a82ac4a8f68a836ec0756afeae
 -- replaces: 20261102122200_check_results.up.sql sha256:53e9ec869c5a665ce2c313715f1f70931cd955c024a9c9d9340d1c69b8b456b0
+-- replaces: 20261102122200_check_results.up.sql sha256:e3da2d719281fb8ec66529f1b82c6add8276d53d49a193af4e927444a49c3820
 --
 -- From `20261128161114_check_results_no_role` on, `POST /api/v1/issues/{key}/results` stored the
 -- role the session held on the recording issue, or `""` for none; a row recorded before that kept
--- the role its request named.
+-- the role its request named. That migration widened `check_results_role_check` to take `''`, and
+-- `20261202192055_check_results_role_grammar` then held each row written from then on to `''` or
+-- a role legionclaim.IsRole takes.
 --
--- The read also compares the changed version: the check's words moved only where both it and the
--- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded
--- case.
+-- The table's own check refuses a `pass` that counts a failed, skipped or excluded case.
 --
--- `check_results_check` serves the Verification tab's read of one check's results newest first;
--- `check_results_issue` serves an issue's own reads.
+-- `check_results_check` serves the read of one Verification document's results that the
+-- Verification tab draws (GET /api/v1/issues/{key}/results), by check_artifact_id and ordered by
+-- check and then newest first (api/results_rows.go loadCheckResults). `check_results_issue` is
+-- keyed on issue_key. No read looks up one issue's results by issue_key or by check_issue_key, so
+-- the body's comment "for the issue's own reads", above the statement that creates that index,
+-- names reads the code does not make. The deploy fan-out (delivery/deploy_fan_out.go
+-- liveCheckIssues) reads both columns of unretracted results whose check_subject is production or
+-- graph, and joins them to the open issues after its cursor.
 create table check_results (
     id uuid primary key default gen_random_uuid(),
     issue_key text not null references issues (key) on delete cascade,

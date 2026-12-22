@@ -18,13 +18,20 @@
 -- No row is backfilled. A decisions document stored before the role existed keeps its null role.
 -- The slug fallback in documentRolePredicate and documentPlays and the next-version repair in
 -- storeArtifact read model.RoleDocumentSlugs, which names only `verification` and `plan`, so
--- neither reading nor uploading a version gives such a row the `decisions` role.
+-- none of them, on a read or on an upload of a version, gives such a row the `decisions` role.
+-- The decisions lookup is the exception: refs.DecisionsDocumentShape, which
+-- refs.DecisionsDocumentOf and docs' retiredDecisionsOwed read, matches a row with no role and
+-- the slug refs.RetiredDecisionsSlug, as decisions_documents() (20261117093337) does, so it reads
+-- such a row as a decisions document.
 -- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:bf4bc615f8a957a59f0f3f30114f2a9e95e4da5489128f1cbc02c5e2e0a0526c
 -- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:b6b45b268b3f496150a891c8107ed9e20fe12a6f1af4c08d2913eb95cb2525f2
+-- replaces: 20261105232931_artifact_decisions_role.up.sql sha256:17e3feae467e8fd7066922a4d9e56b636a777102a667241524e969f896525210
 --
 -- The partial unique index artifacts_issue_role (20261102110000) covers every non-null role, so it
--- now holds an issue to one decisions document, which is the one document the gate's step binds
--- to. artifacts_role_is_an_issue_document is untouched and holds the new role to an issue's
+-- now holds an issue to one decisions document, the one document the gate's `decisions` step
+-- bound to when this migration shipped. That step is retired: model.GatedStepsKnown does not
+-- name it, and the writes of gate lists and gate rows drop it (api's retiredDecisionsStep).
+-- artifacts_role_is_an_issue_document is untouched and holds the new role to an issue's
 -- markdown document, as it holds the other two.
 --
 -- Adding a check constraint scans artifacts under the ACCESS EXCLUSIVE lock this statement takes,

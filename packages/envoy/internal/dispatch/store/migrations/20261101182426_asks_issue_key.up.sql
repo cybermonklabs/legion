@@ -1,10 +1,10 @@
 -- 20261101182426_asks_issue_key.up.sql
 -- replaces: 20261101182426_asks_issue_key.up.sql sha256:b30052f61902d5ced5575a4962d0feb8506f6f208410020d25269afec0e48d24
 -- GET /api/v1/issues/{key}/asks with no state filter reads every ask of one issue
--- (api/asks.go listIssueAsksQueryAll), and no index serves it: asks_open (0001) is partial on
--- state = 'open', which Postgres cannot apply to a read that asks for every state, and every
--- other index of asks is keyed on something else, so the read scans the whole table. The
--- reference closure reads asks by issue_key the same way (refs/closure.go).
+-- (api/asks.go listIssueAsksQueryAll). Before this migration no index served it: asks_open (0001)
+-- is partial on state = 'open', which Postgres cannot apply to a read that asks for every state,
+-- and every other index of asks was keyed on something else, so the read scanned the whole table.
+-- The reference closure reads asks by issue_key the same way (refs/closure.go).
 -- The read orders its rows by created_at, id within the issue, so an index on
 -- (issue_key, created_at, id) would be strictly better than this one: it would answer the
 -- order as well as the predicate and leave the plan no sort. This migration keeps the plain
@@ -18,4 +18,5 @@
 -- `asks_issue_key` keys `asks (issue_key)`. An index on an existing column refuses and rewrites no row.
 -- replaces: 20261101182426_asks_issue_key.up.sql sha256:e72eecba1478b6fd0f3f65e72d42893beac9e9c22098ca1054ea2e8ddef207e1
 -- replaces: 20261101182426_asks_issue_key.up.sql sha256:7f28218a734728bab66e698f1fbbc8a06a44d16bf1c6c1b53b4639d3f249bc92
+-- replaces: 20261101182426_asks_issue_key.up.sql sha256:a046d6f54b0d90dc4c8a85c9e23269bad7ef48f47cd1de3c08d354ca6606dd30
 create index asks_issue_key on asks (issue_key);

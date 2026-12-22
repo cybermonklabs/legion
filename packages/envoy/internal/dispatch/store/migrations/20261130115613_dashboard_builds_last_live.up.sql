@@ -6,10 +6,11 @@
 -- tell how long ago the fleet last served a build other than the one it serves now: a live socket
 -- of a page of another build is closed as retired only an hour after that (api.retiredBuild,
 -- packages/envoy/internal/dispatch/api/doc.go, `GET /ws/live`, retired dashboard builds). The
--- registry keeps no row of a process that has gone - Deregister deletes it, and the prune deletes
--- the row of a process gone without one once its
--- heartbeat is ten minutes old (processes.PruneAge) - so without this a rollout stopped halfway and
--- undone leaves no trace of the build it took back.
+-- registry keeps no row of a process that has gone: Deregister deletes it, and the prune deletes
+-- the row of a process gone without one once its heartbeat is ten minutes old (processes.PruneAge).
+-- The build's row of dashboard_builds says only when a process of it first and last started
+-- (first_started_at, last_started_at). So without this a rollout stopped halfway and undone leaves
+-- no record of when the build it took back last served.
 --
 --   last_live_at   when a row of a process serving this build last left server_processes, on the
 --                  database's clock: the deregistration of a process that stopped, or the prune of
@@ -35,6 +36,7 @@
 -- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:5a23de3985606ee5f68637f416408bf4472c78421b31c5fbd581d69ddc812cb4
 -- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:78386febb20767451b3ee4c413081cbb443203ec629a27c02839376c4287b442
 -- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:c43ce968c1d93102f5d49ce2a23d38dcf2e0383ea4b66e8860035fbc4970a85e
+-- replaces: 20261130115613_dashboard_builds_last_live.up.sql sha256:b90d85a59fd232c461159c708fe253b2888c0827a47dc26073db392a53a0d27f
 alter table dashboard_builds add column last_live_at timestamptz;
 
 create function dashboard_builds_last_live() returns trigger language plpgsql as $$

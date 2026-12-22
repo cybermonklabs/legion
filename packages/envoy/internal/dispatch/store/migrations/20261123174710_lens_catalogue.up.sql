@@ -45,13 +45,19 @@
 --
 -- replaces: 20261123174710_lens_catalogue.up.sql sha256:b340206898ead9d2e42041761c5f9e5d0090f845ed1ae58437c50910eb4d6d9e
 -- replaces: 20261123174710_lens_catalogue.up.sql sha256:8dfde5390d1769a32ce80e921f66c9710de5bd17805e8619faf7d789bd80b9e4
+-- replaces: 20261123174710_lens_catalogue.up.sql sha256:14942c7694e550ce66b95e935b4ce5c05a58a0ebaf0c9c58931960182e28005f
 -- Each statement inserts literal VALUES rows, written out whole, with a fixed row count.
--- No row is read back off another (no SELECT or CTE) and none is skipped where the store already holds
--- it (no `on conflict`, no `not exists`): the file runs once, as the runner runs every migration,
--- and a second run is refused on graph_nodes' primary key and writes nothing. The nodes stand in
--- ascending (kind, id), all before any tuple, and the tuples in the order of their node, then
--- their kind and far end. Every row is dated '2026-11-16 12:33:54+00', a literal, and signed by
--- the catalogue's writer, `{"kind": "system", "id": "lens-catalogue"}`. The stamp is not now(),
+-- No row is read back off another (no SELECT or CTE) and none is skipped where the store already
+-- holds it (no `on conflict`, no `not exists`): the file runs once, as the runner runs every
+-- migration. A second run fails at its first insert, on graph_nodes' primary key; in one
+-- transaction or under psql's ON_ERROR_STOP it writes nothing, but psql with neither runs the
+-- later inserts and adds the tuple rows again, which fall under no unique key at `source_event` 0.
+-- The rows stand in four inserts, in this order: the type nodes, their tuples, the catalogue's
+-- nodes, and their tuples. Each insert of nodes holds them in ascending kind (the attribute nodes
+-- before the lens_kind supertag, the constraints before the lens kinds), and each insert of tuples
+-- holds them in the order of their node, then their kind and far end. Every row is dated
+-- '2026-11-16 12:33:54+00', a literal, and signed by the catalogue's writer,
+-- `{"kind": "system", "id": "lens-catalogue"}`. The stamp is not now(),
 -- as 20261129151022's is, since no later `at` has to win over one of these: a reader at a moment
 -- (graphstore.AsOfOut) orders a node's tuples by `at` first, which matters where two writers state
 -- one attribute of one node, as 20261129151022 and 20261123080000 both state each block type's

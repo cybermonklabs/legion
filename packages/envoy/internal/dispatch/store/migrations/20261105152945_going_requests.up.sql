@@ -19,8 +19,8 @@
 --   created_at + contracts.GoingRunWindow, written by that POST. The window belongs to the record
 --   and not to the process running the answer, which is why it is a column and not a timer: a pod
 --   that dies mid-run stores no terminal frame, and a reader on another pod ends the stream
---   itself once now() has passed ends_at, as does the sweep for a run nobody reads
---   (api.sweepGoingRequests).
+--   itself once now() has passed ends_at by api.goingRunEndingGrace, as does the sweep for a run
+--   nobody reads (api.sweepGoingRequests).
 --
 -- going_events is the stream, one row per frame, in sequence from 1:
 --
@@ -46,6 +46,7 @@
 -- EXCLUSIVE while the table is created. The identifier is the UTC moment this was written, as
 -- `migrationid` requires of every migration past the numbered series.
 -- replaces: 20261105152945_going_requests.up.sql sha256:778de2e4b6dc98edfeb30610f20746ec664f2c86eca7f6def28af72d7973a4b2
+-- replaces: 20261105152945_going_requests.up.sql sha256:802171408d6d9782f9b5bdbb30e492f0e7597f75120c0a22c76a15476e2bb15b
 create table going_requests (
   id uuid primary key default gen_random_uuid(),
   author jsonb not null,

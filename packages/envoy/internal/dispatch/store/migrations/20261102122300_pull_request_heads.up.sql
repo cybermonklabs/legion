@@ -23,9 +23,12 @@
 --                      to read it at its next pass; `delivery.UpsertPullRequestHead` lists the
 --                      writes that leave it null. Elapsed time alone does not trigger another read.
 --
--- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one
--- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- A new table: nothing existing is read or rewritten. Its foreign key takes SHARE ROW EXCLUSIVE on
+-- issues until the commit, so a write of issues waits for the commit and a read does not. The
+-- runner's first lock, SHARE UPDATE EXCLUSIVE, covers issues too and conflicts with no plain read
+-- or write (`internal/pgmigrate/doc.go`). The release before this one neither reads nor writes
+-- the table, so it rolls beside this one (`internal/dispatch/store/README.md`). Rolling back past
+-- it is an image rollback alone.
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3aad07d1e0634dae8855ffd4f11c90f3c8baee10790ab412645fc9ba91c472ac
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:f80d72cc043ad2d8517ed8d50f992bce2275b5d49b1b3f794dd0ca4333783bde
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:eb446943d114e8e14518343236da25df0825897cfa8b254c9edc302c3eaa2e3d
@@ -37,6 +40,7 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:3126c4210588546c7b5c9f576270498fbb08958f897761d13321b4516d3e0abb
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:83f21ab16576dc6171e698cb056cc17fe9a91815856e213811e2cb0ea1ff19e5
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:915050394be01c6c8e717c6ea994ff6173e515ece5e2c5f66260a6aa133ac999
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:0a7dbf52cb85b56c02623ad50c1bfac0f965342a5175b4700bf0636b4d6ef1cd
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.
@@ -110,8 +114,13 @@
 -- `delivery_settings.last_error` beside the other step failures when the pass reaches them.
 --
 -- Besides the reconcile and `pull_request` envelopes, a recorded result or an issue results read
--- (`GET /api/v1/issues/{key}/results`) can read through for a commit that heads no stored pull
--- request. A recorded result stores the heads through `delivery.Attributor.ReadThroughCommitPulls`.
+-- (`GET /api/v1/issues/{key}/results`) can read a commit's pull requests through from GitHub. A
+-- recorded result does so for a commit that heads no open or merged pull request attributed to the
+-- check's issue or linked from it (`delivery.Attributor.HeadAttributedTo`). The results read does
+-- so for a `before_merge` result's commit that heads no stored open or merged pull request of its
+-- repository, or that heads one whose row an incomplete write left crediting another issue than
+-- the check's, or none (`delivery.HeadStoredAt`). A recorded result stores the heads through
+-- `delivery.Attributor.ReadThroughCommitPulls`.
 -- A writer's results read asks GitHub through `delivery.Attributor.ReadCommitPulls` and stores the
 -- heads through `delivery.StoreCommitPulls` only once it takes the shared claim of the repository
 -- and commit, when it applies the answer. A read-only results read uses `ReadCommitPulls` and keeps

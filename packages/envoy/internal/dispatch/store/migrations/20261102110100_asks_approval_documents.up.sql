@@ -31,13 +31,17 @@
 -- read by any of them - the open request on a document, and the request a new version moves -
 -- seeks instead of scanning the open approvals.
 --
--- Every statement locks asks alone, in this transaction; building the index takes SHARE, so ask
--- writes wait for it. It refuses no stored row and rewrites only the
--- approval blobs it fills in.
+-- Every statement locks asks alone, in this transaction, so each lock it takes holds until the
+-- migration commits. A write of an approval ask the backfill rewrote waits from the backfill on,
+-- and every ask write waits from the trigger's SHARE ROW EXCLUSIVE on. Dropping and adding
+-- asks_approval_kind_check take ACCESS EXCLUSIVE, and the add scans every row of asks to check
+-- it, so from the drop on every ask read waits too, through that scan and the index build, which
+-- takes SHARE. It refuses no stored row and rewrites only the approval blobs it fills in.
 --
 -- The normalizing function and trigger are both named `asks_normalize_approval_documents`.
 -- The preceding approval constraint already requires the fields the backfill copies.
 -- replaces: 20261102110100_asks_approval_documents.up.sql sha256:cd85af568291d8bcd1287166673592b49ac8262d67b865c6cce41afe7205aaa9
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:a24c6a4c5399bc2aacbe50f153dd17e31abc9517073a255eb9455d8371fa39a4
 update asks
 set approval = jsonb_set(approval, '{documents}', jsonb_build_array(jsonb_build_object(
     'artifact_id', approval -> 'artifact_id',

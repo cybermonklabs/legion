@@ -1,6 +1,7 @@
 -- replaces: 20261206090012_check_states.up.sql sha256:8dc0a0ee2538159424c159028b69103e723858229fe0b23d2a9c413dc52ee6a5
 -- replaces: 20261206090012_check_states.up.sql sha256:e2d47bc6f9eb5992dbfe0491d1ea089f45d3cbfb5b61e808a7b5e25877ff6a53
 -- replaces: 20261206090012_check_states.up.sql sha256:5ed2ee94d013f9a964b0091909b9c474aa366c74d47cf979da69058f8cfc363b
+-- replaces: 20261206090012_check_states.up.sql sha256:543163726a42db14b90bb7fd7ea183cc3b7a585f41d763ec4b00734ff29208ce
 -- 20261206090012_check_states.up.sql
 --
 -- The state of each `before_merge` check at each open head of an issue's open pull requests, and
@@ -51,12 +52,14 @@
 -- one, 32 links at most (refs.IssueDepthCap), else the project's default repository.
 --
 -- check_states_link_holders(p_spellings, p_number) is each issue whose external link names the
--- pull request p_number of the repository p_spellings spells (check_states_repo_spellings), in
--- the form delivery's linkedPullRequestTerms reads a link (pullRequestURLPattern, as written), in
--- any of those spellings and any letter case, and which does not resolve to that repository
--- (delivery's attributionHeld: the two names compared without case, and an issue whose
--- walk ran out of depth held to no repository): the issues the settler counts such a pull request
--- a head of.
+-- pull request p_number of the repository p_spellings spells (check_states_repo_spellings), as
+-- a link that matches `^https://github\.com/<owner>/<name>/pull/<n>$` with the scheme, the host
+-- and `/pull/` in lower case and the owner and name in any letter case, and which does not
+-- resolve to that repository (delivery's attributionHeld: the two names compared without case,
+-- and an issue whose walk ran out of depth held to no repository): the issues the settler counts
+-- such a pull request a head of. The form is narrower than the one delivery's
+-- linkedPullRequestTerms reads (pullRequestURLPattern), which takes the scheme and the host in
+-- any letter case, so this function returns no issue for a link spelled `HTTPS://GitHub.com/...`.
 --
 -- check_states_head_holders(p_spellings, p_number, p_linked) is the issue of every
 -- pull_request_heads row of that pull request in any of those spellings, and, where p_linked, its
@@ -74,8 +77,11 @@
 --   check_states_owe_result        a result of check_results: its check's issue.
 --   check_states_owe_retraction    a retraction: the check's issue of the result it retracts.
 --   check_states_owe_check_block   a check block of a Verification document: the document's
---                                  issue, by the server's documentRolePredicate for the
---                                  verification role (api/artifacts.go).
+--                                  issue, where the document's role is 'verification', or it has
+--                                  no role, belongs to an issue and its slug is
+--                                  'verification-md'. The server's documentRolePredicate for the
+--                                  verification role (api/artifacts.go) also leaves out a retired
+--                                  document of no role; this function still marks its issue.
 --   check_states_owe_head          a pull_request_heads row inserted, changed or deleted: the
 --                                  issue it belonged to and the one it belongs to now, the issue
 --                                  of every row of the pull request under another spelling (a row

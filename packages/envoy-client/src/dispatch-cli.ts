@@ -385,29 +385,35 @@ async function runProxyCommand(
 
 /**
  * One spec command: parses `argv` into a Dispatch tool's arguments, runs that tool once as
- * the host session the environment names, and prints what the model reads. The host plugin sets
- * `DISPATCH_HOST`, `ENVOY_CONFIG_FILE` (the envoy.json it chose) and the session's id in the
- * agent's shell (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's QA override
- * `ENVOY_SESSION_ID` wins over it as it does on the session's claim; `DISPATCH_SESSION_ID`
- * elsewhere); an empty variable counts as unset. With `DISPATCH_HOST` unset,
- * `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and hook process it runs, is
- * host `claude`: a Claude Code subagent's Bash can lack what the bridge's `SessionStart` hook
- * writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696). Under Codex the session's id is
- * `CODEX_THREAD_ID`, which Codex sets in every shell command it runs; no Codex hook can export a
- * variable into those shells, so the Codex plugin's own `dispatch` shim sets `DISPATCH_HOST=codex`,
- * and with `DISPATCH_HOST` unset a shell that carries `CODEX_THREAD_ID` and not
- * `CLAUDE_CODE_CHILD_SESSION=1` is host `codex` too (`commandHost`).
+ * the host session the environment names, and prints what the model reads. The Oh My Pi and Claude
+ * Code plugins set `DISPATCH_HOST` and `ENVOY_CONFIG_FILE` (the envoy.json each chose) in the
+ * agent's shell. The session's id is `DISPATCH_SESSION_ID` under Oh My Pi, which its plugin sets,
+ * and under Claude Code `CLAUDE_CODE_SESSION_ID`, which Claude Code sets, or claude-envoy's QA
+ * override `ENVOY_SESSION_ID` where that is set, as on the session's claim (`claudeSessionId` in
+ * claude-envoy); an empty variable counts as unset. A Claude Code subagent's Bash can lack what
+ * claude-envoy's `SessionStart` hook writes to `CLAUDE_ENV_FILE` (Claude Code issue 46696), so with
+ * `DISPATCH_HOST` unset, `CLAUDE_CODE_CHILD_SESSION=1`, which Claude Code sets in every Bash and
+ * hook process it runs, is host `claude`, unless the shell also carries `CODEX_THREAD_ID` and the
+ * command's nearest ancestor process named `codex`, `claude` or `omp` is `codex` (`commandHost`).
+ * Under Codex the session's id is `CODEX_THREAD_ID`, which Codex sets in every shell command it
+ * runs; no Codex hook can export a variable into those shells, so with `DISPATCH_HOST` unset a
+ * shell that carries `CODEX_THREAD_ID` and not `CLAUDE_CODE_CHILD_SESSION=1` is host `codex`
+ * (`commandHost`). The Codex plugin's `dispatch` tool sets `DISPATCH_HOST=codex` and
+ * `CODEX_THREAD_ID` in each command it runs (`dispatchCommandEnv` in claude-envoy's
+ * `src/codex/codex-server.ts`); the plugin's terminal shim, `codex/bin/dispatch`, sets neither.
  *
  * The envoy.json it reads is the one its session's plugin chose: with `DISPATCH_HOST` set, the file
  * `ENVOY_CONFIG_FILE` names (each plugin sets the two together), else its host's own rule
  * (`envoyConfigPath(host)`); with `DISPATCH_HOST` unset, the rule of whichever host `commandHost`
  * found (`sessionConfigFile(host, env)`), Codex's included. Recomputing the file from a shell's other
- * variables would follow ones a launcher or an outer session left there. Memory a long-lived host
- * kept across calls lives in the session's state directory.
+ * variables would follow ones a launcher or an outer session left there. What the session remembers
+ * from one call to the next is kept in `state.json` in its state directory (`loadSessionMemory`,
+ * `recordOutcome`).
  *
  * Calls that no host session runs: a CI job's `dispatch result --project` (`jobResultCommand`,
- * dispatch-commands/job-result.ts), `dispatch login`, and, where no host is found, each command
- * that `DispatchCommand.hostless` marks (table.ts).
+ * dispatch-commands/job-result.ts), `dispatch login`, `dispatch envoy-credential`
+ * (dispatch-commands/envoy-credential.ts), and, where no host is found, each command that
+ * `DispatchCommand.hostless` marks (table.ts).
  */
 export async function runDispatchCli(
   argv: readonly string[],

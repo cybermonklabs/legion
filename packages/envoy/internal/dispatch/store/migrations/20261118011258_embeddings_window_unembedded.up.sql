@@ -2,70 +2,81 @@
 -- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:d2152c7203b2aa254802a6e891a3024c64e00607e93cf46cef6f65e38f03af64
 --
 -- 20261118011258_embeddings_window_unembedded.up.sql — the second of the two indexes the search
--- coverage statement reads the window kinds through, built concurrently.
+-- coverage statement read the window kinds through, built concurrently. 20261124011838 dropped
+-- it once embeddings_window_unembedded_since (20261124011835) took its place.
 --
 -- Why it exists. The search coverage statement (embedqueue's coverageQuery, since replaced by the
--- counts 20261124011834 keeps; 20261124011838 drops this index) counted every row of a window
--- kind whose text has something to embed, and read
+-- counts 20261124011834 keeps) counted every row of a window kind whose text has something to
+-- embed, and read
 -- those rows in two halves that are each other's negation over them, content_hash being NOT
 -- NULL: embedded at its current text (20261118011208_embeddings_window_embedded, which says why
 -- the statement before them took 10 to 30 s in production) and not, this index. A row of this
--- half has no vector of its current text, so it is never current. The statement reads this half
+-- half has no vector of its current text, so it is never current. The statement read this half
 -- by a bitmap index scan of this index, ORed with the other half's (a BitmapOr of both indexes),
--- and one bitmap heap scan over the two then visits each heap page holding window rows once,
--- whatever the visibility map holds, testing no window's text (embedqueue's planCoverage says why
--- that is the plan always). It holds the rows still waiting for a vector of their current text,
--- the dead ones among them, a small share of the table.
+-- and one bitmap heap scan over the two then visited each heap page holding window rows once,
+-- whatever the visibility map held, testing no window's text. The recount's window statement
+-- (embedqueue's windowClasses) reads the two indexes that replaced this one and 20261118011208's
+-- the same way, and embedqueue's planCoverage says why that is its one plan. This index held the
+-- rows still waiting for a vector of their current text, the dead ones among them, a small share
+-- of the table.
 --
--- Why the key is kind alone and nothing is included. The bitmap heap scan reads every column the
--- statement reads of a row (dead and pending_since) from the heap anyway, so a column carried
--- here would save no read. kind is the smallest key there is, and btree deduplication stores each
+-- Why the key was kind alone and nothing was included. The bitmap heap scan read every column the
+-- statement read of a row (dead and pending_since) from the heap anyway, so a column carried here
+-- would have saved no read. kind is the smallest key there is, and btree deduplication stores each
 -- kind once for a run of row pointers: at 0.3 x production's size this index was 40 kB, where the
 -- covering shape an earlier version of this migration built, including dead and pending_since,
 -- was 136 kB. And with no column included, an update of pending_since alone, a column no other
--- index of embeddings holds, changes no column of this index, so the index does not keep that
--- update from being HOT.
+-- index of embeddings held when this index was built, changed no column of this index, so the
+-- index did not keep that update from being HOT. The index that replaced it,
+-- embeddings_window_unembedded_since (20261124011835), keys (kind, dead, pending_since).
 --
--- The predicate must stay the coverage statement's word for word. The statement repeats it
--- (embedqueue's windowUnembedded, built from windowCoverageKinds and somethingToEmbed, the
--- negation of nothingToEmbed, the one test of a text with nothing to embed) so that the planner
--- can prove this index applies and drop those conditions from the scan. The kind is tested by a
+-- The predicate had to stay the coverage statement's word for word, and 20261124011835 carries it
+-- word for word into the index that replaced this one. The statement repeated it (embedqueue's
+-- windowUnembedded, built from windowCoverageKinds and somethingToEmbed, the negation of
+-- nothingToEmbed, the one test of a text with nothing to embed) so that the planner could prove
+-- this index applies and drop those conditions from the scan; the recount's window statement and
+-- the report's probes repeat windowUnembedded now for the same reason. The kind is tested by a
 -- regex anchored at both ends, not by kind in (...): other indexes of embeddings read a list of
 -- kinds, and it proves their predicates, so the planner chose among those indexes by its
 -- estimates; no btree reads this regex and it proves no other index's predicate, so this index
--- and 20261118011208_embeddings_window_embedded are the statement's one way to the window rows
--- (embedqueue's windowItems and planCoverage). A predicate that drifts from the statement's -
--- another kind list, another regex, or a half that is no longer the other's negation - leaves the
--- answer right and the statement reading every window's text again. Postgres evaluates the
--- regexes at each insert and update of a row, not at each read, so the blank test stays exact.
+-- and 20261118011208_embeddings_window_embedded were the statement's one way to the window rows
+-- (embedqueue's windowItems and planCoverage). A predicate that drifted from the statement's -
+-- another kind list, another regex, or a half that is no longer the other's negation - would have
+-- left the answer right and the statement reading every window's text again; windowItems says the
+-- same of the indexes that replaced these two. Postgres evaluated the regexes at each insert and
+-- update of a row, not at each read, so the blank test stayed exact.
 --
 -- What it costs at boot. Dispatch applies migrations before this process serves. Under a
 -- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
 -- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
--- TestCoverageStatementScale (embedqueue)
--- drops both indexes and builds them again with these files' own statements at each scale it
--- measures, and logs each build's time: in two runs of the builds Job scripts/coverage-scale.sh
--- runs (8 CPUs, 16 GiB each, on 2026-11-18), this build took 7.5 to 10.6 s and 20261118011208's
--- 3.9 to 5.8 s on a synthetic corpus of production's size (about 1,000,000 window rows), and 15.2
--- to 17.6 s and 7.3 to 8.4 s on one of twice it. The time depends on the machine.
+-- TestCoverageStatementScale (embedqueue) dropped both indexes and built them again with these
+-- files' own statements at each scale it measured, and logged each build's time: in two runs of
+-- the builds Job scripts/coverage-scale.sh runs (8 CPUs, 16 GiB each, on 2026-11-18), this build
+-- took 7.5 to 10.6 s and 20261118011208's 3.9 to 5.8 s on a synthetic corpus of production's size
+-- (about 1,000,000 window rows), and 15.2 to 17.6 s and 7.3 to 8.4 s on one of twice it. The time
+-- depends on the machine. The test now drops and builds again embeddings_window_embedded_since
+-- and embeddings_window_unembedded_since from the files of 20261124011836 and 20261124011835
+-- (coverageWindowIndexes, rebuildWindowIndexes).
 --
 -- This marked single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS runs outside the
--- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE,
--- which no ordinary read or write of the table waits on; what it costs instead is two passes
--- over the table and a wait for every older snapshot between them.
+-- runner's transaction (pgmigrate/nontransactional.go). The build takes SHARE UPDATE EXCLUSIVE on
+-- embeddings, which no ordinary read or write of the table waits on. Before each of its two reads
+-- of the table it waits for every open transaction that has written embeddings, and after the
+-- second read it waits for every transaction whose snapshot is older than that read.
 -- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:41cab27ebd83d1ed573f7575fdd1100d79158f4f1d4f242802401dc32caf7d2f
 -- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:cf9c63db44fb9d5a14944c35301b4df898c425bfc9ce59d6dc162640a605a482
+-- replaces: 20261118011258_embeddings_window_unembedded.up.sql sha256:74fb46d586ed211d4cc3f51231bcf84b66e84b1b1b52a0601944df6de5d379c1
 --
 -- What a failed build leaves, which a transactional one cannot leave at all. CREATE INDEX
 -- CONCURRENTLY commits its catalog rows before it scans, so a build that fails, is cancelled or
 -- is killed leaves an index of this name marked invalid: the planner ignores an invalid index
 -- for every query, while Postgres goes on maintaining it on each write once the build has
--- reached its second phase, so it costs the writes and buys no read. The coverage statement
--- loses no row over that: its conditions stand on the row itself, so it answers the same counts
--- by reading this half's rows from the heap and running the regex over their text again, the cost
--- this index exists to save, and may reach its own statement_timeout and answer 503 until the
--- index is built.
+-- reached its second phase, so it costs the writes and buys no read. The coverage statement lost
+-- no row over that: its conditions stood on the row itself, so it answered the same counts by
+-- reading this half's rows from the heap and running the regex over their text again, the cost
+-- this index existed to save, and could reach its own statement_timeout and answer 503 until the
+-- index was built.
 --
 -- Nothing has to be repaired by hand. The version is recorded only after a build that finished,
 -- so the next boot runs this migration again, and the runner drops an invalid index of this

@@ -1,5 +1,6 @@
 -- replaces: 20261206010102_priority_members_fields_fill.up.sql sha256:8373ebfefdb007e9ac5b2fee092b4bf24cfd2c2a62111056f020e78c8a444248
 -- replaces: 20261206010102_priority_members_fields_fill.up.sql sha256:6a3ea6ea503eaa68088dc42fb2964cc9382012defdbddaec15ac7fd39729e569
+-- replaces: 20261206010102_priority_members_fields_fill.up.sql sha256:665310c257da37f7db7105a4560664218cf13eb0fd238fc9ec5e9b43d560977a
 -- 20261206010102_priority_members_fields_fill.up.sql — the single progress row for the batched
 -- boot fill of the fields 20261206010100 stores on `priority_members`
 -- (store.FillPriorityMembersFields).
@@ -23,18 +24,18 @@
 -- This migration touches only the new table `priority_members_fields_fill` and locks no existing
 -- table.
 --
--- `cursor` is the last `issues.key` the fill wrote in keyset order (empty before the first
+-- `cursor` is the last `issues.key` the fill processed in keyset order (empty before the first
 -- batch). `done` stays false until the last batch commits.
 --
 -- Projection, reader cutover, census comparison and rollback:
 -- 20261206010100_priority_members_fields.up.sql. Lock ordering:
 -- 20261206010101_priority_members_fields_trigger.up.sql.
 -- The fill, `store.FillPriorityMembersFields`, run from boot in the background by
--- `api.RunPriorityMembersFieldsFill` with no lease, is store.FillPriorityMembers over its own
--- record:
--- it waits past `migration_xid`, then updates every issue's rows in place, in batches of 500 that
--- take the lock exclusive, where they hold other values than the issue's, which writes the seven
--- onto the rows stored before.
+-- `api.RunPriorityMembersFieldsFill` with no lease, runs the same batched pass as
+-- store.FillPriorityMembers (`store.CursorFill.Run`), with its own progress row and its own
+-- statement: it waits past `migration_xid`, then updates every issue's rows in place, in batches
+-- of `store.PriorityMembersBatch` issues that take the lock exclusive, where they hold other
+-- values than the issue's, which writes the seven onto the rows stored before.
 -- Its last batch, in the transaction that records it done, deletes every row whose issue is gone:
 -- a row of an issue deleted before `20261206010101` created the delete trigger holds its values
 -- null, and the read over the stored values, which reads the table with no join to `issues`, would

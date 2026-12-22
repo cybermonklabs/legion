@@ -14,7 +14,10 @@
 --                   answered list, which needs none.
 --   retry_after     the Retry-After the listener sent with its refilling answer, as it sent it;
 --                   '' when it sent none and for any other reason.
---   reason_sent_at  the sent_at the two above belong to; null for a row written with neither.
+--   reason_sent_at  the sent_at the two above belong to. This release writes it with every answer
+--                   it stores, an answered list included. It is null where the row was there
+--                   before this migration or the release before inserted it, and an older sent_at
+--                   once that release's upsert has moved sent_at.
 --
 -- A read takes the reason only while reason_sent_at is the row's own sent_at, because the release
 -- before this one updates the row without naming these three columns: its upsert moves sent_at
@@ -29,6 +32,7 @@
 -- columns alone (`internal/dispatch/store/README.md`), so this rolls
 -- beside it. Rolling back past it is an image rollback alone.
 -- replaces: 20261102001033_route_roster_reason.up.sql sha256:5bc3167ff85b29c6b293a4389e61309d0fe427cb46bc9a5e7b446ef754d6a448
+-- replaces: 20261102001033_route_roster_reason.up.sql sha256:cd6f71bfdcc315f4dc5fdd99043b76ca90e29113b18d61a92b8a4f29ecc2efb6
 alter table route_roster
     add column reason text not null default '',
     add column retry_after text not null default '',
