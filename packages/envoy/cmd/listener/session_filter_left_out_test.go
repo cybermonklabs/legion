@@ -325,3 +325,84 @@ func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *
 	assertCounts(t, rig.publish(t, kept, "newer-kept"), 1, 1)
 	assertCounts(t, rig.publish(t, subject, "newer-pair"), 0, 0)
 }
+
+func TestOlderClientShortTopicIsRefusedRatherThanSilentlyRegistered(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_legacy_short_topic"
+	const short = "github.acme.widgets.pr.7.>"
+	const canonical = "notifications.github.acme.widgets.pr.7.>"
+	answer := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", short))
+	var interest interestSubscribeAnswer
+	if err := json.Unmarshal([]byte(answer.raw), &interest); err != nil {
+		t.Fatalf("decode answer %s: %v", answer.raw, err)
+	}
+	for _, topic := range []string{short, canonical} {
+		if slices.Contains(interest.Topics, topic) {
+			t.Errorf("answered topics %v include %s, which an older client cannot safely follow", interest.Topics, topic)
+		}
+	}
+	if !slices.ContainsFunc(answer.Warnings, func(warning string) bool {
+		return strings.HasPrefix(warning, short+" was not registered:")
+	}) {
+		t.Fatalf("warnings %v, want refusal naming %s", answer.Warnings, short)
+	}
+	row, err := rig.harness.registry.Get(context.Background(), sessionID)
+	if err != nil {
+		t.Fatalf("read registered interest: %v", err)
+	}
+	if slices.Contains(row.Topics, short) || slices.Contains(row.Topics, canonical) {
+		t.Fatalf("stored topics %v contain the unprefixed or rewritten topic", row.Topics)
+	}
+}
+
+func TestOlderClientEdgeRefusalNamesItsShortTopic(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	const sessionID = "ses_legacy_short_edge"
+	token := rig.personToken(sessionID, "PRIV")
+	const short = "github.acme.priv.>"
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, short), "topic_not_in_project", short)
+}
+
+func TestUnsubscribeRemovesTheExactShortTopicInAnEarlierInterestRow(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	const sessionID = "ses_older_interest_remove"
+	const short = "github.acme.widgets.pr.7.>"
+	const full = "notifications.github.acme.widgets.pr.7.>"
+	const keep = "notifications.team.deploys"
+	direct := contracts.LegacyAgentSubject(sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", keep))
+	kv, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older, err := json.Marshal(store.Interest{
+		SessionID: sessionID,
+		MachineID: "test-machine",
+		UpdatedAt: contracts.NowMillis(),
+		Topics:    []string{direct, keep, short, full},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(sessionID, older); err != nil {
+		t.Fatal(err)
+	}
+	checkRow := func(want []string) {
+		t.Helper()
+		row, _, err := rig.harness.registry.RefreshAt(testwait.Context(t), sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(row.Topics, want) {
+			t.Fatalf("stored topics = %q, want %q", row.Topics, want)
+		}
+	}
+	checkRow([]string{direct, keep, short, full})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`"]}`)
+	checkRow([]string{direct, keep, short})
+	rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["`+full+`","`+short+`"]}`)
+	checkRow([]string{direct, keep})
+}

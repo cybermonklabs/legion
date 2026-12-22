@@ -26,8 +26,8 @@ import (
 // stopped:
 // real `git push` and `jj git push` pushes through copies of a pod's git and jj wrappers
 // (packages/daemon/docker/git and docker/jj) and of its pre-push hook (docker/githooks/pre-push),
-// pointed at a legion built from the head, whose push step is the head's own scripts
-// (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
+// pointed at a shared test executable running the real Legion entrypoint and the head's own
+// scripts (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
 // each pushed commit's own bazel/prepush.sh. The wrappers run the real git and jj
 // (fixturegit.CompiledGit and CompiledJJ). It is in package leakguard_test rather than beside
 // wrappers_test.go's helpers, because internal/runtime/sandbox imports this package and the
@@ -57,10 +57,8 @@ import (
 // its exec path, which holds a git, first on a hook's PATH, and any other program through the
 // push's own PATH (prepushPush.path).
 //
-// Every go command the harness runs, its builds of legion, runs in the checkout (testcheckout),
-// since under Bazel the test's working directory is in its runfiles, which hold no Go module; the
-// files it copies into a commit or a kit it reads from its working directory, which its data puts
-// in the runfiles.
+// Bazel supplies the Legion executable as a runfile. A native Go test builds it once in the
+// checkout (testcheckout). In both modes the harness reads its scripts from the test's own files.
 //
 // The harness's parts are files of their own: the kits (prepush_kit_test.go), the rig, the push
 // runner and the checks of what a push did (prepush_rig_test.go), the /proc census and the strace

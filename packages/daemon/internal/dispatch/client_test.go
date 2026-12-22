@@ -788,13 +788,14 @@ func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testin
 	}
 }
 
-// With Dispatch's parent status rule on (R24), a flagged done is refused 409
-// PARENT_STATUS_CONFLICT before the open-child check, naming every issue that holds the rule:
-// each child that is not done, in any project, an iceboxed child of another project among them,
-// and the parent where it holds the rule too, each with its relation. The client reads its child
-// entries as the children that hold the close (ForeignChildrenOpen), each with the project of its
-// key, and leaves the parent out. A refusal that names no child, only a parent, holds no child and
-// is no open-child refusal: its code and message stand.
+// With Dispatch's parent status rule (R24) in the issue's project, a flagged done is refused 409
+// PARENT_STATUS_CONFLICT before the open-child check, naming every issue below that holds the rule:
+// each open child, in any project, an iceboxed child of another project among them, and below each
+// closed child the nearest open issue (relation descendant), each with its relation. The client
+// reads its child and descendant entries as the issues that hold the close (ForeignChildrenOpen),
+// each with the project of its key, and leaves out a parent entry, which only a create or a move
+// under a closed parent carries. A refusal that names no issue below, only a parent, is no
+// open-child refusal: its code and message stand.
 func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *testing.T) {
 	var body string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -810,10 +811,14 @@ func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
 	body = `{"code":"PARENT_STATUS_CONFLICT","error":"this change would leave a parent's status out of line with its children's.","issues":[` +
 		`{"key":"OTHR-5","title":"Tidal gauge","status":"icebox","relation":"child"},` +
 		`{"key":"LEGION-6","title":"Ledger","status":"in_progress","relation":"child"},` +
+		`{"key":"OTHR-8","title":"Tide table","status":"todo","relation":"descendant"},` +
 		`{"key":"OTHR-1","title":"Billing","status":"backlog","relation":"parent"}]}`
 	_, err := client.SetAcceptanceStatus(context.Background(), read)
 	children, open := ForeignChildrenOpen(err)
-	if want := []ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"}}; !open || !slices.Equal(children, want) {
+	if want := []ForeignChild{
+		{Key: "OTHR-5", Project: "OTHR", Status: "icebox"}, {Key: "LEGION-6", Project: "LEGION", Status: "in_progress"},
+		{Key: "OTHR-8", Project: "OTHR", Status: "todo"},
+	}; !open || !slices.Equal(children, want) {
 		t.Fatalf("the acceptance write the parent status rule refused = %v, children %#v (open %v), want %#v", err, children, open, want)
 	}
 
@@ -2017,11 +2022,27 @@ func clientWrites() []clientWrite {
 		{
 			method: "PutProjectController", route: "PUT /api/v1/projects/OTHER/controller",
 			call: func(ctx context.Context, client *HTTPClient) error {
-				_, err := client.PutProjectController(ctx, "OTHER", new("ses-controller"), 7)
+				record, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					Session: new("ses-controller"), StatusSession: new("ses-controller"), Revision: 7,
+				})
+				if err == nil && (record.StatusSession == nil || *record.StatusSession != "ses-controller") {
+					return fmt.Errorf("controller status session = %v, want ses-controller", record.StatusSession)
+				}
 				return err
 			},
-			body:   `{"session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
-			answer: `{"session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+			body:   `{"session":"ses-controller","status_session":"ses-controller","revision":7,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":"ses-controller","status_session":"ses-controller","written_at":"2026-11-16T23:00:00Z","revision":7}`,
+		},
+		{
+			method: "PutProjectControllerWithoutP0", route: "PUT /api/v1/projects/OTHER/controller",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.PutProjectController(ctx, "OTHER", ProjectControllerPublication{
+					StatusSession: new("ses-controller"), Revision: 8,
+				})
+				return err
+			},
+			body:   `{"session":null,"status_session":"ses-controller","revision":8,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+			answer: `{"session":null,"written_at":null,"revision":8}`,
 		},
 		{
 			method: "PutDesignGates", route: "PUT /api/v1/issues/OTHER-7/design-gates",
@@ -2073,6 +2094,15 @@ func clientWrites() []clientWrite {
 					Tasks: []PlanTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}}}})
 			},
 			body: `{"generation":2,"source":"default","tasks":[{"id":"default","steps":["planner","implementer","tester","reviewer","acceptance:owner"]}],"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
+			method: "PutAttestation", route: "PUT /api/v1/issues/OTHER-7/attestations/2/a/c/1",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				return client.PutAttestation(ctx, "OTHER-7", AttestationKey{Generation: 2, Task: "a", Attester: "c", Place: 1},
+					AttestationWrite{Step: plan, Entry: 3, Attempt: 1, SourceHead: "1111111111111111111111111111111111111111",
+						ReadHead: "2222222222222222222222222222222222222222", Verdict: "pass"})
+			},
+			body: `{"step":"` + plan + `","entry":3,"attempt":1,"source_head":"1111111111111111111111111111111111111111","read_head":"2222222222222222222222222222222222222222","verdict":"pass","actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
 			method: "HandOver", route: "PATCH /api/v1/issues/OTHER-7",

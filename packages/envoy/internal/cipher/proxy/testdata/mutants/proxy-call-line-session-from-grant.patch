@@ -1,0 +1,23 @@
+# proxy-call-line-session-from-grant: a call's line names the grant's enrollment's session in
+# place of the session the proxy user names, so every session of a box reads as one, and a line
+# names a session for a caller that named none.
+# must fail: TestCallLineNamesCallerAccountRouteAndRateHeaders
+# must fail: TestOldUserStillWorks
+# must fail: TestABoundAppCallLineNamesItsAccountInstallationAndGraphQLRoute
+# must fail: TestAStoredTokenMutationNamesItsCallerRouteAndRate
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index 26d0a168268..620f51abfc7 100644
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1554,7 +1554,8 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
+ 	}
+ 	// Who the call was made for, where its proxy user names it: the session, the machine and the
+ 	// one gh invocation (proxyCaller). The grant's enrollment names none of the three.
+-	fields = append(fields, c.caller.fields()...)
++	// MUTANT: the line's session is the grant's enrollment's, not the proxy user's.
++	fields = append(fields, proxyCaller{session: c.grant.SessionID, machine: c.caller.machine, invocation: c.caller.invocation}.fields()...)
+ 	// The route of a call to GitHub's API: the path with each part that names one object a
+ 	// placeholder, or a GraphQL call's operation and field (githubRoute). It keeps each segment no
+ 	// rule makes a placeholder as the caller wrote it, so it is cut as every caller's text is.
