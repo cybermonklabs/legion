@@ -119,8 +119,12 @@ BEGIN
         VALUES (active_goal, NEW.issue_key, NEW.item_id, NEW.revision, true, clock_timestamp(), NEW.updated_at)
         ON CONFLICT DO NOTHING;
     END IF;
-    writing_holder := coalesce(NEW.updated_by->'act'->>'session',
-        CASE WHEN NEW.updated_by->>'kind' = 'session' THEN NEW.updated_by->>'id' END);
+    writing_holder := CASE
+        WHEN NEW.updated_by->>'kind' = 'session' AND NEW.updated_by->>'proven' = 'true'
+            THEN NEW.updated_by->>'id'
+        WHEN NEW.updated_by->>'kind' = 'user' AND NEW.updated_by->'act'->>'session_proven' = 'true'
+            THEN NEW.updated_by->'act'->>'session'
+    END;
     -- A holder who checked in after the first reminder stops its repeats unless the wait changed.
     -- An unrelated edit must not rewind the already armed hourly clock.
     IF previous_reason IS DISTINCT FROM 'check_repeat' OR writing_holder IS DISTINCT FROM NEW.holder_session THEN

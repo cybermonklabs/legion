@@ -92,7 +92,6 @@ func TestGoalWakeWorkerFiresEachTerminalSourceAndRepeatsOnlyUntilTheHolderWrites
 			t.Fatal(err)
 		}
 	}
-	// The initial probes ran while all five targets were still open.
 	// A previously ended PR is the positive control for the initial probe.
 	if err := service.sendDueGoalWakes(ctx, checkAt.Add(-2*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -180,6 +179,12 @@ func TestGoalWakeWorkerFiresEachTerminalSourceAndRepeatsOnlyUntilTheHolderWrites
 	if _, err := db.Pool.Exec(ctx, `update plan_owner_items
 		set revision = revision + 1, updated_at = $2, updated_by = '{"kind":"session","id":"wake-session","proven":true}'
 		where issue_key = $1 and block_id = 'time'`, issue, checkAt.Add(time.Hour+time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `update plan_owner_items
+		set revision = revision + 1, updated_at = $2,
+		    updated_by = '{"kind":"user","id":"alice","proven":true,"act":{"session":"wake-session"}}'
+		where issue_key = $1 and block_id = 'past-pr'`, issue, checkAt.Add(time.Hour+time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	for _, wait := range waits {

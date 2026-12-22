@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -332,9 +333,7 @@ func readGoalMeasureEvidence(t *testing.T, response *httptest.ResponseRecorder) 
 
 func goalMeasuresURL(from, to time.Time, filters url.Values) string {
 	query := url.Values{"from": {from.Format(time.RFC3339Nano)}, "to": {to.Format(time.RFC3339Nano)}}
-	for k, v := range filters {
-		query[k] = v
-	}
+	maps.Copy(query, filters)
 	return goalMeasuresPath + "?" + query.Encode()
 }
 
@@ -435,7 +434,9 @@ func seedMeasureWake(t *testing.T, database *store.Store, issue, goal, item, rea
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		select $1, (select coalesce(max(seq), 0) + 1 from events where issue_key = $1), 'goal.wake',
 			'{"kind":"system","id":"dispatch"}', jsonb_build_object('wake_id', wake.id, 'goal_id', $2::uuid,
-			'issue', $1::text, 'item_id', $3::uuid, 'revision', $4::bigint, 'reason', $5::text), false, $6
+			'issue', $1::text, 'item_id', $3::uuid, 'revision', $4::bigint)
+			|| case when $5::text in ('check_due', 'check_repeat') then jsonb_build_object('reason', $5::text)
+				else '{}'::jsonb end, false, $6
 		from wake returning id
 	)
 	insert into plan_goal_wakes (wake_id, goal_id, issue_key, item_id, revision, reason, terminal, due_at, event_id, holder_session, wait_started_at)
@@ -461,19 +462,15 @@ func TestTerminalGoalWakesAreNotInEventLogs(t *testing.T) {
 		return response
 	}
 	before := decodeBody[page[model.Event]](t, read("/api/v2"+path)).Total
-	var terminal, timed int64
+	item := seedMeasureItem(t, rig.database, issue, "wake-log", "open", measuresHolder, measuresStart)
+	goal := seedMeasureGoal(t, rig.database, issue, measuresStart)
+	_, timed := seedMeasureWake(t, rig.database, issue, goal, item, "check_due", 1, measuresStart.Add(time.Hour))
+	_, terminal := seedMeasureWake(t, rig.database, issue, goal, item, "ask_answered", 1, measuresStart.Add(2*time.Hour))
+	var timedSeq int
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		with appended as (
-			insert into events (issue_key, seq, type, actor, payload, notify)
-			select i.key, i.last_seq + wake.position, 'goal.wake', '{"kind":"system","id":"dispatch"}', wake.payload, false
-			from issues i cross join (values (1, '{}'::jsonb), (2, '{"reason":"check_due"}'::jsonb)) as wake(position, payload)
-			where i.key = $1
-			returning id, seq, payload
-		), advanced as (
-			update issues set last_seq = (select max(seq) from appended) where key = $1
-		)
-		select min(id) filter (where not (payload ? 'reason')), min(id) filter (where payload ? 'reason') from appended
-	`, issue).Scan(&terminal, &timed); err != nil {
+		update issues set last_seq = (select seq from events where id = $2) where key = $1
+		returning (select seq from events where id = $3)
+	`, issue, terminal, timed).Scan(&timedSeq); err != nil {
 		t.Fatal(err)
 	}
 	assertReads := func(surface string, rows []model.Event) {
@@ -499,4 +496,11 @@ func TestTerminalGoalWakesAreNotInEventLogs(t *testing.T) {
 	}
 	assertReads("v1 global log", decodeBody[[]model.Event](t, read("/api/v1/events/log")))
 	assertReads("v2 global log", decodeBody[logPage[model.Event]](t, read("/api/v2/events")).Items)
+	batch := decodeBody[eventPagesV2](t, read("/api/v2/events/pages?"+url.Values{
+		"issue": {issue}, "events_limit": {"1"},
+	}.Encode()))
+	if len(batch.Pages) != 1 || len(batch.Pages[0].Events) != 1 ||
+		batch.Pages[0].Events[0].Type != "goal.wake" || batch.Pages[0].Events[0].Seq != timedSeq {
+		t.Fatalf("v2 batched log = %+v, want only the timed wake at seq %d", batch, timedSeq)
+	}
 }

@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -199,13 +197,12 @@ func terminalGoalWakeReason(ctx context.Context, tx pgx.Tx, kind, ref string) (s
 	case "issue":
 		read = tx.QueryRow(ctx, `select 'issue_done' where exists (select 1 from issues where key = $1 and status = 'done')`, ref)
 	case "pull_request":
-		repo, raw, ok := strings.Cut(ref, "#")
-		number, err := strconv.ParseInt(raw, 10, 32)
-		if !ok || err != nil || number < 1 {
+		repo, number, ok := model.SplitGoalWakePullRequestRef(ref)
+		if !ok {
 			return "", nil
 		}
 		read = tx.QueryRow(ctx, `select case state when 'merged' then 'pr_merged' when 'closed' then 'pr_closed' end
-			from pull_request_heads where lower(repo) = $1 and number = $2 order by repo limit 1`, repo, int32(number))
+			from pull_request_heads where lower(repo) = $1 and number = $2 order by repo limit 1`, repo, number)
 	default:
 		return "", nil
 	}

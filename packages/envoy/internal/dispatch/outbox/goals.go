@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -119,6 +118,9 @@ func resolveGoalWake(ctx context.Context, deps Deps, item *batchEvent, publisher
 		d.addSession(wake.pinned, label, wake.pinned)
 		return d, nil
 	}
+	// An unpinned timed wake may owe either session. Keep the owner's later sends behind it
+	// if the recipient is unknown, including while this wake is backed off.
+	item.incomplete = !wake.terminal
 	if !item.due {
 		return d, nil
 	}
@@ -151,6 +153,7 @@ func resolveGoalWake(ctx context.Context, deps Deps, item *batchEvent, publisher
 		return d, fmt.Errorf("goal wake %d has no session-held goal", event.ID)
 	}
 	d.addSession(*recipient, label, *recipient)
+	item.incomplete = false
 	return d, nil
 }
 
@@ -167,16 +170,15 @@ func goalWakeTargetProject(ctx context.Context, q store.Queryer, wake goalWakeRo
 			left join artifacts ar on ar.id = a.artifact_id
 			where a.id = $1 and coalesce(i.project_key, ar.project_key) is not null`, wake.targetRef)
 	case "pull_request":
-		repo, raw, ok := strings.Cut(wake.targetRef, "#")
-		number, parseErr := strconv.ParseInt(raw, 10, 32)
-		if !ok || parseErr != nil || number < 1 {
+		repo, number, ok := model.SplitGoalWakePullRequestRef(wake.targetRef)
+		if !ok {
 			return "", nil
 		}
 		row = q.QueryRow(ctx, `
 			select min(i.project_key) from pull_request_heads h
 			left join issues i on i.key = h.issue_key and h.attribution_complete
 			where lower(h.repo) = $1 and h.number = $2
-			having count(*) = 1 and count(i.key) = 1`, repo, int32(number))
+			having count(*) = 1 and count(i.key) = 1`, repo, number)
 	default:
 		return "", nil
 	}
@@ -189,8 +191,12 @@ func goalWakeTargetProject(ctx context.Context, q store.Queryer, wake goalWakeRo
 
 func authorizeTerminalGoalWake(ctx context.Context, deps Deps, item *batchEvent, dest *destination) error {
 	wake := item.routing.wake
-	project, err := goalWakeTargetProject(ctx, deps.Store.Pool, wake)
-	if err != nil {
+	var project string
+	if err := deps.lanes.statement(func() error {
+		var err error
+		project, err = goalWakeTargetProject(ctx, deps.Store.Pool, wake)
+		return err
+	}); err != nil {
 		return fmt.Errorf("read the wait target's project: %w", err)
 	}
 	if project == "" {
@@ -226,8 +232,12 @@ func authorizeTerminalGoalWake(ctx context.Context, deps Deps, item *batchEvent,
 			if !ok {
 				return errors.New("the wake recipient has no confirmed project credential")
 			}
-			viewer, err := deps.ResolveWakeViewer(ctx, deps.Store.Pool, actor)
-			if err != nil {
+			var viewer model.Viewer
+			if err := deps.lanes.statement(func() error {
+				var err error
+				viewer, err = deps.ResolveWakeViewer(ctx, deps.Store.Pool, actor)
+				return err
+			}); err != nil {
 				return fmt.Errorf("resolve the wake recipient's project access: %w", err)
 			}
 			if !slices.Contains(viewer.Sees, project) {
@@ -252,13 +262,17 @@ func authorizeTerminalGoalWake(ctx context.Context, deps Deps, item *batchEvent,
 	notice := maps.Clone(payload)
 	notice["reason"] = wake.reason
 	event.Payload = notice
-	item.item, err = envelope(event, item.slug)
-	if err == nil && dest.sessionOnly {
+	next, err := envelope(event, item.slug)
+	if err != nil {
+		return err
+	}
+	if dest.sessionOnly {
 		// The stored subject is the one checked agent. An agent or role envelope topic
 		// would let the listener copy the reason at handover without checking the target.
-		item.item.Topic = contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+		next.Topic = contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
 	}
-	return err
+	item.item = next
+	return nil
 }
 
 // Only registered broker principals prove a Dispatch credential. Named and consented

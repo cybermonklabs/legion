@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,8 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 func seedIssuedWake(t *testing.T, rig *roleRig, issue, goalID, holder string, architect bool) model.Event {
@@ -139,6 +144,56 @@ func terminalWakeDeps(rig *roleRig) Deps {
 	deps.WakeRecipient = roles.NewBuckets(rig.client, roles.Windows{Now: roleRigNow}).WakeRecipient
 	deps.ResolveWakeViewer = access.Resolve
 	return deps
+}
+
+func TestTerminalGoalWakeWaitsForTheOutboxDatabaseGate(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const holder = "replacement-holder"
+	seedWakeTargetIssues(t, rig)
+	registerWakeRecipient(t, rig, holder, "person:alice@example.com", "TT", "PRIVATE")
+	seedDeliveryGoal(t, rig.database, firstGoalID, "TT-1", "session", new(holder), nil)
+	wake := seedTerminalWake(t, rig, holder, "issue", "PRIVATE-1", "issue_done", false)
+	wake.Project = "TT"
+	item := &batchEvent{pendingEvent: pendingEvent{event: wake, routing: routing{wake: goalWakeRoute{
+		terminal: true, pinned: holder, reason: "issue_done", targetKind: "issue", targetRef: "PRIVATE-1",
+	}}}}
+	deps := terminalWakeDeps(rig)
+	deps.lanes = newLanes(func() {})
+	deps.ResolveWakeViewer = func(ctx context.Context, db store.Queryer, actor model.Actor) (model.Viewer, error) {
+		if deps.lanes.statements.TryLock() {
+			deps.lanes.unlock()
+			return model.Viewer{}, errors.New("project access read ran outside the outbox database gate")
+		}
+		return access.Resolve(ctx, db, actor)
+	}
+	waiting := make(chan struct{}, 1)
+	deps.lanes.afterGateWait = notify(waiting)
+	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
+	deps.lanes.lock()
+	tx, err := deps.Store.Pool.Begin(ctx)
+	if err != nil {
+		deps.lanes.unlock()
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		_ = tx.Rollback(context.Background())
+		deps.lanes.unlock()
+	})
+	defer release()
+	authorized := make(chan error, 1)
+	go func() { authorized <- authorizeTerminalGoalWake(ctx, deps, item, &destination{id: holder}) }()
+	select {
+	case err := <-authorized:
+		t.Fatalf("terminal wake authorization returned before the database gate opened: %v", err)
+	case <-waiting:
+		release()
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := testwait.Receive(t, "terminal wake authorization", authorized); err != nil {
+		t.Fatalf("authorized wake failed after the database gate opened: %v", err)
+	}
 }
 
 func TestTerminalGoalWakeChecksActualRecipient(t *testing.T) {
@@ -462,6 +517,108 @@ func TestGoalWakeRetriesUnreadableItemHolderWithoutPublishing(t *testing.T) {
 	requireWakeCopy(t, rig, holder, wake)
 	if got := storedCopies(t, rig.client, "notifications.>"); got != 6 {
 		t.Errorf("JetStream holds %d messages after retry, want the ordinary comment copies and the item holder's wake", got)
+	}
+}
+
+func TestGoalWakeKeepsOrderAfterAnUnreadableHolder(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const issue, holder = "TT-1", "item-holder"
+	seedIssue(t, rig.database, issue, nil)
+	seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new(holder), nil)
+	first := seedIssuedWake(t, rig, issue, firstGoalID, holder, false)
+	second := seedIssuedWake(t, rig, issue, firstGoalID, holder, false)
+	appendEvents(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "dispatch"},
+		Payload: map[string]any{"key": issue},
+	})
+	deps := rig.deps()
+	lookups := 0
+	deps.WakeSessionGone = func(_ context.Context, id string) (bool, error) {
+		if id != holder {
+			return false, fmt.Errorf("expected lookup of %s, got %s", holder, id)
+		}
+		lookups++
+		if lookups == 1 {
+			return false, errors.New("the Envoy session registry did not answer")
+		}
+		return false, nil
+	}
+	outbox := holding(t, deps)
+	scan := func() {
+		t.Helper()
+		if _, err := scanBatch(t.Context(), outbox.deps, unfenced{}, outbox.instance); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan()
+	_, failure, _ := eventState(t, rig.database, first.ID)
+	if !strings.Contains(publishFailure(failure), "the Envoy session registry did not answer") {
+		t.Fatalf("the first wake did not exercise the registry failure: %v", failure)
+	}
+	if publishedAt(t, rig.database, second.ID) != nil {
+		t.Fatalf("wake %d published before earlier wake %d to the same holder", second.ID, first.ID)
+	}
+	for _, topic := range []string{contracts.LegacyDispatchIssueSubject(issue, "issue.updated"),
+		contracts.DispatchIssueSubject("TT", issue, "issue.updated")} {
+		if count := storedCopies(t, rig.client, topic); count != 1 {
+			t.Errorf("an unknown wake recipient held the owner's topic %s: got %d copies, want one", topic, count)
+		}
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	makeDue(t, rig.database, second)
+	scan()
+	if publishedAt(t, rig.database, second.ID) != nil {
+		t.Fatalf("wake %d published while earlier wake %d was backed off", second.ID, first.ID)
+	}
+	makeDue(t, rig.database, first, second)
+	scan()
+	for _, event := range []model.Event{first, second} {
+		requireGoalDestinations(t, rig.database, event, "notifications.agent."+holder)
+	}
+}
+
+func TestGoalWakeDenialsDoNotDelayTimedWakeAtWindowLimit(t *testing.T) {
+	t.Parallel()
+	for _, denied := range []int{batchSize - 1, batchSize} {
+		t.Run(fmt.Sprintf("%d_older_denials", denied), func(t *testing.T) {
+			const issue, recipient = "TT-1", "waiting-recipient"
+			rig := newRoleRig(t)
+			seedWakeTargetIssues(t, rig)
+			registerWakeRecipient(t, rig, recipient, "person:bob@example.com", "TT", "PRIVATE")
+			seedDeliveryGoal(t, rig.database, firstGoalID, issue, "session", new(recipient), nil)
+			for range denied {
+				seedTerminalWake(t, rig, "", "issue", "PRIVATE-1", "issue_done", false)
+			}
+			deps := terminalWakeDeps(rig)
+			deps.Logger = slog.New(slog.DiscardHandler)
+			box := holding(t, deps)
+			box.scan(t.Context(), unfenced{})
+			var refused int
+			if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
+				where issue_key = $1 and type = 'goal.wake' and published_at is null
+				and publish_error like '%does not see the wait target''s project%'`, issue).Scan(&refused); err != nil || refused != denied {
+				t.Fatalf("Dispatch tried and denied %d of %d terminal wakes: %v", refused, denied, err)
+			}
+			if copies := storedCopies(t, rig.client, "notifications.agent."+recipient); copies != 0 {
+				t.Fatalf("unauthorized recipient got %d terminal wakes", copies)
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '5 minutes'
+				where issue_key = $1 and type = 'goal.wake' and published_at is null`, issue); err != nil {
+				t.Fatal(err)
+			}
+			timed := seedIssuedWake(t, rig, issue, firstGoalID, "", false)
+			box.scan(t.Context(), unfenced{})
+			row := readEventRow(t, rig.database, timed.ID)
+			if row.publishedAt == nil {
+				t.Fatalf("due time wake %d was not sent behind %d old authorization denials (next attempt: %v)",
+					timed.ID, refused, row.nextAttempt)
+			}
+			requireWakeCopy(t, rig, recipient, timed)
+		})
 	}
 }
 

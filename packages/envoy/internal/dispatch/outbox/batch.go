@@ -295,12 +295,10 @@ type chain struct {
 // other, and a key the event already reached or had refused holds nothing back: such a
 // destination counts by the subject it recorded, not by its key now, so a role route reached names
 // its role topic and not the agent subject of whoever holds the role in this batch, a session the
-// failed read may yet name. The owner's topic comes before every read (eventDestinations), so the
-// owner's topic family is never held this way, and the two holds add up: a later event is held
-// back from a session key by either. So a recipient read that fails holds back, until the retry of
-// the event that asked it, its owner's later session copies on the keys that event could still
-// owe; and every event, its reads answered or not, holds back the destinations it has neither
-// reached nor had refused, and every key while one of them is the owner's topic family.
+// failed read may yet name. An unknown session destination never holds the owner's topic family.
+// A recipient read that fails holds back only the owner's later session copies on the keys
+// that event could still owe, until it retries. The ordinary hold for an unsent owner topic
+// still applies separately.
 //
 // A copy that waits on a mention (destination.waiting) goes on no chain and sends nothing, but
 // it holds its key: the owner's later events bound for that key are held behind it, behind the
@@ -410,10 +408,10 @@ func planChains(events []*batchEvent) []*chain {
 				if by, ok := blocked[event.owner][ownerTopicKey]; ok && by.event != event {
 					event.held = append(event.held, by)
 				}
-			}
-			for _, earlier := range unknown[event.owner] {
-				if _, ok := earlier.named[key]; !ok {
-					event.held = append(event.held, earlier.by)
+				for _, earlier := range unknown[event.owner] {
+					if _, ok := earlier.named[key]; !ok {
+						event.held = append(event.held, earlier.by)
+					}
 				}
 			}
 			if len(event.held) > held {

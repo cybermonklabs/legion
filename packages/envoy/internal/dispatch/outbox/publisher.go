@@ -1174,7 +1174,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent, h
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
-		event.incomplete = errors.As(event.resolveErr, &unanswered)
+		event.incomplete = event.incomplete || errors.As(event.resolveErr, &unanswered)
 	}
 	return resolved, nil
 }

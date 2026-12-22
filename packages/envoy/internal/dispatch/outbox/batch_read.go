@@ -68,8 +68,9 @@ type routing struct {
 // event: the lowest-id events never tried (events_outbox_fresh) and the earliest back-offs that
 // have fallen due (events_outbox_retry), batchSize of each, grouped by owner, the owner first
 // whose due event has the lowest id. For each chosen owner it reads that owner's unpublished events
-// in id order (events_outbox_owner), batchSize at most, due or not: an event not due holds the
-// later ones back from its unreached destinations. An event with no owner has no destination and
+// in id order (events_outbox_owner), batchSize at most, due or not. A backed-off terminal wake
+// is omitted because it holds no destination while it is not due. Other non-due events hold
+// later ones back from their unreached destinations. An event with no owner has no destination and
 // forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
 // batches running beside this one hold in flight (lanes), so no two batches ever take one owner
 // and an owner waiting on a send holds back only its own events. A pending subscription command
@@ -127,6 +128,10 @@ const readBatchSQL = `
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
+			  and (e.next_attempt_at is null or e.next_attempt_at <= now() or e.type <> 'goal.wake'
+			    or not exists (
+				select 1 from plan_goal_wakes w where w.event_id = e.id and w.issue_key = e.issue_key and w.terminal
+			    ))
 			order by e.id
 			limit $1
 		) w

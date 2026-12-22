@@ -1,5 +1,6 @@
 import {
   type DispatchToolResult,
+  defined,
   optionalString,
   optionalStringArray,
   type SessionContext,
@@ -50,8 +51,8 @@ export async function goalMeasuresCommand(context: SessionContext): Promise<Disp
   const answer = await context.newClient().getGoalMeasures({
     from: stringArg(args, "from"),
     to: stringArg(args, "to"),
-    ...(issue === undefined ? {} : { issue }),
-    ...(project === undefined ? {} : { project }),
+    ...defined("issue", issue),
+    ...defined("project", project),
   });
   return { text: JSON.stringify(answer, null, 2), details: { answer } };
 }

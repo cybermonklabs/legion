@@ -115,7 +115,7 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 // The requesting reader affects only payload hydration (attachAskEventFields) in
 // readOwnerEventsV2, not event membership or these four fields. This projection therefore
 // performs no reader-dependent payload or graph reads.
-// The lateral range reads at most EventsLimit events per existing issue, on one snapshot.
+// The lateral range returns at most EventsLimit visible events per existing issue on one snapshot.
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
@@ -124,7 +124,7 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
-			where e.issue_key = i.key and e.seq < requested.before_seq
+			where e.issue_key = i.key and e.seq < requested.before_seq and `+visibleEventRow+`
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc

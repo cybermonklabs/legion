@@ -42,9 +42,11 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-// A terminal wake belongs to its checked recipient, not every reader of the issue that waited.
-// Its reason is in the private wake row; timed wakes are ordinary history.
-const visibleEventRow = `(e.type <> 'goal.wake' or e.payload ? 'reason')`
+// Only a wake with a recorded timed route belongs in the public log. The batched reader must not
+// load the event payload to decide this.
+const visibleEventRow = `(e.type <> 'goal.wake' or coalesce((
+	select not w.terminal from plan_goal_wakes w where w.event_id = e.id and w.issue_key = e.issue_key
+), false))`
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
