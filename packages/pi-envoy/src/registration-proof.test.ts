@@ -92,16 +92,39 @@ test("an overlapping reply from the old bucket cannot overwrite a reset revision
   process.env.HOME = home;
   const session = "ses_registration_reset";
   const path = join(home, ".omp", "agent", "envoy-proofs", session);
+  const firstBucket = "2026-01-01T00:00:00Z";
+  const secondBucket = "2026-01-01T00:00:00.000000001Z";
   try {
     const old = registrationProofStore();
-    old.begin(session)("old", 100n, "first-bucket");
+    old.begin(session)("old", 100n, firstBucket);
     const delayed = old.begin(session);
     const replacement = registrationProofStore();
-    replacement.begin(session)("current", 2n, "second-bucket");
-    delayed("stale", 101n, "first-bucket");
+    replacement.begin(session)("current", 2n, secondBucket);
+    delayed("stale", 101n, firstBucket);
     expect(readFileSync(path, "utf8")).toBe("current");
-    replacement.begin(session)("next", 3n, "second-bucket");
+    replacement.begin(session)("next", 3n, secondBucket);
     expect(readFileSync(path, "utf8")).toBe("next");
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a reply from a newer bucket replaces an overlapping reply with a higher revision", () => {
+  const home = mkdtempSync(join(tmpdir(), "registration-reset-"));
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  const session = "ses_registration_reset";
+  const path = join(home, ".omp", "agent", "envoy-proofs", session);
+  try {
+    const store = registrationProofStore();
+    const olderReply = store.begin(session);
+    const newerReply = store.begin(session);
+    olderReply("old", 101n, "2026-01-01T00:00:00Z");
+    expect(readFileSync(path, "utf8")).toBe("old");
+    newerReply("current", 2n, "2026-01-01T00:00:00.000000001Z");
+    expect(readFileSync(path, "utf8")).toBe("current");
   } finally {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;

@@ -115,11 +115,15 @@ export function registrationProofStore() {
             const separator = saved.indexOf("\n");
             const savedBucket = separator < 0 ? undefined : saved.slice(0, separator);
             const savedRevision = BigInt(saved.slice(separator + 1));
-            if (savedBucket !== undefined && bucket === undefined) return;
             if (savedBucket !== bucket) {
-              // Revision numbers from different buckets are incomparable. Only a request
-              // begun against the still-current file can change buckets.
-              if (replaced || overlapped) return;
+              if (savedBucket === undefined) {
+                if (replaced || overlapped) return;
+              } else {
+                // The server uses UTC RFC3339Nano creation times. Drop the final Z so an
+                // exact second sorts before the same second with a fractional part.
+                if (bucket === undefined || bucket.slice(0, -1) <= savedBucket.slice(0, -1))
+                  return;
+              }
             } else if (
               (bucket !== undefined || replaced || overlapped) &&
               revision <= savedRevision
