@@ -68,3 +68,16 @@ Keep these records private; attach only reviewed excerpts to shared work records
 Run `bun test scripts/e2e/staging-run.test.ts` to check the target guard.
 Set `STAGING_RUN_TEST_URL` and `STAGING_RUN_SCRATCH_TOKEN` to a private scratch Dispatch with the `STAGERUN` project to run the lifecycle test.
 It uses a real Git repository behind a local GitHub stand-in and proves ownership-scoped cleanup, not a protected GitHub merge, a real agent turn, or a staging acceptance result.
+
+## Rebuild a protected reader
+
+Run the bundle verifier from a pristine checkout of the reviewed source commit, outside the reader Job:
+
+```sh
+bash /path/to/staging-reader-bundle.sh COMMIT BUN_REVISION ENTRYPOINT SHA256 NEW_OUTPUT
+```
+
+Use the full source commit, the exact `bun --revision` output, and the trusted single-file bundle's SHA-256.
+The verifier extracts a private source tree from the commit and uses the frozen lockfile without running installation scripts.
+It refuses a dirty checkout, archive filters that change the committed files, unresolved build imports, external modules outside the allowed file and path built-ins, or a different bundle digest.
+The protected Job runs the verified bundle against the read-only capture without installing packages.
