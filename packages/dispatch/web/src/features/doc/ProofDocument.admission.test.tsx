@@ -39,7 +39,7 @@ import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
-import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
+import { compiledBlockSchema, presentedSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -111,7 +111,11 @@ beforeEach(() => {
 test("ProofDocument repairs a document outside the schema by an upload under its own name", async () => {
   const user = userEvent.setup();
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+    new ApiError(409, {
+      code: "DOC_SCHEMA",
+      error: SCHEMA_REFUSAL,
+      schema_version: compiledBlockSchema.version,
+    })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
     artifact,
@@ -403,39 +407,236 @@ test.each([
   }
 );
 
-// The server refuses a socket into a room outside the Proof schema. The mounted editor closes, and
-// a fresh read decides what follows: the repair it names, or a new connection once it reads.
-test("ProofDocument closes a refused socket and shows the repair a fresh read names", async () => {
-  const { connections, editors, refuse, sync, view } = renderProofDocument();
+/**
+ * Holds each timer the page schedules from now until `stop`, so a row runs them a round at a
+ * time: `next` runs every timer held so far, and the reads and renders they start, inside `act`.
+ * `delays` holds each held timer's delay, in the order the page scheduled them.
+ */
+function stepTimers(): { delays: number[]; next(): Promise<void>; stop(): void } {
+  const held: Array<() => void> = [];
+  const delays: number[] = [];
+  const setTimeoutSpy = spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    delay?: number
+  ) => {
+    if (typeof handler === "function") {
+      held.push(handler as () => void);
+    }
+    delays.push(delay ?? 0);
+    return 0;
+  }) as typeof window.setTimeout);
+  return {
+    delays,
+    async next() {
+      const due = held.splice(0);
+      await act(async () => {
+        for (const handler of due) handler();
+        for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+      });
+    },
+    stop() {
+      setTimeoutSpy.mockRestore();
+    },
+  };
+}
+
+/** The waits of the page's reads of the text among `delays`: those longer than a turn, up to a
+ *  minute. Each read's query also sets the cache's five-minute collection timer, which is longer. */
+function readWaits(delays: readonly number[]): number[] {
+  return delays.filter((delay) => delay >= 1_000 && delay <= 60_000);
+}
+
+// Another build closes this page's socket as outside its schema, or a schema switch does: the page
+// judges the read, not the close. While no read admits it, the editor and the edits it holds stay,
+// offline, and a read that another build answers `DOC_SCHEMA`, unmarked or marked with that
+// build's version, offers no repair, which would delete what that build cannot read.
+test("after an outside-schema close, a DOC_SCHEMA read with no mark of this page's version keeps the editor offline with no repair, and a later admission sends the pending rows", async () => {
+  const { closeOutsideSchema, connections, editors, pending, sync, toolbar, view } =
+    renderProofDocument();
+  const getArtifactText = spyOn(api, "getArtifactText");
+  await sync();
+  const steps = stepTimers();
+  try {
+    getArtifactText
+      .mockRejectedValueOnce(new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL }))
+      .mockRejectedValueOnce(
+        new ApiError(409, {
+          code: "DOC_SCHEMA",
+          error: SCHEMA_REFUSAL,
+          schema_version: compiledBlockSchema.version - 1,
+        })
+      );
+    const readsBefore = getArtifactText.mock.calls.length;
+    act(() => closeOutsideSchema());
+    for (const read of [1, 2]) {
+      await steps.next();
+      expect(getArtifactText.mock.calls.length).toBe(readsBefore + read);
+      expect(screen.queryByText("Upload markdown to replace and repair this document.")).toBeNull();
+      expect(editors[0]?.destroyed).toBe(false);
+      expect(connections).toHaveLength(1);
+      expect(connections[0]?.destroyed).toBe(false);
+      expect(connections[0]?.reconnected).toBe(0);
+      expect(toolbar.current?.connection).toBe("offline");
+    }
+    // What the person types meanwhile is kept as rows, which the page names as it does offline.
+    act(() => pending({ count: 2, kept: 0, readOnly: false, stored: true }));
+    expect(toolbarNotice(toolbar)).toBe(
+      pendingNotice("offline", { count: 2, kept: 0, readOnly: false, stored: true })
+    );
+    await steps.next();
+    expect(connections[0]?.reconnected).toBe(1);
+    expect(connections).toHaveLength(1);
+    expect(editors[0]?.destroyed).toBe(false);
+  } finally {
+    steps.stop();
+    getArtifactText.mockRestore();
+    view.unmount();
+  }
+});
+
+/** Closes the page's socket as outside the schema while each read answers `failure`, runs seven
+ *  reads, and then admits it; answers the page as the reads left it. */
+async function readsAfterAnOutsideSchemaClose(failure: Error) {
+  const page = renderProofDocument();
+  const getArtifactText = spyOn(api, "getArtifactText");
+  await page.sync();
+  const steps = stepTimers();
+  try {
+    getArtifactText.mockRejectedValue(failure);
+    const readsBefore = getArtifactText.mock.calls.length;
+    act(() => page.closeOutsideSchema());
+    for (let read = 1; read <= 7; read += 1) {
+      await steps.next();
+      expect(getArtifactText.mock.calls.length).toBe(readsBefore + read);
+      expect(page.editors[0]?.destroyed).toBe(false);
+      expect(page.connections[0]?.destroyed).toBe(false);
+    }
+    const shown = within(page.view.container);
+    const offline = {
+      alerts: shown.queryAllByRole("alert").length,
+      connection: page.toolbar.current?.connection,
+      newer: shown.queryByText(/cannot show yet/),
+      waits: readWaits(steps.delays),
+    };
+    getArtifactText.mockResolvedValue({
+      markdown: "The live document",
+      token: "sha256:live",
+      unsettled: false,
+      version: 1,
+    });
+    await steps.next();
+    return {
+      ...offline,
+      connections: page.connections.length,
+      editorKept: page.editors.length === 1 && page.editors[0]?.destroyed === false,
+      reconnected: page.connections[0]?.reconnected,
+    };
+  } finally {
+    steps.stop();
+    page.view.unmount();
+  }
+}
+
+// A read that fails says nothing of the document: the page stays offline with its editor and
+// reads again on the refusal schedule, then once a minute, and never gives up.
+test("a failed read after an outside-schema close keeps the editor and reads again", async () => {
+  for (const failure of [
+    new NetworkError("/api/v1/artifacts/text", new TypeError("Failed to fetch")),
+    new ApiError(503, { code: "DOC_SERVICE_UNAVAILABLE", error: "unavailable" }),
+  ]) {
+    const read = await readsAfterAnOutsideSchemaClose(failure);
+    expect(read.waits).toEqual([1_000, 2_000, 4_000, 8_000, 60_000, 60_000, 60_000]);
+    expect(read.connection).toBe("offline");
+    expect(read.alerts).toBe(0);
+    expect(read.connections).toBe(1);
+    expect(read.reconnected).toBe(1);
+    expect(read.editorKept).toBe(true);
+  }
+});
+
+// Content the build that answered cannot read is no reason to close the editor either: the page
+// shows no note in its place, and reads again until a build that reads it admits the page.
+test("a newer-content answer after an outside-schema close keeps the editor and reads again", async () => {
+  const read = await readsAfterAnOutsideSchemaClose(
+    new ApiError(409, {
+      code: "DOC_NEWER_CONTENT",
+      error: "this Dispatch process's build cannot read an element of this document.",
+    })
+  );
+  expect(read.waits).toEqual([1_000, 2_000, 4_000, 8_000, 60_000, 60_000, 60_000]);
+  expect(read.newer).toBeNull();
+  expect(read.connection).toBe("offline");
+  expect(read.connections).toBe(1);
+  expect(read.reconnected).toBe(1);
+  expect(read.editorKept).toBe(true);
+});
+
+// A read that finds the document gone answers for the document, not the build: the editor goes,
+// as on any admission that finds it removed, and the rows the browser kept of it show in its place.
+test("a removed document after an outside-schema close keeps its rows in the panel", async () => {
+  const document = { ...artifact, id: "artifact-removed-after-outside-schema-close" };
+  await saveTyped(document.id, 1, undefined, " kept across the close");
+  const { closeOutsideSchema, connections, editors, sync, view } = renderProofDocument({
+    document,
+  });
+  const getArtifactText = spyOn(api, "getArtifactText");
   try {
     await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    spyOn(api, "getArtifactText").mockRejectedValue(
-      new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
+    getArtifactText.mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_TEXT_NOT_FOUND", error: "This document was removed." })
     );
-    act(() => refuse());
-
-    expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
-    expect(connections).toHaveLength(1);
-    expect(connections[0]?.destroyed).toBe(true);
+    act(() => closeOutsideSchema());
+    const removed = await screen.findByTestId("removed-document");
+    expect(await within(removed).findByText(/kept across the close/)).not.toBeNull();
+    expect(await storedRowCount(document.id)).toBe(1);
     expect(editors[0]?.destroyed).toBe(true);
+    expect(connections[0]?.destroyed).toBe(true);
+  } finally {
+    getArtifactText.mockRestore();
+    view.unmount();
+    await discardAll(document.id);
+  }
+});
+
+// A schema switch closes every socket of the room with the same code: the read that follows admits
+// the page, and the same editor's connection opens its socket again, with no new connection.
+test("a schema switch's close keeps the editor and readmits it", async () => {
+  const { closeOutsideSchema, connections, editors, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    act(() => closeOutsideSchema());
+    await waitFor(() => expect(connections[0]?.reconnected).toBe(1));
+    expect(connections).toHaveLength(1);
+    expect(connections[0]?.destroyed).toBe(false);
+    expect(editors).toHaveLength(1);
+    expect(editors[0]?.destroyed).toBe(false);
   } finally {
     view.unmount();
   }
 });
 
-test("ProofDocument reconnects after a refused socket when the fresh read succeeds", async () => {
-  const { connections, editors, refuse, sync, view } = renderProofDocument();
+// This build's own `DOC_SCHEMA` says the stored tree is outside every build's schema: the page
+// offers the repair it offers today, in place of the editor.
+test("a DOC_SCHEMA read that this page's own build marks offers the repair", async () => {
+  const { closeOutsideSchema, connections, editors, sync, view } = renderProofDocument();
+  const getArtifactText = spyOn(api, "getArtifactText");
   try {
     await sync();
-    await waitFor(() => expect(editors).toHaveLength(1));
-    act(() => refuse());
-
-    await waitFor(() => expect(connections).toHaveLength(2));
+    getArtifactText.mockRejectedValue(
+      new ApiError(409, {
+        code: "DOC_SCHEMA",
+        error: SCHEMA_REFUSAL,
+        schema_version: compiledBlockSchema.version,
+      })
+    );
+    act(() => closeOutsideSchema());
+    expect(await screen.findByText(SCHEMA_REFUSAL)).not.toBeNull();
+    expect(screen.getByText("Upload markdown to replace and repair this document.")).not.toBeNull();
+    expect(connections).toHaveLength(1);
     expect(connections[0]?.destroyed).toBe(true);
     expect(editors[0]?.destroyed).toBe(true);
-    expect(connections[1]?.destroyed).toBe(false);
   } finally {
+    getArtifactText.mockRestore();
     view.unmount();
   }
 });
@@ -1101,7 +1302,11 @@ test("ProofDocument shows content this build cannot show yet without a replace d
 // because a reader beside a list of questions has not come to mend a document. Each blocked
 // admission is reported to the host instead, which shows the question's own card in its place.
 test("a pane draws neither prompt for a blocked admission and reports it to its host", async () => {
-  const repair = new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL });
+  const repair = new ApiError(409, {
+    code: "DOC_SCHEMA",
+    error: SCHEMA_REFUSAL,
+    schema_version: compiledBlockSchema.version,
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(repair);
   const reported: string[] = [];
   const schema = renderProofDocument({
@@ -1530,8 +1735,8 @@ test("ProofDocument names a reload again for a schema's admission when a close a
 
 // During a release the process that answers the page can be of the other build, and its schema
 // route names that build's manifest, not the one this page's editor builds. So the page presents
-// the manifest it was built with: its version, and the highest version that reads every element
-// it creates (`compiledSchemaCreatable`), and it asks no server for a schema.
+// the manifest it was built with: its version, and the previous release's creatable version
+// (`presentedSchemaCreatable`), and it asks no server for a schema.
 test("ProofDocument connects with the schema it was built with and reads none from the server", async () => {
   const realFetch = globalThis.fetch;
   const schemaReads: string[] = [];
@@ -1549,7 +1754,7 @@ test("ProofDocument connects with the schema it was built with and reads none fr
     await waitFor(() => expect(connections).toHaveLength(1));
     expect(callbacks[0]?.blockSchema).toBe(compiledBlockSchema);
     expect(callbacks[0]?.blockSchema.version).toBe(manifest.version);
-    expect(callbacks[0]?.schemaCreatable).toBe(compiledSchemaCreatable);
+    expect(callbacks[0]?.schemaCreatable).toBe(presentedSchemaCreatable);
     expect(schemaReads).toEqual([]);
   } finally {
     view.unmount();

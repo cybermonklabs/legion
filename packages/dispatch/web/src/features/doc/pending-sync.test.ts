@@ -30,7 +30,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { loadDocumentTransport } from "./connection";
 import { createEditor } from "./editor";
 import { createPendingWaiter } from "./pending-waiter";
-import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
+import { compiledBlockSchema, presentedSchemaCreatable } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -142,7 +142,7 @@ async function admitted(
       synced = true;
     },
     onUpdateRefused() {},
-    schemaCreatable: compiledSchemaCreatable,
+    schemaCreatable: presentedSchemaCreatable,
     blockSchema: compiledBlockSchema,
     writer: { document: undefined, login: "alice" },
   });

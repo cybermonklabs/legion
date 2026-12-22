@@ -171,8 +171,9 @@ export function roomCounters(artifactId: string, process: DispatchProcess): Prom
 }
 
 /** What `process`'s schema-admission re-check did since it started
- *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the writable document sockets they
- *  closed, and the live window that paces them, in milliseconds. */
+ *  (`GET /api/v1/artifacts/_test/schema-rechecks`): its passes, the document sockets they closed
+ *  (each writable one the fleet no longer admitted and each one whose word on creation changed),
+ *  and the live window that paces them, in milliseconds. */
 export interface SchemaRechecks {
   readonly passes: number;
   readonly closed: number;
@@ -540,44 +541,49 @@ interface KeptEdit extends Omit<StoredEdit, "update"> {
   readonly update: Uint8Array;
 }
 
-/** Every edit of `artifactId` the page's pending-edit store holds, from every client, in either
- *  key form: a build before the kept rows keys a row by the document's id, and this tree's pages
- *  by `"\u0001"` and the id (`pending-edits.ts`). A page that never opened the store holds none,
- *  and the read opens no database it would then find empty of the store its own open creates. */
+/** Every edit of `artifactId` the page's pending-edit stores hold, from every client, in either
+ *  key form and either database: a build before the kept rows keys a row by the document's id,
+ *  and this tree's pages by `"\u0001"` and the id, in `dispatch-pending-rows`, and read the rows
+ *  the builds before them keep in `dispatch-pending-edits` (`pending-edits.ts`). A page that never
+ *  opened a store holds none in it, and the read opens no database it would then find empty of the
+ *  store its own open creates. */
 export async function pendingRows(page: Page, artifactId: string): Promise<PendingRow[]> {
   const rows = await page.evaluate(async (id): Promise<StoredEdit[]> => {
-    const name = "dispatch-pending-edits";
     const known = await indexedDB.databases();
-    if (!known.some((database) => database.name === name)) return [];
-    const opened = Promise.withResolvers<IDBDatabase>();
-    const opening = indexedDB.open(name);
-    opening.onerror = () => opened.reject(opening.error);
-    opening.onsuccess = () => opened.resolve(opening.result);
-    const database = await opened.promise;
-    try {
-      if (!database.objectStoreNames.contains("edits")) return [];
-      const store = database.transaction("edits", "readonly").objectStore("edits");
-      const forms = [id, `\u0001${id}`].map((storedId) => {
-        const read = Promise.withResolvers<StoredEdit[]>();
-        const reading = store.getAll(IDBKeyRange.bound([storedId], [storedId, []]));
-        reading.onerror = () => read.reject(reading.error);
-        reading.onsuccess = () => {
-          const found = reading.result as KeptEdit[];
-          read.resolve(
-            found.map((row) => ({
-              at: row.at,
-              clientId: row.clientId,
-              seq: row.seq,
-              update: Array.from(row.update),
-            }))
-          );
-        };
-        return read.promise;
-      });
-      return (await Promise.all(forms)).flat();
-    } finally {
-      database.close();
+    const found: StoredEdit[] = [];
+    for (const name of ["dispatch-pending-rows", "dispatch-pending-edits"]) {
+      if (!known.some((database) => database.name === name)) continue;
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const opening = indexedDB.open(name);
+      opening.onerror = () => opened.reject(opening.error);
+      opening.onsuccess = () => opened.resolve(opening.result);
+      const database = await opened.promise;
+      try {
+        if (!database.objectStoreNames.contains("edits")) continue;
+        const store = database.transaction("edits", "readonly").objectStore("edits");
+        const forms = [id, `\u0001${id}`].map((storedId) => {
+          const read = Promise.withResolvers<StoredEdit[]>();
+          const reading = store.getAll(IDBKeyRange.bound([storedId], [storedId, []]));
+          reading.onerror = () => read.reject(reading.error);
+          reading.onsuccess = () => {
+            const kept = reading.result as KeptEdit[];
+            read.resolve(
+              kept.map((row) => ({
+                at: row.at,
+                clientId: row.clientId,
+                seq: row.seq,
+                update: Array.from(row.update),
+              }))
+            );
+          };
+          return read.promise;
+        });
+        found.push(...(await Promise.all(forms)).flat());
+      } finally {
+        database.close();
+      }
     }
+    return found;
   }, artifactId);
   return rows.map((row) => ({
     at: row.at,

@@ -50,13 +50,17 @@ export interface PendingState {
  * in memory included, so the host knows a fresh admission will not meet the same refusal again.
  * Where the store's transaction failed or the store could not be read, the refused rows the store
  * still holds are kept in memory as rows that park, and the next writable admission in this tab
- * parks their stored copies and does not send them.
+ * parks their stored copies and does not send them. `held` is what held creation where the refusal
+ * was the creation hold's: the hold the refusal message names, or the roll where a refused edit on
+ * a socket admitted with no creation word gave the document its first widened content
+ * (`RefusalSeen.noWord`); absent for any other refusal, so the host gives it its own words.
  */
 export interface RefusalOutcome {
   changed: boolean;
   dropped: number;
   kept: number;
   keptInTab: number;
+  held?: CreationHoldShown;
 }
 
 /** What `refused` answers when it dropped nothing and the store did not change. */
@@ -1418,8 +1422,9 @@ export function startPendingSync({
         // though the new one holds all it holds: like every row, it goes at an acknowledgement or
         // at the person's Discard.
         const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
+        const parkedHolds = parkedRows.map((row) => heldOf(row.update));
         const park = [
-          ...parkedRows.map((row) => ({ key: row.key, held: heldOf(row.update) })),
+          ...parkedRows.map((row, index) => ({ key: row.key, held: parkedHolds[index] })),
           ...recoveryParks.map((row) => ({ key: row.key, held: heldOf(row.stored) })),
         ];
         const gone = new Set(park.map((row) => keyText(row.key)));
@@ -1461,8 +1466,8 @@ export function startPendingSync({
           // memory as rows that park too: the next admission in this tab parks their stored copies
           // and does not send them (`admit`).
           const keptRows = [
-            ...parkedRows.map((row) => ({
-              held: heldOf(row.update),
+            ...parkedRows.map((row, index) => ({
+              held: parkedHolds[index],
               key: row.key,
               mayBeStored: true,
               update: row.update,
@@ -1502,11 +1507,17 @@ export function startPendingSync({
           droppedHeld,
           gone
         );
+        const hold =
+          named.held ??
+          [...parkedHolds, ...keptEdits.map((edit) => edit.held)].find(
+            (found) => found !== undefined
+          );
         return {
           changed: gone.size > 0 || droppedUnstored.size > 0 || droppedHeld.size > 0,
           dropped: parkedRows.length + droppedUnstored.size,
           kept: parkedRows.length + keptEdits.length,
           keptInTab: keptEdits.length + (durable && replaced ? 0 : parkedRows.length),
+          ...(hold === undefined ? {} : { held: hold }),
         };
       } catch (error) {
         console.error("Could not keep the browser's refused document edits apart", error);

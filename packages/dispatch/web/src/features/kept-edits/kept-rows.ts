@@ -2,9 +2,11 @@
  * The edits this browser keeps of a document and cannot send: a document's typing whose document
  * is gone (its by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND`
  * from a server of legion-envoy-v36.7.0) or deleted (`410 ARTIFACT_DELETED`), rows stamped below a
- * live document's count of deletes, and rows that park. The store keeps them (`@legion/proof-
- * editor`'s `pending-edits.ts`) under each document's artifact id, which a removal frees the name
- * of, so this view is keyed by that id. Only the person's Discard removes one.
+ * live document's count of deletes, and rows that park, among them the rows a refusal kept
+ * because creation of the document's first list was held, which keep what held it (`held`). The
+ * store keeps them (`@legion/proof-editor`'s `pending-edits.ts`) under each document's artifact
+ * id, which a removal frees the name of, so this view is keyed by that id. Only the person's
+ * Discard removes one.
  *
  * Each row shows to the login that typed it, whatever its document's read answers. A row with no
  * login, which a tab of v36.7.0 writes, shows to whoever is signed in, once that person's read of
@@ -17,6 +19,7 @@ import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
 import { addressPath, copyAddress } from "../../lib/page-address";
+import { heldEditWords } from "../doc/creation-hold-words";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
 /** What the signed-in person's by-id text read of a kept row's document answered. A read that
@@ -27,16 +30,19 @@ export type DocumentAnswer =
   | { readonly kind: "live"; readonly deleteCount: number | undefined }
   | { readonly kind: "unknown" };
 
-/** Why the page keeps a row it cannot send, each with the heading the panel draws over its rows. */
+/** Why the page keeps a row it cannot send. */
 export type KeptReason =
   | "removed"
   | "deleted"
   | "before-delete"
   | "parked"
+  | "held"
   | "read-only"
   | "unread";
 
-export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
+/** The heading the panel draws over the rows kept for each reason but `held`, whose heading is
+ *  what held creation (`heldEditWords`). */
+export const KEPT_HEADINGS: Readonly<Record<Exclude<KeptReason, "held">, string>> = {
   removed: "This document was removed",
   deleted: "This document was deleted, and this Dispatch does not restore documents yet",
   "before-delete": "Saved before this document's last delete",
@@ -45,6 +51,13 @@ export const KEPT_HEADINGS: Readonly<Record<KeptReason, string>> = {
     "Saved edits waiting while this document is read-only. Some may already be stored in Dispatch.",
   unread: "Saved edits of a document this page could not read",
 };
+
+/** Rows the page keeps for one reason, under the heading the panel draws over them. */
+export interface KeptGroup {
+  reason: KeptReason;
+  heading: string;
+  rows: KeptRow[];
+}
 
 /** The line the Inbox and a document's page show while the page keeps rows it cannot send. */
 export const KEPT_EDITS_LINE = "Unsent edits that could not be sent";
@@ -97,44 +110,65 @@ export async function readDocumentAnswer(artifactId: string): Promise<DocumentAn
 /**
  * The rows of one document the page keeps and cannot send, grouped by why, in the order the panel
  * draws the groups: every row of a removed or a deleted document; and of a live one, the rows
- * stamped below its count of deletes, the rows that park and, where `waitingReadOnly`, every other
- * row, which waits only because the document is read-only. Where the read said nothing of the
- * document - it was refused, or failed - only the rows that name a login show: `rows` holds no
- * other login's, so each is the signed-in person's own typing. A row that names no login waits for
- * a read that succeeds or answers `410`.
+ * stamped below its count of deletes, the rows that park, then those a refusal kept because
+ * creation was held, under the words of what held it, one group for each, and, where
+ * `waitingReadOnly`, every other row, which waits only because the document is read-only. Where
+ * the read said nothing of the document - it was refused, or failed - only the rows that name a
+ * login show: `rows` holds no other login's, so each is the signed-in person's own typing. A row
+ * that names no login waits for a read that succeeds or answers `410`.
  */
 export function keptGroups(
   rows: readonly KeptRow[],
   answer: DocumentAnswer,
   waitingReadOnly: boolean
-): { reason: KeptReason; rows: KeptRow[] }[] {
+): KeptGroup[] {
+  const group = (reason: Exclude<KeptReason, "held">, kept: KeptRow[]): KeptGroup => ({
+    heading: KEPT_HEADINGS[reason],
+    reason,
+    rows: kept,
+  });
   if (answer.kind === "unknown") {
     const own = rows.filter((row) => row.login !== undefined);
-    return own.length === 0 ? [] : [{ reason: "unread", rows: own }];
+    return own.length === 0 ? [] : [group("unread", own)];
   }
   if (rows.length === 0) {
     return [];
   }
   if (answer.kind !== "live") {
-    return [{ reason: answer.kind, rows: [...rows] }];
+    return [group(answer.kind, [...rows])];
   }
   const groups: Record<"before-delete" | "parked" | "read-only", KeptRow[]> = {
     "before-delete": [],
     parked: [],
     "read-only": [],
   };
+  const held = new Map<string, KeptRow[]>();
   for (const row of rows) {
     if (rowParks(row)) {
-      groups.parked.push(row);
+      if (row.held === undefined || row.held.state === "allowed") {
+        groups.parked.push(row);
+      } else {
+        const heading = heldEditWords(row.held);
+        const same = held.get(heading);
+        if (same === undefined) {
+          held.set(heading, [row]);
+        } else {
+          same.push(row);
+        }
+      }
     } else if (rowBelowDeleteCount(row, answer.deleteCount)) {
       groups["before-delete"].push(row);
     } else if (waitingReadOnly) {
       groups["read-only"].push(row);
     }
   }
-  return (["before-delete", "parked", "read-only"] as const)
-    .filter((reason) => groups[reason].length > 0)
-    .map((reason) => ({ reason, rows: groups[reason] }));
+  return [
+    ...(["before-delete", "parked"] as const)
+      .filter((reason) => groups[reason].length > 0)
+      .map((reason) => group(reason, groups[reason])),
+    ...[...held].map(([heading, kept]): KeptGroup => ({ heading, reason: "held", rows: kept })),
+    ...(groups["read-only"].length > 0 ? [group("read-only", groups["read-only"])] : []),
+  ];
 }
 
 /** The document's name as the rows recorded it, or none where no row names it: a row of

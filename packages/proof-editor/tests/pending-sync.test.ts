@@ -3724,7 +3724,7 @@ test("a refusal that names the creation hold keeps the edit with the hold and se
       items: new Map([[refusedClient, clock]]),
     })
   );
-  expect(answered).toEqual(outcome(1));
+  expect(answered).toEqual({ ...outcome(1), held: HELD_BY_A_DAEMON });
   expect(held).toEqual([HELD_BY_A_DAEMON]);
   const next = await scripted(artifact, Y.encodeStateAsUpdate(server));
   await admit(next.sync, false);
@@ -3737,20 +3737,23 @@ test("an array payload on a socket admitted with no word is kept as a hold refus
     noWord: true,
   }));
   expect(listed.held).toEqual([HELD_BY_THE_ROLL]);
+  expect(listed.answered.held).toEqual(HELD_BY_THE_ROLL);
   // An edit that gives the document no widened content keeps its own words on that socket.
   const typed = await refusedChange(typeInRequirement, (client, clock) => ({
     items: new Map([[client, clock]]),
     noWord: true,
   }));
   expect(typed.held).toEqual([undefined]);
+  expect(typed.answered).toEqual(outcome(1));
 });
 
 test("a refusal with no hold under this release's word keeps its own words", async () => {
-  const { held } = await refusedChange(listInRequirement, (client, clock) => ({
+  const { answered, held } = await refusedChange(listInRequirement, (client, clock) => ({
     items: new Map([[client, clock]]),
     noWord: false,
   }));
   expect(held).toEqual([undefined]);
+  expect(answered).toEqual(outcome(1));
 });
 
 test("a hold refusal is not resent by the next admission", async () => {

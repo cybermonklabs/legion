@@ -908,11 +908,11 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // narrow. So the row holds the window open itself: the page's own IndexedDB open of the
     // kept-files database answers its caller a second late, which is longer than every step
     // between the press and the reload. Only the kept-files database is delayed, so the
-    // editor's store (`dispatch-pending-edits`) and every other page read are untouched, and
-    // both windows the product closes are held open at once: the one at the press
-    // (`Writes.run`) and the one at the Retry (`Writes.retry`). The delay is paid by each of
-    // the three loads, and by the resumed read after the last of them, which the 10 s bound
-    // below absorbs; the row runs in 10 to 12 s against the suite's 60 s budget.
+    // editor's stores (`dispatch-pending-rows`, `dispatch-pending-edits`) and every other page
+    // read are untouched, and both windows the product closes are held open at once: the one at
+    // the press (`Writes.run`) and the one at the Retry (`Writes.retry`). The delay is paid by
+    // each of the three loads, and by the resumed read after the last of them, which the 10 s
+    // bound below absorbs; the row runs in 10 to 12 s against the suite's 60 s budget.
     //
     // What the hook needs to be true is not in this file: that `kept-files.ts` opens the
     // database by that name and sets its handler by assignment (`request.onsuccess = …`).

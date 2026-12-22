@@ -1,14 +1,25 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
+  DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE,
+  DOCUMENT_SCHEMA_CLOSE_CODE,
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  type CreationHoldShown,
+  DOCUMENT_CREATION_MESSAGE_PREFIX,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
+  DOCUMENT_SCHEMA_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
 } from "@legion/contracts/dispatch-api-limits";
-import { newFormKey } from "@legion/proof-editor/pending-store";
+import {
+  discardPendingEdits,
+  listKeptDocuments,
+  newFormKey,
+  readKeptRows,
+} from "@legion/proof-editor/pending-store";
 import {
   appendParagraph,
   artifactId,
@@ -37,26 +48,34 @@ import {
   typeParagraph,
   Y,
 } from "@legion/proof-editor/testing";
-import type {
-  DocumentConnection,
-  PendingKey,
-  PendingState,
-  RefusalOutcome,
-} from "@legion/proof-editor/transport";
 import * as transport from "@legion/proof-editor/transport";
+import {
+  type DocumentConnection,
+  HELD_BY_THE_ROLL,
+  type PendingKey,
+  type PendingState,
+  type RefusalOutcome,
+} from "@legion/proof-editor/transport";
 import { settled } from "@legion/test-fixtures/wait";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
 import { createElement } from "react";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { readerManifest } from "../../__tests__/content-shapes";
+import {
+  requirementChildren,
+  serverWithRequirement,
+  typeInRequirement,
+} from "../../__tests__/creation-hold";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
-import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { reconnectDelayMs } from "../../api/live-socket";
 import type { BlockSchema } from "../../api/types";
+import { KEPT_HEADINGS, keptGroups } from "../kept-edits/kept-rows";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { ConnectionDot } from "./ConnectionDot";
+import { CreationHoldLine } from "./CreationHoldLine";
 import {
   type ConnectionState,
   colorForLogin,
@@ -66,7 +85,9 @@ import {
   type ShownPending,
   wsUrl,
 } from "./connection";
-import { createEditor } from "./editor";
+import { creationHoldLine } from "./creation-hold-line";
+import { creationHoldWords, heldEditWords } from "./creation-hold-words";
+import { createEditor, type EditorHandle } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -75,7 +96,13 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-afterEach(closeStores);
+// The browser's store is one for the test process, and another file's rows list every document
+// that holds rows: each row here discards the rows it leaves, of the login it writes as or none.
+afterEach(async () => {
+  await closeStores();
+  const { documents } = await listKeptDocuments("alice");
+  await discardPendingEdits(documents.flatMap((document) => document.rows.map((row) => row.key)));
+});
 
 test("wsUrl builds an encoded same-origin document websocket URL", () => {
   const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -198,6 +225,9 @@ interface ProviderHarness {
   outsideSchema(): number;
   /** Runs `action` inside the host's `onOutsideSchema`, as a page that tears down there does. */
   whenOutsideSchema(action: () => void): void;
+  /** How many times the host was told of an outside-schema close other than the rebuild
+   *  (`onOutsideSchemaClose`). */
+  outsideSchemaClosed(): number;
   /** Each connection status the host was told of, in order. */
   statuses: ConnectionState[];
   /** Whether the host was told that the first admission's restore finished. */
@@ -216,14 +246,16 @@ interface ProviderHarness {
  * destroys the connection and puts the browser's WebSocket and `Math.random` back. Each socket
  * draws `share` of the reconnect spread when it opens, 0 unless the test says otherwise, so the
  * reconnect after a dropped socket opens at once. `deleteCount` is the count of deletes the read
- * that opened the connection answered.
+ * that opened the connection answered, and `blockSchema` the manifest of the editor the
+ * connection serves.
  */
 async function withProvider(
   artifact: string,
   body: (harness: ProviderHarness) => Promise<void>,
   share = 0,
   socketClass: typeof OpenSocket = OpenSocket,
-  deleteCount: number | undefined = undefined
+  deleteCount: number | undefined = undefined,
+  blockSchema: BlockSchema = { types: [], version: 1 }
 ): Promise<void> {
   const realSocket = globalThis.WebSocket;
   globalThis.WebSocket = socketClass as unknown as typeof WebSocket;
@@ -235,6 +267,7 @@ async function withProvider(
     let synced = false;
     let outsideSchema = 0;
     let outsideSchemaAction: (() => void) | undefined;
+    let outsideSchemaClosed = 0;
     let deleted = 0;
     const admissions: boolean[] = [];
     const pending: PendingState[] = [];
@@ -250,6 +283,9 @@ async function withProvider(
         outsideSchema += 1;
         outsideSchemaAction?.();
       },
+      onOutsideSchemaClose: () => {
+        outsideSchemaClosed += 1;
+      },
       onPending: (state) => pending.push(state),
       onStatus: (status) => statuses.push(status),
       onSynced: () => {
@@ -257,7 +293,7 @@ async function withProvider(
       },
       onUpdateRefused: (dropped) => refused.push(dropped),
       schemaCreatable: 1,
-      blockSchema: { types: [], version: 1 },
+      blockSchema,
       writer: { document: undefined, login: "alice" },
     });
     await body({
@@ -266,6 +302,7 @@ async function withProvider(
       deletedSinceOpened: () => deleted,
       draw: (next) => random.mockReturnValue(next),
       outsideSchema: () => outsideSchema,
+      outsideSchemaClosed: () => outsideSchemaClosed,
       pending,
       refused,
       async socket(index) {
@@ -307,20 +344,28 @@ function syncPayloads(socket: OpenSocket, name: string, step: number): Uint8Arra
  * answer to the server's SyncStep1 with a SyncStatus: a writable admission applies it to `server`
  * and answers 1; a read-only one applies nothing and answers 1 only when `server` already holds
  * every struct in it. `beforeAuthentication` runs once the awareness has arrived, before the
- * socket is authenticated: the span in which the admission is not known yet.
+ * socket is authenticated: the span in which the admission is not known yet. A process of this
+ * release sends `word`, its creation word, right after Authenticated; one of the previous release,
+ * as where `word` is absent, sends none.
  */
 function serveInYgoOrder(
   socket: OpenSocket,
   server: Y.Doc,
   scope: "readonly" | "read-write",
   name: string,
-  beforeAuthentication: () => void = () => {}
+  beforeAuthentication: () => void = () => {},
+  word?: CreationHoldShown
 ): void {
   socket.receive(syncStep1Frame(Y.encodeStateVector(server), name));
   socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), name));
   socket.receive(awarenessFrame(name));
   beforeAuthentication();
   socket.receive(authenticatedFrame(scope, name));
+  if (word !== undefined) {
+    socket.receive(
+      statelessFrame(`${DOCUMENT_CREATION_MESSAGE_PREFIX}${JSON.stringify(word)}`, name)
+    );
+  }
   socket.receive(syncStep2Frame(Y.encodeStateAsUpdate(server), name));
   const answer = syncPayloads(socket, name, 1).at(-1);
   if (answer === undefined) {
@@ -1551,14 +1596,6 @@ test("a page that restores another tab's refused row sends it once, parks it at 
 // inside a requirement makes the requirement such an element, so the editor deletes the whole
 // requirement, the person's text among it.
 
-/** The corpus document holding a requirement (`editor-frames-requirement`), as stored. */
-function serverWithRequirement(): Y.Doc {
-  const server = new Y.Doc();
-  const { yjs_update_v1_b64: stored } = fixture("editor-frames-requirement");
-  Y.applyUpdate(server, Uint8Array.from(Buffer.from(stored, "base64")));
-  return server;
-}
-
 /** The requirement of a `serverWithRequirement` document. */
 function requirementIn(doc: Y.Doc): Y.XmlElement {
   const requirement = doc
@@ -1957,12 +1994,13 @@ test("an update the room parks and answers 1 is cleared, and the page hears noth
 });
 
 /**
- * Holds a readwrite transaction on the pending edits' store open, so each later write of the
+ * Holds a readwrite transaction on the store of this release's pending rows open
+ * (`dispatch-pending-rows`), where the refusal's transaction writes, so each later write of the
  * store waits behind it, until the answer lets it end.
  */
 async function holdTheStore(): Promise<() => Promise<void>> {
   const opened = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open("dispatch-pending-edits", 1);
+  const request = indexedDB.open("dispatch-pending-rows", 1);
   request.onsuccess = () => opened.resolve(request.result);
   request.onerror = () => opened.reject(request.error);
   const database = await opened.promise;
@@ -2180,5 +2218,338 @@ test("unknown outcome: a connected document whose every edit is acknowledged wit
     });
   } finally {
     server.destroy();
+  }
+});
+
+// The creation hold over the real transport: the frame right after Authenticated says whether
+// the page may give a document its first list, a hold refusal names what holds it, and the
+// editor drawn over the connection declines a first list while it is not allowed, with the
+// status corner's line (`creation-hold-line.ts`).
+
+type Held = Extract<CreationHoldShown, { readonly state: "held" }>;
+
+const HELD_BY_A_DAEMON: Held = {
+  daemons: [{ cause: "none", project: "legion" }],
+  hidden: false,
+  roll: false,
+  state: "held",
+};
+
+/** Puts a bullet list in the requirement of `doc` as the page's own edit, and answers the clock
+ *  of the page's client it starts at. */
+function typeAList(doc: Y.Doc): number {
+  const clock = Y.getState(doc.store, doc.clientID);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText("A listed line.")]);
+  const item = new Y.XmlElement("list_item");
+  item.insert(0, [paragraph]);
+  const list = new Y.XmlElement("bullet_list");
+  list.insert(0, [item]);
+  const requirement = requirementIn(doc);
+  requirement.insert(requirement.length, [list]);
+  return clock;
+}
+
+/** The server's refusal of an update, with `payload` as its message, as `refuseUpdate` sends one. */
+function refuseWith(socket: OpenSocket, name: string, payload: unknown): void {
+  socket.receive(
+    statelessFrame(`${DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX}${JSON.stringify(payload)}`, name)
+  );
+  socket.receive(syncStatusFrame(false, name));
+  socket.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
+}
+
+/** What the page shows of the edits a refusal cost: the last pending state and `answered`. */
+function shownAfter(pending: PendingState[], answered: RefusalOutcome | undefined): ShownPending {
+  return {
+    ...(pending.at(-1) ?? { count: 0, kept: 0, readOnly: false, stored: true }),
+    refused: answered?.dropped,
+    refusedHeld: answered?.held,
+    refusedKept: answered?.kept,
+    refusedKeptInTab: answered?.keptInTab,
+  };
+}
+
+/** The headings the panel draws over the rows of `artifact` that park. */
+async function keptHeadings(artifact: string): Promise<string[]> {
+  const rows = (await readKeptRows(artifact, "alice")).rows.filter((row) => row.parked);
+  return keptGroups(rows, { deleteCount: undefined, kind: "live" }, false).map(
+    (group) => group.heading
+  );
+}
+
+/** A page's list in a requirement, sent on a socket admitted with `word` (none where absent) and
+ *  refused with `payload`, made of the page's client and the list's clock: what the host was
+ *  handed of it and what the page shows of it. */
+async function refusedList(
+  word: CreationHoldShown | undefined,
+  payload: (client: number, clock: number) => unknown
+): Promise<{ answered: RefusalOutcome | undefined; headings: string[]; shown: ShownPending }> {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  let answered: RefusalOutcome | undefined;
+  let shown: ShownPending | undefined;
+  await withProvider(
+    artifact,
+    async ({ connection, pending, refused, socket }) => {
+      const first = await socket(0);
+      serveInYgoOrder(first, server, "read-write", artifact, undefined, word);
+      const clock = typeAList(connection.doc);
+      await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(1));
+      refuseWith(first, artifact, payload(connection.doc.clientID, clock));
+      answered = await refused[0];
+      shown = shownAfter(pending, answered);
+    },
+    0,
+    OpenSocket,
+    undefined,
+    compiledBlockSchema
+  );
+  if (shown === undefined) throw new Error("the host was told of the refusal");
+  return { answered, headings: await keptHeadings(artifact), shown };
+}
+
+test("the notice for a hold refusal names what holds creation and says the person makes the list again", async () => {
+  const { answered, headings, shown } = await refusedList(
+    { state: "allowed" },
+    (client, clock) => ({
+      held: HELD_BY_A_DAEMON,
+      items: [[client, clock]],
+    })
+  );
+  expect(answered?.held).toEqual(HELD_BY_A_DAEMON);
+  const notice = pendingNotice("connected", shown);
+  expect(notice?.startsWith(heldEditWords(HELD_BY_A_DAEMON))).toBe(true);
+  expect(notice).not.toBe(pendingNotice("connected", { ...shown, refusedHeld: undefined }));
+  // The row keeps the hold, so a reload draws it under the same words.
+  expect(headings).toEqual([heldEditWords(HELD_BY_A_DAEMON)]);
+});
+
+// The previous release's room admits with no creation word and refuses a first list with its own
+// payload, which names no hold: the page keeps the row with the roll's words.
+test("a refusal on a socket admitted with no word keeps the row with the roll's words", async () => {
+  const { answered, headings, shown } = await refusedList(undefined, (client, clock) => [
+    [client, clock],
+  ]);
+  expect(answered?.held).toEqual(HELD_BY_THE_ROLL);
+  const roll = HELD_BY_THE_ROLL as Held;
+  expect(pendingNotice("connected", shown)?.startsWith(heldEditWords(roll))).toBe(true);
+  expect(headings).toEqual([heldEditWords(roll)]);
+});
+
+// Under this release's word a refusal that names no hold is another refusal: the list's row keeps
+// that refusal's words, among the rows that no longer fit the document.
+test("a refusal with no hold under this release's word keeps its own words", async () => {
+  const { answered, headings, shown } = await refusedList(HELD_BY_A_DAEMON, (client, clock) => [
+    [client, clock],
+  ]);
+  expect(answered?.held).toBeUndefined();
+  expect(shown.refusedHeld).toBeUndefined();
+  expect(headings).toEqual([KEPT_HEADINGS.parked]);
+});
+
+/**
+ * Mounts the page's editor over `connection` as ProofDocument does once the first sync's restore
+ * has run, with the connection's creation hold and the status corner's line, and answers its view
+ * and what closes it as the page's teardown does.
+ */
+async function mountHeldEditor(connection: DocumentConnection) {
+  const root = document.body.appendChild(document.createElement("div"));
+  const line = creationHoldLine(connection.creation);
+  const editor: EditorHandle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    creationHold: line.editor,
+    onAskBlockHosts: () => {},
+    watchPicture: () => () => {},
+    user: { color: "#f59e0b", name: "alice" },
+    ydoc: connection.doc,
+  });
+  return {
+    async close() {
+      act(() => line.close());
+      await editor.destroy();
+      root.remove();
+    },
+    view: editor.view,
+  };
+}
+
+/** The status corner's line. */
+function holdLine(): string | null {
+  return screen.getByTestId("creation-hold-line").textContent;
+}
+
+/**
+ * Admits the page with `before` and draws its editor, runs `held` on it, has the periodic re-check
+ * close the socket, as it closes one admitted under a creation state that no longer holds, and
+ * admits the reconnect with `after`; then runs `then`. No row reloads: one connection, one editor.
+ */
+async function recheck(
+  before: CreationHoldShown,
+  after: CreationHoldShown,
+  held: (view: EditorHandle["view"]) => void,
+  then: (view: EditorHandle["view"]) => void
+): Promise<void> {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  const shown = render(createElement(CreationHoldLine));
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, socket, synced }) => {
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact, undefined, before);
+        await waitFor(() => expect(synced()).toBe(true));
+        const editor = await mountHeldEditor(connection);
+        try {
+          held(editor.view);
+          first.closeWith(DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE);
+          const second = await socket(1);
+          act(() => serveInYgoOrder(second, server, "read-write", artifact, undefined, after));
+          then(editor.view);
+          expect(OpenSocket.opened).toHaveLength(2);
+        } finally {
+          await editor.close();
+        }
+      },
+      0,
+      OpenSocket,
+      undefined,
+      compiledBlockSchema
+    );
+  } finally {
+    shown.unmount();
+  }
+}
+
+test("a re-check that holds creation declines the next list with no reload", async () => {
+  await recheck(
+    { state: "allowed" },
+    HELD_BY_A_DAEMON,
+    () => expect(holdLine()).toBe(""),
+    (view) => {
+      act(() => typeInRequirement(view, "- "));
+      expect(requirementChildren(view)).toEqual(["paragraph"]);
+      expect(holdLine()).toBe(creationHoldWords(HELD_BY_A_DAEMON));
+    }
+  );
+});
+
+test("a re-check that allows creation removes the line", async () => {
+  await recheck(
+    HELD_BY_A_DAEMON,
+    { state: "allowed" },
+    (view) => {
+      act(() => typeInRequirement(view, "- "));
+      expect(requirementChildren(view)).toEqual(["paragraph"]);
+      expect(holdLine()).toBe(creationHoldWords(HELD_BY_A_DAEMON));
+    },
+    (view) => {
+      expect(holdLine()).toBe("");
+      act(() => typeInRequirement(view, "- "));
+      expect(requirementChildren(view)).toContain("bullet_list");
+    }
+  );
+});
+
+test("a changed cause changes the line", async () => {
+  const both: Held = {
+    daemons: [
+      { cause: "none", project: "alpha" },
+      { cause: "below", declared: 7, project: "beta" },
+    ],
+    hidden: false,
+    roll: false,
+    state: "held",
+  };
+  const alpha: Held = { ...both, daemons: both.daemons.slice(0, 1) };
+  await recheck(
+    both,
+    alpha,
+    (view) => {
+      act(() => typeInRequirement(view, "- "));
+      expect(holdLine()).toBe(creationHoldWords(both));
+    },
+    () => expect(holdLine()).toBe(creationHoldWords(alpha))
+  );
+});
+
+test("the line goes when the editor closes", async () => {
+  const artifact = artifactId();
+  const server = serverWithRequirement();
+  const shown = render(createElement(CreationHoldLine));
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, socket, synced }) => {
+        serveInYgoOrder(
+          await socket(0),
+          server,
+          "read-write",
+          artifact,
+          undefined,
+          HELD_BY_A_DAEMON
+        );
+        await waitFor(() => expect(synced()).toBe(true));
+        const editor = await mountHeldEditor(connection);
+        act(() => typeInRequirement(editor.view, "- "));
+        expect(holdLine()).toBe(creationHoldWords(HELD_BY_A_DAEMON));
+        await editor.close();
+        expect(holdLine()).toBe("");
+      },
+      0,
+      OpenSocket,
+      undefined,
+      compiledBlockSchema
+    );
+  } finally {
+    shown.unmount();
+  }
+});
+
+// Another build's outside-schema close, or a schema switch's, stops the connection and keeps its
+// document and pending sync: what the person types is kept as rows, as offline, and `reconnect`
+// opens one socket, whose admission sends them. Each socket draws half the reconnect spread, so a
+// provider that kept reconnecting after the close would open its socket within that wait, which
+// the fake clock runs out.
+test("after an outside-schema close typing is kept as pending rows, and reconnect opens one socket that sends them", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const share = 0.5;
+  const wait = reconnectDelayMs(0, () => share);
+  try {
+    await withProvider(
+      artifact,
+      async ({ connection, outsideSchema, outsideSchemaClosed, socket }) => {
+        const first = await socket(0);
+        serveInYgoOrder(first, server, "read-write", artifact, undefined, { state: "allowed" });
+        first.closeWith(DOCUMENT_SCHEMA_CLOSE_CODE, DOCUMENT_SCHEMA_CLOSE_REASON);
+        expect(outsideSchemaClosed()).toBe(1);
+        expect(outsideSchema()).toBe(0);
+        const client = connection.doc.clientID;
+        typeInto(connection.doc, " typed while closed");
+        await waitFor(async () => expect(await rowsOf(artifact)).toHaveLength(1));
+        jest.useFakeTimers();
+        jest.advanceTimersByTime(60_000);
+        await settle();
+        expect(OpenSocket.opened).toHaveLength(1);
+
+        connection.reconnect();
+        jest.advanceTimersByTime(wait + 1);
+        await settle();
+        jest.useRealTimers();
+        const next = await socket(1);
+        serveInYgoOrder(next, server, "read-write", artifact, undefined, { state: "allowed" });
+        await waitFor(() =>
+          expect(payloadsOf(next, artifact).some((update) => carries(update, client))).toBe(true)
+        );
+        await settle();
+        expect(OpenSocket.opened).toHaveLength(2);
+      },
+      share
+    );
+  } finally {
+    jest.useRealTimers();
   }
 });

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { BlockAttributeKind, BlockElementVersions, BlockSchema } from "../../api/types";
-import { compiledBlockSchema } from "./schema";
+import { compiledBlockSchema, compiledSchemaCreatable, presentedSchemaCreatable } from "./schema";
 import { schemaCreatable } from "./schema-creatable";
 
 /** The compiled manifest as the build that introduces one more typed block, "future", declares
@@ -55,10 +55,20 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-// R is the newest `since` among elements this page may create, not the manifest's version. At 20,
-// as at 19, it is 18, check's branches; the task's issue, size, plan_role and ci_repo, read from
-// earlier versions, are created from 19 too. Removing the newest element the page creates drops R
-// to the next one's `since`.
+/** The manifest with every content shape of its nodes and typed blocks taken out. */
+function withoutContentShapes(schema: BlockSchema): BlockSchema {
+  return {
+    ...schema,
+    nodes: schema.nodes?.map(({ content_versions: _, ...node }) => node),
+    types: schema.types.map(({ content_versions: _, ...type }) => type),
+  };
+}
+
+// R is the newest `since` among elements this page may create, not the manifest's version. At 20
+// it is 20, the lists of the four typed blocks, read and created from 20. Without those content
+// shapes it is 18, check's branches, as at 19; the task's issue, size, plan_role and ci_repo, read
+// from earlier versions, are created from 19 too. Removing the newest element the page creates
+// drops R to the next one's `since`.
 test("the compiled manifest creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -180,13 +190,14 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     const schema = { ...compiledBlockSchema, version: reads };
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
-  // From 19, size is creatable. Without the newer branches and issue it raises R to 16;
-  // removing size too exposes ci_repo at 14.
-  const withoutBranchesAndTaskFields = withoutAttributes(
-    withoutBranches(compiledBlockSchema),
-    "plan_task",
-    ["skills", "docs", "issue"]
-  );
+  // From 19, size is creatable. Without the content shapes, the newer branches and issue it raises
+  // R to 16; removing size too exposes ci_repo at 14.
+  const elements = withoutContentShapes(compiledBlockSchema);
+  const withoutBranchesAndTaskFields = withoutAttributes(withoutBranches(elements), "plan_task", [
+    "skills",
+    "docs",
+    "issue",
+  ]);
   expect(schemaCreatable(withoutBranchesAndTaskFields)).toBe(16);
   expect(
     schemaCreatable(withoutAttributes(withoutBranchesAndTaskFields, "plan_task", ["size"]))
@@ -237,27 +248,35 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     versionsOf(merges).since
   );
 
-  // At 20, as at 19, `branches` sets R to 18, with or without task metadata; without `branches`,
-  // the task's issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes
-  // ci_repo, then plan_role, then the decision group, in their reader order. A version above, which
-  // creates nothing more, keeps that R.
-  expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
-  expect(schemaCreatable(withoutBranches(compiledBlockSchema))).toBe(17);
-  expect(schemaCreatable(withoutTaskIssue(withoutBranches(compiledBlockSchema)))).toBe(16);
+  // At 20 the four content shapes set R to 20. Without them, `branches` sets R to 18, as at 19,
+  // with or without task metadata; without `branches`, the task's issue sets R at 17; without
+  // both, task metadata sets R at 16. Removing those exposes ci_repo, then plan_role, then the
+  // decision group, in their reader order. A version above, which creates nothing more, keeps
+  // that R.
+  const shapes = compiledBlockSchema.types.flatMap((type) =>
+    Object.values(type.content_versions ?? {})
+  );
+  expect(shapes).toHaveLength(4);
+  for (const shape of shapes) {
+    expect(shape).toEqual({ creatable_since: version, since: version });
+  }
+  expect(schemaCreatable(compiledBlockSchema)).toBe(version);
+  expect(schemaCreatable(elements)).toBe(versionsOf(branches).since);
+  expect(schemaCreatable(elements)).toBe(18);
+  expect(schemaCreatable(withoutTaskMetadata(elements))).toBe(18);
+  expect(schemaCreatable(withoutBranches(elements))).toBe(17);
+  expect(schemaCreatable(withoutTaskIssue(withoutBranches(elements)))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(elements))))).toBe(
+    14
+  );
   expect(
-    schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
-  ).toBe(14);
-  expect(
-    schemaCreatable(
-      withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(compiledBlockSchema))))
-    )
+    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(elements)))))
   ).toBe(13);
-  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(compiledBlockSchema)))).toBe(12);
+  expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(elements)))).toBe(12);
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
     schemaCreatable(compiledBlockSchema)
   );
+  expect(schemaCreatable(raisedByOne(elements))).toBe(schemaCreatable(elements));
 });
 
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
@@ -352,4 +371,20 @@ test("nodes, marks, attributes and enum choices each count toward the creatable 
       })
     )
   ).toBe(version);
+});
+
+// A process admits a page writable only where it reads every element the page may create: its
+// version is at least the page's presented creatable version. The release before this one reads
+// version 19 and names no content shape. The page presents that release's creatable version, so a
+// process of either build admits it writable; presenting its own, which the lists of the four
+// typed blocks raise to 20, would have that release's processes admit it read-only.
+test("the page presents the previous release's creatable version", () => {
+  const previous = withoutContentShapes({
+    ...compiledBlockSchema,
+    version: compiledBlockSchema.version - 1,
+  });
+  expect(presentedSchemaCreatable).toBe(schemaCreatable(previous));
+  expect(presentedSchemaCreatable).toBeLessThan(compiledSchemaCreatable);
+  expect(presentedSchemaCreatable).toBeLessThanOrEqual(previous.version);
+  expect(compiledSchemaCreatable).toBeGreaterThan(previous.version);
 });

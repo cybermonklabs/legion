@@ -167,6 +167,7 @@ interface ErrorPayload {
   deleted_at?: string;
   deleted_by?: Actor;
   limit?: number;
+  schema_version?: number;
 }
 
 export class ApiError extends Error {
@@ -202,6 +203,11 @@ export class ApiError extends Error {
   /** The bound where a `422 MAP_TOO_LARGE` stopped walking the issue tree (`isMapTooLarge`),
    *  which the map says in its place. Undefined on every other refusal. */
   readonly limit: number | undefined;
+  /** The schema version of the build whose process answered a `409 DOC_SCHEMA`: what this
+   *  release's processes mark that answer with, so a page tells its own build's word that the
+   *  document is outside its schema from another build's. Undefined on a build that marks none,
+   *  and on every other refusal. */
+  readonly schemaVersion: number | undefined;
   /** The validated cause of a Stop's AGENT_NO_ANSWER refusal. Missing or unknown causes say
    *  nothing about whether the session heard it. This is not Error.cause's exception chain. */
   readonly stopNoAnswerCause: AgentInterruptNoAnswerCause | undefined;
@@ -229,6 +235,7 @@ export class ApiError extends Error {
     this.deletedAt = payload.deleted_at;
     this.deletedBy = payload.deleted_by;
     this.limit = payload.limit;
+    this.schemaVersion = payload.schema_version;
     const noAnswer = AgentInterruptNoAnswerResponseSchema.safeParse(payload);
     this.stopNoAnswerCause = noAnswer.success ? noAnswer.data.cause : undefined;
   }

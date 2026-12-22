@@ -12,6 +12,8 @@ import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
   ConnectionCallbacks,
   ConnectionStatus,
+  CreationHold,
+  CreationState,
   DocumentConnection,
   PendingState,
   RefusalOutcome,
@@ -83,10 +85,37 @@ export interface FakeEditor {
   viewProps: Record<string, unknown>;
 }
 
+/** A connection's creation state that the test sets, as an admission's word or a hold refusal
+ *  sets the real one. */
+export interface FakeCreationHold extends CreationHold {
+  learn(state: CreationState): void;
+}
+
+function fakeCreationHold(): FakeCreationHold {
+  let state: CreationState = { state: "none" };
+  const listeners = new Set<(state: CreationState) => void>();
+  return {
+    current: () => state,
+    learn(next) {
+      state = next;
+      for (const listener of [...listeners]) listener(state);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
 interface FakeConnection extends DocumentConnection {
+  readonly creation: FakeCreationHold;
   destroyed: boolean;
   /** How many times the host asked the server to admit this connection again. */
   readmitted: number;
+  /** How many times the host reopened the socket an outside-schema close stopped (`reconnect`). */
+  reconnected: number;
 }
 
 export interface FakeDocumentRuntime {
@@ -101,9 +130,13 @@ export interface FakeDocumentRuntime {
    *  answers after its last batch. */
   holdBuilds(): () => void;
   pending(state: PendingState): void;
-  /** The server refuses the current socket because the stored document is outside the Proof
-   * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
+  /** The server closes the current socket for history a rebuild of the document replaced; a
+   * destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
+  /** The server closes the current socket with the outside-schema code for any reason but the
+   * rebuild: the process that answered reads the document as outside its schema, or a schema
+   * switch closed it. The connection stops and keeps its document and pending rows. */
+  closeOutsideSchema(): void;
   /** The server refuses an update the current connection sent and closes its socket; `outcome`
    * is what the pending store's drop of the refused edits settles with. */
   refuseUpdate(outcome: Promise<RefusalOutcome>): void;
@@ -146,6 +179,7 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     }
     const connection: FakeConnection = {
       awareness: new Awareness(doc),
+      creation: fakeCreationHold(),
       destroyed: false,
       destroy() {
         connection.destroyed = true;
@@ -155,6 +189,10 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.readmitted += 1;
       },
       readmitted: 0,
+      reconnect() {
+        connection.reconnected += 1;
+      },
+      reconnected: 0,
     };
     callbacks.push(nextCallbacks);
     connections.push(connection);
@@ -366,6 +404,16 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     },
     refuse() {
       callbacks.at(-1)?.onOutsideSchema();
+    },
+    closeOutsideSchema() {
+      const current = callbacks.at(-1);
+      // The provider stops as the transport answers the close, and reports its socket gone.
+      current?.onStatus("offline");
+      if (current?.onOutsideSchemaClose === undefined) {
+        current?.onOutsideSchema();
+      } else {
+        current.onOutsideSchemaClose();
+      }
     },
     refuseUpdate(outcome) {
       callbacks.at(-1)?.onUpdateRefused(outcome);

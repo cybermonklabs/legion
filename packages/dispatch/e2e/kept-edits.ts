@@ -1,14 +1,16 @@
 /**
- * What the rows of a document's saved edits share: the browser's store of them, read and written
+ * What the rows of a document's saved edits share: the browser's stores of them, read and written
  * raw, the removal of a document in SQL, the page's admission read held across that removal or
  * another change, and the panel and the lines that show the rows a page keeps.
  *
- * The store is the one `packages/proof-editor/src/pending-edits.ts` keeps: IndexedDB database
- * `dispatch-pending-edits`, object store `edits` at version 1, keyed `[artifactId, clientId, seq]`.
- * A build before the kept rows keys a row by the document's id, and the pages of the release that
- * keeps them key their own by `"\u0001"` and the id, a key `IDBKeyRange.bound([id], [id, []])`,
- * the range an older page deletes, never holds. A row read here is either form, so a row is known
- * by its client and its sequence number (`rowName`), whichever key the page that wrote it chose.
+ * The stores are the ones `packages/proof-editor/src/pending-edits.ts` keeps, each with object
+ * store `edits` at version 1, keyed `[artifactId, clientId, seq]`: this tree's pages write their
+ * rows to IndexedDB database `dispatch-pending-rows`, and read and send the rows of the builds
+ * before it from `dispatch-pending-edits` too. A build before the kept rows keys a row by the
+ * document's id, and the pages of the releases that keep them key their own by `"\u0001"` and the
+ * id, a key `IDBKeyRange.bound([id], [id, []])`, the range an older page deletes, never holds. A
+ * row read here is either form, from either database, so a row is known by its client and its
+ * sequence number (`rowName`), whichever key the page that wrote it chose.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -29,6 +31,13 @@ import {
   typeAtEnd,
 } from "./editor";
 import { sql } from "./psql";
+
+/** The database this tree's pages write their rows to. */
+const ROWS_DATABASE = "dispatch-pending-rows";
+
+/** The database the builds before this one keep their rows in, which this tree's pages read and
+ *  send too: a row of a build before the kept rows, keyed by the document's id, is seeded here. */
+const PREVIOUS_DATABASE = "dispatch-pending-edits";
 
 /** One row of the store, its update as its bytes. */
 export interface StoredEditRow {
@@ -52,59 +61,78 @@ export function rowName(row: Pick<StoredEditRow, "clientId" | "seq">): string {
   return `${row.clientId}:${row.seq}`;
 }
 
-/** Reads every row of the store of `page`'s origin, after writing `writes` into it (each update
- *  given as its bytes), in one page script. The store is opened at version 1 and made where it does
- *  not exist, as the page makes it, so a read before any page wrote leaves no database a page cannot
- *  open. */
+/** Reads every row of the stores of `page`'s origin, after writing `writes` into them (each update
+ *  given as its bytes), in one page script, in IndexedDB key order across both databases: a row in
+ *  this tree's key form is written to `ROWS_DATABASE`, a row keyed by the document's id to
+ *  `PREVIOUS_DATABASE`, where a build before the kept rows writes it. Each store is opened at
+ *  version 1 and made where it does not exist, as the page makes it, so a read before any page
+ *  wrote leaves no database a page cannot open. */
 function inStore(
   page: Page,
   writes: readonly StoredEditRow[]
 ): Promise<(Omit<StoredEditRow, "update"> & { update: number[] })[]> {
-  return page.evaluate(async (writes) => {
-    const opened = Promise.withResolvers<IDBDatabase>();
-    const request = indexedDB.open("dispatch-pending-edits", 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
-    };
-    request.onsuccess = () => opened.resolve(request.result);
-    request.onerror = () => opened.reject(request.error);
-    const database = await opened.promise;
-    try {
-      const transaction = database.transaction("edits", "readwrite");
-      const store = transaction.objectStore("edits");
-      for (const row of writes) store.put({ ...row, update: new Uint8Array(row.update) });
-      const read = store.getAll();
-      const done = Promise.withResolvers<void>();
-      transaction.oncomplete = () => done.resolve();
-      transaction.onerror = () => done.reject(transaction.error);
-      await done.promise;
-      return (read.result as (StoredEditRow & { update: Uint8Array })[]).map((row) => ({
-        ...row,
-        update: [...row.update],
-      }));
-    } finally {
-      database.close();
-    }
-  }, writes);
+  return page.evaluate(
+    async ({ databases, ownDatabase, writes }) => {
+      const read: (StoredEditRow & { update: Uint8Array })[] = [];
+      for (const name of databases) {
+        const opened = Promise.withResolvers<IDBDatabase>();
+        const request = indexedDB.open(name, 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+        };
+        request.onsuccess = () => opened.resolve(request.result);
+        request.onerror = () => opened.reject(request.error);
+        const database = await opened.promise;
+        try {
+          const transaction = database.transaction("edits", "readwrite");
+          const store = transaction.objectStore("edits");
+          for (const row of writes) {
+            if (row.artifactId.startsWith("\u0001") === (name === ownDatabase)) {
+              store.put({ ...row, update: new Uint8Array(row.update) });
+            }
+          }
+          const all = store.getAll();
+          const done = Promise.withResolvers<void>();
+          transaction.oncomplete = () => done.resolve();
+          transaction.onerror = () => done.reject(transaction.error);
+          await done.promise;
+          read.push(...(all.result as (StoredEditRow & { update: Uint8Array })[]));
+        } finally {
+          database.close();
+        }
+      }
+      return read
+        .sort((left, right) =>
+          indexedDB.cmp(
+            [left.artifactId, left.clientId, left.seq],
+            [right.artifactId, right.clientId, right.seq]
+          )
+        )
+        .map((row) => ({ ...row, update: [...row.update] }));
+    },
+    { databases: [ROWS_DATABASE, PREVIOUS_DATABASE], ownDatabase: ROWS_DATABASE, writes }
+  );
 }
 
-/** Every row of the document `id` the store of `page`'s origin holds, in either key form, in key
- *  order. */
+/** Every row of the document `id` the stores of `page`'s origin hold, in either key form and
+ *  either database, in key order. */
 export async function storedRows(page: Page, id: string): Promise<StoredEditRow[]> {
   return (await inStore(page, [])).filter(
     (row) => row.artifactId === id || row.artifactId === keptKey(id)
   );
 }
 
-/** Writes `rows` into the store of `page`'s origin as they are, each with its update's bytes. */
+/** Writes `rows` into the stores of `page`'s origin as they are, each with its update's bytes,
+ *  each in the database its key form belongs to (`inStore`). */
 export async function seedRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
   await inStore(page, rows);
 }
 
-/** A row of the browser's store of unsent document edits (`dispatch-pending-edits`,
- *  `packages/proof-editor/src/pending-edits.ts`), as a row reads it: its key, in whichever key
- *  form it is stored, the Yjs update it holds, when it was recorded, `kind` for a recovery row and
- *  `parked` for a row that parks, which no page sends. */
+/** A row of the browser's stores of unsent document edits (`dispatch-pending-rows`, and
+ *  `dispatch-pending-edits` of the builds before, `packages/proof-editor/src/pending-edits.ts`),
+ *  as a row reads it: its key, in whichever key form it is stored, the Yjs update it holds, when
+ *  it was recorded, `kind` for a recovery row and `parked` for a row that parks, which no page
+ *  sends. */
 export interface PendingEditRow {
   readonly key: readonly [artifactId: string, clientId: number, seq: number];
   readonly update: Uint8Array;
@@ -115,12 +143,12 @@ export interface PendingEditRow {
 
 /** Writes `rows` into the page's store of unsent document edits as the next rows of Yjs client
  *  `clientId` of document `artifactId`, in order and in the shape `pending-edits.ts` stores them,
- *  in this build's key form (`keptKey`), in one transaction, and answers their keys. It is the
- *  browser suite's test-only path to an earlier page's unsent edits: `clientId` names that page's
- *  document, never the page's own, and a writable admission of the document then restores each row
- *  and sends it in an Update frame of its own (`pending-sync.ts`, `admit`). `page` must be on the
- *  dashboard's origin, and its document not admitted yet: a page that has admitted restores
- *  nothing more until it opens the document again. */
+ *  in this build's key form (`keptKey`) and database (`ROWS_DATABASE`), in one transaction, and
+ *  answers their keys. It is the browser suite's test-only path to an earlier page's unsent edits:
+ *  `clientId` names that page's document, never the page's own, and a writable admission of the
+ *  document then restores each row and sends it in an Update frame of its own (`pending-sync.ts`,
+ *  `admit`). `page` must be on the dashboard's origin, and its document not admitted yet: a page
+ *  that has admitted restores nothing more until it opens the document again. */
 export async function seedPendingEdits(
   page: Page,
   artifactId: string,
@@ -129,9 +157,9 @@ export async function seedPendingEdits(
 ): Promise<PendingEditRow["key"][]> {
   const storedId = keptKey(artifactId);
   const seqs = await page.evaluate(
-    async ({ clientId, rows, storedId }) => {
+    async ({ clientId, rows, rowsDatabase, storedId }) => {
       const decoded = rows.map((row) => Uint8Array.from(atob(row), (char) => char.charCodeAt(0)));
-      const open = indexedDB.open("dispatch-pending-edits", 1);
+      const open = indexedDB.open(rowsDatabase, 1);
       // The store `pending-edits.ts` creates, for a browser that has not opened it yet.
       open.onupgradeneeded = () => {
         open.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
@@ -168,56 +196,70 @@ export async function seedPendingEdits(
         database.close();
       }
     },
-    { clientId, rows: rows.map((row) => Buffer.from(row).toString("base64")), storedId }
+    {
+      clientId,
+      rows: rows.map((row) => Buffer.from(row).toString("base64")),
+      rowsDatabase: ROWS_DATABASE,
+      storedId,
+    }
   );
   return seqs.map((seq) => [storedId, clientId, seq] as const);
 }
 
-/** Every row of the page's store of unsent document edits that document `artifactId` holds, from
- *  every client and in either key form, in IndexedDB key order. */
+/** Every row of the page's stores of unsent document edits that document `artifactId` holds, from
+ *  every client, in either key form and either database, in IndexedDB key order. */
 export async function pendingEditRows(page: Page, artifactId: string): Promise<PendingEditRow[]> {
   const rows = await page.evaluate(
-    async (storedIds) => {
-      const open = indexedDB.open("dispatch-pending-edits", 1);
-      open.onupgradeneeded = () => {
-        open.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+    async ({ databases, storedIds }) => {
+      type Read = {
+        artifactId: string;
+        at: number;
+        clientId: number;
+        kind?: string;
+        parked?: true;
+        seq: number;
+        update: Uint8Array;
       };
-      const opened = Promise.withResolvers<IDBDatabase>();
-      open.onsuccess = () => opened.resolve(open.result);
-      open.onerror = () => opened.reject(open.error);
-      const database = await opened.promise;
-      try {
-        const store = database.transaction("edits", "readonly").objectStore("edits");
-        const forms = await Promise.all(
-          storedIds.map((storedId) => {
-            const read =
-              Promise.withResolvers<
-                {
-                  artifactId: string;
-                  at: number;
-                  clientId: number;
-                  kind?: string;
-                  parked?: true;
-                  seq: number;
-                  update: Uint8Array;
-                }[]
-              >();
-            const request = store.getAll(IDBKeyRange.bound([storedId], [storedId, []]));
-            request.onsuccess = () => read.resolve(request.result);
-            request.onerror = () => read.reject(request.error);
-            return read.promise;
-          })
-        );
-        return forms.flat().map(({ artifactId, at, clientId, kind, parked, seq, update }) => {
+      const found: Read[] = [];
+      for (const name of databases) {
+        const open = indexedDB.open(name, 1);
+        open.onupgradeneeded = () => {
+          open.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+        };
+        const opened = Promise.withResolvers<IDBDatabase>();
+        open.onsuccess = () => opened.resolve(open.result);
+        open.onerror = () => opened.reject(open.error);
+        const database = await opened.promise;
+        try {
+          const store = database.transaction("edits", "readonly").objectStore("edits");
+          const forms = await Promise.all(
+            storedIds.map((storedId) => {
+              const read = Promise.withResolvers<Read[]>();
+              const request = store.getAll(IDBKeyRange.bound([storedId], [storedId, []]));
+              request.onsuccess = () => read.resolve(request.result);
+              request.onerror = () => read.reject(request.error);
+              return read.promise;
+            })
+          );
+          found.push(...forms.flat());
+        } finally {
+          database.close();
+        }
+      }
+      return found
+        .sort((left, right) =>
+          indexedDB.cmp(
+            [left.artifactId, left.clientId, left.seq],
+            [right.artifactId, right.clientId, right.seq]
+          )
+        )
+        .map(({ artifactId, at, clientId, kind, parked, seq, update }) => {
           let binary = "";
           for (const byte of update) binary += String.fromCharCode(byte);
           return { artifactId, at, clientId, kind, parked, seq, update: btoa(binary) };
         });
-      } finally {
-        database.close();
-      }
     },
-    [keptKey(artifactId), artifactId]
+    { databases: [ROWS_DATABASE, PREVIOUS_DATABASE], storedIds: [keptKey(artifactId), artifactId] }
   );
   return rows.map(({ artifactId: storedId, at, clientId, kind, parked, seq, update }) => ({
     at,
@@ -240,28 +282,36 @@ export function olderBuildCopies(
   return rows.map(({ at, seq, update }) => ({ artifactId: id, at, clientId, seq, update }));
 }
 
-/** Deletes `rows` from the store of `page`'s origin, each by its exact key, as the person's
- *  Discard of them would. */
+/** Deletes `rows` from the stores of `page`'s origin, each by its exact key in either database, as
+ *  the person's Discard of them would. */
 export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
   await page.evaluate(
-    async (keys) => {
-      const opened = Promise.withResolvers<IDBDatabase>();
-      const request = indexedDB.open("dispatch-pending-edits", 1);
-      request.onsuccess = () => opened.resolve(request.result);
-      request.onerror = () => opened.reject(request.error);
-      const database = await opened.promise;
-      try {
-        const transaction = database.transaction("edits", "readwrite");
-        for (const key of keys) transaction.objectStore("edits").delete(key);
-        const done = Promise.withResolvers<void>();
-        transaction.oncomplete = () => done.resolve();
-        transaction.onerror = () => done.reject(transaction.error);
-        await done.promise;
-      } finally {
-        database.close();
+    async ({ databases, keys }) => {
+      for (const name of databases) {
+        const opened = Promise.withResolvers<IDBDatabase>();
+        const request = indexedDB.open(name, 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+        };
+        request.onsuccess = () => opened.resolve(request.result);
+        request.onerror = () => opened.reject(request.error);
+        const database = await opened.promise;
+        try {
+          const transaction = database.transaction("edits", "readwrite");
+          for (const key of keys) transaction.objectStore("edits").delete(key);
+          const done = Promise.withResolvers<void>();
+          transaction.oncomplete = () => done.resolve();
+          transaction.onerror = () => done.reject(transaction.error);
+          await done.promise;
+        } finally {
+          database.close();
+        }
       }
     },
-    rows.map((row) => [row.artifactId, row.clientId, row.seq])
+    {
+      databases: [ROWS_DATABASE, PREVIOUS_DATABASE],
+      keys: rows.map((row) => [row.artifactId, row.clientId, row.seq]),
+    }
   );
 }
 

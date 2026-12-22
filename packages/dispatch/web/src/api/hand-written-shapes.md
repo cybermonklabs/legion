@@ -31,8 +31,9 @@ generated.
   route gave it: the `{code, error}` every refusal carries, and the members the richer refusals
   add, each typed from the generated document. `state` is `STATE_STALE`'s, `candidates` the
   choice `ID_AMBIGUOUS`, `POSSIBLE_DUPLICATE` and an anchored quote list, `issues` what
-  `PARENT_STATUS_CONFLICT` names (`ParentStatusConflictIssue`), and `changed` what a refused
-  `POST /api/v1/issues/{key}/status-change` already changed (`StatusChangeEntry`). The client
+  `PARENT_STATUS_CONFLICT` names (`ParentStatusConflictIssue`), `changed` what a refused
+  `POST /api/v1/issues/{key}/status-change` already changed (`StatusChangeEntry`), and
+  `schema_version` the schema version of the build that answered `409 DOC_SCHEMA`. The client
   reads the body before it knows which refusal it holds, so one shape takes every member.
 - **`client.ts`'s projections of generated types** — `CreateArtifactReviewInput` is
   `Body<"/api/v1/artifacts/{id}/reviews", "post">`, `ErrorCandidate` is the union of the

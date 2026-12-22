@@ -296,3 +296,26 @@ test("the ask's options take no indent, while a list in its reading does", async
     ]);
   });
 });
+
+test('typing "- [ ] " in a decision makes a task there, as in the four types', async () => {
+  await withPlace(PLACES[0], "Place words.", ({ view }) => {
+    caretIn(view, "Decision words.");
+    for (const character of "- [ ] ") typeText(view, character);
+    const list = blockOf(view.state.doc, "d-compare").firstChild;
+    expect(list?.type.name).toBe("bullet_list");
+    expect(list?.firstChild?.attrs.checked).toBe(false);
+    expect(list?.textContent).toBe("Decision words.");
+  });
+});
+
+test('typing "[ ] " at the start of an ask\'s option makes no task of it', async () => {
+  const ask = PLACES[4];
+  await withPlace(ask, "Reading words.", ({ view }) => {
+    caretIn(view, "Option A");
+    for (const character of "[ ] ") typeText(view, character);
+    const options = blockOf(view.state.doc, "q-place").child(1);
+    expect(options.type.name).toBe("bullet_list");
+    expect(options.firstChild?.attrs.checked ?? null).toBe(null);
+    expect(options.firstChild?.textContent).toBe("[ ] Option A");
+  });
+});

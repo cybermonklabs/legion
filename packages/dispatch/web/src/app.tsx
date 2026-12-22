@@ -46,6 +46,7 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
+import { CreationHoldLine } from "./features/doc/CreationHoldLine";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
@@ -1109,8 +1110,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           Skip to content
         </a>
-        {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
-            cannot keep for a reload above the connection pill. It is a float of the foot's status
+        {/* The shell's status corner: the pending-writes indicator, the word on drafts the tab
+            cannot keep for a reload and the line on a list the editor declined while creation is
+            held, above the connection pill. It is a float of the foot's status
             layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
             uses the `--foot-layer-inset` the hook writes on the corner to clear elements fixed or
             stuck at the foot, without dropping below its breakpoint floor (`--foot-floor`).
@@ -1130,6 +1132,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <PendingWritesIndicator />
           <DraftsNotKept />
+          <CreationHoldLine />
           {connection === "stuck" ? (
             <p
               aria-live="polite"

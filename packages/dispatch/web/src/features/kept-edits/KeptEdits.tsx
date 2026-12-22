@@ -21,7 +21,6 @@ import {
   entryText,
   KEPT_EDITS_LINE,
   KEPT_EDITS_PATH,
-  KEPT_HEADINGS,
   type KeptEntry,
   type KeptRow,
   keptEditsPath,
@@ -278,8 +277,9 @@ export function KeptEditsPanel({
       answerKind === "live"
         ? { deleteCount: answerDeleteCount, kind: "live" }
         : { kind: answerKind };
-    return keptGroups(kept, said, waitingReadOnly).map(({ reason, rows: group }) => ({
+    return keptGroups(kept, said, waitingReadOnly).map(({ heading, reason, rows: group }) => ({
       entries: transportModule.keptEntries(group),
+      heading,
       reason,
     }));
   }, [transport.data, kept, answerKind, answerDeleteCount, waitingReadOnly]);
@@ -291,11 +291,9 @@ export function KeptEditsPanel({
     <section aria-label="Unsent edits" className="space-y-4 text-sm" data-testid="kept-edits">
       {unread ? <UnreadAlert /> : null}
       {grouped.length === 0 ? null : <p className={textSecondaryOnSurface}>{name}</p>}
-      {grouped.map(({ reason, entries }) => (
-        <div className="space-y-2" key={reason}>
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
-            {KEPT_HEADINGS[reason]}
-          </h2>
+      {grouped.map(({ heading, reason, entries }) => (
+        <div className="space-y-2" key={heading}>
+          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{heading}</h2>
           {reason === "removed" || reason === "deleted" ? (
             <p className={textSecondaryOnSurface}>
               Edits saved in this browser were never stored in Dispatch.

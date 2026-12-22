@@ -1,3 +1,4 @@
+import type { CreationHoldShown } from "@legion/contracts/dispatch-api-limits";
 import type {
   ConnectionCallbacks,
   ConnectionStatus,
@@ -8,6 +9,7 @@ import type {
 import { reconnectDelayMs } from "../../api/live-socket";
 import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
+import { heldEditWords } from "./creation-hold-words";
 
 const PRESENCE_COLOR_TOKENS = [
   "--color-presence-1",
@@ -27,11 +29,13 @@ function savedEdits(count: number): string {
 
 /** What the page shows of this browser's unsent edits: the pending store's report, `refused`, how
  *  many of the person's edits the server's last refusal of an update cost, `refusedKept`, how many
- *  of those are kept, all of them where it is absent, and `refusedKeptInTab`, how many of the kept
- *  ones only this tab's memory keeps, which a reload loses, none where it is absent. The connection
- *  that refusal closed is gone, so the page keeps the counts. */
+ *  of those are kept, all of them where it is absent, `refusedKeptInTab`, how many of the kept
+ *  ones only this tab's memory keeps, which a reload loses, none where it is absent, and
+ *  `refusedHeld`, what held creation where that refusal was the creation hold's. The connection
+ *  that refusal closed is gone, so the page keeps them. */
 export type ShownPending = PendingState & {
   refused?: number;
+  refusedHeld?: CreationHoldShown;
   refusedKept?: number;
   refusedKeptInTab?: number;
 };
@@ -61,10 +65,12 @@ function keptWords(refused: number, kept: number, inTab: number): string {
   return refused === 2 ? `Both are kept in ${place}.` : `All are kept in ${place}.`;
 }
 
-/** The notice of a refusal that cost `pending.refused` edits: the refused edit, then each later
- *  edit that built on it, then which of them this browser or this tab keeps as rows the page
- *  cannot send, which the kept edits' link shows (`KeptEditsLink`), or that it could keep none of
- *  them; none when no refusal cost an edit. */
+/** The notice of a refusal that cost `pending.refused` edits: the refused edit - for a refusal
+ *  because creation was held, what lists wait for and that the person makes the list again once it
+ *  changes, else that the document does not take its content - then each later edit that built on
+ *  it, then which of them this browser or this tab keeps as rows the page cannot send, which the
+ *  kept edits' link shows (`KeptEditsLink`), or that it could keep none of them; none when no
+ *  refusal cost an edit. */
 function refusedNotice(pending: ShownPending): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {
@@ -72,8 +78,11 @@ function refusedNotice(pending: ShownPending): string | undefined {
   }
   const later = refused - 1;
   const kept = Math.min(pending.refusedKept ?? refused, refused);
+  const held = pending.refusedHeld;
   const words = [
-    "Your last edit was not saved: it holds content this document does not take.",
+    held === undefined || held.state === "allowed"
+      ? "Your last edit was not saved: it holds content this document does not take."
+      : heldEditWords(held),
     later === 0
       ? undefined
       : later === 1
