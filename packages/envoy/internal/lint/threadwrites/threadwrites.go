@@ -71,6 +71,7 @@ var Sites = []string{
 	"api/reviews.go#recordReview closeAskTx",
 	"api/system_message.go#postSystemMessage createStoredMessage",
 	"asks/settle.go#Queue set asks.answer",
+	"cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered",
 	"cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved",
 	"cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts",

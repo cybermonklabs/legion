@@ -360,14 +360,16 @@ func declaredRead(name string) readEntry {
 // its successor GET /api/v2/me names the cut a token carries as whoami does. A row that runs other
 // rows' single reads (asOfMemberReads) also keeps its kind, so each single read answers the token
 // as its own route does. Every other kind holds no history at /api/v2 (asOfNoHistory), and says
-// nothing of a cut. /api/v2 stands at the
-// freeze, which answered no read at a past time, and a past-time answer names the
-// members it leaves out by the /api/v1 route's own answer (asof.AbsentFields), which is no
-// /api/v2 answer's shape: a /api/v2 row that answered a cut would name members its answer does not
-// hold. A /api/v2 read of kind asOfNoHistory refuses a read-only token that carries a cut with
-// 403 AS_OF_TOKEN_NOT_SERVED unless marked for caller introspection, in which case it answers
-// with no cut (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on
-// a route whose query it reads (asOfGate). Neither refusal answers with the present.
+// nothing of a cut: a past-time answer names the members it leaves out by the /api/v1 route's own
+// answer (asof.AbsentFields), which is no answer of the /api/v2 row that shares that route's core.
+//
+// A /api/v2 row with a read class of its own may answer a cut (asOfAnswers) where asof.AbsentFields
+// names the members it leaves out by its own answer's shape: GET /api/v2/me/inbox, whose ask
+// entries stand where GET /api/v1/inbox's items stood, under /items/<n>/ask. A /api/v2 read of kind
+// asOfNoHistory refuses a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED
+// unless marked for caller introspection, in which case it answers with no cut
+// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
+// whose query it reads (asOfGate). Neither refusal answers with the present.
 func v2AsOf(entry readEntry) readEntry {
 	if entry.AsOf != asOfCaller && entry.AsOf != asOfMemberReads {
 		entry.AsOf, entry.AtACut = asOfNoHistory, ""
