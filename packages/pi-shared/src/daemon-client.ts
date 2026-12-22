@@ -1258,7 +1258,7 @@ export function createLegionDaemonClient(
       post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
-        "/legion/v1/plans/register",
+        "/legion/v1/plans/absent",
         LegionPlanRegisterRequest,
         LegionPlanRegisterResponse,
         input
