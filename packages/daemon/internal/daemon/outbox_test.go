@@ -1460,6 +1460,67 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 	}
 }
 
+func TestGoalCheckNoticeOnlyPublishesForItsRootsOpening(t *testing.T) {
+	t.Parallel()
+	const root = "LEGION-1"
+	for _, tc := range []struct {
+		name, issue string
+		stale       bool
+		ended       bool
+	}{
+		{name: "older opening", issue: root, stale: true},
+		{name: "ended opening", issue: root, ended: true},
+		{name: "reparented", issue: "LEGION-2"},
+		{name: "same opening", issue: root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			opening := fmt.Sprintf("%s:1:%d", tc.issue, now.UnixMicro())
+			queued := opening
+			if tc.stale {
+				queued = fmt.Sprintf("%s:1:%d", tc.issue, now.Add(-time.Hour).UnixMicro())
+			}
+			// Keep the reparented issue's opening to exercise the routing fence without retirement.
+			if !tc.ended {
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return records.PutGoalCheck(ctx, tx, record.GoalCheck{
+						Issue: tc.issue, Opening: opening, Generation: 1, OpenedAt: now, DueAt: now.Add(time.Hour),
+					})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.issue, record.Notice{
+				Kind: record.GoalCheckNotice, Role: claim.RoleArchitect, Reason: "Run the goal check.",
+				GoalCheck: &record.NoticeGoalCheck{Opening: queued},
+			}, now))
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			architectClaimOn(t, sup, root, supervise.StateReady, "ses_architect")
+			publisher := &outboxPublisher{}
+			var logs bytes.Buffer
+			runner := &outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records,
+				notices: publisher, supervisor: sup, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute goal-check notice: %v", err)
+			}
+			var want []string
+			if !tc.stale && !tc.ended && tc.issue == root {
+				want = []string{architectTopic(t, root)}
+			} else if !strings.Contains(logs.String(), `"opening":"`+queued+`"`) {
+				t.Errorf("notice drop did not log opening %q: %s", queued, logs.String())
+			}
+			if got := publisher.topics(); !slices.Equal(got, want) {
+				t.Errorf("goal-check notice published to %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // A role holder the listener calls unresponsive still holds the role: its session is past the live
 // window and inside the gone horizon, so the message is kept and retried on the row's backoff
 // rather than dropped as a message to a role nobody holds (dispatch://INFRA-392). The refusal comes
@@ -2336,8 +2397,9 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindPullRequestBranchRead: false,
 		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.
 		record.OutboxKindSupervise: false,
-		// A declared wait's time wake applies a workflow fact, not a role message.
-		record.OutboxKindWaitDue: false,
+		// Timers apply workflow facts; any role notice is another row.
+		record.OutboxKindWaitDue:      false,
+		record.OutboxKindGoalCheckDue: false,
 		// A reparent notice is recorded through a fact before it reaches a role.
 		record.OutboxKindReparentSeed: false,
 		// Issue and workspace lifecycle rows change records or resources, not role topics.

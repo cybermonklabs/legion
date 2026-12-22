@@ -125,6 +125,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - An obligation's points are outbox rows of kind `core_point` on a lane of their own (`record.LaneCorePoint`), each due at its point's runner time on the core's clock: a point must apply within the runner's allowance of its time, so it waits behind no start or notice, and a project's pause holds none, since its event starts no turn.
 
+- A root's goal check uses its own timed outbox row, not the obligation table, because a wake owes no work and has no deadline, alert or outage.
+
 - Each pure core has an exact Lean copy in `internal/core/lean`, where its theorems are proved: a build with the tags `leancopy` and `cgo` links the copy into the core's Go tests, whose `TestStepAgreesWithLean` compares the Go step with it after each event, and production runs the Go step alone.
 
 ### Agents, workspaces and pods

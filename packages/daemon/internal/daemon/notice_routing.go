@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -73,6 +74,8 @@ var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 // approval followed that a clear of its generation dropped (record.Store.DropOutboxRows).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
+var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
+
 // Only an approval can supersede a changes request. Keep its version for the
 // line that explains why the notice was not sent.
 type changesSuperseded struct{ approved int }
@@ -128,6 +131,7 @@ type treeSnapshot struct {
 	// phaseRead is a close-wait notice's issue as this read found it, and when; nil for a notice
 	// of every other kind (closeWaitHolds).
 	phaseRead *closeWaitRead
+	goalPlan  record.PlanVersion
 }
 
 // closeWaitHolds is whether a notice of kind is still true of issue (holds), and whether the
@@ -194,9 +198,28 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
 		}
+		if payload.GoalCheck != nil {
+			goal, err := r.records.GoalCheckOf(ctx, tx, row.Issue)
+			if err != nil {
+				return err
+			}
+			if goal == nil || goal.Opening != payload.GoalCheck.Opening {
+				return errGoalCheckEnded
+			}
+		}
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		if payload.GoalCheck != nil {
+			if tree.root.Key != row.Issue {
+				return errGoalCheckEnded
+			}
+			plans, err := r.records.PlanVersionsInUse(ctx, tx, []string{row.Issue})
+			if err != nil {
+				return err
+			}
+			tree.goalPlan = plans[row.Issue]
 		}
 		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
 		// it holds committed before this moment of the runner's clock.
@@ -226,6 +249,22 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
 	}
 	return issue, tree, recomposed, nil
+}
+
+func (r *outbox) goalCheckPlanLink(ctx context.Context, issue string, plan record.PlanVersion) (string, error) {
+	if plan.ArtifactID == "" {
+		return "", nil
+	}
+	// Registration accepts any plan document of this issue. A Dispatch link takes its slug,
+	// not the artifact ID that identifies the document in the daemon's record.
+	metadata, err := r.dispatch.Approval(ctx, plan.ArtifactID)
+	if err != nil {
+		return "", fmt.Errorf("read the plan document of %s for its goal check: %w", issue, err)
+	}
+	if metadata.IssueKey != issue || metadata.Slug == "" {
+		return "", fmt.Errorf("the plan document %s does not have a slug on %s", plan.ArtifactID, issue)
+	}
+	return fmt.Sprintf("%s@v%d", dispatch.DocumentRef(issue, false, metadata.Slug), plan.Version), nil
 }
 
 // readNoticeRoute reads in tx the tree of the issue key names, and returns the issue as the tree's
@@ -319,7 +358,8 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 // notice has, catchUpSuperseded, stoppedWithTree and architectEnded end it. An owner-step goes to
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
 // whether its claim runs or not, since the acceptance is that owner's and no architect above it
-// is told it: it waits for that claim, as a catch-up does. Every other notice
+// is told it: it waits for that claim, as a catch-up does. A goal check is for the root that
+// opened it, not a tree that later adopted that issue. Every other notice
 // goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
 // parent for a notice the architect above it must hear (record.NoticeStartsAtParent). The
 // publish (deliverNotice), the fence (earlierNoticeFor) and a ready's release (releaseWaiting)
@@ -334,7 +374,7 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 		return notice.Claim, nil
 	}
-	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
+	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice || notice.Kind == record.GoalCheckNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)

@@ -554,7 +554,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.Push{}, intake.BasePush{},
 		intake.HandoffComplete{}, intake.DesignCompleted{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
-		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
+		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.GoalCheckDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},
 		intake.ClaimLaunched{},
 		intake.LingerExpired{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{}, intake.CheckReport{},

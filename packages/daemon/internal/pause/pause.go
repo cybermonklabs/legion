@@ -356,6 +356,9 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 	at := s.now()
 	var held []record.PauseHeldRow
 	req := store.ResumeRequest{Project: s.project, By: by, At: at, MarkHeld: func(ctx context.Context, tx pgx.Tx, pause store.Pause) error {
+		if err := s.records.EndGoalChecksOfProject(ctx, tx, s.project); err != nil {
+			return err
+		}
 		// The rows are read at a moment taken once the transaction holds the pause's row, not at
 		// the resume's moment, which precedes the wait for that lock: a row that falls due during
 		// the wait is held by the pause, and the earlier moment would leave it unmarked.
@@ -367,7 +370,7 @@ func (s *Service) Resume(ctx context.Context, by store.PauseActor) (store.Pause,
 		req.Notice = resumedNotice
 	}
 	var resumed store.Resumed
-	err = store.Transact(ctx, s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	err = store.Transact(pg.InClass(ctx, pg.ClassFacts), s.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if resumed, err = s.store.Resume(ctx, req); err != nil {
 			return err

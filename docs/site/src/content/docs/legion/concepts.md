@@ -1204,6 +1204,21 @@ architect.
 An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
 runs its tree again as a new generation, from its architect.
 
+## The goal
+
+A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
+The goal opens once the architect has reported the design complete and the root has an approved spec, whichever happens later.
+Approving a new version changes the goal's spec; writing a draft does not.
+
+The daemon sends the root architect a `goal-check` notice every `goal_check_interval_minutes` (60 by default), even while the root is verifying without an admission slot.
+The notice links to the spec, the plan Legion runs and `goal-check.md`, where the architect records the outcome.
+`legion state --json` shows the open goal's start and next check under `goal`.
+
+Closing the root ends the timer.
+Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project suspends it and discards any waiting goal check.
+When the root is eligible again, the next check is one full interval away.
+A next change that starts before the root closes leaves its existing check time in place.
+
 ## The production check
 
 Where your project asks for it, the close also waits for a production check:

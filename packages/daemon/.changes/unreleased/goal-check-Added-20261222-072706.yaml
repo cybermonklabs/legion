@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    Wake the root architect each hour while its work has started under an approved spec.
+    Set `goal_check_interval_minutes` to change the cadence, and use `legion state --json` to read the next check.
+    A goal check held across a suspension is not delivered after the root resumes.
+time: 2026-12-22T07:27:06Z
+custom:
+    Issue: INFRA-9410

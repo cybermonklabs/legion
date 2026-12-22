@@ -307,6 +307,7 @@ type Config struct {
 	// 596 hours at most. Six is the default because a tree between two turns is quiet for minutes
 	// rather than hours, so a tree still quiet after six has stopped rather than paused.
 	StalledTreeNotice time.Duration
+	GoalCheckInterval time.Duration
 	// WorkerSilence is how long a phase worker's last recorded step may be in the past before the
 	// daemon reads that worker as one nothing will prompt and sends it its phase's task again
 	// (`worker_silence_minutes`, thirty minutes by default): workflow.SilentPhaseWorker takes it as
@@ -474,6 +475,8 @@ const (
 	// idle period every pod has already passed.
 	maxTimerMinutes = maxTimerSeconds / 60
 
+	DefaultGoalCheckInterval = time.Hour
+
 	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
 	// hour with no step from a phase worker that is up, between turns and holding no task is
 	// longer than any quiet wait a healthy worker takes of its own accord, and short enough that
@@ -609,6 +612,7 @@ type fileConfig struct {
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
+	GoalCheckInterval           *time.Duration
 	// WorkerSilence is `worker_silence_minutes` and WorkerBackground `worker_background_hours`,
 	// pointers as every other duration key here is: a file that leaves a key out is
 	// distinguishable from one that sets it, so resolve leaves the default standing for the
@@ -1635,6 +1639,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		ProductionCheckBound: 336 * time.Hour,
 		PodUpdateGrace:       defaultPodUpdateGrace,
 		StalledTreeNotice:    6 * time.Hour,
+		GoalCheckInterval:    DefaultGoalCheckInterval,
 		WorkerSilence:        defaultWorkerSilence,
 		WorkerBackground:     defaultWorkerBackground,
 		// The two controller replacement bounds take their defaults here and the file's number,

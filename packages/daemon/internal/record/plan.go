@@ -1293,6 +1293,33 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 	return plan, nil
 }
 
+// PlanVersionsInUse reads the identity of each issue's current plan without reading its tasks,
+// roles or text. A version registered for another generation is not yet in use.
+func (s *Postgres) PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.generation, p.version, p.artifact_id, p.source
+		from issues i
+		cross join lateral (
+			select version, artifact_id, source from issue_plans
+			where issue = i.key and generation = i.generation order by version desc limit 1
+		) p
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	plans := make(map[string]PlanVersion, len(keys))
+	var version PlanVersion
+	if _, err := pgx.ForEachRow(rows, []any{&version.Issue, &version.Generation, &version.Version, &version.ArtifactID, &version.Source}, func() error {
+		plans[version.Issue] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the current plan versions: %w", err)
+	}
+	return plans, nil
+}
+
 // PlansOf is the plan of each of issues at the issue's own generation (the issues row's), by issue,
 // as Plan answers it — its highest version, every task and every step, no task for a version whose
 // plan holds none, and the line the run walks (StoredPlan.RetroBesideMerge), read from the run's

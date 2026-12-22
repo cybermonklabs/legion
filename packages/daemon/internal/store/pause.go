@@ -335,8 +335,8 @@ type Resumed struct {
 	Clocks int64
 }
 
-// Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
-// treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
+// Resume takes the fact lock so a due goal check cannot restore an opening that resume discards.
+// It locks the project's open pause row for update, which
 // waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
 // a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
 // (req.MarkHeld), ends the pause with who ended it, deletes the pause's `pause_stop` outbox rows
@@ -357,8 +357,12 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
 	}
 	var out Resumed
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		out = Resumed{}
+		// A due goal check must not restore an opening that the resume is about to discard.
+		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+			return err
+		}
 		pause, open, err := readOpenPause(ctx, tx, req.Project, " for update")
 		if err != nil {
 			return err

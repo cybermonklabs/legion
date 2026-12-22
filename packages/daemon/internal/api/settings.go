@@ -120,6 +120,8 @@ type Settings struct {
 	// loader refuses zero for every key in hours; a deployment that wants fewer notices raises the
 	// number.
 	StalledTreeNoticeHours float64 `json:"stalled_tree_notice_hours"`
+	// Omit the key below the goal-check contract; zero is not a valid interval.
+	GoalCheckIntervalMinutes float64 `json:"goal_check_interval_minutes,omitempty"`
 	// WorkerSilenceMinutes is `worker_silence_minutes`, a decimal number of minutes: how long a
 	// phase worker's last recorded step may be in the past before the daemon reads that worker as
 	// one nothing will prompt and sends it its phase's task again. It is in minutes, where the
@@ -659,6 +661,7 @@ func SettingsOf(cfg config.Config) Settings {
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),
+		GoalCheckIntervalMinutes:                cfg.GoalCheckInterval.Minutes(),
 		WorkerSilenceMinutes:                    cfg.WorkerSilence.Minutes(),
 		WorkerBackgroundHours:                   cfg.WorkerBackground.Hours(),
 		PodUpdateMaxOpenRounds:                  cfg.PodUpdateMaxOpenRounds,

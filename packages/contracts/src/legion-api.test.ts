@@ -4397,6 +4397,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        goal: _goal,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -4454,6 +4455,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
   // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
   // daemon's `withReviewRoundCap`).
+  const { goal_check_interval_minutes: _goalCheckInterval, ...settings } = z
+    .record(z.string(), z.unknown())
+    .parse(rest.settings);
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -4461,7 +4465,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
-      settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
+      settings: { ...settings, review_round_cap: 3 },
     })
   );
 

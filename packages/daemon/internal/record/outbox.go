@@ -144,6 +144,7 @@ const (
 	// OutboxKindGatewayClass writes or removes the gateway-class mark and its fencing counter on
 	// one Sandbox pod template (GatewayClass).
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
+	OutboxKindGoalCheckDue OutboxKind = "goal_check_due"
 )
 
 // OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
@@ -248,7 +249,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:        {OutboxKindClaimRelease},
-	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindGoalCheckDue},
 	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -327,11 +328,13 @@ type pauseHold struct {
 // fact hands the worker
 // the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
 // waits for the resume, as each task and notice of such a role does, and the wait stands until
-// then. Every other row runs while the project is paused: the stops (a supervise row of
-// any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
-// which ends a retro nobody reported and starts no turn), a supervise row that takes back a
-// stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
-// writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
+// then. A goal check (goal_check_due) waits too, so it cannot queue a notice for a stopped
+// architect while the project is paused. Every other row runs while the project is paused: the
+// stops (a supervise row of any other op, issue_suspend, issue_release, and the bound of a retro
+// after a close, retro_bound, which ends a retro nobody reported and starts no turn), a
+// supervise row that takes back a stopped phase's task (`retire_task`) or an ended look's task
+// (`retire_look`), the reads and writes of Dispatch (the gate, pending-basis and re-parent seeds
+// among them), the reconcile of a
 // tree's news of its approved design (design_changes), which reads Dispatch and writes the news
 // record and tells a role only by a news-only start, which is a start this list holds, the
 // controller's notices (controller_notice), since the pause never holds the controller, and the
@@ -364,6 +367,7 @@ var pauseHolds = []pauseHold{
 	{kind: OutboxKindCheckLook},
 	{kind: OutboxKindCheckBound},
 	{kind: OutboxKindWaitDue},
+	{kind: OutboxKindGoalCheckDue},
 }
 
 // PauseHeldRow is one row a project's pause holds, as the state lists it and the resume logs it
@@ -694,7 +698,7 @@ var validNoticeKinds = []NoticeKind{
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
-	CloseWaitStandingNotice, "checks-unapproved",
+	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
@@ -817,6 +821,11 @@ type OutboxRow struct {
 
 // NewOutboxRow encodes one validated payload for durable delivery at nextAt.
 func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (OutboxRow, error) {
+	if due, ok := payload.(GoalCheckDue); ok {
+		due.DueAt = due.DueAt.Truncate(time.Microsecond)
+		payload = due
+		nextAt = nextAt.Truncate(time.Microsecond)
+	}
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}
@@ -1019,6 +1028,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindRetroBound:
 		value := RetroBound{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindGoalCheckDue:
+		value := GoalCheckDue{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

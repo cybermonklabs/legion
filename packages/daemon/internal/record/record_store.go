@@ -30,6 +30,14 @@ type Store interface {
 	RecordDesignApproval(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, version int, mark EventMark) (bool, error)
 	SupersedingDesignApproval(ctx context.Context, tx pgx.Tx, key, document string, step DesignStep, version int, mark EventMark) (int, error)
 	DesignApproved(ctx context.Context, tx pgx.Tx, key, spec, verification string) (specApproved, verificationApproved bool, err error)
+	StandingSpecApproval(ctx context.Context, tx pgx.Tx, issue string) (version int, approved bool, err error)
+	StandingSpecApprovals(ctx context.Context, tx pgx.Tx, project string) (map[string]int, error)
+	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
+	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)
+	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
+	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) error
+	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) error
+	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error)
 	TakeDesignOpeningBackfill(ctx context.Context, tx pgx.Tx, project string) (bool, error)
 	DesignOpeningBackfillIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
@@ -1135,6 +1143,7 @@ type Store interface {
 	Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*StoredPlan, error)
 	// HasPlan reads whether the run has a plan without loading its tasks or steps.
 	HasPlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	PlanVersionsInUse(ctx context.Context, tx pgx.Tx, keys []string) (map[string]PlanVersion, error)
 	// PlansOf is each issue's plan at its own generation, as Plan answers it, read in one statement.
 	// An issue with no plan rows at its generation has no entry. It is read beside PhasesOf.
 	PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string]*StoredPlan, error)

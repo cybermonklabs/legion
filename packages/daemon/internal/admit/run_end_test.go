@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
+			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue GoalCheckDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
@@ -547,6 +547,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
 		// the wait they name, which the store refuses to read empty (record.RunOfWait).
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
+		intake.GoalCheckDue{Issue: planning, Opening: "no-such-goal"},
 	} {
 		if name := factName(fact); name == kind {
 			return fact

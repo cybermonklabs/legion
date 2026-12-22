@@ -1116,6 +1116,7 @@ type Issue struct {
 	// (record.StoredWait), read in this state's own snapshot. Absent from every issue of the body
 	// served a caller below the verifying entry (withoutCloseWait).
 	CloseWait *CloseWaitView `json:"closeWait,omitempty"`
+	Goal      *GoalView      `json:"goal,omitempty"`
 	// BranchRefused is the refusal for good of the issue's branch row at the generation it stands
 	// in now (BranchRefusedView): the create or the move of its branch was refused in a way a retry
 	// meets again, so the row ended rather than retried. Absent while no such refusal stands, and
@@ -1310,6 +1311,11 @@ func PodHoldViewOf(hold store.PodHold) *PodHoldView {
 		chars++
 	}
 	return &PodHoldView{Reason: hold.Reason, FirstAt: hold.FirstAt, At: hold.At, Detail: detail}
+}
+
+type GoalView struct {
+	OpenedAt    time.Time `json:"openedAt"`
+	NextCheckAt time.Time `json:"nextCheckAt"`
 }
 
 // CloseWaitView is what an issue's close waits for, as the state shows it (record.StoredWait):

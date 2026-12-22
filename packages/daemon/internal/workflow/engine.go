@@ -64,7 +64,8 @@ type Config struct {
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
 	// in an engine built without it, judges every owner whose report explains no wait silent at
 	// the fire.
-	WorkerSilence time.Duration
+	WorkerSilence     time.Duration
+	GoalCheckInterval time.Duration
 	// ProductionCheckBound is how long a production check runs from its opening before its last
 	// look (config.Config.ProductionCheckBound, `production_check_hours`): the check's bound_at is
 	// its open plus this. Zero takes the shipped 14 days.
@@ -292,6 +293,10 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
+	if cfg.GoalCheckInterval <= 0 {
+		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
+	}
+	cfg.GoalCheckInterval = max(cfg.GoalCheckInterval, time.Microsecond)
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -535,6 +540,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
+	case intake.GoalCheckDue:
+		return e.goalCheckDue(ctx, tx, fact)
 	case intake.PodBackstopDue:
 		return e.podBackstopDue(ctx, tx, fact)
 	case intake.VolumeNearFull:

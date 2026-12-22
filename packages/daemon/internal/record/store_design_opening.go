@@ -162,6 +162,37 @@ const standingDesignApprovals = `
 		where (v.issue, v.document, v.version) = (a.issue, a.document, a.version) and v.step = a.step
 	)`
 
+// Dispatch does not replace the primary document. Only reviews of that document are recorded as spec.
+const standingSpecApprovalRows = ` from (` + standingDesignApprovals + `) approvals where step = 'spec'`
+
+func (s *Postgres) StandingSpecApproval(ctx context.Context, tx pgx.Tx, issue string) (int, bool, error) {
+	var version int
+	err := tx.QueryRow(ctx, `select coalesce(max(version), 0)`+standingSpecApprovalRows+` and issue = $1`, issue).Scan(&version)
+	if err != nil {
+		return 0, false, fmt.Errorf("read standing spec approval of %s: %w", issue, err)
+	}
+	return version, version > 0, nil
+}
+
+func (s *Postgres) StandingSpecApprovals(ctx context.Context, tx pgx.Tx, project string) (map[string]int, error) {
+	rows, err := tx.Query(ctx, `select issue, max(version)`+standingSpecApprovalRows+`
+		and issue in (select key from issues where project = $1)
+		group by issue`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read standing spec approvals of %s: %w", project, err)
+	}
+	approvals := make(map[string]int)
+	var issue string
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &version}, func() error {
+		approvals[issue] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read standing spec approvals of %s: %w", project, err)
+	}
+	return approvals, nil
+}
+
 func (s *Postgres) DesignApproved(ctx context.Context, tx pgx.Tx, key, spec, verification string) (specApproved, verificationApproved bool, err error) {
 	err = tx.QueryRow(ctx, `with standing as (
 		select step, document from (`+standingDesignApprovals+`) approvals

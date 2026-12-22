@@ -246,6 +246,10 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		if kind == DesignReportNeededNotice {
 			notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession = 1, 2, "ses-architect"
 		}
+		if kind == GoalCheckNotice {
+			notice.Role = claim.RoleArchitect
+			notice.GoalCheck = &NoticeGoalCheck{Opening: key + ":1:1000000"}
+		}
 		payloads = append(payloads, notice, ControllerNotice{Kind: kind})
 	}
 	for _, decision := range validDecisionKinds {

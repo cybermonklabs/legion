@@ -1489,6 +1489,7 @@ const legionIssue = z.object({
    * every issue of the body the route serves a caller below the entry, which is why a reader takes
    * it as optional. */
   closeWait: legionCloseWait.optional(),
+  goal: z.object({ openedAt: timestamp.optional(), nextCheckAt: timestamp.optional() }).optional(),
   /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
    * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
    * the route serves a caller below the entry, which is why a reader takes it as optional. */
@@ -1861,13 +1862,11 @@ const legionCapabilityState = z.object({
 });
 
 /** `api.Settings` — the daemon's resolved legion.yaml with every credential, credential source and
- * credential file path left out (contract 35). Its keys are legion.yaml's own; the one the spec
- * names is typed, the rest ride as the daemon writes them, so a new legion.yaml key is no
- * contract change. `max_fix_attempts` was typed here until contract 59 removed the key, and
- * `review_round_cap` until contract no-round-count removed it: the daemon counts no review rounds
- * and holds no cap on them. */
+ * credential file path left out. Only the explicitly typed keys change the contract; the rest
+ * ride as the daemon writes them. */
 const legionSettings = z.looseObject({
   worker_boot_timeout_seconds: z.number().int().positive().optional(),
+  goal_check_interval_minutes: z.number().positive().optional(),
 });
 
 /** `api.CacheView` — a repository cache as the Kubernetes runtime shows it: its repository and
@@ -2114,8 +2113,7 @@ const legionPaused = z.object({
  * name, the ones of them Dispatch's webhook App is not known to be installed on, and the caches of
  * the rest (contracts 31, 43, 202); `settings` is the daemon's resolved
  * legion.yaml with no credential, credential source or credential file path, required, and loose
- * like `payload` above, so a legion.yaml key added later is no contract change (contract 35);
- * being `z.looseObject` it keeps
+ * like `payload` above. As a `z.looseObject`, it keeps
  * the keys it does not name, where the shapes around it drop theirs; `consumers` is the lag
  * of the daemon's durable consumers, never null, empty for a daemon with no workflow (contract 43);
  * `wakesWaiting` is every wake the daemon's pacing is holding until its turn, in claim order, never

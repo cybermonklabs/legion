@@ -40,6 +40,8 @@ type Inputs struct {
 	// Project is the Dispatch project whose pending status writes, held lifecycle rows and open
 	// intake give-ups the state lists.
 	Project string
+	// A pause suspends the goal even while the timer row is kept for resume.
+	Paused bool
 	// Issue is the one issue whose record is requested; empty projects the whole state.
 	Issue string
 	// Cap is the deployment's admission cap (config.Config.AdmissionCap), which the admission
@@ -143,6 +145,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	assignments, err := in.Store.Assignments(ctx, in.Tx, in.Project)
 	if err != nil {
 		return api.State{}, err
+	}
+	var goals map[string]record.GoalCheck
+	if !in.Paused {
+		goals, err = in.Store.GoalChecks(ctx, in.Tx, in.Project)
+		if err != nil {
+			return api.State{}, err
+		}
 	}
 	// Keep each issue's current plan tasks in the store's task ID order.
 	planTasks, err := in.Store.PlanTasksOf(ctx, in.Tx, in.Project)
@@ -428,6 +437,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
+		if goal, found := goals[issue.Key]; found && claim.IsTreeRoot(issue.Key, issue.Tree) {
+			view.Goal = &api.GoalView{OpenedAt: goal.OpenedAt, NextCheckAt: goal.DueAt}
+		}
 		// The refusal for good of the issue's branch row, where one stands at its generation.
 		if refusal, refused := refusedBranches[issue.Key]; refused {
 			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,

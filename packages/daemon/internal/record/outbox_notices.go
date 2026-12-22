@@ -29,6 +29,8 @@ type Notice struct {
 	Reason     string         `json:"reason,omitempty"`
 	Topic      string         `json:"topic,omitempty"`
 	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// A notice under a lease or queued again still belongs to the opening that produced it.
+	GoalCheck *NoticeGoalCheck `json:"goalCheck,omitempty"`
 	// Failure is why the claim failed, carried by the notices of a claim's failure and by no
 	// other kind (validateOutboxPayload): the hold a phase worker's failed claim puts its issue
 	// in and the worker-died that names the death (workflow's claimFailed). It is absent where
