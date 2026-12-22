@@ -118,6 +118,59 @@ func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	return nil
 }
 
+// TestOrderJudgeControlsReadRestoredPrerequisites submits one changed plan per
+// control through the daemon, then reads what Dispatch actually recorded.
+func TestOrderJudgeControlsReadRestoredPrerequisites(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		role, gate string
+		wantBefore bool
+		restored   []string
+	}{
+		{"reviewer", "tester", false, []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
+		{"tester", "reviewer", true, []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
+		{"implementer", "planner", false, []string{"planner", "implementer", "tester", "acceptance:owner"}},
+		{"planner", "implementer", true, []string{"planner", "implementer", "tester", "acceptance:owner"}},
+	}
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), len(tests), config.Project{})
+	for i, tc := range tests {
+		r.on(r.issues[i].key)
+		r.givePlan(tc.restored...)
+		r.openGate(stepPhase(t, tc.restored[0]))
+		var roles []string
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to have its submitted order in Dispatch", func() bool {
+			var read struct {
+				Tasks []struct {
+					Task    string `json:"task"`
+					Planned []struct {
+						Name string `json:"name"`
+						Step int    `json:"step"`
+					} `json:"planned"`
+				} `json:"tasks"`
+			}
+			if err := r.personRead("/api/v1/issues/"+r.key+"/steps", &read); err != nil || len(read.Tasks) != 1 || read.Tasks[0].Task != "a" {
+				return false
+			}
+			roles = nil
+			for at, step := range read.Tasks[0].Planned {
+				if step.Step != at+1 {
+					return false
+				}
+				roles = append(roles, step.Name)
+			}
+			return len(roles) > 0
+		})
+		if !slices.Equal(roles, tc.restored) {
+			t.Fatalf("%s: Dispatch recorded %v, want restored prerequisite in %v", r.key, roles, tc.restored)
+		}
+		role, gate := slices.Index(roles, tc.role), slices.Index(roles, tc.gate)
+		if role < 0 || gate < 0 || (gate < role) == tc.wantBefore {
+			t.Fatalf("%s: the restored order %v did not violate the %s assertion for %s", r.key, roles, tc.role, tc.gate)
+		}
+		t.Logf("order control %s: Dispatch recorded %v; %s before %s is %t, want %t", tc.role, roles, tc.gate, tc.role, gate < role, tc.wantBefore)
+	}
+}
+
 // A step that reads the implementer's pull request waits for an implementer step before it:
 // register_plan of `tester implementer reviewer` is refused (testerFirstRefused), and so is
 // `implementer planner`, since no step attests a's work (unattestedRefused). register_plan of

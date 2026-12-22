@@ -86,3 +86,46 @@ Use the full source commit, the exact `bun --revision` output, and the trusted s
 The verifier extracts a private source tree from the commit and uses the frozen lockfile without running installation scripts.
 It refuses a dirty checkout, archive filters that change the committed files, unresolved build imports, external modules outside the allowed file and path built-ins, or a different bundle digest.
 The protected Job runs the verified bundle against the read-only capture without installing packages.
+
+## Check captured guidance and order
+
+`staging-guidance-run.ts` and `staging-order-run.ts` still create, start, capture, and clean up their runs.
+They save `case.json` in each private issue directory and use the same assertions as the standalone reader.
+Pass one issue directory, such as `<guidance-root>/guided`, not the parent directory passed to the writer.
+
+For the role-order check on one node, run `bash scripts/e2e/single-node-acceptance.sh --scenario order-judge --source CHECKOUT` after the deterministic order controls.
+The scenario gives its four issues to the same Dispatch and daemon, captures the completed worker's local session through the daemon's claim record, and judges each issue before cleaning up its branches and pull requests.
+If no review App is supplied, both roles use the implement App.
+In that case the proof human opens the pull request in each fixture with a reviewer, so GitHub can accept the implement App's review.
+
+```sh
+bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guidance-guided
+```
+
+- To run the guidance cases, see [Single-node guidance judge](plan-guidance.md#single-node-guidance-judge).
+  Each `case.json` binds the tested owner session to the earlier issue and the daemon's selected artifact and version.
+  The reader requires the native selected plan (`snapshots/submitted/steps.json` and `plan-version.json`) and the owner's raw transcript in `sessions/`.
+  Neither the current plan nor a list of messages replaces those records.
+
+- Order cases are `order-reviewer`, `order-tester`, `order-implementer`, and `order-planner`.
+  The reader checks `snapshots/completed/steps.json` and the completed worker's raw transcript in `sessions/` against the submitted order and the inventory line saved in `case.json`.
+  For a single-node reviewer, the reader pairs the completed session's `submit_review` receipt with the approved review on the recorded pull request and head.
+  For testing and planning, it resolves the Dispatch handoff and checks the issue and step session before it reads the report body.
+  For `order-implementer`, the writer also saves `snapshots/completed/implementation-file.json` with the repository, recorded commit, file path, and file contents from that commit.
+  The implementation report does not replace this file receipt.
+
+The reader uses only files under the run directory.
+It exits nonzero for missing or invalid required evidence and does not contact staging, read credentials, start helper processes, or write files.
+
+For the protected Job, use `scripts/e2e/staging-workflow-read.ts` as `ENTRYPOINT` in [Rebuild a protected reader](#rebuild-a-protected-reader).
+Pin the verified bundle digest with the reviewed source commit and exact Bun runtime image digest.
+Run `bun --no-env-file --no-install` on the verified bundle with the same `--run-dir` and `--case` arguments.
+Do not invoke either writer in the Job.
+
+Run the source and bundle against the same local fixtures:
+
+```sh
+bun test scripts/e2e/staging-workflow-read.test.ts scripts/e2e/lib/agent-workflow-observations.test.ts
+STAGING_WORKFLOW_READ_TEST_ENTRY="$BUNDLE_DIR/staging-workflow-read.mjs" \
+  bun test scripts/e2e/staging-workflow-read.test.ts
+```
