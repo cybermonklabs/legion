@@ -156,7 +156,7 @@ func Decode(raw []byte) (Body, error) {
 
 // Encode writes the body as compact JSON with its five keys in the order generation,
 // recovery_id, state, from, stamp, a nil From or Stamp as null. It refuses, wrapping
-// ErrUnreadable, a body that Decode would refuse, so nothing it writes is a body a reader refuses.
+// ErrWriteRefused, a body that Decode would refuse, so nothing it writes is a body a reader refuses.
 func (b Body) Encode() ([]byte, error) {
 	if err := b.check(); err != nil {
 		return nil, err
@@ -166,7 +166,7 @@ func (b Body) Encode() ([]byte, error) {
 		return nil, err
 	}
 	if len(raw) > MaxBodyBytes {
-		return nil, unreadable("its encoding is %d bytes, over %d", len(raw), MaxBodyBytes)
+		return nil, fmt.Errorf("%w: its encoding is %d bytes, over the %d-byte limit", ErrWriteRefused, len(raw), MaxBodyBytes)
 	}
 	return raw, nil
 }
@@ -175,22 +175,22 @@ func (b Body) Encode() ([]byte, error) {
 // encoding/json writes each invalid byte as U+FFFD and the stored body would hold another string.
 func (b Body) check() error {
 	if b.Generation < 1 || b.Generation > MaxGeneration {
-		return unreadable("its generation %d is not from 1 to %d", b.Generation, MaxGeneration)
+		return fmt.Errorf("%w: its generation %d is not from 1 to %d", ErrWriteRefused, b.Generation, MaxGeneration)
 	}
 	if b.RecoveryID == "" {
-		return unreadable("its recovery_id is empty")
+		return fmt.Errorf("%w: its recovery_id is empty", ErrWriteRefused)
 	}
 	if !utf8.ValidString(b.RecoveryID) {
-		return unreadable("its recovery_id is not UTF-8")
+		return fmt.Errorf("%w: its recovery_id is not UTF-8", ErrWriteRefused)
 	}
 	if !b.State.valid() {
-		return unreadable("its state is %q, neither %q nor %q", b.State, Moving, Serving)
+		return fmt.Errorf("%w: its state is %q, neither %q nor %q", ErrWriteRefused, b.State, Moving, Serving)
 	}
 	if b.From != nil && (*b.From < 0 || *b.From > MaxGeneration) {
-		return unreadable("its from %d is not from 0 to %d", *b.From, MaxGeneration)
+		return fmt.Errorf("%w: its from %d is not from 0 to %d", ErrWriteRefused, *b.From, MaxGeneration)
 	}
 	if b.Stamp != nil && !utf8.ValidString(*b.Stamp) {
-		return unreadable("its stamp is not UTF-8")
+		return fmt.Errorf("%w: its stamp is not UTF-8", ErrWriteRefused)
 	}
 	return nil
 }

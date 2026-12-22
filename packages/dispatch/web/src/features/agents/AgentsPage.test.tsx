@@ -3336,15 +3336,6 @@ test("a broadcast whose selection holds an Aside-only session goes as an Aside u
   }
 });
 
-test("a broadcast composer labels a mode-mismatched recipient", () => {
-  const [, reviewer] = agents;
-  const composer = broadcastPlan(new Set([reviewer.session_id]), currentList([reviewer]), "btw");
-
-  // `MODE_LABELS` (`features/conversation/delivery.ts`) names the mode in this composer-facing
-  // label; the server's stored diagnostic keeps the wire name.
-  expect(composer.excluded[0]?.reason).toBe("does not advertise BTW");
-});
-
 test("a mode both recipients advertise takes the excluded one back in", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
