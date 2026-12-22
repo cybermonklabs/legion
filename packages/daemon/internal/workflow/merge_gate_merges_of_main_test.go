@@ -368,6 +368,57 @@ func TestVerifyingKeepsOnePendingForwardReadAcrossSettles(t *testing.T) {
 	}
 }
 
+func TestCarryReadsKeepDecidedPairsForTheSameHeadAndBase(t *testing.T) {
+	t.Parallel()
+	f := approvedAcceptanceFixture(t)
+	pr := f.pulls["d"]
+	queue := func(from string) record.ForwardMergeRead {
+		t.Helper()
+		onTask(t, f.pool, f.engine, f.issue.Key, "d", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			return f.engine.ReadForward(ctx, tx, s.issue, s.taskID, from, f.head)
+		})
+		read := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number].ForwardRead
+		if read == nil || read.From != from || read.Head != f.head || read.Answer != nil {
+			t.Fatalf("read queued for %s = %+v; want it pending at %s", from, read, f.head)
+		}
+		return read.ForwardMergeRead
+	}
+	history := func() map[string]bool {
+		t.Helper()
+		raw, err := json.Marshal(pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number].ForwardRead)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stored struct {
+			History map[string]bool `json:"history"`
+		}
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored.History
+	}
+	f.answerForwardRead(queue("h1"), true)
+	f.answerForwardRead(queue("h2"), false)
+	queue("h3")
+	got := history()
+	if rejected, ok := got["h2"]; len(got) != 2 || !got["h1"] || !ok || rejected {
+		t.Errorf("after queuing h3, stored earlier answers = %v; want h1 accepted and h2 rejected", got)
+	}
+
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		row, err := f.engine.store.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
+		if err != nil || row == nil {
+			return fmt.Errorf("reading the pull request before its base changes: %v", err)
+		}
+		row.Base = "release"
+		return f.engine.store.PutPullRequest(ctx, tx, *row)
+	})
+	queue("h1")
+	if got := history(); len(got) != 0 {
+		t.Errorf("after changing the base, stored earlier answers = %v; want none", got)
+	}
+}
+
 // approvedAcceptanceFixture is D of TestAPassCarriesAcrossAMergeOfMainToTheMergesGate at its
 // acceptance: its passed head h2 (head-d), its reviewer's approval of h2 and its pass of D there
 // (the attestation the merge's gate reads), and its own pull request #44 open at h2.

@@ -134,29 +134,66 @@ func TestPullRequestWorkMergeGateTable(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, head, source, verdict string
-		work, run                   bool
+		work, run, unread           bool
+		testSource                  string
+		forward                     Forward
+		history                     []Forward
 		place, pass                 int64
-		wait, owed                  string
+		wait, owed, readFrom        string
 	}{
 		{name: "signed off and passed at the current head", work: true, run: true, head: "m1", source: "m1", verdict: VerdictPass, place: 3, owed: Merger},
 		{name: "failed review after sign-off", work: true, run: true, head: "m1", source: "m1", verdict: VerdictFail, place: 1, pass: 1, owed: Reviewer},
-		{name: "head moved while at the gate", work: true, run: true, head: "m2", source: "m1", verdict: VerdictPass, place: 1, pass: 1, owed: Reviewer},
+		{name: "unknown pair reads once and holds the gate", work: true, run: true, head: "m2", source: "m1", verdict: VerdictPass,
+			testSource: "m1", place: 3, wait: WaitAttestation, readFrom: "m1"},
+		{name: "base merges keep both passes and acceptance", work: true, run: true, head: "m2", source: "m1", verdict: VerdictPass,
+			testSource: "m1", forward: Forward{From: "m1", To: "m2", Carries: true}, place: 4, owed: Merger},
+		{name: "a positive answer does not prove a different source", work: true, run: true, head: "m3", source: "m1", verdict: VerdictPass,
+			testSource: "m2", forward: Forward{From: "m1", To: "m3", Carries: true}, place: 3, wait: WaitAttestation, readFrom: "m2"},
+		{name: "two decided source heads keep all passes and acceptance", work: true, run: true, head: "m3", source: "m1", verdict: VerdictPass,
+			testSource: "m2", forward: Forward{From: "m2", To: "m3", Carries: true},
+			history: []Forward{{From: "m1", To: "m3", Carries: true}}, place: 4, owed: Merger},
+		{name: "an earlier rejected pair stays rejected", work: true, run: true, head: "m3", source: "m1", verdict: VerdictPass,
+			testSource: "m2", forward: Forward{From: "m2", To: "m3", Carries: true},
+			history: []Forward{{From: "m1", To: "m3"}}, place: 1, pass: 1, owed: Reviewer},
+		{name: "another head needs a new read of the original pass", work: true, run: true, head: "m3", source: "m1", verdict: VerdictPass,
+			testSource: "m3", forward: Forward{From: "m1", To: "m2", Carries: true}, place: 3, wait: WaitAttestation, readFrom: "m1"},
+		{name: "a rejected pair returns to the first stale attester", work: true, run: true, head: "m2", source: "m1", verdict: VerdictPass,
+			testSource: "m1", forward: Forward{From: "m1", To: "m2"}, place: 1, pass: 1, owed: Reviewer},
+		{name: "a carried pair cannot supply a missing read head", work: true, run: true, unread: true, head: "m2", source: "m1", verdict: VerdictPass,
+			forward: Forward{From: "m1", To: "m2", Carries: true}, place: 1, pass: 1, owed: Reviewer},
 		{name: "missing pass and no current acceptance run", work: true, head: "m1", place: 1, pass: 1, owed: Reviewer},
 		{name: "control unread integration task rejoins", head: "m1", place: 1, pass: 1, wait: WaitJoin},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := existingPullReview(tc.work, DecisionApproved)
-			s.Tasks[0].At, s.Tasks[0].Wait = 2, WaitAttestation
-			s.Tasks[0].PullHead, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = tc.head, tc.head, "m1"
+			gate := int64(2)
+			if tc.testSource != "" {
+				gate++
+				s.Tasks[0].Line = append([]LineStep{msReviewStep, msTestStep}, s.Tasks[0].Line[1:]...)
+				s.Runs = append(s.Runs, Run{Task: "m", Place: 2, Role: Tester, Claim: "t", Entry: 1, Given: true})
+			}
+			s.Tasks[0].At, s.Tasks[0].Wait = gate, WaitAttestation
+			s.Tasks[0].PullHead, s.Tasks[0].PassedHead, s.Tasks[0].Forward = tc.head, tc.head, tc.forward
+			s.Tasks[0].ForwardHistory = tc.history
+			if !tc.work {
+				s.Tasks[0].JoinedHead = "m1"
+			}
 			s.PullRequest.Head = tc.head
 			s.Rows[0].Commit, s.Rows[0].Report, s.Rows[0].Record = "m1", `{"review":1}`, "rec-rev"
-			s.Rows = append(s.Rows, Row{Task: "m", Place: 2, Role: Architect, Completed: 201})
+			s.Rows = append(s.Rows, Row{Task: "m", Place: gate, Role: Architect, Completed: 201})
 			if tc.run {
-				s.Runs = append(s.Runs, Run{Task: "m", Place: 2, Role: Architect})
+				s.Runs = append(s.Runs, Run{Task: "m", Place: gate, Role: Architect})
 			}
 			if tc.verdict != "" {
 				s.Evidence = []Attestation{{Task: "m", Attester: "m", Position: 1, Entry: 1,
 					SourceHead: tc.source, ReadHead: tc.source, Verdict: tc.verdict, Report: "rec-rev"}}
+				if tc.unread {
+					s.Evidence[0].ReadHead = ""
+				}
+			}
+			if tc.testSource != "" {
+				s.Evidence = append(s.Evidence, Attestation{Task: "m", Attester: "m", Position: 2, Entry: 1,
+					SourceHead: tc.testSource, ReadHead: tc.testSource, Verdict: VerdictPass, Report: "rec-test"})
 			}
 			got, effects := Step(s, NewSettle(202))
 			if task := got.Tasks[0]; task.At != tc.place || task.Pass != tc.pass || task.Wait != tc.wait || task.PassedHead != tc.head {
@@ -170,11 +207,34 @@ func TestPullRequestWorkMergeGateTable(t *testing.T) {
 				return
 			}
 			checkPullRequestWorkEffects(t, effects)
-			if !slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectOweTask && e.Owe.Role == tc.owed && e.Owe.Place == tc.place && e.Owe.MovedBack == (tc.owed == Reviewer) &&
-					(tc.owed != Reviewer || e.Owe.Entry == 2 && e.Owe.Report.Body == `{"review":1}`)
-			}) {
-				t.Errorf("effects = %+v; want a start for %s at place %d", effects, tc.owed, tc.place)
+			if !reflect.DeepEqual(got.Evidence, s.Evidence) {
+				t.Errorf("evidence = %+v; want to keep the attesters' original reports %+v", got.Evidence, s.Evidence)
+			}
+			var reads []ReadForward
+			var starts []Owe
+			for _, e := range effects {
+				switch e.Kind {
+				case EffectReadForward:
+					reads = append(reads, e.Forward)
+				case EffectOweTask, EffectAwaitAgent:
+					starts = append(starts, e.Owe)
+				}
+			}
+			var wantReads []ReadForward
+			if tc.readFrom != "" {
+				wantReads = []ReadForward{{Task: "m", From: tc.readFrom, To: tc.head}}
+			}
+			if !reflect.DeepEqual(reads, wantReads) {
+				t.Errorf("forward reads = %+v; want %+v", reads, wantReads)
+			}
+			if tc.owed == "" {
+				if len(starts) != 0 {
+					t.Errorf("starts = %+v; want none while the gate waits", starts)
+				}
+			} else if len(starts) != 1 || starts[0].Role != tc.owed || starts[0].Place != tc.place ||
+				starts[0].MovedBack != (tc.owed == Reviewer) ||
+				(tc.owed == Reviewer && (starts[0].Entry != 2 || starts[0].Report.Body != `{"review":1}`)) {
+				t.Errorf("starts = %+v; want only %s at place %d", starts, tc.owed, tc.place)
 			}
 		})
 	}

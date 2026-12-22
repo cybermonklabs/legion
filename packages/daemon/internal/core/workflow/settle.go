@@ -99,7 +99,8 @@ func forwardWaits(s State, t Task) (string, bool) {
 	if !s.Attests || s.Lingers || onMain(t) {
 		return "", false
 	}
-	if t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t) {
+	// An imported task's own passes are checked by retryPullRequestAttester, not at its joined head.
+	if !t.PullRequestWork && (t.State == TaskPassed || t.State == TaskRunning && WaitsAtMergeGate(t)) {
 		return t.JoinedHead, forwardDue(t, t.JoinedHead)
 	}
 	step, ok := stepAt(t, t.At)
@@ -109,6 +110,9 @@ func forwardWaits(s State, t Task) (string, bool) {
 	row := rowAt(s.Rows, t.ID, t.At, step.Role)
 	if !approvedOnReport(row) {
 		return "", false
+	}
+	if t.PullRequestWork && WaitsAtMergeGate(t) {
+		t = forwardFor(t, row.Decision.Head)
 	}
 	return row.Decision.Head, forwardDue(t, row.Decision.Head)
 }

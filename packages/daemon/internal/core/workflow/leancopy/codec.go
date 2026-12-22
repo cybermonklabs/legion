@@ -647,6 +647,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Int64(t.PullNumber)
 	PutForward(w, t.Forward)
 	w.Bool(t.PullRequestWork)
+	leancodec.List(w, t.ForwardHistory, PutForward)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -659,7 +660,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r), PullRequestWork: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r), PullRequestWork: r.Bool(),
+		ForwardHistory: leancodec.ReadList(r, GetForward)}
 	return t
 }
 
@@ -685,7 +687,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullRepo:                leancodec.MarkString(at+25, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
 		Forward:                 MarkForward(at+27, t.Forward),
-		PullRequestWork:         leancodec.MarkBool(at+28, t.PullRequestWork)}
+		PullRequestWork:         leancodec.MarkBool(at+28, t.PullRequestWork),
+		ForwardHistory:          leancodec.MarkList(at+29, t.ForwardHistory, MarkForward)}
 }
 
 func PutForward(w *leancodec.Writer, f workflow.Forward) {

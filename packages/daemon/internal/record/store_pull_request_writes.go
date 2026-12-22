@@ -72,7 +72,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		}
 	}
 	if pr.ForwardRead != nil {
-		if forwardRead, err = json.Marshal(pr.ForwardRead); err != nil {
+		read := *pr.ForwardRead
+		if read.Head != pr.HeadSHA || read.BaseBranch != pr.Base {
+			read.History = nil
+		}
+		if forwardRead, err = json.Marshal(read); err != nil {
 			return fmt.Errorf("put pull request for %s: encode the forward-merge read: %w", pr.Issue, err)
 		}
 	}

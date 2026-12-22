@@ -203,10 +203,24 @@ type ReadForward struct {
 // carriedTo says whether a pass at head stands at the head t's own pull request holds: head is that
 // head, or only merges of main lead from head to it, whatever they change, as Dispatch answered the
 // read of the pair (each pass, the owner's acceptance included, carries across a merge of main).
-// The merge's gate reads it at t's joined head (passedHeadCurrent), and the
-// settle reads it at a review's approved head (settleAttestations).
+// The gate reads it at the task's joined head (passedHeadCurrent) or its own attesters' source
+// heads (attestationCurrent). A review wait reads it at the approved head (settlePass).
 func carriedTo(t Task, head string) bool {
 	return head == t.PullHead || head != "" && t.Forward == Forward{From: head, To: t.PullHead, Carries: true}
+}
+
+// forwardFor reads one exact pair. An existing pull request can have passes from several source
+// heads; asking about the next one must not replace the decision about an earlier one.
+func forwardFor(t Task, head string) Task {
+	if head != "" && (t.Forward.From != head || t.Forward.To != t.PullHead) {
+		for _, earlier := range t.ForwardHistory {
+			if earlier.From == head && earlier.To == t.PullHead {
+				t.Forward = earlier
+				break
+			}
+		}
+	}
+	return t
 }
 
 // movedFrom says whether a pass at head went stale: t's own pull request is open at another head, and
@@ -871,14 +885,19 @@ func (st *stepping) retryPullRequestAttester(ti int) bool {
 	if place == 0 {
 		return false
 	}
+	if t.State != TaskPassed {
+		st.waitAttestation(ti)
+	}
+	if a, ok := evidenceOf(st.s.Evidence, t.ID, t.ID, place); ok && t.PassedHead != "" &&
+		validPassedAttestation(a) && forwardDue(forwardFor(t, a.SourceHead), a.SourceHead) {
+		st.readForward(t, a.SourceHead)
+		return true
+	}
 	step := t.Line[place-1]
 	row := rowAt(st.s.Rows, t.ID, place, step.Role)
 	var carried Handoff
 	if row.Completed != 0 || row.Commit != "" || row.Record != "" {
 		carried = handoffOfRow(step.Phase, row)
-	}
-	if t.State != TaskPassed {
-		st.waitAttestation(ti)
 	}
 	st.returnInput(ti, place, FailedInput{}, carried)
 	return true
@@ -1180,10 +1199,14 @@ func (st *stepping) settlePass() {
 		// merge (mergeAttested). A person's approval waits for its reviewer's report, as the round reads
 		// it (pullRound): a row the rejoin cleared holds none (rejoinedRow). An approval stands at its
 		// head and at each later head to which only merges of main lead from it (carriedTo).
-		if step.Phase == Reviewing && !onMain(t) &&
-			!(row.Decision.State == DecisionApproved && carriedTo(t, row.Decision.Head) &&
-				(!row.Decision.Person || row.Commit != "" || row.Record != "")) {
-			continue
+		if step.Phase == Reviewing && !onMain(t) {
+			review := t
+			if t.PullRequestWork && WaitsAtMergeGate(t) {
+				review = forwardFor(t, row.Decision.Head)
+			}
+			if !approvedOnReport(row) || !carriedTo(review, row.Decision.Head) {
+				continue
+			}
 		}
 		carried := handoffOfRow(step.Phase, row)
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
@@ -1391,10 +1414,19 @@ func ownHeadCovered(t Task) bool {
 	return t.JoinedHead != "" && headOf(t.JoinedInputs, "head:"+t.ID) == t.JoinedHead
 }
 
+func validPassedAttestation(a Attestation) bool {
+	return a.SourceHead != "" && a.Verdict == VerdictPass && a.ReadHead != ""
+}
+
 func attestationCurrent(s State, input Task, attester string, place int64) bool {
 	a, ok := evidenceOf(s.Evidence, input.ID, attester, place)
-	return ok && input.PassedHead != "" && (input.ID == attester || stepsPassed(input)) &&
-		a.SourceHead == input.PassedHead && a.Verdict == VerdictPass && a.ReadHead != ""
+	if !ok || input.PassedHead == "" || (input.ID != attester && !stepsPassed(input)) || !validPassedAttestation(a) {
+		return false
+	}
+	if input.PullRequestWork && input.ID == attester {
+		return carriedTo(forwardFor(input, a.SourceHead), a.SourceHead)
+	}
+	return a.SourceHead == input.PassedHead
 }
 
 func firstMissingOwnAttestation(s State, t Task) int64 {

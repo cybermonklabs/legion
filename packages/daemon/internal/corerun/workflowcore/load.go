@@ -347,7 +347,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		if t.PullRequestWork && t.PullHead != "" {
 			t.PassedHead = t.PullHead
 		}
-		t.Forward = forwardOf(pr.ForwardRead)
+		if t.PullRequestWork {
+			if read := pr.ForwardRead; read != nil && read.MatchesPullRequest(*pr, issue.Generation) {
+				t.Forward, t.ForwardHistory = forwardOf(read), forwardHistoryOf(read)
+			}
+		} else {
+			t.Forward = forwardOf(pr.ForwardRead)
+		}
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -885,6 +891,18 @@ func forwardOf(read *record.ForwardRead) workflow.Forward {
 		return workflow.Forward{}
 	}
 	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
+}
+
+func forwardHistoryOf(read *record.ForwardRead) []workflow.Forward {
+	var history []workflow.Forward
+	if len(read.History) > 0 {
+		history = make([]workflow.Forward, 0, len(read.History))
+		for from, carries := range read.History {
+			history = append(history, workflow.Forward{From: from, To: read.Head, Carries: carries})
+		}
+		slices.SortFunc(history, func(a, b workflow.Forward) int { return cmp.Compare(a.From, b.From) })
+	}
+	return history
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

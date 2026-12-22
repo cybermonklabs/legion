@@ -1,6 +1,10 @@
 package record
 
-import "github.com/sjawhar/legion/daemon/internal/dispatch"
+import (
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+)
 
 // ForwardRead is the newest forward-merge observation of a pull request and its one Dispatch
 // answer (PullRequest.ForwardRead), stored as pull_requests.forward_read, null for nil
@@ -10,6 +14,8 @@ type ForwardRead struct {
 	ForwardMergeRead
 	Answer *dispatch.ForwardMergeAnswer `json:"answer,omitempty"`
 	Clean  bool                         `json:"clean,omitempty"`
+	// History holds earlier decided answers, by source head, in this read's head and base scope.
+	History map[string]bool `json:"history,omitempty"`
 }
 
 // ForwardMergeRead asks the outbox for one bounded Dispatch read outside the fact transaction.
@@ -36,6 +42,13 @@ type ForwardMergeRead struct {
 	From       string `json:"from"`
 	Head       string `json:"head"`
 	Carry      bool   `json:"carry,omitempty"`
+}
+
+// MatchesPullRequest reports whether the read belongs to this generation, task, and pull request
+// at its current head and base branch.
+func (r ForwardMergeRead) MatchesPullRequest(pr PullRequest, generation uint64) bool {
+	return r.Generation == generation && r.Task == pr.Task && strings.EqualFold(r.Repo, pr.Repo) &&
+		r.Number == pr.Number && r.Head == pr.HeadSHA && r.BaseBranch == pr.Base
 }
 
 func (ForwardMergeRead) OutboxKind() OutboxKind { return OutboxKindForwardMergeRead }

@@ -165,7 +165,8 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag(), Forward: g.forward(), PullRequestWork: g.flag()}
+		ReadComparedKnown: g.flag(), Forward: g.forward(), PullRequestWork: g.flag(),
+		ForwardHistory: codecList(g, (*codecGen).forward)}
 }
 
 func (g *codecGen) forward() workflow.Forward {
