@@ -510,10 +510,12 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 		var run Run
 		found := false
 		claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = "", "", ""
+		claims[i].WorkAuxiliary = false
 		claims[i].WaitStanding = false
 		for _, candidate := range open {
 			if candidate.Claim == claims[i].Token && candidate.Ref.Generation() == issue.Generation {
 				run, found = candidate, true
+				claims[i].WorkAuxiliary = run.AuxiliaryRead != nil
 				if current, ok := run.Phase(); ok {
 					claims[i].WorkTask, claims[i].WorkRole, claims[i].WorkPhase = run.Ref.Task().String(), run.Role, current
 				}
@@ -543,6 +545,11 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, issue Issue, 
 				}
 				claims[i].WaitStanding = cause == ""
 			}
+		}
+		if found && run.AuxiliaryRead != nil {
+			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, run.Mark != RunOpen
+			claims[i].MergeForwardHeld, claims[i].MergedInMerging = false, false
+			continue
 		}
 		task := ""
 		if found {

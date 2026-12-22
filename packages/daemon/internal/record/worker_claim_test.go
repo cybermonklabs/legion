@@ -260,7 +260,7 @@ func TestTheIdleClaimStillOwesAnOpenExtraAttestation(t *testing.T) {
 		if err := FillIdleClaims(context.Background(), store, nil, issue, 1, pods.StepStanding{Phase: phase.Testing}, claims); err != nil {
 			t.Fatal(err)
 		}
-		if got := claims[0]; got.RowEntry != 6 || got.RowCompleted != tc.completed {
+		if got := claims[0]; got.RowEntry != 6 || got.RowCompleted != tc.completed || got.WorkAuxiliary != (tc.mark == RunOpen) {
 			t.Fatalf("the %s extra run reads entry %d, completed %t; want entry 6, completed %t",
 				tc.mark, got.RowEntry, got.RowCompleted, tc.completed)
 		}

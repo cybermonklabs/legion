@@ -101,6 +101,7 @@ type IdleClaim struct {
 	WorkTask       string
 	WorkRole       claim.Role
 	WorkPhase      phase.Phase
+	WorkAuxiliary  bool
 	State          supervise.ClaimState
 	PluginContract int
 	// HasProcess is whether the claim's row still records a locator, the process its role was
