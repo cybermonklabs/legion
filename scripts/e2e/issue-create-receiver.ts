@@ -39,7 +39,7 @@ const input = z
   .parse(await Bun.stdin.json());
 const cli = join(input.root, "packages/envoy-client/bin/dispatch.ts");
 const secretFile = join(input.private, "secrets.json");
-// Both lists must be visible even to a test that writes only one project.
+// A public project beside RCVR, which no credential of the proof names.
 const OTHER_PROJECT = "RCVO";
 const issueSchema = z.object({
   key: z.string(),
@@ -137,6 +137,9 @@ function personEnvironment(): Env {
     [DEVICE_LOGIN_FILE_VAR]: join(input.private, "person-login.json"),
   };
 }
+// The two pods of the project's one worker account: each pod's session, the token Kubernetes
+// projects for it for each audience, and the directory of its role's own key. Registration and
+// every trade of the pod read the same entry.
 type Pod = {
   label: string;
   session: string;
@@ -163,6 +166,7 @@ const replacementPod = {
   session: "receiver-controller-replacement",
   keyDirectory: "replacement-key",
 };
+// A pod's role trades the token Kubernetes projects for its pod, proved with the role's own key.
 function podEnvironment(pod: Pod): Env {
   return {
     ...environment(pod.session),
@@ -500,6 +504,8 @@ async function seed() {
   await unrelatedPublicProjectRead();
 }
 
+// registerPod makes the pod's role key and registers the pod's session, bound to that key's
+// thumbprint, as the daemon registers each role it starts.
 async function registerPod(pod: Pod) {
   const directory = join(input.private, pod.keyDirectory);
   await mkdir(directory, { mode: 0o700 });
@@ -633,7 +639,8 @@ async function scopeMatrix() {
     await introspect(client, pod.keyDirectory, scopes, false);
     return { client, session: pod.session };
   };
-  const wanted = input.scopeCase === "candidate" ? ["7", "8", "10"] : ["1", "4", "5", "9-fresh"];
+  const controlCases = ["1", "4", "5", "9-fresh"];
+  const wanted = input.scopeCase === "candidate" ? [...controlCases, "7", "8", "10"] : controlCases;
   for (const number of wanted) {
     const project = number === "5" ? OTHER_PROJECT : "RCVR";
     const want = ["4", "7", "8", "9-fresh"].includes(number) ? 201 : 403;

@@ -5,7 +5,7 @@
  		return
  	}
 -	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
--		outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 -		s.writeHandlerError(w, r, err)
 -		return
 -	}
