@@ -459,7 +459,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 		if call.closeRead == nil {
-			read, err := s.readCloseChecks(ctx, key)
+			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			read, err := s.readCloseChecks(ctx, key, edit)
 			if err != nil {
 				return issueWriteResult{}, err
 			}

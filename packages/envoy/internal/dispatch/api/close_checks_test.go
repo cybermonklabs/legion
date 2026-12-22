@@ -266,6 +266,50 @@ func TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal(t *tes
 	closeCheckNoChanges(t, sameBasis)
 }
 
+func TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck(t *testing.T) {
+	t.Parallel()
+	handler, database, github := resultsGitHubCheckRuns(t)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Change a basis with an unreadable CI check").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+	head := closeCheckStoredMerge(t, database, issue)
+	writePullRequestHeads(t, database, pullRequestHead{repo: "acme/gadgets", number: 5, state: "merged", mergedAt: &mergedHeadsAt})
+	github.failWith(http.StatusBadGateway)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusServiceUnavailable, closeCheckUnreadable, "k1 (unknown, read_failed)")
+	before := github.reads(head)
+	stored := parityStored(t, database)
+
+	for _, route := range []struct {
+		name, method, path string
+		dryRun             bool
+	}{
+		{"status change preview", http.MethodPost, legionStatusChangePath(issue), true},
+		{"PATCH preview", http.MethodPatch, "/api/v2/issues/" + issue, true},
+		{"PATCH write", http.MethodPatch, "/api/v2/issues/" + issue, false},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			fields := map[string]any{"status": "done", "external_links": []map[string]string{{"url": "https://github.com/acme/gadgets/pull/5"}}}
+			if route.dryRun {
+				fields["dry_run"] = true
+			}
+			response := dispatchRequest(t, handler, route.method, route.path, fields, "alice")
+			closeCheckRefusal(t, response, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", "save the links")
+			if route.dryRun {
+				closeCheckNoChanges(t, response)
+			}
+		})
+	}
+	if got := github.reads(head); got != before {
+		t.Errorf("basis refusals read current CI check %d times, want none", got-before)
+	}
+	if got := parityStored(t, database); got != stored {
+		t.Fatal("a basis refusal stored discovery or wrote an event")
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+	if got := countRows(t, database, `select count(*) from issue_external_links where issue_key = $1`, issue); got != 0 {
+		t.Fatalf("a basis refusal stored %d links, want none", got)
+	}
+}
+
 func TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

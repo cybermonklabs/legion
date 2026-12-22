@@ -5,7 +5,7 @@ body: >-
     When a simultaneous link, repository, or parent change would change the basis for the checks,
     save it first, then close the issue. A failed GitHub comparison can make the close retryable
     without changing the answer shown by results.
-    A status-change dry run checks the proposed links, repository, and parent without storing
+    A dry run to Done checks the proposed links, repository, and parent without storing
     pull request discoveries, moving the issue, or appending an event.
 time: 2026-12-22T16:54:42.274977875Z
 custom:

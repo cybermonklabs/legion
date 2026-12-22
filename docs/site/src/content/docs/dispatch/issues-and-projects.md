@@ -74,9 +74,9 @@ stay saved even if the recheck refuses the close. Retry `503 ISSUE_CHECKS_CHANGE
 means the inputs changed while Dispatch read them. If a close would also change the set of
 pull requests it checks, save the links, repository, or parent separately, then close the issue.
 
-A status-change dry run accepts proposed `external_links`, `repo`, and `parent` values. Dispatch
-uses them to check the basis for the close without saving them or anything it discovers. Those
-fields are not valid on a status-change request without `dry_run: true`.
+A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
+Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+Those fields are valid only on a status-change request to Done with `dry_run: true`.
 
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a
 reply on an ask, a comment on a quote of one of its documents, and a message to an agent all post,

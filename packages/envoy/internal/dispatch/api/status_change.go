@@ -164,7 +164,7 @@ func parseStatusChange(input statusChangeInput) (statusChange, error) {
 		return statusChange{}, errorf(apicode.StatusChangeInput,
 			"include_children and unlink_children cannot both be set: pick what happens to the open issues under the issue")
 	}
-	edit, err := input.proposedCloseBasis()
+	edit, err := input.proposedCloseBasis(status)
 	if err != nil {
 		return statusChange{}, err
 	}

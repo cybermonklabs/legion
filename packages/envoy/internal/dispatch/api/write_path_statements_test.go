@@ -57,10 +57,12 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"thread-read":    {9, 12},
 		"issue-state":    {7, 10},
 		"document-read":  {6, 8},
-		"close-asks-0":   {59, 67},
-		"close-asks-5":   {73, 107},
-		"close-asks-20":  {88, 197},
-		"close-docs-50":  {527, 582},
+		// Closing reads whether the issue is open and whether it has a merged pull request,
+		// then checks the pull requests again under the write lock.
+		"close-asks-0":  {62, 70},
+		"close-asks-5":  {76, 110},
+		"close-asks-20": {91, 200},
+		"close-docs-50": {530, 585},
 	}
 	got := writePathWrites(t)
 	maps.Copy(got, writePathCloses(t))

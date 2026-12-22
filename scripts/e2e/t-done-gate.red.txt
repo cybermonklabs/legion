@@ -36,5 +36,7 @@ go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunUsesTheProposedR
 go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunStoresNoHeadItDiscovers$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseWhoseInputsChangeOnEveryAttemptAnswers503$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange$ packages/envoy/internal/dispatch/api/v2_status_change_fields_test.go
+go packages/envoy/internal/dispatch/api ^TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestWritePathStatementCounts$ packages/envoy/internal/dispatch/api/write_path_statements_test.go
 go packages/envoy/internal/dispatch/delivery ^TestAStaleCompareCannotOverwriteStoredBranchMembership$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
 e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go

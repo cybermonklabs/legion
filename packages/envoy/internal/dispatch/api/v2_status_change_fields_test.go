@@ -13,7 +13,7 @@ import (
 // TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange reflects over the JSON
 // members of updateIssueInput and sends each beside status and a status-change option (dry_run,
 // then include_children) on PATCH /api/v2/issues/{key}. The comparison inputs are accepted only
-// on a dry run. Other non-status fields answer 400 STATUS_CHANGE_INPUT. Neither a preview nor a
+// on a dry run to done. Other non-status fields answer 400 STATUS_CHANGE_INPUT. Neither a preview nor a
 // refusal changes the issue. Newly declared PATCH members enter the walk automatically.
 func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testing.T) {
 	t.Parallel()
@@ -108,17 +108,19 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 		for _, mode := range []struct {
 			name   string
 			option string
+			status string
 		}{
-			{name: "dry_run", option: "dry_run"},
-			{name: "include_children", option: "include_children"},
+			{name: "preview move", option: "dry_run", status: "todo"},
+			{name: "preview close", option: "dry_run", status: "done"},
+			{name: "move children", option: "include_children", status: "todo"},
 		} {
 			body := map[string]any{
-				"status":    "todo",
+				"status":    mode.status,
 				mode.option: true,
 				name:        value,
 			}
 			resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+target.Key, body, "alice")
-			if mode.option == "dry_run" && (name == "external_links" || name == "repo" || name == "parent") {
+			if mode.status == "done" && (name == "external_links" || name == "repo" || name == "parent") {
 				requireTaken(t, "preview with "+name, resp, http.StatusOK)
 			} else {
 				code, _ := refusalOf(t, resp)

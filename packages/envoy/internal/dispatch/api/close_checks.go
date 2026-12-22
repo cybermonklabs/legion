@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const closeBasisPreviewText = " A status change may carry external_links, repo or parent only with dry_run: true. " +
+const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
 	"Dispatch checks the proposed comparison basis without storing any discovery or changing the issue. " +
 	"A new unjudged merged basis returns 409 ISSUE_CLOSE_BASIS_CHANGED."
 
@@ -76,12 +76,15 @@ type closeBasisEdit struct {
 	links                  *[]string
 }
 
-func (input statusChangeInput) proposedCloseBasis() (*closeBasisEdit, error) {
+func (input statusChangeInput) proposedCloseBasis(status string) (*closeBasisEdit, error) {
 	if input.ExternalLinks == nil && input.Repo == nil && input.Parent == nil {
 		return nil, nil
 	}
 	if !input.DryRun {
 		return nil, errorf(apicode.StatusChangeInput, "external_links, repo and parent require dry_run on a status change")
+	}
+	if status != "done" {
+		return nil, errorf(apicode.StatusChangeInput, "external_links, repo and parent preview the basis of a close; set status to done")
 	}
 	repo, namesRepo, err := parseIssueRepo(input.Repo, "repo", apicode.InvalidIssue)
 	if err != nil {
@@ -91,10 +94,17 @@ func (input statusChangeInput) proposedCloseBasis() (*closeBasisEdit, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newCloseBasisEdit(input.ExternalLinks, repo, namesRepo, parent, namesParent)
+}
+
+func newCloseBasisEdit(links *[]model.ExternalLink, repo *string, namesRepo bool, parent *string, namesParent bool) (*closeBasisEdit, error) {
+	if links == nil && !namesRepo && !namesParent {
+		return nil, nil
+	}
 	edit := &closeBasisEdit{repo: repo, parent: parent, namesRepo: namesRepo, namesParent: namesParent}
-	if input.ExternalLinks != nil {
-		urls := make([]string, len(*input.ExternalLinks))
-		for i, link := range *input.ExternalLinks {
+	if links != nil {
+		urls := make([]string, len(*links))
+		for i, link := range *links {
 			if err := validateExternalURL(link.URL); err != nil {
 				return nil, err
 			}
@@ -110,30 +120,27 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-func (s *server) refuseProposedCloseBasis(ctx context.Context, key string, edit closeBasisEdit) error {
-	pool, err := s.readyPool()
+func (s *server) proposedCloseBasisMoves(ctx context.Context, q queryer, key string, before closeCheckInputs, edit *closeBasisEdit) (bool, error) {
+	if edit == nil {
+		return false, nil
+	}
+	if before.artifact == "" {
+		if before.basis.merged {
+			return false, nil
+		}
+		if _, held, err := s.verificationDocument(ctx, q, key, ""); err != nil || !held {
+			return false, err
+		}
+	}
+	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, held, err := s.verificationDocument(ctx, pool, key, ""); err != nil || !held {
-		return err
-	}
-	before, err := s.readCloseCheckBasis(ctx, pool, key)
+	heads, err := s.deps.Attributor.HeadsAttributedAfter(ctx, q, key, repo, edit.links)
 	if err != nil {
-		return err
+		return false, err
 	}
-	repo, err := refs.IssueRepositoryAfter(ctx, pool, key, edit.namesRepo, edit.repo, edit.namesParent, edit.parent)
-	if err != nil {
-		return err
-	}
-	heads, err := s.deps.Attributor.HeadsAttributedAfter(ctx, pool, key, repo, edit.links)
-	if err != nil {
-		return err
-	}
-	if hasMergedCloseHead(heads) && !before.equal(closeCheckBasisOf(repo, heads)) {
-		return closeBasisChanged(key)
-	}
-	return nil
+	return hasMergedCloseHead(heads) && !before.basis.equal(closeCheckBasisOf(repo, heads)), nil
 }
 
 func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
@@ -205,14 +212,16 @@ func (s *server) readCloseCheckInputs(ctx context.Context, q queryer, key string
 }
 
 type closeCheckRead struct {
-	inputs   closeCheckInputs
-	deploys  map[string]currentDeploysAnswer
-	commits  map[[3]string]comparedBranchCommit
-	defaults map[string]defaultBranchAnswer
-	refusal  error
+	inputs       closeCheckInputs
+	edit         *closeBasisEdit
+	basisRefused bool
+	deploys      map[string]currentDeploysAnswer
+	commits      map[[3]string]comparedBranchCommit
+	defaults     map[string]defaultBranchAnswer
+	refusal      error
 }
 
-func (s *server) readCloseChecks(ctx context.Context, key string) (*closeCheckRead, error) {
+func (s *server) readCloseChecks(ctx context.Context, key string, edit *closeBasisEdit) (*closeCheckRead, error) {
 	pool, err := s.readyPool()
 	if err != nil {
 		return nil, err
@@ -224,7 +233,16 @@ func (s *server) readCloseChecks(ctx context.Context, key string) (*closeCheckRe
 	if err != nil {
 		return nil, err
 	}
-	read := &closeCheckRead{inputs: inputs}
+	read := &closeCheckRead{inputs: inputs, edit: edit}
+	moves, err := s.proposedCloseBasisMoves(ctx, pool, key, inputs, edit)
+	if err != nil {
+		return nil, err
+	}
+	if moves {
+		read.basisRefused = true
+		read.refusal = closeBasisChanged(key)
+		return read, nil
+	}
 	if inputs.artifact == "" {
 		return read, nil
 	}
@@ -252,7 +270,15 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 	if err != nil {
 		return err
 	}
-	if !read.inputs.equal(inputs) {
+	moves, err := s.proposedCloseBasisMoves(ctx, q, key, inputs, read.edit)
+	if err != nil {
+		return err
+	}
+	if moves {
+		return closeBasisChanged(key)
+	}
+	// If the first read stopped at the proposed basis, it did not judge the checks.
+	if read.basisRefused || !read.inputs.equal(inputs) {
 		return errStaleCloseChecks
 	}
 	for repo, before := range read.deploys {
@@ -366,12 +392,11 @@ func (run *statusChangeRun) readClosingChecks(ctx context.Context, steps []statu
 		if !step.changesStatus() || *step.statusAfter != "done" {
 			continue
 		}
-		if step.key == run.key && run.change.closeEdit != nil {
-			if err := run.server.refuseProposedCloseBasis(ctx, step.key, *run.change.closeEdit); err != nil {
-				return err
-			}
+		var edit *closeBasisEdit
+		if step.key == run.key {
+			edit = run.change.closeEdit
 		}
-		read, err := run.server.readCloseChecks(ctx, step.key)
+		read, err := run.server.readCloseChecks(ctx, step.key, edit)
 		if err != nil {
 			return err
 		}
@@ -409,7 +434,7 @@ func (run *statusChangeRun) settleClosingChecks(ctx context.Context, steps []sta
 		}
 		err := s.confirmCloseCheckRead(ctx, pool, step.key, read)
 		if errors.Is(err, errStaleCloseChecks) {
-			read, err = s.readCloseChecks(ctx, step.key)
+			read, err = s.readCloseChecks(ctx, step.key, read.edit)
 			if err == nil && read != nil {
 				err = read.refusal
 			}
