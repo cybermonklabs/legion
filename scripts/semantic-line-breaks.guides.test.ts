@@ -1,4 +1,6 @@
-// Checks the guides through Bazel or locally: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
+// Checks that each link of the Kubernetes guides and the rollback pages to one of those pages lands
+// on a file and a heading that exist.
+// To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
