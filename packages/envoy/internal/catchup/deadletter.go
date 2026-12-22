@@ -339,19 +339,21 @@ func (s *Service) deadLetterOf(ctx context.Context, conn *bus.Client, subject st
 // until ENVOY_NOTIFICATIONS holds it, and reports whether it does. Each attempt goes on the pinned
 // connection that stands at it, under record.NoticeNonce, the nonce the stored record holds, as
 // its Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequenceWithID). It first reads the last message
-// of the notice's subject at the leader on that connection: a value makes the send conditional on
-// its sequence, and no message, or a delete or purge marker, makes it an expect-empty write
-// through the guard (createIfAbsent), which sends nothing over a record the leader cannot read. A
-// send that lost to a message stored after that read reads again and is sent again, and so is one
-// whose guard found a value, or found none once its write was refused. One the full stream
-// refused, one whose acknowledgement did not come within noticeAttemptWait, one with no pinned
-// connection standing, one whose subject the leader cannot read and one whose read or connection
-// failed are sent again under the same nonce, after retryPause where they failed at once, so one
-// that did land is answered as a duplicate. A duplicate answer is read, never taken as stored: the
-// message at the sequence it names is the notice when it is on the notice's subject and names the
-// same refused message (noticeAt); any other message took the nonce first, which reports false. A
-// read that finds no message there, a refusal that no resend changes and ctx's end are errors, and
-// so is an envelope past listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
+// of the notice's subject at the leader on that connection (readKey): a value makes the send
+// conditional on its sequence, and a delete or purge marker, or "no message" on a subject the
+// leader's index does not list, makes it an expect-empty write through the guard (createIfAbsent),
+// which sends nothing over a record the leader cannot read; a subject the index lists whose two
+// reads miss is a read that failed. A send that lost to a message stored after that read reads
+// again and is sent again, and so is one whose guard found a value, or found none once its write
+// was refused. One the full stream refused, one whose acknowledgement did not come within
+// noticeAttemptWait, one with no pinned connection standing, one whose subject the leader cannot
+// read and one whose read or connection failed are sent again under the same nonce, after
+// retryPause where they failed at once, so one that did land is answered as a duplicate. A
+// duplicate answer is read, never taken as stored: the message at the sequence it names is the
+// notice when it is on the notice's subject and names the same refused message (noticeAt); any
+// other message took the nonce first, which reports false. A read that finds no message there, a
+// refusal that no resend changes and ctx's end are errors, and so is an envelope past
+// listenerwire.CatchupDeadLetterNoticeEnvelopeMaxBytes, before any send.
 func (s *Service) publishNotice(ctx context.Context, record listenerwire.CatchupDeadLetterRecord, eventID string) (bool, error) {
 	letter, err := noticeEnvelope(record, eventID, s.now())
 	if err != nil {
@@ -375,8 +377,8 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 			waitOut(ctx, retryPause)
 			continue
 		}
-		newest, err := conn.LastBySubject(ctx, bus.Stream, record.NoticeSubject)
-		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
+		newest, read, err := s.readKey(ctx, conn, bus.Stream, record.NoticeSubject, ReadMissKey)
+		if err != nil {
 			s.logger.Info("catch-up reads again the subject of a dead letter's notice: its read failed", "subject", record.NoticeSubject, "error", err)
 			waitOut(ctx, retryPause)
 			continue
@@ -391,7 +393,7 @@ func (s *Service) publishNotice(ctx context.Context, record listenerwire.Catchup
 			failedAtOnce = attempt.Err() == nil
 			return ack.Sequence, err
 		}
-		if err == nil && !markerMessage(newest) {
+		if read == keyFound {
 			_, err = send(ctx, newest.Sequence)
 		} else {
 			_, err = s.createIfAbsent(ctx, conn, bus.Stream, record.NoticeSubject, kindNotice, send)

@@ -104,15 +104,15 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 	if err != nil {
 		return progressKey{}, err
 	}
-	msg, err := conn.LastBySubject(ctx, positionsStream, subject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return progressKey{name: name, subject: subject, empty: true}, nil
-	}
+	msg, read, err := s.readKey(ctx, conn, positionsStream, subject, ReadMissKey)
 	if err != nil {
 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
 	}
+	if read == keyUnlisted {
+		return progressKey{name: name, subject: subject, empty: true}, nil
+	}
 	key := progressKey{name: name, subject: subject, last: msg.Sequence}
-	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+	if read == keyMarker {
 		key.empty = true
 		return key, nil
 	}

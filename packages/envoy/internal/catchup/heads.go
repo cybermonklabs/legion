@@ -103,22 +103,23 @@ func headSubjects(sid, cid string) (key, subject string, err error) {
 	return key, subject, nil
 }
 
-// readHead reads context cid of session sid's head key at the leader of the bucket's stream.
+// readHead reads context cid of session sid's head key at the leader of the bucket's stream
+// (readKey): a key the leader's index does not list holds no head.
 func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, error) {
 	key, err := native.ContextHeadKeySubject(sid, cid)
 	if err != nil {
 		return head{}, err
 	}
 	h := head{sid: sid, cid: cid}
-	msg, err := conn.LastBySubject(ctx, contextRecordsStream, key)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return h, nil
-	}
+	msg, read, err := s.readKey(ctx, conn, contextRecordsStream, key, ReadMissKey)
 	if err != nil {
 		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
 	}
+	if read == keyUnlisted {
+		return h, nil
+	}
 	h.revision, h.at = msg.Sequence, msg.Time
-	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+	if read == keyMarker {
 		h.marker = true
 		return h, nil
 	}

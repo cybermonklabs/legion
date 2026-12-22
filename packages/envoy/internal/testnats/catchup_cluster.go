@@ -344,6 +344,9 @@ func CatchupStorageGrant() Grant {
 			"$JS.API.STREAM.INFO.KV_" + native.ContextRecordsBucket,
 			"$JS.API.STREAM.MSG.GET.KV_" + native.ContextRecordsBucket,
 			"$JS.API.STREAM.INFO." + topology.CatchupRequestsStream,
+			// The endpoint reads a context's queue subject that refused its store as held, to find a
+			// request the stream's leader lists but cannot read.
+			"$JS.API.STREAM.MSG.GET." + topology.CatchupRequestsStream,
 			"$JS.API.CONSUMER.INFO." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
 			"$JS.API.CONSUMER.MSG.NEXT." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable,
 			"$JS.API.STREAM.INFO.KV_" + native.TransfersBucket,

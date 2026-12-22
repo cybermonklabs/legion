@@ -81,9 +81,11 @@ func storeRefusal(err error) error {
 // reconnects the connection (ErrReconnecting). A publish the server refused under the connection's
 // own publish permissions is ErrPublishDenied, answered as soon as the client records the refusal
 // (refusedBy). The stream's refusal is ErrDuplicateInProcess while a clustered stream still stores
-// an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, and
-// ErrStreamRefused for any other (refusedWrite): nothing was stored. A subject no stream captures
-// is ErrNoStreamResponder beside nats.ErrNoResponders, never ErrUnacknowledged: nothing was stored.
+// an earlier write under id, ErrStreamFull for ENVOY_NOTIFICATIONS at its byte limit, ErrSubjectHeld
+// beside ErrStreamRefused for a subject that holds its messages on a stream that discards a new one
+// per subject, and ErrStreamRefused for any other (refusedWrite): nothing was stored. A subject no
+// stream captures is ErrNoStreamResponder beside nats.ErrNoResponders, never ErrUnacknowledged:
+// nothing was stored.
 // Every other header of msg goes out as given, and msg is left as it came.
 //
 // ctx bounds the publish and its acknowledgement; one carrying no deadline is bounded by the

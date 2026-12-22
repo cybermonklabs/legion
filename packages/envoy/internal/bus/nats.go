@@ -3749,13 +3749,20 @@ var ErrInvalidKey error = refusal("not a key nats.go accepts")
 // *nats.APIError.
 var ErrStreamFull = errors.New("stream " + Stream + " is full")
 
+// ErrSubjectHeld is wrapped, beside ErrStreamRefused, by the error of a stored write that a stream
+// discarding a new message per subject (DiscardNewPerSubject) refused because the subject already
+// holds its MaxMsgsPerSubject messages, as ENVOY_CATCHUP_REQUESTS refuses a context's second
+// request while its first is stored. The error still matches nats-server's *nats.APIError.
+var ErrSubjectHeld = errors.New("the subject holds its messages and the stream discards a new one")
+
 // jsStreamStoreFailed is nats-server's code for a message the stream did not store
-// (JSStreamStoreFailedF), and maxBytesExceeded its description when the store refused the message
-// because a DiscardNew stream holds its byte limit (nats-server's ErrMaxBytes). nats.go names
-// neither.
+// (JSStreamStoreFailedF), and maxBytesExceeded and maxMsgsPerSubjectExceeded its descriptions when
+// the store refused the message because a DiscardNew stream holds its byte limit (nats-server's
+// ErrMaxBytes) or a subject holds its messages (ErrMaxMsgsPerSubject). nats.go names none of them.
 const (
-	jsStreamStoreFailed = 10077
-	maxBytesExceeded    = "maximum bytes exceeded"
+	jsStreamStoreFailed       = 10077
+	maxBytesExceeded          = "maximum bytes exceeded"
+	maxMsgsPerSubjectExceeded = "maximum messages per subject exceeded"
 )
 
 // streamFull names the server's answer to a JetStream publish that a full stream refused as the

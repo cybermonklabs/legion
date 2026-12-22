@@ -736,16 +736,15 @@ func (p *collectionPass) landedByReads(ctx context.Context, conn *bus.Client, h 
 	return true, nil
 }
 
-// keyAgain reads k's key again at the leader: its revision and stored time now, and held false when
-// it holds no value any more.
+// keyAgain reads k's key again at the leader (readKey): its revision and stored time now, and held
+// false when it holds no value any more, or the leader's index no longer lists it, which leaves it
+// undeleted.
 func (p *collectionPass) keyAgain(ctx context.Context, conn *bus.Client, k collectedKey) (collectedKey, bool, error) {
-	msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+	msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
 	switch {
-	case errors.Is(err, bus.ErrNoMessage):
-		return collectedKey{}, false, nil
 	case err != nil:
 		return collectedKey{}, false, fmt.Errorf("read the key %s again: %w", k.key, err)
-	case markerMessage(msg):
+	case read != keyFound:
 		return collectedKey{}, false, nil
 	}
 	k.revision, k.at = msg.Sequence, msg.Time
@@ -979,8 +978,8 @@ func (p *collectionPass) record(ctx context.Context, conn *bus.Client, h head, k
 
 // deleteKey deletes k by a deletion marker conditional on k's revision, and reports whether the
 // key's value is gone. A delete whose acknowledgement does not come within recordAttemptWait is
-// resolved by reading the key at the leader: still at that revision, it is sent again; at a later
-// one, a marker or a later write landed.
+// resolved by reading the key at the leader (readKey): still at that revision, it is sent again; at
+// a later one, a marker or a later write landed; a key the leader's index no longer lists is gone.
 func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k collectedKey) (bool, error) {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
@@ -994,14 +993,14 @@ func (p *collectionPass) deleteKey(ctx context.Context, conn *bus.Client, k coll
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return false, fmt.Errorf("delete the key %s at %d: %w", k.key, k.revision, err)
 		}
-		msg, err := conn.LastBySubject(ctx, contextRecordsStream, k.subject)
+		msg, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, k.subject, ReadMissKey)
 		switch {
-		case errors.Is(err, bus.ErrNoMessage):
-			return true, nil
 		case err != nil:
 			return false, fmt.Errorf("read back the delete of %s at %d: %w", k.key, k.revision, err)
+		case read == keyUnlisted:
+			return true, nil
 		case msg.Sequence != k.revision:
-			return markerMessage(msg), nil
+			return read == keyMarker, nil
 		}
 	}
 }
@@ -1140,10 +1139,11 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 }
 
 // emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey>
-// (StreamStatus), then each key's last message, and reports whether no key holds a value: a delete
-// or purge marker holds none. A listed key whose read answers "no message" counts as holding one,
-// since the read proves no absence; one whose marker expired after the listing keeps the head until
-// a pass that no longer lists it.
+// (StreamStatus), then each key's last message (readKey), and reports whether no key holds a value:
+// a delete or purge marker holds none. A listed key whose read answers "no message" is read again
+// while the index lists it, and counts as holding a value once the index no longer lists it, since
+// that proves no absence; one whose marker expired after the listing keeps the head until a pass
+// that no longer lists it.
 func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *collection) (bool, error) {
 	ckey, err := native.ContextCkey(a.sid, a.cid)
 	if err != nil {
@@ -1154,14 +1154,11 @@ func (p *collectionPass) emptyPrefix(ctx context.Context, conn *bus.Client, a *c
 		return false, fmt.Errorf("read the keys of %s.%s: %w", a.sid, a.cid, err)
 	}
 	for subject := range status.Subjects {
-		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return false, nil
-		}
+		_, read, err := p.c.s.readKey(ctx, conn, contextRecordsStream, subject, ReadMissKey)
 		if err != nil {
 			return false, fmt.Errorf("read the key %s: %w", subject, err)
 		}
-		if !markerMessage(msg) {
+		if read != keyMarker {
 			return false, nil
 		}
 	}

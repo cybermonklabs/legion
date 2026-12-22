@@ -213,17 +213,12 @@ func (s *Service) sync(ctx context.Context, conn *bus.Client) (uint64, error) {
 }
 
 // syncLanded reports whether the newest sync record ENVOY_NOTIFICATIONS holds names revision or a
-// later one.
+// later one (readKey): none while the subject holds a marker or the leader's index lists none, so
+// the wait goes on.
 func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEpoch, revision uint64) (landingAnchor, error) {
-	msg, err := conn.LastBySubject(ctx, bus.Stream, native.ContextSyncSubject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return landingAnchor{}, nil
-	}
-	if err != nil {
+	msg, read, err := s.readKey(ctx, conn, bus.Stream, native.ContextSyncSubject, ReadMissKey)
+	if err != nil || read != keyFound {
 		return landingAnchor{}, err
-	}
-	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return landingAnchor{}, nil
 	}
 	sourced, hash, valid := sourceOrigin(msg.Header, epoch.apiPrefix)
 	if !valid || sourced < revision || !epoch.current(headRecord{epoch: hash}) {
@@ -266,17 +261,15 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 	})
 }
 
-// syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream: 0
-// while the key holds no message or a delete marker, which holds no sync.
+// syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream
+// (readKey): 0 while the key holds a delete marker or the leader's index lists none, which holds no
+// sync, so the fallback's put goes through the guard.
 func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.Time, error) {
-	msg, err := conn.LastBySubject(ctx, contextRecordsStream, native.ContextSyncKeySubject)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, time.Time{}, nil
-	}
+	msg, read, err := s.readKey(ctx, conn, contextRecordsStream, native.ContextSyncKeySubject, ReadMissKey)
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("read the key %s: %w", native.ContextSyncKey, err)
 	}
-	if markerMessage(msg) {
+	if read != keyFound {
 		return 0, time.Time{}, nil
 	}
 	return msg.Sequence, msg.Time, nil

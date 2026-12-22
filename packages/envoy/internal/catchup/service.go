@@ -162,6 +162,9 @@ type Service struct {
 	// copiesRefused the stored items the frame builder refused, which no frame carries.
 	answersGivenUp *metrics.Counter
 	copiesRefused  *metrics.Counter
+	// readMisses counts each read made again after a "no message", by reader and outcome
+	// (countReadMiss).
+	readMisses *metrics.Counter
 	// githubWithheld counts the GitHub copies a stored read held back, by reason
 	// (repositoryVisible).
 	githubWithheld *metrics.Counter
@@ -279,6 +282,12 @@ func New(cfg Config) (*Service, error) {
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
 	s.answersGivenUp = s.registry.NewCounter("envoy_catchup_answers_given_up_total", "Catch-up answers not published within the minute after their reads, and given up.")
 	s.copiesRefused = s.registry.NewCounter("envoy_catchup_copies_refused_total", "Stored mailbox items the frame builder refused, which no catch-up frame carries.")
+	s.readMisses = s.registry.NewCounter(ReadMissesSeries, "Reads made again after the stream's leader answered no message, by reader and by outcome: healed by the second read, told as a retention gap, or persisting after it.")
+	for _, reader := range []ReadMissReader{ReadMissMailbox, ReadMissHead, ReadMissPage, ReadMissEnumeration, ReadMissKey, ReadMissQueue} {
+		s.readMisses.Declare(readMissLabels(reader, ReadMissHealed)...)
+		s.readMisses.Declare(readMissLabels(reader, ReadMissPersisting)...)
+	}
+	s.readMisses.Declare(readMissLabels(ReadMissMailbox, ReadMissTold)...)
 	s.githubWithheld = s.registry.NewCounter(GitHubWithheldSeries, "GitHub copies a stored read held back, by reason: not_in_project, ambiguous_key and prototype_key, as the edge counts envoy_edge_github_withheld_total.")
 	for _, reason := range []string{withheldNotInProject, withheldAmbiguousKey, withheldPrototypeKey} {
 		s.githubWithheld.Declare([2]string{"reason", reason})

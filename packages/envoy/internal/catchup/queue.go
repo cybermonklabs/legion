@@ -62,10 +62,10 @@ func unavailableAnswer(requestID string) listenerwire.CatchupCatchupAnswer {
 // service's clock and stores it, with the caller's reply subject, on the context's own subject of
 // the work queue (storeRequest), and answers nothing once the stream confirms a fresh store, since
 // the replica that runs the request answers on that reply subject. It answers unavailable when the
-// stream refuses the store (a full stream, or a context whose subject holds a request already),
-// when it answers the store as a duplicate, and when no fresh store is confirmed within
-// storeConfirmWait: the endpoint cannot tell which request a duplicate stands for, and a store it
-// could not confirm may still land, run and answer too.
+// stream refuses the store (a full stream, or a context whose subject holds a request already,
+// which heldSubject then reads), when it answers the store as a duplicate, and when no fresh store
+// is confirmed within storeConfirmWait: the endpoint cannot tell which request a duplicate stands
+// for, and a store it could not confirm may still land, run and answer too.
 func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupCatchupRequest) (listenerwire.CatchupCatchupAnswer, bool) {
 	receivedAt := s.now()
 	sid, cid, ok := sessionContext(req.Subject(), listenerwire.CatchupVerbCatchup)
@@ -85,19 +85,51 @@ func (s *Service) serveCatchup(ctx context.Context, req *bus.ServiceRequest, req
 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.RequestID, "error", err)
 		return listenerwire.CatchupCatchupAnswer{RequestID: request.RequestID, Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}}, true
 	}
-	if s.storeRequest(ctx, queueSubject(sid, cid), sid+"."+cid+"."+request.RequestID, data) {
-		return listenerwire.CatchupCatchupAnswer{}, false
+	if !s.queueRequest(ctx, sid, cid, request.RequestID, data) {
+		return unavailableAnswer(request.RequestID), true
 	}
-	return unavailableAnswer(request.RequestID), true
+	return listenerwire.CatchupCatchupAnswer{}, false
 }
+
+// queueRequest stores data, the queued request requestID of context cid of session sid, on the
+// context's subject of the work queue (storeRequest), and reports whether the stream confirmed a
+// fresh store. A store refused because the subject holds a request already reads that subject
+// (heldSubject), and a request the leader lists but cannot read is logged at error with the subject.
+func (s *Service) queueRequest(ctx context.Context, sid, cid, requestID string, data []byte) bool {
+	subject := queueSubject(sid, cid)
+	switch s.storeRequest(ctx, subject, sid+"."+cid+"."+requestID, data) {
+	case storeConfirmed:
+		return true
+	case storeHeld:
+		if s.heldSubject(ctx, subject) == heldPersisting {
+			s.logger.Error("catch-up answered a request unavailable: the queue's leader lists a request on the context's subject that it cannot read, so the request stays there until the stream's leader moves or the queue is made again",
+				"subject", subject, "request_id", requestID)
+		}
+	}
+	return false
+}
+
+// storeOutcome is what storeRequest found of its store.
+type storeOutcome int
+
+const (
+	// storeFailed is a store refused, answered as a duplicate or never confirmed.
+	storeFailed storeOutcome = iota
+	// storeConfirmed is a fresh store the stream confirmed.
+	storeConfirmed
+	// storeHeld is a store refused because the subject holds a request already
+	// (bus.ErrSubjectHeld).
+	storeHeld
+)
 
 // storeRequest stores data on subject of the work queue under the publication id msgID, its
 // Nats-Msg-Id (bus.Client.StoreMessage), and reports whether the stream confirmed a fresh store
-// within storeConfirmWait of the call. Each attempt waits storeAttemptWait for the stream's
-// acknowledgement, and an attempt that times out or fails before the stream answers is sent again
-// under the same id. A refusal of the stream (streamRefused), a duplicate answer and the end of the
-// wait each report false at once; so does the end of ctx.
-func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data []byte) bool {
+// within storeConfirmWait of the call, and a refusal of a subject that holds a request apart.
+// Each attempt waits storeAttemptWait for the stream's acknowledgement, and an attempt that times
+// out or fails before the stream answers is sent again under the same id. A refusal of the stream
+// (streamRefused), a duplicate answer and the end of the wait each report at once; so does the end
+// of ctx.
+func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data []byte) storeOutcome {
 	ctx, cancel := context.WithTimeout(ctx, storeConfirmWait)
 	defer cancel()
 	msg := bus.SubjectWrite{Subject: subject, Data: data}
@@ -108,16 +140,19 @@ func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data 
 		switch {
 		case err == nil && ack.Duplicate:
 			s.logger.Info("catch-up answered a request unavailable: the queue answered its store as a duplicate", "subject", subject, "msg_id", msgID)
-			return false
+			return storeFailed
 		case err == nil:
-			return true
+			return storeConfirmed
+		case errors.Is(err, bus.ErrSubjectHeld):
+			s.logger.Info("catch-up answered a request unavailable: the context's subject of the queue holds a request", "subject", subject, "msg_id", msgID)
+			return storeHeld
 		case streamRefused(err):
 			s.logger.Info("catch-up answered a request unavailable: the queue refused its store", "subject", subject, "msg_id", msgID, "error", err)
-			return false
+			return storeFailed
 		}
 		if ctx.Err() != nil {
 			s.logger.Warn("catch-up answered a request unavailable: no fresh store was confirmed in time", "subject", subject, "msg_id", msgID, "wait", storeConfirmWait, "error", err)
-			return false
+			return storeFailed
 		}
 		if attempt.Err() == nil {
 			pause := time.NewTimer(retryPause)
@@ -135,6 +170,52 @@ func (s *Service) storeRequest(ctx context.Context, subject, msgID string, data 
 // the write is not sent again.
 func streamRefused(err error) bool {
 	return errors.Is(err, bus.ErrStreamRefused) || errors.Is(err, bus.ErrStreamFull) || errors.Is(err, bus.ErrDuplicateInProcess)
+}
+
+// heldOutcome is what heldSubject found of a subject of the queue that holds a request.
+type heldOutcome int
+
+const (
+	// heldRead is a request one of the leader's two reads found, or a subject the leader no longer
+	// lists, its request acknowledged between the refusal and the reads, or a read or listing that
+	// failed: nothing to tell.
+	heldRead heldOutcome = iota
+	// heldPersisting is a request the leader lists and neither read found.
+	heldPersisting
+)
+
+// heldSubject reads subject of the queue, whose store the stream refused because it holds a
+// request, by last-by-subject at the leader of ENVOY_CATCHUP_REQUESTS, and once more on "no
+// message". When the leader cannot read a request's record, its age expiry passes over the record
+// and its index still counts it, so the context's subject stays held and refuses every next
+// request; only a second miss with the subject still listed by the leader's index (StreamStatus) is
+// that case, counted reader queue, outcome persisting. A second read that finds the request counts
+// healed; a subject no longer listed, whose request was acknowledged between the refusal and the
+// reads, counts nothing; a read or a listing that fails counts nothing.
+func (s *Service) heldSubject(ctx context.Context, subject string) heldOutcome {
+	for read := range 2 {
+		_, err := s.store.LastBySubject(ctx, topology.CatchupRequestsStream, subject)
+		switch {
+		case err == nil && read > 0:
+			s.countReadMiss(ReadMissQueue, ReadMissHealed)
+			return heldRead
+		case err == nil:
+			return heldRead
+		case !errors.Is(err, bus.ErrNoMessage):
+			s.logger.Warn("catch-up could not read the queue's held subject", "subject", subject, "error", err)
+			return heldRead
+		}
+	}
+	status, err := s.store.StreamStatus(ctx, topology.CatchupRequestsStream, subject)
+	if err != nil {
+		s.logger.Warn("catch-up could not list the queue's held subject after two reads found no request", "subject", subject, "error", err)
+		return heldRead
+	}
+	if _, listed := status.Subjects[subject]; !listed {
+		return heldRead
+	}
+	s.countReadMiss(ReadMissQueue, ReadMissPersisting)
+	return heldPersisting
 }
 
 // run is the handler of the queue's consumption (consume): it runs one request the durable

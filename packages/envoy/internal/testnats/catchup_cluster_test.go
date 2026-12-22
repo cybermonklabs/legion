@@ -242,8 +242,9 @@ func TestACatchupClusterHoldsEachSessionToItsOwnSubjects(t *testing.T) {
 // or to everything: the server refuses each such subscription of the answering, storage, writer,
 // daemon and Dispatch users, and takes the operator's.
 // The storage user's grant holds the queue's path: with ENVOY_CATCHUP_REQUESTS and its durable
-// made from their declaration, it stores a request on its context's queue subject, pulls it
-// through the durable and acknowledges it, with no refusal.
+// made from their declaration, it stores a request on its context's queue subject, reads it there
+// by last-by-subject at the stream's leader (STREAM.MSG.GET), pulls it through the durable and
+// acknowledges it, with no refusal.
 func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	sid, ctx := catchupSession(t, "ses_catchup_store")
 	const token, identity = "infra", "dispatch%2Eexample%2Einternal"
@@ -312,6 +313,36 @@ func TestACatchupClusterHoldsEachStoreUserToItsGrant(t *testing.T) {
 	queued := topology.CatchupRequestsSubjectPrefix + sid + "." + ctx
 	if _, err := js.Publish(queued, []byte("request"), natsgo.MsgId(sid+"."+ctx+".request"), natsgo.Context(Context(t))); err != nil {
 		t.Fatalf("store a request on %s as the storage user: %v", queued, err)
+	}
+	// The read goes out as its own request and a flush, so a refusal of it is the connection's last
+	// error at once rather than a reply that never comes.
+	inbox := storage.NewInbox()
+	replies, err := storage.SubscribeSync(inbox)
+	if err != nil {
+		t.Fatalf("subscribe the storage user to %s: %v", inbox, err)
+	}
+	get := "$JS.API.STREAM.MSG.GET." + stream.Name
+	if err := storage.PublishRequest(get, inbox, []byte(`{"last_by_subj":"`+queued+`"}`)); err != nil {
+		t.Fatalf("send the storage user's read of %s: %v", queued, err)
+	}
+	if err := storage.FlushWithContext(Context(t)); err != nil {
+		t.Fatalf("flush the storage user's read of %s: %v", queued, err)
+	}
+	if err := storage.LastError(); err != nil {
+		t.Fatalf("the server refused the storage user's read of %s on %s: %v", queued, get, err)
+	}
+	reply, err := replies.NextMsgWithContext(Context(t))
+	if err != nil {
+		t.Fatalf("the answer to the storage user's read of %s: %v", queued, err)
+	}
+	var held struct {
+		Message struct {
+			Subject string `json:"subject"`
+			Data    []byte `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &held); err != nil || held.Message.Subject != queued || string(held.Message.Data) != "request" {
+		t.Fatalf("the storage user's read of %s answered %s (%v), want the request it stored", queued, reply.Data, err)
 	}
 	pull, err := js.PullSubscribe(durable.FilterSubject, durable.Durable, natsgo.Bind(stream.Name, durable.Durable))
 	if err != nil {

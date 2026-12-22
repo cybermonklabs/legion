@@ -39,7 +39,7 @@ func (s *Service) serveInherited(ctx context.Context, req *bus.ServiceRequest, r
 		s.logger.Warn("catch-up refused a request whose reply subject a queued request cannot hold", "subject", req.Subject(), "request_id", request.Request, "error", err)
 		return refuse(badRequest())
 	}
-	if s.storeRequest(ctx, queueSubject(sid, cid), sid+"."+cid+"."+request.Request, data) {
+	if s.queueRequest(ctx, sid, cid, request.Request, data) {
 		return listenerwire.CatchupInheritedAnswer{}, false
 	}
 	return refuse(unavailableRefusal())

@@ -241,10 +241,11 @@ func (s *Service) transferKey(ctx context.Context, conn *bus.Client, sid string)
 // its key names (native.DecodeTransferTopic). The keys are the subjects of the bucket's stream
 // under the transfer's own prefix (bus.Client.StreamStatus), so every topic key the transfer holds
 // counts toward the topic limit; one whose newest write is a delete or a purge holds no subject. A
-// listed key whose read answers "no message" holds no subject only where keyAbsent proves it under
+// listed key whose read answers "no message" is read again while the leader's index still lists it
+// (readKey), and one the index no longer lists holds no subject only where keyAbsent proves it under
 // the listing. A key under that prefix that is no topic key of the transfer, a value its key's
-// digest does not name, and a listed key no read finds whose absence keyAbsent does not prove are
-// errors, and the registration is answered unavailable.
+// digest does not name, a key that misses on both reads and a key no read finds whose absence
+// keyAbsent does not prove are errors, and the registration is answered unavailable.
 func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, transferID string) ([]string, error) {
 	// Every topic key of the transfer is the subject of any one of them less its last token, its
 	// topic digest, followed by another digest.
@@ -264,17 +265,17 @@ func (s *Service) transferTopics(ctx context.Context, conn *bus.Client, sid, tra
 		if want, err := native.TransferTopicKeySubject(sid, transferID, topic); err != nil || want != key {
 			return nil, fmt.Errorf("transfer %s of session %s holds %s, which is no topic key of it", transferID, sid, key)
 		}
-		msg, err := conn.LastBySubject(ctx, transfersStream, key)
-		if errors.Is(err, bus.ErrNoMessage) {
+		msg, read, err := s.readKey(ctx, conn, transfersStream, key, ReadMissKey)
+		if err != nil {
+			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
+		}
+		if read == keyUnlisted {
 			if err := keyAbsent(ctx, conn, transfersStream, key, status); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("read the topic key %s: %w", key, err)
-		}
-		if markerMessage(msg) {
+		if read == keyMarker {
 			continue
 		}
 		subject, err := native.DecodeTransferTopic(msg.Data, topic)
