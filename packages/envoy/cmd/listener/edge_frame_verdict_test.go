@@ -30,6 +30,13 @@ func TestEdgeFrameVerdict(t *testing.T) {
 	const ownIssue = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	const github = "notifications.github.acme.pub.pr.1"
+	// A record of a run (step.recorded, plan.recorded) is no event of its issue, and goes out on a
+	// family of its own, which names the issue's project first as an issue event does. The two rows
+	// are a pair: a family with no row in the subject-project table reads as no project, which the
+	// edge withholds with the reason a project not held gets, so the withheld row stands with or
+	// without the record family's row, and the passing row is the one that row decides.
+	ownRecord := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "step.recorded")
+	otherRecord := contracts.DispatchRecordSubject("PUB", "PUB-1", "step.recorded")
 
 	frame := func(topic, role string) []byte {
 		fields := map[string]string{"source": "agent"}
@@ -70,6 +77,8 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a topic of the token's project passes", ownIssue, ownIssue, "", framePasses()},
 		{"a topic of a project the token does not list is withheld", otherIssue, otherIssue, "", frameDrops(withheldProjectNotHeld)},
 		{"a relay header of the token's project whose envelope names another project is withheld", ownIssue, otherIssue, "", frameDrops(withheldProjectNotHeld)},
+		{"a record of a run of the token's project passes", ownRecord, ownRecord, "", framePasses()},
+		{"a record of a run of a project the token does not list is withheld", otherRecord, otherRecord, "", frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			verdict := edgeFrameVerdict(nil, session, projects, tc.subject, frame(tc.topic, tc.role))
