@@ -36,7 +36,7 @@ theorem fact_keeps_inv_step : FactKeepsInv step :=
     ProgressRequests.eventKeeps_backward ProgressRequests.eventKeeps_retry ProgressRequests.eventKeeps_workerLost
     ProgressSignOff.eventKeeps_signOff
 
-/-- **Guarantee 1 over every fact of #10082's core.** -/
+/-- Guarantee 1 over every fact. `Holds.holds_refutes` shows why the staged linger branch is not proved. -/
 theorem fact_keeps_progress_step : FactKeepsProgress step := by
   intro reaches s acts tm mid post h hk hF hR
   by_cases hH : AtWrites NoHolds s acts mid post
@@ -55,12 +55,11 @@ theorem fact_keeps_progress_step : FactKeepsProgress step := by
       -- p-after-cutover's "OwesApart's owed half" with PR-9 (the re-admission as a workflow-core event). Reached by:
       -- `Workflow.ProgressEventsFindings.apart_stalls` (ProgressEventsFindings.lean)
       sorry
-  · -- SHARED stall: p-core-holds (the workflow core keeps no obsolete hold, guarantee 5; obsolete holds removed after
-    -- the cutover): a hold at the fact's first state or after a write. After-cutover PR: p-core-holds. Reached by:
-    -- `Workflow.Progress.Holds.holds_stalls` (ProgressHolds.lean)
+  · -- The staged linger can leave a planning task with no next move after its run ends.
+    -- `Workflow.Progress.Holds.holds_stalls` exhibits the admitted fact.
     sorry
 
-/-- **Guarantee 1 over every run of #10082's core.** -/
+/-- Guarantee 1 over every run. `Holds.staged_linger_refutes_run` exhibits its staged exception. -/
 theorem run_keeps_progress_step : RunKeepsProgress step :=
   run_keeps_progress_of fact_keeps_progress_step
 

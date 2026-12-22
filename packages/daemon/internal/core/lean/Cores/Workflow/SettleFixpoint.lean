@@ -820,20 +820,19 @@ theorem ext_pass (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) : Ext x (se
   obtain ⟨-, -, -, m, hm, -⟩ := settled_pass x hN
   exact ⟨m, hm⟩
 
-/-- **The loop's stop test is sound.** A round that emits no effect and makes no task done (`RoundQuiet`, the test
-`settleRounds` stops on) changes nothing: its sign-off pass emitted nothing, so it moved no task (`quiet_signOffs`),
-and its pass is then quiet (`settle_pass_quiet`). -/
+/-- A quiet round changes nothing. Its sign-off pass emitted nothing, so it moved no task
+(`quiet_signOffs`); all three counts then make the attestation pass quiet. -/
 theorem round_quiet (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (hq : RoundQuiet x) :
     attestRound x = x := by
   have hS := quiet_signOffs x hN
   have hSN : ((settleSignOffs x).s.tasks.map (·.id)).Nodup := by
     rw [SignOffRest.settleSignOffs_ids x hN]; exact hN
   have hP := ext_pass (settleSignOffs x) hSN
-  obtain ⟨he, hd⟩ := hq
-  rw [attestRound_eq] at he hd
+  obtain ⟨he, hd, hw⟩ := hq
+  rw [attestRound_eq] at he hd hw
   have h1 : settleSignOffs x = x := hS.eq (by have := hP.le; omega)
-  rw [h1] at he hd
-  have h2 : settlePass x = x := settle_pass_quiet x hN ⟨he, hd⟩
+  rw [h1] at he hd hw
+  have h2 : settlePass x = x := settle_pass_quiet x hN ⟨he, hd, hw⟩
   rw [attestRound_eq, h1, h2]
 
 /-- A stepping the round leaves is left by each of its passes: the sign-off pass only adds effects, the pass after it
@@ -970,7 +969,7 @@ theorem quiet_of_eq {x : Stepping} (h : settlePass x = x) : PassQuiet x := by
 theorem round_quiet_of_eq {x : Stepping} (h : attestRound x = x) : RoundQuiet x := by
   unfold RoundQuiet
   rw [h]
-  exact ⟨rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- **The settle, whole**: the round repeated from `st` to its first fixpoint, which at most one round more than the
 tasks reaches. With `settle_moves`, which states each pass, and the sign-off pass's rule, this states what the settle

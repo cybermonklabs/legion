@@ -192,11 +192,11 @@ theorem enter_starts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     (ha : (stepAt t t.«at»).1.phase ≠ Accepting) (hr : (stepAt t t.«at»).1.phase ≠ Retro)
     (hm : (stepAt t t.«at»).1.phase ≠ Merging) :
     starts t.id st < starts t.id (enter st t mb c reason ended) := by
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at hf
-  have hs := holdsStart_starts (forgetRunningAgent st t.id) t mb c ended hr hm
-  rw [show starts t.id (forgetRunningAgent st t.id) = starts t.id st from count_forget _ _ _] at hs
+  have hf := holdsStart_frame (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason)
+    (by rw [clearSignOff_tasks, forgetRunningAgent_tasks]; exact hk)
+  rw [clearSignOff_tasks, forgetRunningAgent_tasks] at hf
+  have hs := holdsStart_starts (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended (reason := reason) hr hm
+  rw [show starts t.id (clearSignOff (forgetRunningAgent st t.id) t) = starts t.id st from count_enterFirst _ _ _] at hs
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hs ⊢

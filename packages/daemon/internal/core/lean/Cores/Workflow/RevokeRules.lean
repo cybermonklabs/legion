@@ -293,21 +293,26 @@ theorem PassLine.acceptedMove {a x : Stepping} (h : PassLine a x) (p : Phase) (t
   rw [acceptedMove_s]
   exact h j hi
 
-/-- A rejoin writes only a task that implements nothing, so it keeps `PassLine`. -/
-theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) : PassLine a (rejoinAttester x ti) := by
+/-- A rejoin either keeps the pass and line or rejoins a task that implements nothing. -/
+theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) (carried : Bool := false) :
+    PassLine a (rejoinAttester x ti carried) := by
   intro j hi
-  have hfr := SettleFrame.rejoin_frame x ti
-  rcases hfr.2 with heq | ⟨himp, -⟩
-  · rw [heq]; exact h j hi
-  by_cases hj : j = ti
-  · subst hj
-    exfalso
-    have hl := (h j hi).2
-    have : implements (x.s.tasks.getD j default) = implements (a.s.tasks.getD j default) := by
-      unfold implements; rw [hl]
-    rw [this, hi] at himp
-    exact absurd himp (by decide)
-  · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+  obtain ⟨frame, he | ⟨-, -, -, -, hw⟩ | ⟨himp, -⟩⟩ := SettleFrame.rejoin_frame x ti carried
+  · rw [he]; exact h j hi
+  · by_cases hj : j = ti
+    · subst j
+      rw [hw]
+      exact h ti hi
+    · rcases frame.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
+  · by_cases hj : j = ti
+    · subst ti
+      exfalso
+      have hl := (h j hi).2
+      have : implements (x.s.tasks.getD j default) = implements (a.s.tasks.getD j default) := by
+        unfold implements; rw [hl]
+      rw [this, hi] at himp
+      exact absurd himp (by decide)
+    · rcases frame.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
 
 /-- The settle of the attestations keeps the count of returns of a task that implements, whether it waits for its
 attestation or not: every round's moves keep it (`moveOn_pass_line`), its finish makes tasks done, and its rejoins
@@ -320,7 +325,7 @@ theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nod
     PassLine
     (fun a x hx hr => SignOffRest.settlePass_of (PassLine a)
       (fun y hy => hy.of_done (SettleFrame.whole_finishAttested y).2)
-      (fun y ti hy _ => hy.rejoin ti)
+      (fun y ti carried hy _ => hy.rejoin ti carried)
       (fun y ti c n w hy hti hNy _ _ _ => hy.moveOn c n w hti hNy)
       (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
     (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)

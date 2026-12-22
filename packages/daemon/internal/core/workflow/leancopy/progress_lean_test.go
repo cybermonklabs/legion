@@ -1022,6 +1022,7 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.stale_children_excluded",
 	"Workflow.Progress.Holds.holds_stalls",
 	"Workflow.Progress.Holds.holds_refutes",
+	"Workflow.Progress.Holds.staged_linger_refutes_run",
 	"Workflow.Progress.Holds.reviewHandler_unheld",
 	"Workflow.Progress.Holds.roundSettle_unheld",
 	"Workflow.Progress.Holds.review_holds_none")
@@ -1092,6 +1093,22 @@ func TestLean_Progress_Holds_holds_stalls(t *testing.T) {
 
 func TestLean_Progress_Holds_holds_refutes(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.holds_refutes")
+}
+
+func TestLean_Progress_Holds_staged_linger_refutes_run(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.staged_linger_refutes_run")
+}
+
+var stagedLingerOutcomes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldLinger",
+	"Workflow.Faults.HoldLinger.staged_report_outcome",
+	"Workflow.Faults.HoldLinger.staged_late_report_after_leave")
+
+func TestLean_Faults_HoldLinger_staged_report_outcome(t *testing.T) {
+	stagedLingerOutcomes.Check(t, "Workflow.Faults.HoldLinger.staged_report_outcome")
+}
+
+func TestLean_Faults_HoldLinger_staged_late_report_after_leave(t *testing.T) {
+	stagedLingerOutcomes.Check(t, "Workflow.Faults.HoldLinger.staged_late_report_after_leave")
 }
 
 func TestLean_Progress_Holds_reviewHandler_unheld(t *testing.T) {

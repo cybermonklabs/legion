@@ -453,11 +453,20 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
+  let q := clearSignOff (forgetRunningAgent st t.id) t
+  have hq := holdsStart_shape q t mb c ended (reason := reason)
   obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
-  have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2
-      (taskIndex st.s.tasks t.id).1 t := by
-    rw [hf]
-    exact holdsStart_shape _ t mb c ended
+  change q = _ at hf
+  have ht : q.s.tasks = st.s.tasks := congrArg (·.s.tasks) hf
+  have h : WriteShape st (holdsStart q t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
+    unfold WriteShape at hq ⊢
+    rw [ht] at hq
+    obtain ⟨ha, hm, hc, m, he⟩ := hq
+    refine ⟨?_, ?_, hc, m, ?_⟩
+    · exact ha.trans (congrArg (·.s.applied) hf)
+    · exact hm.trans (congrArg (·.s.movedAt) hf)
+    · have hE := congrArg Stepping.effects hf
+      exact he.trans (congrArg (· ++ m) hE)
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = r at h ⊢

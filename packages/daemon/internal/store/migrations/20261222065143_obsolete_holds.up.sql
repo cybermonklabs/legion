@@ -61,7 +61,7 @@ end $$;
 
 create temporary table obsolete_hold_tasks on commit drop as
 select t.*, i.project, i.tree, i.next_change, i.next_change_start_number, i.next_change_start_base,
-  i.next_change_start_head, i.default_branch, i.branch_started_generation, i.slot_binding_tree, i.slot_binding_generation,
+  i.next_change_start_head, i.default_branch, i.slot_binding_tree, i.slot_binding_generation,
   coalesce(nullif(t.branch, ''), 'legion/' || i.key) as work_branch,
   coalesce(retro.retro_beside_merge, false) as beside_merge, retro.opened_at as retro_opened_at,
   case when h.held_copy then held.held_at end as held_at, i.moved_at,
@@ -473,7 +473,7 @@ begin
           'needsSlot',case when v_queue_phase in ('planning','implementing','testing','reviewing','step')
               or v_queue_phase in ('accepting','retro','merging') and w.slot_binding_tree=w.tree and w.slot_binding_generation=w.generation
             then true end,
-          'startAt', case when w.next_change=w.generation and w.branch_started_generation < w.generation
+          'startAt', case when w.next_change=w.generation
               and w.work_branch='legion/' || w.issue and w.next_change_start_number>0
               and coalesce(nullif(w.next_change_start_base,''),nullif(w.default_branch,'')) is not null
             then jsonb_build_object('bookmark',w.work_branch,'base',coalesce(nullif(w.next_change_start_base,''),w.default_branch),

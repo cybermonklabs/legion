@@ -168,6 +168,7 @@
       "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
       "Cores.Workflow.SignOffRest",
       "Cores.Workflow.Faults.SignOffStaleVisit",
+      "Cores.Workflow.Faults.HoldLinger",
       "Cores.Workflow.Faults.AcceptanceReport"
     ],
     "archive": "Cores.Workflow.Link"
@@ -8476,6 +8477,21 @@
       "test": "TestLean_Progress_Holds_holds_refutes"
     },
     {
+      "name": "Workflow.Progress.Holds.staged_linger_refutes_run",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_staged_linger_refutes_run"
+    },
+    {
+      "name": "Workflow.Faults.HoldLinger.staged_report_outcome",
+      "module": "Cores.Workflow.Faults.HoldLinger",
+      "test": "TestLean_Faults_HoldLinger_staged_report_outcome"
+    },
+    {
+      "name": "Workflow.Faults.HoldLinger.staged_late_report_after_leave",
+      "module": "Cores.Workflow.Faults.HoldLinger",
+      "test": "TestLean_Faults_HoldLinger_staged_late_report_after_leave"
+    },
+    {
       "name": "Workflow.Progress.kept_empty",
       "module": "Cores.Workflow.ProgressKept",
       "test": "TestLean_Progress_kept_empty"
@@ -9374,6 +9390,11 @@
       "name": "Workflow.SettleFrame.settled_settle",
       "module": "Cores.Workflow.ProofsSettle",
       "test": "TestLean_SettleFrame_settled_settle"
+    },
+    {
+      "name": "Workflow.SettleFrame.round_hold_controls",
+      "module": "Cores.Workflow.ProofsSettle",
+      "test": "TestLean_SettleFrame_round_hold_controls"
     },
     {
       "name": "Workflow.pass_moves_frame",

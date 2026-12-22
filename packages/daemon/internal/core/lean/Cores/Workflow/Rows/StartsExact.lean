@@ -645,7 +645,7 @@ theorem opensAfter_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handof
       exact opensAfter_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
   · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
     split
-    · exact opensAfter_holdRetro st (taskIndex st.s.tasks t.id).1 t _ ended h
+    · exact opensAfter_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
     · exact opensAfter_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
         (opensAfter_tellEnded st ended h)
 

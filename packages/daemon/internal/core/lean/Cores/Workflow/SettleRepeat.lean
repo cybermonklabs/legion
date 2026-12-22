@@ -40,9 +40,11 @@ theorem rounds_succ' : ∀ (n : Nat) (st : Stepping), rounds (n + 1) st = attest
     show rounds (n + 1) (attestRound st) = attestRound (rounds n (attestRound st))
     exact rounds_succ' n (attestRound st)
 
-/-- The loop's stop test (`settleRounds`): the round from `x` emitted no effect and made no task done. -/
+/-- The round stops when effects, done tasks, and verifying waits all stay unchanged
+(`core/workflow/attest.go`, `settleAttestations`). A verifying wait can change without an effect. -/
 def RoundQuiet (x : Stepping) : Prop :=
-  (attestRound x).effects.length = x.effects.length ∧ doneTasks (attestRound x).s.tasks = doneTasks x.s.tasks
+  (attestRound x).effects.length = x.effects.length ∧ doneTasks (attestRound x).s.tasks = doneTasks x.s.tasks ∧
+    verifyingWaits (attestRound x).s.tasks = verifyingWaits x.s.tasks
 
 instance (x : Stepping) : Decidable (RoundQuiet x) := by unfold RoundQuiet; infer_instance
 

@@ -299,7 +299,7 @@ theorem opensSince_holdsStart {issue owner : String} {pre : List Effect} (st : S
       exact opensSince_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
   · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
     split
-    · exact opensSince_holdRetro st (taskIndex st.s.tasks t.id).1 t _ ended h
+    · exact opensSince_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
     · exact opensSince_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
         (opensSince_tellEnded st ended h)
 
