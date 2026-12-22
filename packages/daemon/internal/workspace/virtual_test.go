@@ -1020,7 +1020,7 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 		if err := SnapshotTaskWorkingCopies(runIn, jj, dir, "WIDGETS-42", nil); err != nil {
 			t.Fatal(err)
 		}
-		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, nil)
+		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

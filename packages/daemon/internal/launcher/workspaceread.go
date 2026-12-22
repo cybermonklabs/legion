@@ -390,12 +390,15 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 // readWith is the read itself: the workspace guards, then the record of the working copy of each
 // task of issue (workspace.SnapshotTaskWorkingCopies) and the read of the workspace with the
 // image's jj, each command started by start, with an environment of the read's own whose home is
-// home, within budget. Where allHeads, it is the read of every head of a disk a project's pause
-// holds unused (workspace.ReadAllWork, which runs the image's git too and says what it counts),
-// and otherwise the read a role's shim makes (workspace.ReadWork); either leaves out mergedHeads,
-// the final heads of the issue's merged pull requests, and their ancestors. The read's own
-// namespace starts each command in the role's own unprivileged user namespace (nestedReadStarter,
-// in WorkspaceRead); a single-role launcher through its pid guard.
+// home, within budget. home also holds the read's empty jj configuration and, while each command
+// that takes its revision set from a file runs, that private file (workspace.ReadWork's tempDir),
+// so a growing revision set fills the home's own filesystem rather than the small one that covers
+// the role's temporary directory. Where allHeads, it is the read of every head of a disk a
+// project's pause holds unused (workspace.ReadAllWork, which runs the image's git too and says what
+// it counts), and otherwise the read a role's shim makes (workspace.ReadWork); either leaves out
+// mergedHeads, the final heads of the issue's merged pull requests, and their ancestors. The read's
+// own namespace starts each command in the role's own unprivileged user namespace
+// (nestedReadStarter, in WorkspaceRead); a single-role launcher through its pid guard.
 //
 // A virtual workspace that workspace-init's fallback linked to a checkout is guarded as that
 // checkout (fallbackCheckout), since the guards refuse every link in the layout, but jj still runs
@@ -424,9 +427,9 @@ func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home str
 	}
 	run := func(args ...string) (string, error) { return runIn(dir, args...) }
 	if allHeads {
-		return workspace.ReadAllWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+		return workspace.ReadAllWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 	}
-	return workspace.ReadWork(run, jj, dir, mergedHeads, launcherReadConfig...)
+	return workspace.ReadWork(run, jj, dir, home, mergedHeads, launcherReadConfig...)
 }
 
 // guardRead runs the workspace guards (workspace.GuardJJ) on a working copy the read runs jj in,

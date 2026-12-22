@@ -643,7 +643,7 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 	rig, served := realReceiver(t, nil)
 	for _, kind := range []string{"repository", "organization", "integration"} {
 		for range 2 {
-			request := intaketest.GitHubRequest(t, "/webhook/github", "push", kind, []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "hook-" + kind, "X-GitHub-Hook-Installation-Target-Type": kind})
+			request := intaketest.GitHubRequest(t, "/webhook/github", "push", kind, []byte(`{}`), map[string]string{"X-GitHub-Hook-ID": "hook-" + kind, "X-GitHub-Hook-Installation-Target-Type": kind, "X-GitHub-Hook-Installation-Target-ID": "314159"})
 			require.Equal(t, http.StatusOK, served.serve(request).Code)
 		}
 	}
@@ -654,6 +654,7 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 		require.Equal(t, kind, line["sender_id"])
 		require.Equal(t, "hook-"+kind, line["X-GitHub-Hook-ID"])
 		require.Equal(t, kind, line["X-GitHub-Hook-Installation-Target-Type"])
+		require.Equal(t, "314159", line["X-GitHub-Hook-Installation-Target-ID"])
 		require.NotEmpty(t, line["time"])
 		want := "stored"
 		if i%2 == 1 {
