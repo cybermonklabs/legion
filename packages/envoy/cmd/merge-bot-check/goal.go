@@ -535,11 +535,11 @@ func unrecognizedCILayout(e runEvidence, verdict string) bool {
 
 func knownFailedCI(e runEvidence) bool {
 	if runVerdictJob(e.Jobs) != mergebot.CICheck || e.Run.Path != ciWorkflowPath ||
-		e.Run.Status != "completed" || e.Run.Conclusion != "failure" {
+		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
 		return false
 	}
 	j := e.Jobs[0]
-	return j.ID > 0 && j.Status == "completed" && j.Conclusion == "failure"
+	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
 // Main's target labels are diagnostic only. The whole staged CI job still has to pass.
@@ -558,7 +558,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 	for _, run := range listing.Runs {
 		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
 			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
-			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || run.Conclusion != "failure" {
+			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
 		}
 		jobs, err := c.jobs(ctx, repo, run.ID)
