@@ -315,7 +315,8 @@ func fencedOutboxWriters() []fencedOutboxWriter {
 			if err != nil {
 				return err
 			}
-			return records.EnqueueStart(ctx, tx, replacement)
+			_, err = records.EnqueueStart(ctx, tx, replacement)
+			return err
 		}},
 		{name: "EnqueueDesignGates", leased: true, payload: func(issue string) record.OutboxPayload {
 			return record.DesignGatesPublish{Issue: issue, Gates: []record.DesignGateDocument{{Step: record.DesignStepSpec, ArtifactID: "artifact-1"}}}

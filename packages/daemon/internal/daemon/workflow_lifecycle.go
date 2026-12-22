@@ -153,24 +153,48 @@ func (w *workflowRuntime) dial(cfg config.Config, nc natsConnection, name string
 // acknowledged, and its processed_events row written in its transaction — with no handler acting
 // on it, which is how a test reads what the daemon does with an event it missed.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
-	if w.dropConsumedEvent == nil {
+	if w.dropConsumedEvent == nil && w.afterFactHandlers == nil {
 		return w.handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{ReviewResolver: w.engine, handlers: w.handlers,
+		drop: w.dropConsumedEvent, after: w.afterFactHandlers}}
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
 // results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers).
 type droppingHandlers struct {
+	intake.ReviewResolver
 	handlers []intake.Handler
 	drop     func(intake.Fact) bool
+	after    func(context.Context, intake.Fact)
 }
 
 func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if h.drop(fact) {
+	if h.drop != nil && h.drop(fact) {
 		return intake.Result{}, nil
 	}
-	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+	result, err := intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+	if err == nil && h.after != nil {
+		h.after(ctx, fact)
+	}
+	return result, err
+}
+
+func (h droppingHandlers) KeptFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+	if h.drop != nil && h.drop(fact) {
+		return nil
+	}
+	for _, handler := range h.handlers {
+		if keeper, ok := handler.(intake.Keeper); ok {
+			if err := keeper.KeptFact(ctx, tx, fact); err != nil {
+				return err
+			}
+		}
+	}
+	if h.after != nil {
+		h.after(ctx, fact)
+	}
+	return nil
 }
 
 // OpenFact and SettleFact are intake.Settler's: they open and settle each settler among handlers, as

@@ -206,6 +206,7 @@ type consumerRun struct {
 	remade       *remadeFailures
 	refused      *RecentKeys[string]
 	applied      *appliedEvents
+	noteApplied  func()
 
 	metricConsumer metrics.Consumer
 	metricScope    metrics.IntakeScope

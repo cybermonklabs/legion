@@ -617,8 +617,8 @@ func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *te
 		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 5}), at))
 		intoRoot := pullRequest(stacked, 43, "legion/"+root.Key)
 		intoRoot.MergedIntoIssueBase = true
-		must(t, records.PutPullRequest(ctx, tx, intoRoot))
-		must(t, records.PutPullRequest(ctx, tx, pullRequest(merged, 44, merged.DefaultBranch)))
+		must(t, records.PutPullRequest(ctx, tx, intoRoot, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, pullRequest(merged, 44, merged.DefaultBranch), PullRequestWritePut))
 	})
 	var facts NewsFacts
 	inTx(t, st, func(tx pgx.Tx) {

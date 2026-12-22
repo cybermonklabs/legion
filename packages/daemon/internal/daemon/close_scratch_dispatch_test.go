@@ -221,7 +221,7 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
-			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue), HeadSHA: "head"})
+			Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(issue), HeadSHA: "head"}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed the merging root: %v", err)
 	}

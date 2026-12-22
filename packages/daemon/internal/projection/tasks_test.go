@@ -83,8 +83,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		_, err := records.WaitForJoin(ctx, tx, key, 1, "d", now)
 		mustTaskWrite(t, err)
 		mustTaskWrite(t, records.SetStepWait(ctx, tx, key, 1, "x", record.StepWaitAgent, &now))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked)))
-		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean)))
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["b"], "main", 42, "hb", record.MergeStateBlocked), record.PullRequestWritePut))
+		mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branches["m"], "main", 40, "hm", record.MergeStateClean), record.PullRequestWritePut))
 		mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer-b",
 			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "hb"}, StepTask: "b", StepPlace: 2, Entry: 1}))
 		// The newer reviewing step's decision belongs to m, not to b's pull request.
@@ -368,11 +368,11 @@ func seedRunOwnedAndRanked(t *testing.T, tx pgx.Tx, records record.Store, key, t
 	branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, task))
 	mustTaskWrite(t, err)
 	reviewer := realToken(key, claim.RoleReviewer)
-	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned)))
+	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "feature/widget", 41, head, runOwned), record.PullRequestWritePut))
 	run := startStepRun(t, tx, records, key, 1, task, 2, reviewer, 1, at)
 	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 	mustTaskWrite(t, err)
-	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42, head, ranked)))
+	mustTaskWrite(t, records.PutPullRequest(ctx, tx, openTaskPullRequest(key, branch, "main", 42, head, ranked), record.PullRequestWritePut))
 	mustTaskWrite(t, records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer,
 		Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: head}, StepTask: task, StepPlace: 2}))
 }

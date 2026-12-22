@@ -203,8 +203,8 @@ func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
 		}
 		seedAt(t, tx, issue, issue.Phase)
 		seedAt(t, tx, noPlan, phase.Admitted)
-		must(t, records.PutPullRequest(ctx, tx, a))
-		must(t, records.PutPullRequest(ctx, tx, alone))
+		must(t, records.PutPullRequest(ctx, tx, a, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, alone, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		if got, err := records.PullRequestOfTask(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID); err != nil || got == nil || got.Number != a.Number {

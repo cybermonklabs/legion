@@ -675,7 +675,7 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 	}
 	own.SentLaunch = reached
 	pr.MergeForward = &own
-	return store.PutPullRequest(ctx, tx, *pr)
+	return store.PutPullRequest(ctx, tx, *pr, record.PullRequestWriteBack)
 }
 
 // owedAskClause is the clause the notice of role's failed claim, token, names the merge owed to

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -16,10 +17,8 @@ import (
 // The one order of locks the workflow core's applies keep: the pool's fact gate, the project
 // barrier, the tree and pull-request keys, the project's core_obligation_tables row, the subject's
 // core_subjects row. So an apply that waits on the barrier holds no row of the core and no
-// pull-request key. It is held where the apply's own transaction takes the barrier (a direct
-// apply, store.TransactScoped) and where the core's lock of the composition takes it (an apply in a
-// transaction the runner marked and that holds no barrier yet, testpg.TransactNoBarrierYet). Neither
-// case runs in a waived transaction (testpg.TransactUnserialized), in which no take sends anything.
+// pull-request key. This is true for both a direct apply and an apply in a fact's transaction,
+// where the caller takes the scope. Neither case waives the barrier.
 func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -30,8 +29,8 @@ func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 			_, err := r.runner().Apply(ctx, issueKey, key, workflowcore.Event(issueKey, e))
 			return err
 		}},
-		{"an apply whose lock of the composition takes the barrier", func(ctx context.Context, r *rig, key string, e workflow.Event) error {
-			return testpg.TransactNoBarrierYet(ctx, r.facts, func(ctx context.Context, tx pgx.Tx) error {
+		{"an apply in its caller's scoped transaction", func(ctx context.Context, r *rig, key string, e workflow.Event) error {
+			return store.TransactScoped(ctx, r.facts, "test a caller's apply", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := r.runner().ApplyIn(ctx, tx, issueKey, key, workflowcore.Event(issueKey, e))
 				return err
 			})
@@ -40,6 +39,7 @@ func TestAComposedApplyWaitingOnTheBarrierHoldsNoRowOfTheCore(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r, report := planned(t)
+			seedComposition(r)
 			ctx := t.Context()
 			holder, err := r.pool.Begin(ctx)
 			if err != nil {

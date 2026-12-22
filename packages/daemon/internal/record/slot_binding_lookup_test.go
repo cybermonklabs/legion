@@ -22,7 +22,7 @@ func TestTheSlotBindingLookupReadsOnlyItsIssuesNumberInEveryState(t *testing.T) 
 			{Issue: "LEGION-209", Repo: "acme/another-issue", Number: 42, State: PullRequestOpen},
 		} {
 			pr.Branch, pr.Base = "outside-current-plan", "main"
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {

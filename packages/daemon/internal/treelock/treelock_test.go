@@ -772,3 +772,48 @@ func TestRequireIssuesActsAsRequireTreesUnderAnExclusiveHold(t *testing.T) {
 		}
 	})
 }
+
+func TestAnExclusiveFactCannotReadAnotherProjectsTreeWithoutItsBarrier(t *testing.T) {
+	t.Parallel()
+	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
+	pool.UseProject("LEGION")
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('BET-2', 'BET-1', 'BET', 'foreign issue', 'implementing', 1, 'in_progress', 'A', 1),
+			('LEGION-1', 'LEGION-1', 'LEGION', 'local issue', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TransactScoped(ctx, pool, "read issues while holding one tree", treelock.ForIssues("LEGION-1"), func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "LEGION-1"); err != nil {
+			t.Fatalf("read of the held tree refused: %v", err)
+		}
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "BET-2"); !errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Fatalf("shared read of the unheld tree = %v, want ErrNeedsExclusive", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	if err := store.TransactScoped(ctx, pool, "read a foreign issue to decide local work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		attempts++
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "BET-2"); err != nil {
+			return err
+		}
+		var held bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_locks
+			where pid = pg_backend_pid() and locktype = 'advisory' and classid = 1208004
+			and objid = hashtext('BET')::oid and mode = 'ExclusiveLock' and granted)`).Scan(&held); err != nil {
+			return err
+		}
+		if !held {
+			t.Error("a read-only decision on BET-2 ran without BET's project barrier")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Errorf("the read-only decision took %d attempts, want the missing-project refusal and one retry", attempts)
+	}
+}

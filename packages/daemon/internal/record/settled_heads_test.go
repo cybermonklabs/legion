@@ -92,7 +92,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	pr := mixedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
 		_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
@@ -171,7 +171,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
@@ -200,7 +200,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key)))
+		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key), PullRequestWritePut))
 	})
 	rows, err := st.Pool().Query(ctx, `select h.kind, h.fence::text from pull_request_settled_heads h
 		join pull_requests pr on pr.repo = h.repo and pr.number = h.number where pr.issue = $1 and h.head = $2 order by h.kind`,
@@ -254,7 +254,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	pr.Repo = issue.Repo
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
 		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
@@ -318,7 +318,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			if len(listed) != 1 || listed[0].Issue != issue.Key {
 				t.Fatalf("%s lists %+v, want %s's pull request alone", list.read, listed, issue.Key)
 			}
-			if err := records.PutPullRequest(ctx, tx, listed[0]); err == nil || !strings.Contains(err.Error(), list.read) {
+			if err := records.PutPullRequest(ctx, tx, listed[0], PullRequestWritePut); err == nil || !strings.Contains(err.Error(), list.read) {
 				t.Errorf("PutPullRequest of the record %s made = %v, want it refused naming %s", list.read, err, list.read)
 			}
 			after, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
@@ -355,11 +355,11 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	pr := fencedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 	})
 	kept := pr
 	kept.SettledHeads, kept.Run = pr.SettledHeads[1:], nil
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept, PullRequestWritePut)) })
 	inTx(t, st, func(tx pgx.Tx) {
 		held := settledHeadRows(t, tx, issue.Key)
 		var heads []string
@@ -384,7 +384,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 		return xmins
 	}
 	written := versions()
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept, PullRequestWritePut)) })
 	if again := versions(); again != written {
 		t.Errorf("a write of the same record again leaves the row versions %s, want %s as they were", again, written)
 	}
@@ -406,8 +406,8 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	task.Run = nil
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, records, issue))
-		must(t, records.PutPullRequest(ctx, tx, own))
-		must(t, records.PutPullRequest(ctx, tx, task))
+		must(t, records.PutPullRequest(ctx, tx, own, PullRequestWritePut))
+		must(t, records.PutPullRequest(ctx, tx, task, PullRequestWritePut))
 	})
 	remembers := func(what string, want PullRequest) {
 		t.Helper()
@@ -427,7 +427,7 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	remembers("both written", task)
 	kept := task
 	kept.SettledHeads = task.SettledHeads[1:]
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutPullRequest(ctx, tx, kept, PullRequestWritePut)) })
 	remembers("after the task's pull request dropped h4", kept)
 	remembers("after the task's pull request dropped h4", own)
 	inTx(t, st, func(tx pgx.Tx) {

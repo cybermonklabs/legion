@@ -523,7 +523,7 @@ func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: r.key, Repo: liveRepo, Number: r.number, Branch: "legion/" + r.key,
 			HeadSHA: stepRecordsHead, MergeState: record.MergeStateClean, Failing: []string{},
-		})
+		}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

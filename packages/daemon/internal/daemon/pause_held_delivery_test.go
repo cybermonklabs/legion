@@ -36,7 +36,7 @@ func TestAHeldMergeForwardMessageWakesARoleReleasedBeforeThePauseWithThatPause(t
 		return r.records.PutPullRequest(r.ctx, tx, record.PullRequest{Issue: issue, Repo: liveRepo, Number: 42,
 			Branch: "legion/" + issue, Base: "main", HeadSHA: head, HeadUpdatedAt: r.clock.Now().Add(-time.Hour).UTC(),
 			State: record.PullRequestOpen, MergeForward: &record.MergeForward{Head: head, Base: "main", Phase: phase.Testing,
-				Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now().Add(-time.Hour).UTC()}})
+				Why: record.ConflictCheckNotGreen, AskedAt: r.clock.Now().Add(-time.Hour).UTC()}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s with its merge forward: %v", issue, err)
 	}

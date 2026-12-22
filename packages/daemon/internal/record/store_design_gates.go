@@ -194,24 +194,44 @@ func (s *Postgres) GatesForArtifact(ctx context.Context, tx pgx.Tx, artifactID s
 // condition is the indexed prefilter, and the row as read decides, as GatesRestingOn's does: a row
 // whose basis an earlier release moved still names the document in basis_artifact_id, but reads
 // back with no basis (basisAsWritten), so it is no step on that document and is left out.
-func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, artifactID string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+func (s *Postgres) GatesForBasisArtifact(ctx context.Context, tx pgx.Tx, ancestor, artifactID string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "basis_artifact_id = $1", artifactID, "on the ancestor's document "+artifactID)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil }), nil
+	gates = slices.DeleteFunc(gates, func(gate DesignGate) bool { return gate.Basis == nil })
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
 }
 
 // GatesByPendingAsk is every gate pending on ask, the ancestor's open approval request, of every
 // tree, in issue and then step order.
-func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ask string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+func (s *Postgres) GatesByPendingAsk(ctx context.Context, tx pgx.Tx, ancestor, ask string) ([]DesignGate, error) {
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
 		return nil, err
 	}
-	return gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	gates, err := gatesWhere(ctx, tx, "basis_pending_ask = $1", ask, "pending on request "+ask)
+	if err != nil {
+		return nil, err
+	}
+	return gates, guardOtherAncestors(ctx, tx, ancestor, gates)
+}
+
+func guardOtherAncestors(ctx context.Context, tx pgx.Tx, ancestor string, gates []DesignGate) error {
+	var others []string
+	for _, gate := range gates {
+		if gate.Basis != nil && gate.Basis.Issue != ancestor && !slices.Contains(others, gate.Basis.Issue) {
+			others = append(others, gate.Basis.Issue)
+		}
+	}
+	// The caller already holds the named ancestor. With no others, there is no further read
+	// to guard; passing an empty list would ask for a project-wide read instead.
+	if len(others) == 0 {
+		return nil
+	}
+	return treelock.ProjectReadOfAncestors(ctx, tx, others...)
 }
 
 // GatesOnBasisOfOtherProjects is every gate of an issue of project, which Dispatch does not show
@@ -270,7 +290,10 @@ func (s *Postgres) QueuedSeedSteps(ctx context.Context, tx pgx.Tx, project strin
 // names its ancestor in basis_issue, but reads back with no basis (basisAsWritten), and so rests
 // on nothing.
 func (s *Postgres) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancestors ...string) ([]DesignGate, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if len(ancestors) == 0 {
+		return nil, nil
+	}
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestors...); err != nil {
 		return nil, err
 	}
 	gates, err := gatesWhere(ctx, tx, "rests_on && $1::text[] or basis_issue = any($1)", ancestors, "resting on "+strings.Join(ancestors, ", "))

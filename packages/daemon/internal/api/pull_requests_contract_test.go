@@ -293,7 +293,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 			// requests marked Linked are linked here.
 			var links []record.PullRequestLink
 			for _, pr := range issue.pulls {
-				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 					return err
 				}
 				if pr.Linked {

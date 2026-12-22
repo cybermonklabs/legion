@@ -196,7 +196,8 @@ func checkerWaitRunsAgain(t *testing.T, r *idleWakeRig, issue idleRigIssue, chec
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.key, Repo: check.Repo, Number: check.Number,
 			Branch: "legion/" + issue.key, Base: "main", HeadSHA: idleRigHead(issue.key), MergeSHA: check.MergeSHA,
-			State: record.PullRequestMerged, MergedAt: check.OpenedAt.Add(-time.Minute)})
+			State: record.PullRequestMerged, MergedAt: check.OpenedAt.Add(-time.Minute)}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("record the merge of %s: %v", issue.key, err)
 	}

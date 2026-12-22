@@ -24,7 +24,7 @@ func TestTreeScopeRefusesAnUnrecordedIssueOrPullRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var roots []string
-			err := pool.QueryRow(ctx, `select legion_tree_scope($1::text[], '{}'::text[], '{}'::text[], $2::text[], $3::int[], '{}'::text[])`, tc.issues, tc.repos, tc.numbers).Scan(&roots)
+			err := pool.QueryRow(ctx, `select legion_tree_scope($1::text[], '{}'::text[], '{}'::text[], $2::text[], $3::int[], '{}'::text[], '{}'::text[], '{}'::text[])`, tc.issues, tc.repos, tc.numbers).Scan(&roots)
 			var pgerr *pgconn.PgError
 			if !errors.As(err, &pgerr) || pgerr.Code != "LGT03" {
 				t.Fatalf("unrecorded %s: %v, want LGT03", tc.name, err)
@@ -43,7 +43,7 @@ func TestTreeScopeResolvesRecordedAndOptionalIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	var roots []string
-	err = pool.QueryRow(ctx, `select legion_tree_scope($1::text[], $2::text[], $3::text[], '{}'::text[], '{}'::int[], '{}'::text[])`,
+	err = pool.QueryRow(ctx, `select legion_tree_scope($1::text[], $2::text[], $3::text[], '{}'::text[], '{}'::int[], '{}'::text[], '{}'::text[], '{}'::text[])`,
 		[]string{"TEST-1"}, []string{"NOT-RECORDED"}, []string{"TREE-2", "TREE-1"}).Scan(&roots)
 	if err != nil {
 		t.Fatal(err)
@@ -53,34 +53,100 @@ func TestTreeScopeResolvesRecordedAndOptionalIssues(t *testing.T) {
 	}
 }
 
+// Roll back C3's barriers and then its head parameters, checking the restored signatures
+// at each step. Roll back the C2 fence before C1's tree locks, then migrate forward again.
 func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
-	var remaining int
-	if err := st.Pool().QueryRow(ctx, `select count(*) from pg_proc where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive')`).Scan(&remaining); err != nil {
-		t.Fatal(err)
+	// Sort in byte order: some collations put the two-argument exclusive take first.
+	signatures := func() []string {
+		t.Helper()
+		var got []string
+		if err := st.Pool().QueryRow(ctx, `select coalesce(array_agg(p.oid::regprocedure::text order by p.oid::regprocedure::text collate "C"), '{}') from pg_proc p
+			where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive', 'legion_tree_project')`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
 	}
-	if remaining != 3 {
-		t.Fatalf("functions before way back = %d, want 3", remaining)
+	rollBack := func(version int, what string) {
+		t.Helper()
+		if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, what)); err != nil {
+			t.Fatalf("way back of %s: %v", what, err)
+		}
 	}
-	wayBack := wayBackOf(t, 20261212082621, "the tree locks")
-	if _, err := st.Pool().Exec(ctx, wayBack); err != nil {
-		t.Fatalf("way back: %v", err)
+	// The one-argument exclusive take stays for daemons on the previous release.
+	withProjects := []string{
+		"legion_take_exclusive(text)",
+		"legion_take_exclusive(text,text[])",
+		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[],text[],text[])",
+		"legion_tree_project(text)",
+		"legion_tree_scope(text[],text[],text[],text[],integer[],text[],text[],text[])",
 	}
-	if err := st.Pool().QueryRow(ctx, `select count(*) from pg_proc where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive')`).Scan(&remaining); err != nil {
-		t.Fatal(err)
+	if got := signatures(); !slices.Equal(got, withProjects) {
+		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
 	}
-	if remaining != 0 {
-		t.Fatalf("functions after way back = %d, want none", remaining)
+	rollBack(20261222045352, "the barriers of other projects")
+	withHeads := []string{
+		"legion_take_exclusive(text)",
+		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[])",
+		"legion_tree_scope(text[],text[],text[],text[],integer[],text[],text[],text[])",
+	}
+	if got := signatures(); !slices.Equal(got, withHeads) {
+		t.Fatalf("functions after the way back of the barriers of other projects = %v, want %v", got, withHeads)
+	}
+	rollBack(20261222045321, "the head parameters")
+	c1 := []string{
+		"legion_take_exclusive(text)",
+		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[])",
+		"legion_tree_scope(text[],text[],text[],text[],integer[],text[])",
+	}
+	if got := signatures(); !slices.Equal(got, c1) {
+		t.Fatalf("functions after the way back of the head parameters = %v, want %v", got, c1)
+	}
+	rollBack(20261222035058, "the tree write fence")
+	rollBack(20261212082621, "the original tree locks")
+	if got := signatures(); len(got) != 0 {
+		t.Fatalf("functions after the way back of the original tree locks = %v, want none", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("roll forward: %v", err)
 	}
-	if err := st.Pool().QueryRow(ctx, `select count(*) from pg_proc where proname in ('legion_tree_scope', 'legion_take_trees', 'legion_take_exclusive')`).Scan(&remaining); err != nil {
+	if got := signatures(); !slices.Equal(got, withProjects) {
+		t.Fatalf("functions after the roll forward = %v, want %v", got, withProjects)
+	}
+}
+
+// A head resolves to the trees of all pull requests on it, regardless of repository case.
+// A head with none recorded raises LGT03.
+func TestTreeScopeResolvesEveryPullRequestOnAHead(t *testing.T) {
+	t.Parallel()
+	pool := migratedStore(t).Pool()
+	ctx := context.Background()
+	for _, seed := range []string{
+		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('TEST-1', 'TREE-1', 'TEST', 'test', 'implementing', 1, 'in_progress', 'A', 1),
+			('TEST-2', 'TREE-2', 'TEST', 'test', 'implementing', 1, 'in_progress', 'B', 1)`,
+		`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at,
+			failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, state, mergeability, merge_sha) values
+			('TEST-1', 'org/repo', 7, 'fix/foo', 'a1', now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', ''),
+			('TEST-2', 'org/repo', 8, 'fix/foo', 'b1', now(), '[]', 0, 0, '[]', 1, '', '', 'open', 'MERGEABLE', '')`,
+	} {
+		if _, err := pool.Exec(ctx, seed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const headScope = `select legion_tree_scope('{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[], '{}'::int[], '{}'::text[], $1::text[], $2::text[])`
+	var roots []string
+	if err := pool.QueryRow(ctx, headScope, []string{"ORG/repo"}, []string{"fix/foo"}).Scan(&roots); err != nil {
 		t.Fatal(err)
 	}
-	if remaining != 3 {
-		t.Fatalf("functions after roll forward = %d, want 3", remaining)
+	if !slices.Equal(roots, []string{"TREE-1", "TREE-2"}) {
+		t.Fatalf("roots of the head = %v, want both trees", roots)
+	}
+	err := pool.QueryRow(ctx, headScope, []string{"org/repo"}, []string{"fix/bar"}).Scan(&roots)
+	var pgerr *pgconn.PgError
+	if !errors.As(err, &pgerr) || pgerr.Code != "LGT03" {
+		t.Fatalf("an unrecorded head: %v, want LGT03", err)
 	}
 }

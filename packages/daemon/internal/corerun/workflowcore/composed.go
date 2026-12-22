@@ -54,18 +54,12 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project barrier and then the project row before the runner locks its
-// subject. The barrier is the fact's own where the apply runs in a fact or in the runner's own
-// transaction (treelock.Ensure); a transaction store.TransactScoped did not open is refused
-// (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
-// row gets one whose table mints its effects, and so its points, above every point id the runner
-// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
-// runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
-// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
+// LockComposition takes the project row after the runner holds the subject's tree, and before it
+// locks the subject row. A project with no row needs the exclusive barrier to read spent keys.
+// Its new table mints effects and points above every point id the runner spent for the project.
+// The spent keys (point:<project>:<id>) survive an obligation-table rollback, so starting at zero
+// could reuse a key and skip the new point.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
-	if err := treelock.Ensure(ctx, tx); err != nil {
-		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
-	}
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
 		return 0, err
@@ -75,9 +69,8 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
 	if !held {
-		// Recovering the point high-water mark reads spent events of all the project's issues.
 		if err := treelock.ProjectRead(ctx); err != nil {
-			return 0, err
+			return 0, fmt.Errorf("read spent point keys to create the project obligation table: %w", err)
 		}
 		prefix := "point:" + project + ":"
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
@@ -359,6 +352,11 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
 			Name, project, effect.Item).Scan(&issue); err != nil {
 			return fmt.Errorf("read the outage's origin: %w", err)
+		}
+		if issue != subject {
+			if err := treelock.RequireIssues(ctx, tx, issue); err != nil {
+				return fmt.Errorf("require the outage origin's tree: %w", err)
+			}
 		}
 		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "end", Item: effect.Item, Effect: int64(effect.ID)})
 	case composed.RefuseOpen, composed.RefuseEnd, composed.RefuseMoot:

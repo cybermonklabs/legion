@@ -339,7 +339,7 @@ func seedTaskState(s *seeding) composition {
 		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
 		// once the stop ends it, as the pull request a's agent opened is.
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
-			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
+			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := s.records.StopTask(ctx, tx, storedTaskID(s.t, tx, s.records, key, generation, "a"), "its owner stopped it"); err != nil {
@@ -359,7 +359,7 @@ func seedTaskState(s *seeding) composition {
 			Branch: reviewBranch, Base: "main", HeadSHA: reviewHead, State: record.PullRequestOpen,
 			MergeState: record.MergeStateBehind, StateReadAt: now, HeadUpdatedAt: now.Add(-time.Minute),
 			CheckRuns: []record.AttemptRun{{Name: "test", ID: 101, Head: reviewHead}, {Name: "lint", ID: 102, Head: reviewHead}},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if err := s.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer,

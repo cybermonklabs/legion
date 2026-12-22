@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // gatesStep says whether a person must approve step's document before the tree works: a step the
@@ -1004,8 +1005,13 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 			}
 			continue
 		}
-		if carried && !copyTakes(gate, fact) {
-			continue
+		if carried {
+			if err := treelock.ProjectReadOfIssues(ctx, tx, gate.Issue); err != nil {
+				return intake.Result{}, err
+			}
+			if !copyTakes(gate, fact) {
+				continue
+			}
 		}
 		if err := e.applyArtifact(ctx, tx, gate, fact, carried); err != nil {
 			return intake.Result{}, err
@@ -2110,6 +2116,13 @@ func (e *Engine) putGateTold(ctx context.Context, tx pgx.Tx, gate record.DesignG
 	released := record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
 	stood := e.standingGateTold(gates)
 	before, held := gates[step]
+	if before.Basis != nil && (gate.Basis == nil || gate.Basis.Issue != before.Basis.Issue) {
+		// A registration or reset can drop a pending rest without naming its old ancestor.
+		// Hold the stored ancestor before writing the relationship or telling its architect.
+		if err := treelock.ProjectReadOfAncestors(ctx, tx, before.Basis.Issue); err != nil {
+			return err
+		}
+	}
 	if err := e.store.PutGate(ctx, tx, gate); err != nil {
 		return err
 	}

@@ -78,7 +78,7 @@ func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42,
-			Branch: branch, HeadSHA: headSHA, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			Branch: branch, HeadSHA: headSHA, State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		started := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)

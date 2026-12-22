@@ -1,6 +1,7 @@
 package treelock
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -10,51 +11,122 @@ import (
 var serial atomic.Bool
 
 // UseSerial sets the operator switch fact_scope: serial, read once at boot, under which Take turns
-// every scope into Exclusive and the fact gate admits every caller exclusive: today's one turn.
+// every scope into Exclusive of the projects it names, the runner (store.TransactScoped) sends every
+// write exclusive from its first attempt, and the fact gate admits every caller exclusive: today's
+// one turn.
 func UseSerial(enabled bool) { serial.Store(enabled) }
 
 // Serial is whether UseSerial set serial.
 func Serial() bool { return serial.Load() }
 
-// MinuteReading is one minute of the process's takes, for C3's minute line: the most shared holds
-// at once, the exclusive takes that waited at least a millisecond and the longest of those waits,
-// how long the oldest exclusive take still waiting has waited, and the fallbacks by reason.
+// MinuteReading is one minute of the process's takes, for C3's minute line: the most distinct
+// trees whose keys were held at once, the exclusive takes that waited at least a millisecond and the
+// longest of those waits, how long the oldest exclusive take still waiting has waited, the facts of
+// each type that committed exclusive (never nil), and the fallbacks by reason.
 type MinuteReading struct {
 	Minute                                   time.Time
 	Peak, ExclusiveWaits                     int
 	ExclusiveWaitMax, ExclusiveWaitingOldest time.Duration
+	ExclusiveByType                          map[string]int
 	Fallbacks                                map[Fallback]int
 }
 
+type factKey struct{}
+
+// fact is the fact a runner's write applies (intake.ApplyFact): its type's name in package
+// intake, and whether the fallback census counts it (false where a test seam chose its scope).
+type fact struct {
+	name   string
+	census bool
+}
+
+// WithFact is ctx for the write that applies one fact of the type name, such as "BasePush"; census
+// is false where a test seam, not ScopeOf, chose the fact's scope.
+func WithFact(ctx context.Context, name string, census bool) context.Context {
+	return context.WithValue(ctx, factKey{}, fact{name: name, census: census})
+}
+
+// FactOf is the fact WithFact named for ctx's write: its type's name, "" for a write that applies
+// no fact, and whether the fallback census counts it.
+func FactOf(ctx context.Context) (name string, census bool) {
+	f, _ := ctx.Value(factKey{}).(fact)
+	return f.name, f.census
+}
+
+// statistics is what the minute line reads (Minute). trees counts, for each root, the
+// transactions that hold its key now, so len(trees) is the number of distinct trees whose facts
+// hold their keys at this instant, and peak the greatest such number since the last reading.
 var statistics struct {
 	sync.Mutex
-	active, peak     int
+	trees            map[string]int
+	peak             int
 	exclusiveWaits   int
 	exclusiveWaitMax time.Duration
 	nextWait         uint64
 	waiting          map[uint64]time.Time
 	fallbacks        map[Fallback]int
+	exclusiveByType  map[string]int
 }
 
-func startFlight(kind Kind) {
-	if kind == KindExclusive {
+// NoteExclusiveCommit counts one fact of the type name that committed as an exclusive operation,
+// by its scope or after a fallback. The runner calls it after the commit, so a rolled-back attempt
+// counts nothing.
+func NoteExclusiveCommit(name string) {
+	statistics.Lock()
+	if statistics.exclusiveByType == nil {
+		statistics.exclusiveByType = make(map[string]int)
+	}
+	statistics.exclusiveByType[name]++
+	statistics.Unlock()
+}
+
+// startFlight counts roots as held by one more transaction. An exclusive hold names no root.
+func startFlight(kind Kind, roots []string) {
+	if kind == KindExclusive || len(roots) == 0 {
 		return
 	}
 	statistics.Lock()
-	statistics.active++
-	if statistics.active > statistics.peak {
-		statistics.peak = statistics.active
+	if statistics.trees == nil {
+		statistics.trees = make(map[string]int)
+	}
+	for _, root := range roots {
+		statistics.trees[root]++
+	}
+	statistics.peak = max(statistics.peak, len(statistics.trees))
+	statistics.Unlock()
+}
+
+// endFlight counts roots as held by one fewer transaction.
+func endFlight(kind Kind, roots []string) {
+	if kind == KindExclusive || len(roots) == 0 {
+		return
+	}
+	statistics.Lock()
+	for _, root := range roots {
+		if statistics.trees[root]--; statistics.trees[root] <= 0 {
+			delete(statistics.trees, root)
+		}
 	}
 	statistics.Unlock()
 }
 
-func endFlight(kind Kind) {
-	if kind == KindExclusive {
-		return
+type exclusiveWaitKey struct{}
+
+// WithExclusiveWait starts the wait of an exclusive attempt at the runner's request for the fact
+// gate, where a single daemon's exclusive operation waits for the shared holders of its own pool,
+// and ends it after the attempt's exclusive take (Take) or when end is called, whichever comes
+// first. Without it, Take times only its own statement, which waits only on another process.
+func WithExclusiveWait(ctx context.Context) (context.Context, func()) {
+	id := beginExclusiveWait()
+	return context.WithValue(ctx, exclusiveWaitKey{}, id), func() { endExclusiveWait(id) }
+}
+
+// exclusiveWaitOf is the wait WithExclusiveWait started for ctx's attempt, or a new one.
+func exclusiveWaitOf(ctx context.Context) uint64 {
+	if id, ok := ctx.Value(exclusiveWaitKey{}).(uint64); ok {
+		return id
 	}
-	statistics.Lock()
-	statistics.active--
-	statistics.Unlock()
+	return beginExclusiveWait()
 }
 
 func beginExclusiveWait() uint64 {
@@ -97,23 +169,31 @@ func NoteFallback(what string, reason Fallback) {
 	slog.Warn("tree lock: retrying transaction", "operation", what, "reason", reason)
 }
 
-// Minute is the reading of the minute up to now, and resets the minute's counters (C3's line).
+// Minute is the reading of the minute that ends at now, and starts the next minute's: the peak of
+// distinct trees held, the exclusive takes that waited 1 ms or more and the longest of them, the
+// age of the oldest exclusive take still waiting, the facts of each type that committed exclusive
+// ({} when none), and the fallbacks. Waits are timed on the process's monotonic clock, whatever
+// clock now is read from.
 func Minute(now time.Time) MinuteReading {
 	statistics.Lock()
 	defer statistics.Unlock()
 	reading := MinuteReading{
 		Minute: now.Truncate(time.Minute), Peak: statistics.peak,
 		ExclusiveWaits: statistics.exclusiveWaits, ExclusiveWaitMax: statistics.exclusiveWaitMax,
-		Fallbacks: statistics.fallbacks,
+		ExclusiveByType: statistics.exclusiveByType, Fallbacks: statistics.fallbacks,
+	}
+	if reading.ExclusiveByType == nil {
+		reading.ExclusiveByType = map[string]int{}
 	}
 	for _, started := range statistics.waiting {
-		if elapsed := now.Sub(started); elapsed > reading.ExclusiveWaitingOldest {
+		if elapsed := time.Since(started); elapsed > reading.ExclusiveWaitingOldest {
 			reading.ExclusiveWaitingOldest = elapsed
 		}
 	}
-	statistics.peak = statistics.active
+	statistics.peak = len(statistics.trees)
 	statistics.exclusiveWaits = 0
 	statistics.exclusiveWaitMax = 0
 	statistics.fallbacks = nil
+	statistics.exclusiveByType = nil
 	return reading
 }

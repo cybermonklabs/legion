@@ -269,12 +269,12 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 				t.Fatalf("the gate of %s reads back as %#v, want %#v", want.Issue, got, want)
 			}
 		}
-		byDocument, err := records.GatesForBasisArtifact(ctx, tx, "artifact-LEGION-100")
+		byDocument, err := records.GatesForBasisArtifact(ctx, tx, "LEGION-100", "artifact-LEGION-100")
 		must(t, err)
 		if !reflect.DeepEqual(byDocument, []DesignGate{openBack, pendingBack}) {
 			t.Fatalf("the gates on LEGION-100's document = %#v, want the open and the pending step", byDocument)
 		}
-		byAsk, err := records.GatesByPendingAsk(ctx, tx, "ask-2")
+		byAsk, err := records.GatesByPendingAsk(ctx, tx, elsewhereBack.Basis.Issue, "ask-2")
 		must(t, err)
 		if !reflect.DeepEqual(byAsk, []DesignGate{elsewhereBack}) {
 			t.Fatalf("the gates pending on ask-2 = %#v, want LEGION-210's alone", byAsk)
@@ -284,7 +284,7 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 		if !reflect.DeepEqual(resting, []DesignGate{openBack, pendingBack}) {
 			t.Fatalf("the gates resting on LEGION-100 = %#v, want the open and the pending step", resting)
 		}
-		none, err := records.GatesByPendingAsk(ctx, tx, "ask-9")
+		none, err := records.GatesByPendingAsk(ctx, tx, "LEGION-100", "ask-9")
 		must(t, err)
 		if none != nil {
 			t.Fatalf("the gates pending on a request none waits on = %#v, want none", none)
@@ -307,7 +307,7 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 			got.ApprovedMark != personal || !slices.Equal(got.RestsOn, []string{"LEGION-100"}) {
 			t.Fatalf("the step whose basis closed reads back as %#v, want it on the person's approval of version 2, resting on LEGION-100", got)
 		}
-		byDocument, err := records.GatesForBasisArtifact(ctx, tx, "artifact-LEGION-100")
+		byDocument, err := records.GatesForBasisArtifact(ctx, tx, "LEGION-100", "artifact-LEGION-100")
 		must(t, err)
 		if byDocument != nil {
 			t.Fatalf("the gates on LEGION-100's document after both ended = %#v, want none", byDocument)
@@ -509,7 +509,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 			}
 			// Its basis_artifact_id still names LEGION-100's document, but the step as read is no
 			// step on that document, standing or pending.
-			byDocument, err := records.GatesForBasisArtifact(ctx, tx, "artifact-LEGION-100")
+			byDocument, err := records.GatesForBasisArtifact(ctx, tx, "LEGION-100", "artifact-LEGION-100")
 			must(t, err)
 			if len(byDocument) != 0 {
 				t.Fatalf("the gates on LEGION-100's document = %#v, want none: the step's wait ended", byDocument)

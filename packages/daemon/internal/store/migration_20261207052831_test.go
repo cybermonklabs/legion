@@ -509,7 +509,7 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 					{Issue: "LEGION-220", Repo: "acme/widgets", Number: 45, Branch: "legion/LEGION-220", Base: "main", HeadSHA: "h45",
 						State: record.PullRequestOpen, Failing: []string{}},
 				} {
-					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 						return err
 					}
 				}

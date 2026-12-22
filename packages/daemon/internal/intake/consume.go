@@ -999,8 +999,9 @@ type consumerProgress struct {
 	name   string
 	opened time.Time
 
-	mu      sync.Mutex
-	handled time.Time
+	mu         sync.Mutex
+	handled    time.Time
+	unfinished unfinished
 }
 
 func (p *consumerProgress) handle(at time.Time) {
@@ -1198,10 +1199,16 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
+		if metadata != nil {
+			progress.unfinished.deliver(metadata.Sequence.Stream, c.spec.Clock.Now())
+		}
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
-			remade: c.remade, refused: refused, applied: applied, metricConsumer: consumerMetric}
+			remade: c.remade, refused: refused, applied: applied, noteApplied: progress.unfinished.apply, metricConsumer: consumerMetric}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Clock.Now())
+			if metadata != nil {
+				progress.unfinished.finish(metadata.Sequence.Stream)
+			}
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1617,6 +1624,9 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
 		run.remember(metadata, decoded)
+		if outcome.marked && run.noteApplied != nil {
+			run.noteApplied()
+		}
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeNotStored:
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
@@ -1680,13 +1690,17 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
+	marked  bool
 }
 
 // ackOutcome asks for the acknowledgement of a message handled with no transaction.
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
 
-// appliedOutcome asks for the acknowledgement of a fact ApplyFact committed.
-func appliedOutcome() messageOutcome { return messageOutcome{kind: outcomeApplied} }
+// appliedOutcome asks for the acknowledgement of a committed fact. A new event mark which
+// survived the fact's transaction counts once toward the minute line.
+func appliedOutcome(marked bool) messageOutcome {
+	return messageOutcome{kind: outcomeApplied, marked: marked}
+}
 
 // duplicateOutcome asks for the acknowledgement of a fact found applied already.
 func duplicateOutcome() messageOutcome { return messageOutcome{kind: outcomeDuplicate} }
@@ -1787,7 +1801,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 			"error", result.Refusal.Message,
 		)
 	}
-	return appliedOutcome()
+	return appliedOutcome(result.marked)
 }
 
 // readDispatchFact reads a decoded Dispatch fact back from Dispatch before any other read and
