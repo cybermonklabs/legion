@@ -139,9 +139,9 @@ const ASK_QUESTION_CONTRACT =
   "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
-  "Offer only real choices that obey the applicable constraints. Put each in a separate " +
-  "selectable option with a label and its consequence. Do not invent alternatives for a " +
-  "free-text question or a request for one act. " +
+  "The options field may be omitted. Offer only real choices that obey the applicable " +
+  "constraints. Put each in a separate selectable option with a label and its consequence. " +
+  "Do not invent alternatives for a free-text question or a request for one act. " +
   "For a request for one act, Done and Can't are optional completion responses.";
 
 const RELEASE_ASK_OPTIONS = [
@@ -537,15 +537,11 @@ const ISSUE_UPDATE_REMOVE_LINK_RULE =
   "remove_external_link goes without external_links, reason and status done";
 const ISSUE_UPDATE_REMOVE_LINK_REFUSAL = `${ISSUE_UPDATE_REMOVE_LINK_RULE}: the removal writes the links of the command's own read less one URL, fenced on that read's sequence, so it names no links to add or clear, and a close posts its reason first, which moves that sequence. Send those in a call of their own.`;
 
-/** The options of dispatch_issue_update that say what happens to the issues under the issue or
- *  above it when its status changes. A call that sets one to true sends the status change route
+/** The options of dispatch_issue_update that say what happens to the open issues under the issue
+ *  when its status changes. A call that sets one to true sends the status change route
  *  (`POST /api/v1/issues/{key}/status-change`) in place of the PATCH, and that route takes the
  *  status and expected_sequence and no other field of the PATCH. */
-export const ISSUE_STATUS_OPTIONS = [
-  "include_children",
-  "unlink_children",
-  "include_parent",
-] as const;
+export const ISSUE_STATUS_OPTIONS = ["include_children", "unlink_children"] as const;
 
 export function issueStatusOptionsOf(
   input: Readonly<Record<string, unknown>>
@@ -575,7 +571,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
 ] as const;
 
 const ISSUE_UPDATE_OPTIONS_RULE =
-  "include_children, unlink_children and include_parent go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
+  "include_children and unlink_children go with status, with reason when the status is done, with expected_sequence when it is not, and with no other field. include_children does not go with unlink_children.";
 const ISSUE_UPDATE_RULE = `${ISSUE_UPDATE_FIELDS_RULE} ${ISSUE_UPDATE_DONE_RULE}; ${ISSUE_UPDATE_REASON_RULE}; ${ISSUE_UPDATE_FENCE_RULE}; ${ISSUE_UPDATE_LABELS_RULE}. ${ISSUE_UPDATE_REMOVE_LINK_RULE}. ${ISSUE_UPDATE_OPTIONS_RULE}`;
 
 /** The refusal of the parts of the options' rule `input` breaks, or undefined when it keeps it or
@@ -1640,10 +1636,10 @@ export const dispatchToolSpecs = [
       "it in the one board order across every project. expected_sequence, the issue's last_seq as your own read of it " +
       "gave it, makes Dispatch refuse the write with 409 ISSUE_CHANGED when the issue has had an " +
       "event since that read. A sequence already stale when the call arrives changes nothing; with " +
-      "include_children, unlink_children or include_parent, the status change route checks it " +
-      "again at each step, so another writer's event on the issue between steps stops the call " +
-      "at the next step with 409 ISSUE_CHANGED, and the steps that committed before it stay, " +
-      "which the refusal names. expected_sequence never goes with reason or status done. " +
+      "include_children or unlink_children, the status change route checks it again at each " +
+      "step, so another writer's event on the issue between steps stops the call at the next " +
+      "step with 409 ISSUE_CHANGED, and the steps that committed before it stay, which the " +
+      "refusal names. expected_sequence never goes with reason or status done. " +
       "Change blocked-by links with dispatch issue blocker add and dispatch issue blocker remove. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
@@ -1667,14 +1663,21 @@ export const dispatchToolSpecs = [
       "it holds (resolution kind withdrawn, naming the closer), and reopening it brings exactly " +
       "those asks back. " +
       "Dispatch puts the statuses in three groups: not started (triage, icebox, backlog), in work " +
-      "(todo, in_progress, testing, needs_review, retro) and done. A parent is done only when each " +
-      "child is done, and while a child is in work its parent is in work. Where Dispatch keeps " +
-      "this rule, it refuses a status or parent change that breaks it with 409 " +
-      "PARENT_STATUS_CONFLICT, which names each issue that holds it. include_children, " +
-      "unlink_children and include_parent tell Dispatch what to do with those issues. Each goes " +
-      "with status alone, with reason when the status is done, and with expected_sequence when " +
-      "it is not, and include_children does not go with unlink_children. With status done, " +
-      "include_children closes the open issues under the issue together with it. " +
+      "(todo, in_progress, testing, needs_review, retro) and done. A closed issue has no open " +
+      "issue below it. Where Dispatch keeps this rule for a project, it refuses with 409 " +
+      "PARENT_STATUS_CONFLICT a close of an issue of that project while any issue below it is " +
+      "open, and a create or a move of an open issue to a place below a closed issue of that " +
+      "project; the refusal names each issue that holds the rule. A status change that reopens " +
+      "an issue moves each closed issue above it in such a project to in_progress in the same " +
+      "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
+      "by its managing architect on a proven session. Other agent status changes on those children and " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
+      "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "include_children and unlink_children tell Dispatch what to do with the open issues under " +
+      "the issue. Each goes with status alone, with reason when the status is done, and with " +
+      "expected_sequence when it is not, and include_children does not go with unlink_children. " +
+      "With status done, include_children closes the open issues under the issue together with it " +
+      "if the caller may close each of them. " +
       "A closed issue still takes messages and comments, though not asks or artifacts; of this " +
       "tool's fields it takes only a board move " +
       "(before, after), components, " +
@@ -1711,12 +1714,6 @@ export const dispatchToolSpecs = [
         .boolean()
         .describe(
           "With status, also remove each open child from this issue, so that it has no parent. Each child keeps its status, and a done child stays."
-        )
-        .optional(),
-      include_parent: z
-        .boolean()
-        .describe(
-          "With status, also move each issue above this issue that is not in work to in_progress, a done one included."
         )
         .optional(),
       title: z
@@ -1808,7 +1805,7 @@ export const dispatchToolSpecs = [
       expected_sequence: z
         .number({ int: true, min: 1 })
         .describe(
-          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children, unlink_children or include_parent, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children, unlink_children and include_parent. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
+          "The issue's last event sequence (last_seq) as your own read of the issue gave it; dispatch api --path /api/v1/issues/<KEY> answers it. Dispatch makes the write only when the issue has had no event since that read, and otherwise refuses it with 409 ISSUE_CHANGED: read the issue again and decide again. A sequence that is stale when the call arrives changes nothing. With include_children or unlink_children, the status change route checks the sequence again at each step, so another writer's event on the issue between steps stops the call at the next step with 409 ISSUE_CHANGED; the steps that committed before it stay, and the refusal names them. It goes with every field of the update, and with include_children and unlink_children. It does not go with reason or status done: a close posts its reason as a message before the close is sent, and that message moves the sequence. Alone it changes nothing."
         )
         .optional(),
       components: componentsArgument(z).optional(),
@@ -3038,11 +3035,12 @@ export const dispatchToolSpecs = [
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
       "run's token (429 " +
-      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
+      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE, 503 PROOF_STORE_UNAVAILABLE) turns " +
+      "away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
       `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
       "under, and no round starts in its " +
-      "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
+      "last 9 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -3226,16 +3224,15 @@ export const dispatchToolSpecs = [
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check's first line lists its branches, if it names any. The output says what " +
-      "Dispatch compared its results with. A before_merge check compares with open and merged " +
-      "pull request heads, limited to its branches if it names any. " +
+      "Dispatch compared its results with. A before_merge check compares with the open and " +
+      "merged heads of the pull requests it applies to. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
-      "request to merge if none is open. A check without branches is not yet due while an open " +
-      "pull request matches another check's branches within that other check's ci_repo scope, " +
-      "if named. A check that names a repository in ci_repo is a check of that repository alone: " +
-      "it compares only with that repository's heads, and without branches it is not yet due " +
-      "only while such a pull request is open there. An after_merge result counts only at a " +
-      "commit that holds the work's merge on the compared branch. A default_branch check names " +
-      "the default branch alone. " +
+      "request to merge if none is open. A check that names branches applies to the pull requests " +
+      "on those branches, and a check that names none to each pull request on a branch that no " +
+      "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
+      "it compares only with that repository's heads. Its answer here also decides when the issue " +
+      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
+      "compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
@@ -3270,9 +3267,9 @@ export const dispatchToolSpecs = [
       `${CHECK_PROVED_BY_CI}: ` +
       "no role records its result. Dispatch reads GitHub at the heads where the check's pass " +
       "must stand, each in that pull request's own repository, and derives one result from the " +
-      "run that its ci_check names at each head it reads. It reads none for a check that is not " +
-      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
-      "check reads no_head. The derived result at the open pull request of the highest " +
+      "run that its ci_check names at each head it reads. It reads none at the head of a pull " +
+      "request the check does not apply to. Where the issue has no open or merged pull request " +
+      "in a check's ci_repo, that check reads no_head. The derived result at the open pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +

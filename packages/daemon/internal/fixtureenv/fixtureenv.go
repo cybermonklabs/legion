@@ -230,6 +230,18 @@ func realTools(path string) (string, error) {
 		if !found {
 			continue
 		}
+		if tool.name == "git" {
+			// The declared launcher invokes the musl loader. Probing /proc would return the
+			// loader, not a Git command. Match the file as Guard can run again through its link.
+			if declared := os.Getenv("LEGION_TEST_GIT"); filepath.IsAbs(declared) {
+				selected, selectedErr := os.Stat(onPath)
+				pinned, pinnedErr := os.Stat(declared)
+				if selectedErr == nil && pinnedErr == nil && os.SameFile(selected, pinned) {
+					targets[tool.name] = declared
+					continue
+				}
+			}
+		}
 		binary, err := runningBinary(work, path, onPath, tool.args, tool.env)
 		if err != nil {
 			return "", fmt.Errorf("fixtureenv: %w", err)
@@ -386,8 +398,8 @@ func RequireGuarded(t testing.TB) {
 // as the home, an empty user configuration, an empty state home and an identity of the test's. It
 // keeps no test input either, so a fixture that needs one appends it after. It drops:
 //
-//   - LEGION_*: LEGION_WORKSPACE names the workspace a shim adopts and bundles
-//     (shim.runAdoption, shim.runBundle); a test that leaves it out to see a refusal would
+//   - LEGION_*: LEGION_WORKSPACE names the workspace a shim reads and warms
+//     (shim.openWorkspace, shim.warmCodegraph); a test that leaves it out to see a refusal would
 //     otherwise run on the pod's own.
 //   - GIT_*, JJ_*, HOME, XDG_CONFIG_HOME: GIT_DIR and GIT_WORK_TREE name another repository
 //     whatever directory a command runs in, a pod hands every process a GIT_CONFIG_* block of its

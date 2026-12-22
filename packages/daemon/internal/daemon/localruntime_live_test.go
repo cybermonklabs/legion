@@ -210,7 +210,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
 		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository, _ func() bool) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
 		},
@@ -868,18 +868,6 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 		r.forget(loc.Claim)
 	}
 	return nil
-}
-
-// AdoptWorkingCopy is nothing to do: this proof's workers commit nothing, and their working
-// directory is no jj workspace.
-func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity, string) error {
-	return nil
-}
-
-// StartAtBranch is nothing to do, for the reason AdoptWorkingCopy is: this proof's working
-// directory is no jj workspace, and no next change of its issue is started.
-func (r *localRuntime) StartAtBranch(context.Context, runtime.Locator, runtime.StartAt) (runtime.StartedAt, error) {
-	return runtime.StartedAt{}, nil
 }
 
 // ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no

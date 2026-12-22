@@ -519,6 +519,7 @@ var (
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
+	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
 	LegionSettingInput       = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
 	MentionInput             = both("MENTION_INPUT", http.StatusBadRequest)
@@ -570,10 +571,11 @@ var (
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
-	ParentContended      = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput    = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput     = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
 	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
@@ -621,6 +623,12 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
@@ -713,6 +721,7 @@ var (
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)

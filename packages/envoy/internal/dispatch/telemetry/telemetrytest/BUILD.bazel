@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "telemetrytest",
     srcs = [
+        "barrier.go",
         "cases.go",
         "github_rate.go",
         "github_use.go",
@@ -11,7 +12,9 @@ go_library(
         "storeimage.go",
     ],
     embedsrcs = [
+        "clickhouse/keeper.xml",
         "clickhouse/legion.xml",
+        "clickhouse/replica.xml",
         "clickhouse/users.xml",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -34,12 +37,14 @@ go_library(
 go_test(
     name = "telemetrytest_test",
     srcs = [
+        "barrier_test.go",
         "cases_test.go",
         "store_nats_test.go",
     ],
     embed = [":telemetrytest"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/eventstoreimage/helper",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/testnatsstream",
     ],

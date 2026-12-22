@@ -227,7 +227,7 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hok : ∀ id, (Workflow.taskOf b.tasks id).2 = (Workflow.taskOf a.tasks id).2 := fun id => (h.find id).1
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
-  unfold containsAttestationHeads
+  unfold containsAttestationHeads heldAttestationHeads
   simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `neededAttestationHeads` reads of the tasks only their views. -/

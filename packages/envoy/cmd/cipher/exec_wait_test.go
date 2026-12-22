@@ -293,10 +293,18 @@ const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 // other value before it asks anything (backoff_test_hook.go).
 const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
+// peerPatienceEnv raises, in the test build, the budget of each wait on a peer a chain test stands
+// in for inside its own process: the helper probe (identityDeadline), the metadata server's reads
+// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest) and the settings read that names the store
+// (sourceSettingsTimeout). It takes a Go duration above 0, and the build refuses any other value
+// before it asks anything (backoff_test_hook.go).
+const peerPatienceEnv = "AGENT_SECRETS_TEST_PEER_PATIENCE"
+
 // backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to
 // its package: that file locks the main goroutine to the process's main thread, takes
-// waitLimitEnv, backoffVirtualEnv and helperPatienceEnv, and records each backoff where
-// backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
+// waitLimitEnv, backoffVirtualEnv, helperPatienceEnv and peerPatienceEnv, and records each
+// backoff where backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
 const backoffTag = "cipher_test_backoff"
 
 // buildRecordingBackoff builds agent-secrets with backoffTag (cmdtest.Build). cmdtest's build key
@@ -367,8 +375,9 @@ func readBackoffs(t *testing.T, log string) []string {
 // process was held up (requireClientStep), so neither the fake's own wake nor a machine that
 // starved the client fails it. A loop that reads at fixed times with no wait learns of the grant
 // from a read made after it, and that fails the row whatever the timing.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireReleaseFromTheGrantedRead, (*waitBroker).requireClientStep).
 	const grantAfter = 300 * time.Millisecond
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, false, grantAfter, nil)
@@ -404,8 +413,9 @@ func TestExecLearnsOfTheGrantWithinASecond(t *testing.T) {
 // value is released straight from the answer of the read that answered granted, each step cleared
 // of the time either process was held up (requireClientStep), in 2 status reads. A loop that slept
 // its 2 s backoff after every pending answer, a held one too, asks for that sleep.
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep).
 func TestExecLearnsOfAGrantAfterAFullHold(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*waitBroker).requireClientStep).
 	const limit = 1
 	key := newProofKey(t)
 	b := newWaitBroker(t, key, true, true, 300*time.Millisecond, nil)

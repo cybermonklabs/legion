@@ -55,6 +55,7 @@ type ruleset struct {
 			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
 			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
 			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
+			RequireCodeOwnerReview       *bool           `json:"require_code_owner_review,omitempty"`
 			MaxBuild                     *int            `json:"max_entries_to_build"`
 			MaxMerge                     *int            `json:"max_entries_to_merge"`
 			GroupingStrategy             *string         `json:"grouping_strategy"`

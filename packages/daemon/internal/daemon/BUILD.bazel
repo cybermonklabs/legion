@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
@@ -84,6 +85,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
@@ -92,7 +94,6 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
@@ -201,6 +202,7 @@ go_test(
         "exclusive-if-local",
         "x86_64",
     ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -298,6 +300,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
         "//packages/daemon/internal/workflow",
@@ -314,7 +317,6 @@ go_test(
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -323,7 +325,6 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
@@ -388,6 +389,8 @@ go_test_part(
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
+# Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
+# and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -398,6 +401,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = ["tmux"],
 )
 
 # keep
@@ -415,6 +419,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
@@ -435,6 +440,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -452,6 +458,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -469,6 +476,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
@@ -499,11 +507,14 @@ go_test_part(
 )
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
-# tests: they start nats-server containers of the two hub releases through the image helper, which
-# needs the host's Docker socket, so this part runs outside the sandbox (no-sandbox, which a service
-# owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
-# server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
-# (testdb.RequireUnderBazel). It takes no NATS service: not daemon_test's pool, nor the job's NATS.
+# tests: they start nats-server containers of testnats.Release, the clustered hub's, through the
+# image helper. It is a requires-docker test (bazel/sh/defs.bzl) that loads that release's image,
+# testnats' HubImage (//bazel/images:ci_nats_2_15_4_alpine), and names its loaded tag in
+# LEGION_TEST_NATS_IMAGE_2_15_4, which the helper starts instead of the digest, so it runs in the
+# sandbox and Bazel reuses its result while the image and its other inputs stay the same.
+# The part starts its own Postgres, which gives its tests LEGION_TEST_PG_DSN. A requires-docker
+# service owner runs in the runner's network namespace, where Docker answers, rather than under
+# block-network (bazel/go/services.bzl's service_test_tags). The part takes no NATS service.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -515,12 +526,14 @@ go_test_part(
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
     deadline = 900,
     env = _DAEMON_TEST_ENV | {
+        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     services = ["postgres"],
     shared = True,
     tags = [
-        "no-sandbox",
+        "requires-docker",
         "x86_64",
     ],
 )
@@ -602,8 +615,8 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # model, GitHub and Envoy stand-ins and the test's own Dispatch, NATS and PostgreSQL.
 #
 # The runner gives the chain its own evidence directory in the undeclared outputs and fails
-# unless it wrote a nonempty passed.txt. The deadline includes tool setup and supplies the Go
-# test timeout. The pinned Oh My Pi has only a Linux x86_64 build.
+# unless it wrote a nonempty passed.txt. The deadline includes tool setup and gives the Go test
+# a timeout that expires 5 s before TERM. The pinned Oh My Pi has only a Linux x86_64 build.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
@@ -661,17 +674,6 @@ harness_test(
     name = "step_models_chain_run_test",
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_catchup.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )
 
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads

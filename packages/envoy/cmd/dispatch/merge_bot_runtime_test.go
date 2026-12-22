@@ -65,27 +65,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-stack-merge":      runtimeInactiveFault("stack-merge", false),
 	"inactive-check":            runtimeInactiveFault("check", false),
 	"inactive-push":             runtimeInactiveFault("push", false),
-	// c-person-order's planted faults, each run alone against its named TestMergeBotPersonOrderRuntime case.
-	"order-ignored":          {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "placements[o.Number] = PersonOrderPlacement{", "_ = PersonOrderPlacement{"}}},
-	"order-recheck-end":      {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
-	"order-recheck-merge":    {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "land.go", "admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)", "_, err = b.personOrderAdmission(ctx, s.Repo, seen, admission)"}}},
-	"order-base-merge":       {"person-order", "base-merge-only", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return false, nil"}}},
-	"order-any-change":       {"person-order", "new-change", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "return answer.Answers[0].BaseMergesOnly || answer.Answers[0].ForwardMergeOnly, nil", "return true, nil"}}},
-	"order-no-scope":         {"person-order", "no-approve-scope", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/asks/order_answers.go", "given.Act.Holds(model.ScopeApprove)", "(given.Act.Holds(model.ScopeApprove) || true)"}}},
-	"order-text":             {"person-order", "answer-text", "server", []runtimeMutation{{runtimeBot + "person_order.go", `if candidate.Text != nil && *candidate.Text != "" {`, `if false && candidate.Text != nil && *candidate.Text != "" {`}}},
-	"order-failed-title":     {"person-order", "failed-pr-title", "server", []runtimeMutation{{runtimeBot + "group.go", "readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)", "readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)\n\t\tif _, ordered := in.PersonOrders[number]; ordered {\n\t\t\treadiness = Readiness{Ready: true}\n\t\t}"}}},
-	"order-cancels-inflight": {"person-order", "next-keeps-inflight-staging", "server", []runtimeMutation{{runtimeBot + "staging.go", "if len(held) > 0 {", `if len(held) > 0 || slices.ContainsFunc(group.Members, func(m Member) bool { return m.OrderLink != "" }) {`}}},
-	"order-holder-stays":     {"person-order", "next", "server", []runtimeMutation{{runtimeBot + "person_order_placement.go", "ok && order.Next {", "ok && order.Next && false {"}}},
-	"order-comment-unnamed":  {"person-order", "next", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", `if left.Detail != "" {`, `if false && left.Detail != "" {`}}},
-	"order-kept-hold":        {"person-order", "withdrawn", "server", []runtimeMutation{{runtimeBot + "person_order_decision.go", "if o.Decision == PersonOrderKeepHold {", "if false && o.Decision == PersonOrderKeepHold {"}}},
-	"order-in-stage": {"person-order", "stage-mode", "server", []runtimeMutation{
-		{runtimeBot + "person_order_decision.go", `if b.Modes.Of(repo) != ModeLand || repo != "cybermonklabs/legion" || !ok {`, `if repo != "cybermonklabs/legion" || !ok {`},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tadmissions = liftedAdmissions(", "if true {\n\t\tadmissions = liftedAdmissions("},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\tordered = placePersonOrders(", "if true {\n\t\tordered = placePersonOrders("},
-		{runtimeBot + "group.go", "if in.Mode == ModeLand {\n\t\t\tif order, ok := in.PersonOrders[number]", "if true {\n\t\t\tif order, ok := in.PersonOrders[number]"},
-		{runtimeBot + "group.go", "ok && order.Head == pr.Head && in.Mode == ModeLand {", "ok && order.Head == pr.Head {"},
-	}},
-	"inactive-held-step": {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
+	"inactive-held-step":        {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { slog.Info(\"runtime held after group record\"); <-ctx.Done() }"}}},
 	// A completion line the test reads only after it has seen the group recorded, while the step
 	// that recorded the group is still held: the order a reviewer's probe found, where an earlier
 	// step's completion arrives late. The held step's own completion and record line never come.
@@ -107,6 +87,8 @@ var runtimeControls = map[string]runtimeControl{
 	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
 	// The gate reads a check run the window's view holds failed as one that passed.
 	"snapshot-failed-is-pass": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
+	"unnamed-check-nowhere":   {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	"named-check-everywhere":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top
@@ -383,12 +365,12 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 		pulls := slices.Clone(h.pulls)
 		h.mu.Unlock()
 		var ended bool
-		err := h.database.Pool.QueryRow(h.t.Context(), `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, h.repo(), staging.ID).Scan(&ended)
+		err := h.database.Pool.QueryRow(h.t.Context(), `select ended_at is not null and discarded_at is null and landing_failure='' from merge_bot_stagings where repo=$1 and id=$2`, runtimeRepo, staging.ID).Scan(&ended)
 		for _, m := range staging.Members {
 			var journal int64
 			var commit string
 			read := h.database.Pool.QueryRow(h.t.Context(), `select a.id,l->>'commit' from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
-				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, h.repo(), staging.ID, m.Number, m.Head).Scan(&journal, &commit)
+				where a.repo=$1 and a.staging=$2 and (l->>'number')::integer=$3 and l->>'head'=$4 and a.confirmed_at is not null`, runtimeRepo, staging.ID, m.Number, m.Head).Scan(&journal, &commit)
 			i := slices.IndexFunc(pulls, func(p runtimePull) bool { return p.Number == m.Number })
 			if read == nil && i >= 0 && pulls[i].Merged && pulls[i].Head == m.Head && pulls[i].MergeCommit == commit {
 				landed = append(landed, runtimeLanded{Number: m.Number, Head: m.Head, Commit: commit, Journal: journal})
@@ -520,7 +502,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if err := json.Unmarshal(b, &record); err != nil {
 		h.t.Fatal(err)
 	}
-	record["repo"] = h.repo()
+	record["repo"] = runtimeRepo
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
 	run, found := h.runs[s.Pushes[0].Run]
@@ -540,7 +522,7 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if !declared {
 		checker = cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
 	}
-	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
+	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", runtimeRepo, "--github-api", h.githubURL, "--from-file", fixture))
 	h.assert("required-job-set-and-cache", "c-staging-runtime", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
 
@@ -661,10 +643,9 @@ func runtimeNextPollControl(t *testing.T) bool {
 
 // TestMergeBotStagingRuntimeRecoveryOnTheNextPoll is TestMergeBotStagingRuntime's recovery cases that
 // hold a wall-clock bound (runtimeNextPollCases), run alone.
+//
+//nolint:paralleltest // next-poll-recovery holds the bot's next push within 15 s of the cancelled push's send, a wall-clock bound on the product's own timestamps that the parallel tests' load could make a correct bot miss.
 func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
-	// Not parallel: next-poll-recovery holds the bot's next push within 15 s of the cancelled push's
-	// send, a wall-clock bound on the product's own timestamps that the parallel tests' load could make
-	// a correct bot miss.
 	if *mergeBotRuntimeControl != "" && !runtimeNextPollControl(t) {
 		t.Skipf("control %s plants no fault in the cases this test runs (%v)", *mergeBotRuntimeControl, runtimeNextPollCases)
 	}
