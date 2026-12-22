@@ -86,6 +86,41 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 }
 
+// A retry of a step's worker is stepped on the pull request of the task it restarts, which the
+// loader reads (workflow.RestartTask): where that pull request merged as the issue's own, an open
+// Dispatch child holds no retried start (the core's childrenHold, as the engine's guard reads
+// record.IssueMerged), so the reviewer's entry is owed again. The control is the same retry with
+// the pull request open: the child holds the start, and the task waits on its children.
+func TestARetryOfAStepWhosePullRequestMergedIsHeldByNoChild(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name      string
+		state     record.PullRequestState
+		want, not workflow.EffectKind
+	}{
+		{name: "the pull request merged", state: record.PullRequestMerged, want: workflow.EffectOweEntry, not: workflow.EffectAwaitChildren},
+		{name: "control: the pull request open", state: record.PullRequestOpen, want: workflow.EffectAwaitChildren, not: workflow.EffectOweEntry},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+			r.seedPullRequest(record.PullRequest{State: c.state, HeadSHA: "c3"})
+			r.openChild("LEGION-209", "todo")
+			got := r.apply("retry-reviewer", workflow.NewRetry(0, workflow.Retry{Role: workflow.Reviewer, Reason: "retry held phase"}))
+			var kinds []workflow.EffectKind
+			wanted, unwanted := false, false
+			for _, f := range workflowEffects(got.Effects) {
+				kinds = append(kinds, f.Kind)
+				wanted, unwanted = wanted || f.Kind == c.want, unwanted || f.Kind == c.not
+			}
+			if !wanted || unwanted {
+				t.Fatalf("the reviewer's retry emitted %v, want %s and no %s", kinds, c.want, c.not)
+			}
+		})
+	}
+}
+
 // A task held for its children before its retro loads back held at its retro, with the holds its
 // owner was told for the retro's latest run.
 func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {

@@ -86,31 +86,8 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 
 func TestARetryOfALinkedOnlyStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	t.Parallel()
-	const repo, head = "sjawhar/legion", "c3"
 	r := newRig(t, phase.Reviewing, nil)
-	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "docs-fix", State: record.PullRequestOpen, HeadSHA: head})
-	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: repo, Number: 43}})
-	})
-	reviewer := runOf(t, r.load(workflow.Event{}), workflow.Reviewer)
-	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:"
-	event := workflow.NewReport(0, workflow.Report{Key: key, Claim: reviewer.Claim, Role: workflow.Reviewer, Task: "default",
-		Generation: 7, Serving: 7, Entry: 1, Commit: head, Body: `{"head":"c3"}`, Record: "rec-" + key, Version: 1, Session: "ses-reviewer"})
-	before := r.load(event)
-	if before.PullRequest.Number != 0 || len(before.Linked) != 1 || before.Linked[0].Number != 43 {
-		t.Fatalf("round loaded own PR %+v and links %+v; want only linked PR #43", before.PullRequest, before.Linked)
-	}
-	r.apply(key, event)
-	var reason string
-	for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
-		if notice.Kind == "review-stuck" {
-			reason = notice.Reason
-		}
-	}
-	if !strings.Contains(reason, repo+"#43") {
-		t.Fatalf("the completed round's stuck notice = %q, want it to name the linked PR #43", reason)
-	}
+	reason := linkedOnlyRound(r, true)
 	r.clock.Advance(time.Second)
 	applyRoundLoadFact(r, "fail-reviewer", intake.ClaimFailed{Issue: issueKey, Role: claim.RoleReviewer})
 	applyRoundLoadFact(r, "retry-reviewer", intake.RetryOrEscalate{Issue: issueKey, Decision: intake.RetryDecision})
@@ -121,6 +98,86 @@ func TestARetryOfALinkedOnlyStuckRoundTellsTheReviewerWhy(t *testing.T) {
 	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, issueKey); n != 1 {
 		t.Errorf("owner's review-stuck notices = %d, want only the completion's notice", n)
 	}
+}
+
+// The operator's retry of the reviewer (`legion claims retry`, intake.RestartPhase) is the core's
+// retry event, on a state the loader reads the restarted task's pull request and links into
+// (workflow.RestartTask): the reviewer of a stuck round is told the operator's reason, then why the
+// round stands stuck (the core's restartWhy), and the owner is told nothing again. Without that read
+// the core reads no round on a restart and tells the operator's reason alone. The control retries
+// the reviewer before it completed its round, which stands open, not stuck: the operator's reason
+// alone, and no review-stuck notice.
+func TestAnOperatorRetryOfALinkedOnlyStuckRoundTellsTheReviewerWhy(t *testing.T) {
+	t.Parallel()
+	const operator, stuckWords = "the operator retried this phase's worker", "the reviewer completed its round on pull request"
+	for _, c := range []struct {
+		name      string
+		completed bool
+		notices   int
+	}{
+		{name: "the reviewer completed its round", completed: true, notices: 1},
+		{name: "control: the reviewer has not completed its round", completed: false, notices: 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Reviewing, nil)
+			reason := linkedOnlyRound(r, c.completed)
+			r.clock.Advance(time.Second)
+			applyRoundLoadFact(r, "restart-reviewer", intake.RestartPhase{Issue: issueKey, Role: claim.RoleReviewer})
+			starts := r.starts()
+			if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||
+				!strings.Contains(starts[0].Task, operator) {
+				t.Fatalf("restart starts = %+v, want one reviewer in reviewing told %q", starts, operator)
+			}
+			want := operator
+			if c.completed {
+				want += ": " + reason
+			}
+			if told := strings.Contains(starts[0].Task, stuckWords); told != c.completed || !strings.Contains(starts[0].Task, want) {
+				t.Fatalf("restart task = %q, tells the stuck round %v; want %v, told %q", starts[0].Task, told, c.completed, want)
+			}
+			if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'review-stuck'`, issueKey); n != c.notices {
+				t.Errorf("owner's review-stuck notices = %d, want %d", n, c.notices)
+			}
+		})
+	}
+}
+
+// linkedOnlyRound seeds the reviewer at entry 1 of the issue in reviewing, whose round reads only
+// the issue's linked open pull request sjawhar/legion#43 at c3 (no pull request of its own), and,
+// where completed, applies the reviewer's completion at c3 with no review that decides #43, so the
+// round stands stuck. It answers the reason the completion's review-stuck notice told the owner,
+// which names #43, and "" where the reviewer did not complete.
+func linkedOnlyRound(r *rig, completed bool) string {
+	r.t.Helper()
+	const repo, head = "sjawhar/legion", "c3"
+	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
+	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "docs-fix", State: record.PullRequestOpen, HeadSHA: head})
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().ReplacePullRequestLinks(ctx, tx, issueKey, []record.PullRequestLink{{Repo: repo, Number: 43}})
+	})
+	if !completed {
+		return ""
+	}
+	reviewer := runOf(r.t, r.load(workflow.Event{}), workflow.Reviewer)
+	const key = "handoff:LEGION-208:7:7:7:reviewer:reviewing:default:0:1:c3:"
+	event := workflow.NewReport(0, workflow.Report{Key: key, Claim: reviewer.Claim, Role: workflow.Reviewer, Task: "default",
+		Generation: 7, Serving: 7, Entry: 1, Commit: head, Body: `{"head":"c3"}`, Record: "rec-" + key, Version: 1, Session: "ses-reviewer"})
+	before := r.load(event)
+	if before.PullRequest.Number != 0 || len(before.Linked) != 1 || before.Linked[0].Number != 43 {
+		r.t.Fatalf("round loaded own PR %+v and links %+v; want only linked PR #43", before.PullRequest, before.Linked)
+	}
+	r.apply(key, event)
+	var reason string
+	for _, notice := range payloads[record.Notice](r, record.OutboxKindNotice) {
+		if notice.Kind == "review-stuck" {
+			reason = notice.Reason
+		}
+	}
+	if !strings.Contains(reason, repo+"#43") {
+		r.t.Fatalf("the completed round's stuck notice = %q, want it to name the linked PR #43", reason)
+	}
+	return reason
 }
 
 func applyRoundLoadFact(r *rig, key string, fact intake.Fact) {
