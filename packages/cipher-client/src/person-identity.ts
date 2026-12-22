@@ -75,9 +75,6 @@ function issuerSaid(error: unknown): string {
  * dev stack's, is posted to as it is named. A new refresh token in the answer is ignored, as Go
  * ignores it: the kept one stays the one to keep.
  *
- * `warm()` opens the connection a read makes ahead of it (`TokenSource.warm`): to the token
- * endpoint the refresh goes to once a read has discovered it, and to the issuer before then.
- *
  * The issuer's 400 or 401 `invalid_grant` ({@link endsGrant}) is a {@link SignInEndedError}, which
  * is final; every other failure is an ordinary error, which leaves a client's live token in hand.
  * An answer with no `id_token` is an error. A record made with a client other than `flow`'s is
@@ -105,8 +102,6 @@ export function personIdentity(
   // Named as every client names a URL (`urlForText`); requests go to the issuer as configured.
   const issuer = urlForText(flow.issuer, SIGNIN_ISSUER_VAR);
   let discovered: Promise<ServerMetadata> | null = null;
-  /** The token endpoint the issuer's discovery document names, once a read has read it. */
-  let tokenEndpoint: string | undefined;
 
   /** The fetch `openid-client` calls, bounded by its own timeout and by the caller's signal. */
   const through =
@@ -142,7 +137,6 @@ export function personIdentity(
         if (discovered === discovering) discovered = null;
         throw error;
       }
-      tokenEndpoint = metadata.token_endpoint;
       let answered: TokenEndpointResponse;
       try {
         const config = new Configuration(
@@ -173,12 +167,5 @@ export function personIdentity(
     },
     describe: () => `${person}'s sign-in on this machine`,
     person,
-    warm(): void {
-      const { preconnect } = send as Partial<typeof fetch>;
-      const target = tokenEndpoint ?? flow.issuer;
-      if (typeof preconnect !== "function" || !URL.canParse(target)) return;
-      const at = new URL(target);
-      if (at.protocol === "https:" || at.protocol === "http:") preconnect(at.origin);
-    },
   };
 }
