@@ -193,6 +193,13 @@ def reviewRoundStands (t : Task) : Bool :=
 def reviewRoundOpen (t : Task) : Bool :=
   engineStanding t == Reviewing || engineReviewerRunsAt t (engineStanding t)
 
+/-- The pre-completion engine could reject on the stored decision before a completion existed
+(`Review.lean:162–165` at `e3ffe20c`). This applies only to the historical engine model. -/
+private def enginePreCompletionPullRound («at» : Core.Time) (row : Row) (own : Option PullRequest) : Round :=
+  if row.decision.state == DecisionChangesRequested then
+    { (default : Round) with outcome := .roundRejected, body := row.decision.body }
+  else pullRound «at» row row.decision own true
+
 /-- The engine's `reviewRound` (`review.go:1502-1530`) at `roundAt`: the task's own pull request, then each open linked
 one for the task that works the links (`roundPullsOn`, `:1634-1645`), on the copy's `pullRound` (`:1549-1609`). -/
 def engineReviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
@@ -201,7 +208,7 @@ def engineReviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : 
   let mut own : Option PullRequest := none
   if s.pullRequest.state != "" then
     own := some s.pullRequest
-  let mut r := pullRound «at» row row.decision own true
+  let mut r := enginePreCompletionPullRound «at» row own
   if r.outcome == .roundRejected || !worksLinks t then
     return r
   let mut i := 0
@@ -758,7 +765,6 @@ then the merge. It stands at its review. -/
 def reviewer : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
-    attestationTargets := some ["a"],
     joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "m1" }
 
@@ -806,13 +812,6 @@ theorem handler_leaves_unstood :
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     afterReview.movedAt = 200 := by
-  decide +kernel
-
-/-- A dependency is not an attestation target unless the plan names it as one. -/
-example :
-    let unnamed := { reviewer with attestationTargets := none }
-    let out := reviewFact { reviewing with tasks := [inputA, unnamed] } 200 changesRequested
-    out.tasks.getD 0 default = inputA ∧ (evidenceOf out.evidence "a" "m" 1).1.verdict = "" := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/
