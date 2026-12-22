@@ -293,6 +293,7 @@ filegroup(
         "scripts/role-takeover/claude-client.ts",
         "scripts/role-takeover/clients.sh",
         "scripts/role-takeover/codex-client.ts",
+        "scripts/role-takeover/codex-probe.ts",
         "scripts/role-takeover/host-stub.ts",
         "scripts/role-takeover/omp-client.ts",
         "test/stand-in-host.ts",
