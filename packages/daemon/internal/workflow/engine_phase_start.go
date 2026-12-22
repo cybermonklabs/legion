@@ -137,8 +137,8 @@ type moveStart struct {
 //     none, and the log names it (logUnprovedStart).
 //   - On the line of the retro beside the merge, a move into merging gives the implementer the
 //     retro of the run as a task of no phase beside the merger it started, or beside a merge the
-//     core takes, before the take, so the retro goes on while the issue waits in verifying
-//     (giveRetroBesideMerge).
+//     core takes, before the take, so the retro goes on whether the take is early or the issue's
+//     last (giveRetroBesideMerge, with taken: retroMergedTask says nothing of where the issue goes).
 //   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
 //   - The merge forward (mergeForwardOnEntry): a move into the task's implementation step drops
 //     it, a move while another role's merge forward of the head is open holds the worker it
@@ -147,11 +147,11 @@ type moveStart struct {
 //     stands at. It comes after the start, so the worker of the phase entered is started before
 //     the hold that tells it to wait for the merge.
 //   - The take the workflow core chose, where it chose one (move.take, takeCarried): the task done
-//     at its merge, and the issue into verifying, where the close waits, or into done, where it
-//     waits for nothing, only where the take is the issue's last. The engine judges no take here: a
-//     merge into another issue's branch takes nothing, and the issue stays in merging until a person
-//     for a root, or a person or its architect for a child, writes done and ends the standing step.
-//     The issues beneath the issue are a term of what its close waits for
+//     at its merge, the issue where its other tasks put it for an early take, and for the issue's
+//     last the issue in verifying, whose judge (judgeClose) alone closes it. The engine judges no
+//     take here: a merge into another issue's branch takes nothing, and the issue stays in merging
+//     until a person for a root, or a person or its architect for a child, writes done and ends the
+//     standing step. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of its
 //     close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {

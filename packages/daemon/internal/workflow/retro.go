@@ -388,8 +388,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // issue's branch, with its own pull request in the standing (readPull). The scope's walk stands at
 // the retro without changing the stored task or rewriting the issue's phase. The task says what the move
 // into merging does with a merge already made: where the workflow core takes it at that move
-// (plan.taken), no merger starts, so the issue waits in verifying for its close while the retro
-// goes on, or goes on with its other tasks (retroMergedTask); where the core takes nothing (a link
+// (plan.taken), no merger starts, and the take, early or the issue's last, is the core's, so the task
+// says only that (retroMergedTask); where the core takes nothing (a link
 // of the issue's set, or this process's boot, holds its last take), the move starts the merger
 // (retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
@@ -617,13 +617,14 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 }
 
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
-// pull request already merged, into no other issue's branch, before the move into merging, and the
-// workflow core takes that merge at the move (giveRetroBesideMerge's taken): no merger starts, so
-// the issue is not closed and waits in verifying until the terms of its close are met
-// (record.CloseWait), and the retro moves the issue nowhere and holds no close.
+// task's pull request already merged, into no other issue's branch, before the move into merging,
+// and the workflow core takes that merge at the move (giveRetroBesideMerge's taken): no merger
+// starts, and the retro moves the issue nowhere and holds no close. The retro is given before the
+// take, which may be early, leaving the issue with its other tasks, or the issue's last, which
+// enters verifying, so the task says nothing of where the issue goes.
 func retroMergedTask(stood record.Issue, at Standing) string {
-	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
-		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
+	return retroTask(stood, at, openMergedFindingsClause, " The pull request of this retro's task merged before its merge started, so no merger runs. "+
+		"The retro moves the issue nowhere and holds no close.")
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
