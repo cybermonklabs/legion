@@ -526,6 +526,7 @@ export function brokerCredential(
       }
       return {
         placeholder: held.placeholder,
+        proxyPassword: held.proxyPassword,
         proxyUrl: held.proxyUrl,
         caCertificate: held.caCertificate,
         hosts: approve.hosts,
