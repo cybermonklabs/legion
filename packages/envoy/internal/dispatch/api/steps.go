@@ -332,7 +332,8 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 // STEP_NOT_FOUND; a body every member of which the record holds as sent answers the record and
 // writes nothing (commitsHeld).
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	input := v2Body[stepCommitsInput](r)
@@ -340,7 +341,6 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	key := r.PathValue("key")
 	if input.FixCheck != nil {
 		warnOfALoneCR(r, "fix_check", *input.FixCheck)
 	}

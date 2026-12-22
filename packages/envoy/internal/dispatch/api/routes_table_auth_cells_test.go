@@ -37,7 +37,9 @@ import (
 //   - callerBearer refuses the cookie with its route's code and admits the shared token.
 //   - callerLegionDaemon and callerRoleHolderDaemon refuse the cookie and each of the person's
 //     tokens with their code, since each holds person, and admit the shared token, which acts for
-//     no person, naming in its body the daemon of the path's project.
+//     no person, naming in its body the daemon of the path's project. They refuse the shared token
+//     naming another session with their code, on TEST-1, a key of no issue, before any handler
+//     reads the issue.
 //   - callerStepWriter admits the cookie and each of the person's tokens, whose write the
 //     transaction holds to the issue's assignee once it reads the issue, which no probe reaches:
 //     the walk's TEST-1 is no issue. It admits the shared token naming the daemon of the path's
@@ -184,7 +186,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectRefusedWith(t, route, cookie, rule.refusalCode())
 				expectAdmitted(t, route, bearer)
 			case callerLegionDaemon, callerRoleHolderDaemon:
-				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
 					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
 				expectAdmitted(t, route, daemon)

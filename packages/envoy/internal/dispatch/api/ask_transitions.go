@@ -469,7 +469,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	if !ok {
 		return model.Ask{}, false
 	}
-	person, pod := s.callerHoldsScope(r, model.ScopePerson), credential.PersonPod
+	person, pod := credential.Holds(model.ScopePerson), credential.PersonPod
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {

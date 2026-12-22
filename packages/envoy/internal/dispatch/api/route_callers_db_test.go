@@ -282,10 +282,10 @@ var callerValueChecks = []callerValueCheck{
 		// holds no person, and of callerOwnSession on a route the decoder does not read
 		// (gateCallerRuleLate); the handler on every other mount.
 		layer: func(mount callerMount, credential callerCredential) bool {
-			switch rule := mount.rule(); rule.Kind {
-			case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
+			switch kind := mount.rule().Kind; {
+			case judgesItsWriterByBody(kind):
 				return !credential.person
-			case callerOwnSession:
+			case kind == callerOwnSession:
 				return !mount.route.decoded()
 			}
 			return false

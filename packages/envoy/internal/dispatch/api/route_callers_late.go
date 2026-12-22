@@ -100,21 +100,15 @@ func (s *server) gateDaemonWriter(route apiRoute, next http.HandlerFunc) http.Ha
 	rule, limit, optional, path := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, route.Caller.Kind.facts().path
 	personWrites := rule.Kind == callerStepWriter
 	return func(w http.ResponseWriter, r *http.Request) {
-		if personWrites {
-			caller, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return
-			}
-			if caller.Credential.Holds(model.ScopePerson) {
-				next(w, r)
-				return
-			}
-		}
-		supplied, ok := s.bodyActor(w, r, limit, optional)
+		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
-		caller, human, ok := s.admittedCaller(w, r)
+		if personWrites && caller.Credential.Holds(model.ScopePerson) {
+			next(w, r)
+			return
+		}
+		supplied, ok := s.bodyActor(w, r, limit, optional)
 		if !ok {
 			return
 		}

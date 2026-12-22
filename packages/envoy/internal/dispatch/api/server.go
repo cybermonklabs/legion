@@ -2305,10 +2305,10 @@ func missingScopeError(scope, message string) *apiError {
 // not run. Then a caller whose credential is read-only (readOnlyCredential) and carries a cut
 // (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on GET
 // /ws/live, on GET /ws/doc/{room} and on every read of kind asOfNoHistory, and next does not run:
-// such a row holds no answer at a past time, and it must not answer the token with the present. A socket is refused for its cut first,
-// since a socket delivers the present as it changes. The reads of several records
-// (asOfMemberReads) admit that token, so each single read they run answers it through its own
-// limited-token and as_of gates.
+// such a row holds no answer at a past time, and it must not answer the token with the present. A
+// socket is refused for its cut first, since a socket delivers the present as it changes. The
+// reads of several records (asOfMemberReads) admit that token, so each single read they run
+// answers it through its own limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
 // not a read (readWritesNothing), every live conversation read, and both sockets.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the

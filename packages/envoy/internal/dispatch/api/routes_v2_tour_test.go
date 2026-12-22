@@ -131,7 +131,7 @@ type tourMissing struct {
 func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
-	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route) && missing.Param == "key" {
+	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
 		body = maps.Clone(body)
 		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
 		request.Body = body
@@ -139,10 +139,10 @@ func (missing tourMissing) naming(route apiRoute, request tourRequest) tourReque
 	return request
 }
 
-// judgesItsWriterByBody is whether route's caller rule is a Legion daemon's, which judges a writer
-// that holds no person by the session its body names (gateDaemonWriter).
-func judgesItsWriterByBody(route apiRoute) bool {
-	switch route.Caller.Kind {
+// judgesItsWriterByBody is whether a caller rule of kind is a Legion daemon's, which judges a
+// writer that holds no person by the session its body names (gateDaemonWriter).
+func judgesItsWriterByBody(kind callerKind) bool {
+	switch kind {
 	case callerLegionDaemon, callerRoleHolderDaemon, callerStepWriter:
 		return true
 	}
@@ -360,6 +360,9 @@ func TestV2RouteTour(t *testing.T) {
 		t.Parallel()
 		tour := newRouteTour(t)
 		steps := tourSteps()
+		// refusedOnNoIssue is each Legion daemon's write whose refused writer was sent on a key of no
+		// issue, which must be every /api/v2 row of a Legion daemon's rule that names {key}.
+		refusedOnNoIssue := map[string]bool{}
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
@@ -372,7 +375,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					if judgesItsWriterByBody(route) && missing.Param == "key" && request.As == tourBearer("agent-token") {
+					if judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" && request.As == tourBearer("agent-token") {
 						// The step's own writer, the shared token naming the daemon of the issue the step
 						// made, passes the sight gate and the project check on a key of no issue, and the
 						// route's caller rule refuses it there, before the handler reads the issue, as on
@@ -381,6 +384,7 @@ func TestV2RouteTour(t *testing.T) {
 						refused.Path = maps.Clone(request.Path)
 						refused.Path[missing.Param] = missing.Value
 						answer := tour.send(t, route, refused, "")
+						refusedOnNoIssue[route.Method+" "+route.Pattern] = true
 						if code, _ := refusalOf(t, answer); answer.Code != http.StatusForbidden || code != route.Caller.refusalCode().Name() {
 							t.Fatalf("a writer the rule refuses, on a key of no issue %q: answered %d %s, want 403 %s", missing.Value,
 								answer.Code, answer.Body.String(), route.Caller.refusalCode().Name())
@@ -407,6 +411,17 @@ func TestV2RouteTour(t *testing.T) {
 					}
 				})
 			}
+		}
+		var daemonWrites []string
+		for _, route := range readOnlyTable() {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && patternNames(route.Pattern, "key") {
+				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
+			}
+		}
+		slices.Sort(daemonWrites)
+		if sent := slices.Sorted(maps.Keys(refusedOnNoIssue)); !slices.Equal(sent, daemonWrites) {
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every /api/v2 write of a Legion daemon's rule, %d:\n\t%s",
+				len(sent), strings.Join(sent, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
 		}
 	})
 
