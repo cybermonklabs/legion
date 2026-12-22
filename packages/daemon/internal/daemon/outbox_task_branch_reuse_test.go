@@ -254,7 +254,7 @@ type readdPlanDocuments struct{ outboxDispatch }
 
 func (*readdPlanDocuments) PlanDocument(_ context.Context, artifact string, version int) (dispatch.DocumentVersion, error) {
 	task := func(id, needs string) dispatch.DocumentBlock {
-		attributes := map[string]string{"steps": "implementer"}
+		attributes := map[string]string{"steps": "implementer tester"}
 		if needs != "" {
 			attributes["needs"] = needs
 		}

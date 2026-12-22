@@ -83,7 +83,7 @@ func TestATasksBranchIsItsIdWhateverTheStartOrder(t *testing.T) {
 					t.Fatalf("before adding c: pull requests %+v, want one open on a's branch %s", pulls, aBranch)
 				}
 				original := pulls[0]
-				r.waitProcessed(fmt.Sprintf("pr-%d-opened", original.Number))
+				r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, original.Number))
 				if state := r.taskStates()["a"]; state != record.TaskRunning {
 					t.Fatalf("task a with its pull request open stands at %s, want running", state)
 				}
