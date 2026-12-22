@@ -7,8 +7,8 @@ import { useReadBound } from "../../api/read-bound";
 import type { DecisionEntry } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { endingLeftOpen } from "../writes/write-store";
 import {
   anchorQuote,
   applyDecisionKeep,
@@ -83,7 +83,7 @@ export function useDecisionWrites({
     },
     // A Keep that may have been made is drawn by the same read as one that landed with no answer.
     onError: (error, _input, press) =>
-      endingLeftOpen({ refusal: error })
+      endedWithoutVerdict(error)
         ? holdThroughRead(invalidateWaitingForPaused(queryClient, decisionsKey), press ?? null)
         : undefined,
   });

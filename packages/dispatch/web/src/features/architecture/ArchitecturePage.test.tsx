@@ -1,5 +1,5 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   render,
@@ -12,12 +12,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -182,17 +185,20 @@ function LocationProbe() {
 }
 
 /** The page on `tree` at `search`; `inMain` draws it in the shell's main content, as the app
- *  shell draws it. */
+ *  shell draws it. It reads through `queryClient`, a plain one unless the case needs the app's
+ *  own. */
 function renderPane(
   tree: ArchitectureTree,
   search = "",
-  { inMain = false }: { inMain?: boolean } = {}
+  {
+    inMain = false,
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  }: { inMain?: boolean; queryClient?: QueryClient } = {}
 ) {
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = <ArchitecturePage project="CORE" />;
   const view = render(
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
@@ -611,6 +617,77 @@ test("Refresh whose tree read fails hands the focus to the error's Retry", async
     read.resolve(fixture());
     stopFixup();
     pane.restore();
+  }
+});
+
+// Dispatch's verdict on a Refresh made nothing, so its press ends with the refusal. The tree is
+// still read again, and where that read fails and the page's error takes the place of the tree,
+// Refresh with it, the focus stays on the page's body, as after any other writer's update.
+test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it fails", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", { inMain: true });
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockRejectedValue(
+    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    pane.getArchitecture.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await afterFrameAndTasks();
+    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
+  }
+});
+
+// The tree read a landed Refresh holds its press through is bounded: offline, the app's client
+// holds a read of an idle query until the network returns, and Refresh is pressable again at the
+// request deadline.
+test("Refresh whose tree read the network pauses is pressable again at the request deadline", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const pane = renderPane(fixture(), "", {
+    inMain: true,
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const refresh = screen.getByRole("button", { name: "Refresh legion/legion" });
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(false));
+    await act(async () => answer.resolve(undefined as never));
+    await tick(1_000);
+    expect(pane.queryClient.getQueryState(["architecture", "CORE"])?.fetchStatus).toBe("paused");
+    expect(screen.getByRole("button", { name: "Refreshing legion/legion…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(REQUEST_DEADLINE_MS, 5_000);
+    expect(screen.getByRole("button", { name: "Refresh legion/legion" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
+  } finally {
+    // The page goes before the network returns, so no read paused offline goes on.
+    pane.restore();
+    pane.queryClient.clear();
+    onlineManager.setOnline(online);
+    realClock();
   }
 });
 
