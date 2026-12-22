@@ -55,8 +55,13 @@ _LANE_DATA = glob(
     ],
 ) + _LANE_LABELS
 
-_WEB_TEST_PATTERNS = ["web/**/*.test.ts", "web/**/*.test.tsx"]
+_WEB_TEST_PATTERNS = [
+    "web/**/*.test.ts",
+    "web/**/*.test.tsx",
+]
+
 _INBOX_TEST = "web/src/features/inbox/Inbox.test.tsx"
+
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
 # The web tests' other inputs. clone-gate.test.ts copies the two history scripts into
@@ -92,7 +97,13 @@ bun_test(
     name = "bun_test_web_main",
     size = "medium",
     timeout = "long",
-    srcs = glob(_WEB_TEST_PATTERNS, exclude = [_INBOX_TEST, _SIGN_OUT_TEST]),
+    srcs = glob(
+        _WEB_TEST_PATTERNS,
+        exclude = [
+            _INBOX_TEST,
+            _SIGN_OUT_TEST,
+        ],
+    ),
     before = _SAME_TEST_SCRIPT,
     bun_args = ["web/src"],
     data = _WEB_DATA,
