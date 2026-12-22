@@ -35,6 +35,7 @@ func TestThePostgresPolicySortsEachErrorTheServerGives(t *testing.T) {
 // testLivePostgresPolicy puts the real server's replies through each operation
 // that uses them. Only connections and tables in this test's database are used.
 func testLivePostgresPolicy(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "fault_policy")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
