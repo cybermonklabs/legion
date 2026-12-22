@@ -2,7 +2,6 @@ load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel:tree_names.bzl", "tree_names")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -988,17 +987,6 @@ go_srcs(
         "//packages/envoy/internal/testnats/cmd/fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost",
     ],
-)
-
-# The paths of go_tree's files, each the same empty file (bazel/tree_names.bzl), for the census
-# tests of the code-rule analyzers, which stat each file or package directory a rule names and read
-# none of them: an edit to a file of the module leaves their keys as they were, and a file added,
-# moved or deleted changes each key.
-# keep
-tree_names(
-    name = "go_tree_names",
-    srcs = [":go_tree"],
-    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
 # The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's

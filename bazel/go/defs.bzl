@@ -110,6 +110,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:names.bzl", "go_names")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
@@ -287,6 +288,20 @@ def _aggregates():
         srcs = [] if native.glob(["go.mod"], allow_empty = True) else [":go_tree"],
         visibility = ["//visibility:public"],
     )
+    if package == "packages/envoy" or package.startswith("packages/envoy/"):
+        # The census tests' names of the Envoy module (_MODULE_NAMES): this package's non-test Go
+        # files as glob strings and its subpackages' go_names, with the same nested-module cut as
+        # go_tree, so they depend on no source file.
+        go_names(
+            name = "go_names",
+            paths = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
+            deps = [
+                prefix + sub + ":go_names"
+                for sub in below
+                if not [module for module in modules if sub.startswith(module)]
+            ],
+            visibility = ["//visibility:public"],
+        )
     _go_tree_srcs(
         name = "go_tree_srcs",
         visibility = ["//visibility:public"],
@@ -371,9 +386,9 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
-# The paths of the files of the Envoy module, packages/envoy, each the same empty file
-# (bazel/tree_names.bzl): the data of a go_analysis_test's census part.
-_MODULE_NAMES = "//packages/envoy:go_tree_names"
+# The paths of the non-test Go files of the Envoy module, packages/envoy, each the same empty file,
+# written from glob() strings (bazel/go/names.bzl): the data of a go_analysis_test's census part.
+_MODULE_NAMES = "//packages/envoy:go_names"
 
 def go_analysis_test(name, tools = [], census = [], **kwargs):
     """The go_test of a package of code-rule analyzers (packages/envoy/internal/lint), the kind
@@ -386,8 +401,9 @@ def go_analysis_test(name, tools = [], census = [], **kwargs):
     data names, and read none of them (linttest.RequireFiles, RequirePackages). They run in
     `<name less _test>_census_test`, a go_test_part (shared) on this test's binary whose data is
     the module's paths alone (_MODULE_NAMES), and this test skips them and holds no file of the
-    module. So an edit to a file of the module changes the key of neither, and Bazel answers the
-    census part from its cache; a file added, moved or deleted changes the census part's key alone."""
+    module. The paths are strings, so the census part depends on no file of the module: an edit to
+    one reaches it neither in the build graph nor in its key, and a file added, moved or deleted
+    changes its key alone."""
     if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
         tools = tools + ["go"]
     if not census:
