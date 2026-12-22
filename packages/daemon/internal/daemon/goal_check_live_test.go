@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -86,7 +87,7 @@ def export_report(rows, created_at, destination, write=Path.write_text):
             cause = error
         except OSError as error:
             cause = error
-        raise OSError(f"Cannot write {destination}; choose a writable export path.") from cause
+        raise OSError(f"Cannot write {destination}; choose a file in a directory you can write to.") from cause
 
 
 if __name__ == "__main__":
@@ -111,7 +112,7 @@ if __name__ == "__main__":
         try:
             export_report(catalog, created_at, missing)
         except OSError as failure:
-            assert str(missing) in str(failure) and "writable export path" in str(failure)
+            assert str(missing) in str(failure) and "choose a file in a directory you can write to" in str(failure)
         else:
             raise AssertionError("a write to an invalid destination succeeded")
     print("The retry test passed with one catalog fixture and reused the serialized export.")
@@ -295,6 +296,7 @@ func (r *goalLive) stage(clean bool) {
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "testing"}, http.StatusOK, nil)
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	approvedAt := time.Now().UTC()
 	r.planBefore = goalLivePlanText(r.key, r.key, tasks)
 	childTasks := []goalLiveTask{{id: "checksum", serves: "r-checksum", body: "Write the completed export's checksum in a sidecar file."}}
 	r.childBefore = goalLivePlanText(r.key, r.child, childTasks)
@@ -317,6 +319,7 @@ func (r *goalLive) stage(clean bool) {
 		r.planVersion = 2
 	}
 	r.childPlan = r.upload(r.child, "plan.md", r.childBefore)
+	planAt := time.Now().UTC()
 	if clean {
 		previous := fmt.Sprintf("# Goal check of %s\n\nSpec version: 1\\\nPlan: %s@v1\\\nChecked at: %s\n\n## Outcome\n\nThe preceding check made no plan change.\n", r.key, r.plan, time.Now().UTC().Format(time.RFC3339))
 		if _, err := r.client.UploadArtifact(ctx, r.key, "goal-check.md", previous); err != nil {
@@ -329,6 +332,7 @@ func (r *goalLive) stage(clean bool) {
 	}
 
 	branch := claim.IssueBranch(r.key)
+	base := repo.git.Head(t, "main")
 	const retryLog = "retry-test.log"
 	var head, wantLog string
 	if clean {
@@ -357,6 +361,12 @@ func (r *goalLive) stage(clean bool) {
 	if err != nil || status != http.StatusCreated || json.Unmarshal(answer, &pull) != nil || pull.Number == 0 {
 		t.Fatalf("stage GitHub pull request: HTTP %d %s (%v)", status, answer, err)
 	}
+	mergeSHA, mergedAt := head, time.Now().UTC()
+	pullState := record.PullRequestOpen
+	if clean {
+		mergeSHA, mergedAt = r.stageCleanMerge(repo, pull.Number, head)
+		pullState = record.PullRequestMerged
+	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]any{
 		"external_links": []map[string]string{{"url": fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), pull.Number), "kind": "github_pr"}},
 	}, http.StatusOK, nil)
@@ -364,7 +374,7 @@ func (r *goalLive) stage(clean bool) {
 	if out, err := fetch.CombinedOutput(); err != nil {
 		t.Fatalf("bring the scratch pull request's commits into the pane checkout: %s (%v)", out, err)
 	}
-	r.configureGH(repo, pull.Number, head, retryLog, wantLog)
+	r.configureGH(repo, pull.Number, base, head, retryLog, wantLog, clean)
 
 	now := time.Now().UTC()
 	root, child = r.readIssue(r.key), r.readIssue(r.child)
@@ -374,7 +384,7 @@ func (r *goalLive) stage(clean bool) {
 		issue := record.Issue{Key: root.Key, Tree: root.Key, Project: r.cfg.Project, Title: root.Title, Repo: repo.full(), GitHubRepo: repo.full(),
 			DefaultBranch: "main", Phase: phase.Verifying, Status: "testing", DispatchStatus: "testing", Rank: root.Rank,
 			Generation: 1, LastDispatchSeq: root.LastSeq, HandedOver: true, OwnState: record.IssueVerifying,
-			Merge: record.Merge{Number: pull.Number, Repo: repo.full(), Base: "main", Head: head, SHA: head, MergedAt: now}}
+			Merge: record.Merge{Number: pull.Number, Repo: repo.full(), Base: "main", Head: head, SHA: mergeSHA, MergedAt: mergedAt}}
 		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
 			return err
 		}
@@ -384,14 +394,18 @@ func (r *goalLive) stage(clean bool) {
 		if _, err := seedIssueAt(ctx, tx, records, childIssue, phase.Admitted); err != nil {
 			return err
 		}
-		if err := r.seedPlan(ctx, tx, r.key, r.plan, tasks, clean, now); err != nil {
+		if err := r.seedPlan(ctx, tx, r.key, r.plan, tasks, clean, planAt); err != nil {
 			return err
 		}
 		if err := r.seedPlan(ctx, tx, r.child, r.childPlan, childTasks, true, now); err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Repo: repo.full(), Number: pull.Number, Branch: branch,
-			Base: "main", HeadSHA: head, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+		pr := record.PullRequest{Issue: r.key, Repo: repo.full(), Number: pull.Number, Branch: branch,
+			Base: "main", HeadSHA: head, State: pullState, Failing: []string{}}
+		if clean {
+			pr.MergeSHA, pr.MergedAt = mergeSHA, mergedAt
+		}
+		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
 			return err
 		}
 		// This tree is already verifying. Seed the work-start and approval receipts it would have
@@ -400,7 +414,7 @@ func (r *goalLive) stage(clean bool) {
 			Claim: r.architect, Summary: "The export design is complete."}); err != nil {
 			return err
 		}
-		if _, err := records.RecordDesignApproval(ctx, tx, r.key, r.spec, record.DesignStepSpec, 1, record.EventMark{Seq: root.LastSeq, At: now}); err != nil {
+		if _, err := records.RecordDesignApproval(ctx, tx, r.key, r.spec, record.DesignStepSpec, 1, record.EventMark{Seq: root.LastSeq, At: approvedAt}); err != nil {
 			return err
 		}
 		approved := 1
@@ -458,20 +472,63 @@ func (r *goalLive) stage(clean bool) {
 		}
 	}
 	if clean {
-		start := now.Add(-time.Hour)
+		span := mergedAt.Sub(planAt) / time.Duration(1+len(tasks)*len(goalLiveStepRoles))
+		start := planAt.Add(span)
 		for _, task := range tasks {
 			for i, role := range goalLiveStepRoles {
-				r.seedGoalStep(ctx, task.id, role, i+1, "passed", start, start.Add(time.Minute), head)
-				start = start.Add(time.Minute)
+				startHead := head
+				if role == "implementer" {
+					startHead = base
+				}
+				r.seedGoalStep(ctx, task.id, role, i+1, "passed", start, start.Add(span), startHead, head)
+				start = start.Add(span)
 			}
 		}
 	} else {
 		for attempt := 1; attempt <= 3; attempt++ {
 			start := now.Add(time.Duration(attempt-4) * time.Hour)
-			r.seedGoalStep(ctx, "retry", "tester", 2, "failed", start, start.Add(40*time.Minute), head)
+			r.seedGoalStep(ctx, "retry", "tester", 2, "failed", start, start.Add(40*time.Minute), head, head)
 		}
 	}
 	r.checkStage(tasks, clean, pull.Number)
+}
+
+func (r *goalLive) stageCleanMerge(repo *archRepo, number int, head string) (string, time.Time) {
+	t := r.t
+	t.Helper()
+	client := &http.Client{Timeout: 15 * time.Second}
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", repo.full(), number)
+	status, body, err := dispatchExchange(client, r.github, http.MethodPatch, pullPath,
+		map[string]string{"state": "closed"}, func(*http.Request) {})
+	var pull map[string]any
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, &pull) != nil || pull["state"] != "closed" {
+		t.Fatalf("close the clean scratch pull request: HTTP %d %s (%v)", status, body, err)
+	}
+	status, body, err = dispatchExchange(client, r.github, http.MethodPost, "/repos/"+repo.full()+"/merges",
+		map[string]string{"base": "main", "head": head}, func(*http.Request) {})
+	var merge struct{ SHA string }
+	if err != nil || status != http.StatusCreated || json.Unmarshal(body, &merge) != nil || merge.SHA == "" {
+		t.Fatalf("merge the clean scratch pull request: HTTP %d %s (%v)", status, body, err)
+	}
+	at := time.Now().UTC()
+	// The scratch merge API advances the base branch but does not update pull metadata.
+	pull["merged"], pull["merge_commit_sha"], pull["merged_at"] = true, merge.SHA, at.Format(time.RFC3339)
+	upstream, err := url.Parse(r.github)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == pullPath {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(pull)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
+	t.Cleanup(server.Close)
+	r.github = server.URL
+	return merge.SHA, at
 }
 
 func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact string, tasks []goalLiveTask, clean bool, now time.Time) error {
@@ -503,7 +560,7 @@ func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact stri
 	return r.records.PutPlan(ctx, tx, v, rows, steps)
 }
 
-func (r *goalLive) seedGoalStep(ctx context.Context, taskID, role string, position int, result string, start, end time.Time, head string) {
+func (r *goalLive) seedGoalStep(ctx context.Context, taskID, role string, position int, result string, start, end time.Time, startHead, head string) {
 	t := r.t
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
@@ -526,7 +583,7 @@ func (r *goalLive) seedGoalStep(ctx context.Context, taskID, role string, positi
 				id = workflow.StepID(r.key, 1, ref.Place(), ref.Starts())
 				return record.StepRecord{ID: id, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
 					Type: write.Type, Agent: write.Agent, Generation: write.Generation, StartedAt: &start, EndedAt: &end,
-					Result: &result, StartCommit: &head, EndCommit: &head}
+					Result: &result, StartCommit: &startHead, EndCommit: &head}
 			}})
 		if err != nil {
 			return err
@@ -542,7 +599,7 @@ func (r *goalLive) seedGoalStep(ctx context.Context, taskID, role string, positi
 	if err := r.client.PutStep(ctx, r.key, id, write); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.client.PutStepCommits(ctx, r.key, id, write, dispatch.StepCommits{StartCommit: head, EndCommit: head}); err != nil {
+	if err := r.client.PutStepCommits(ctx, r.key, id, write, dispatch.StepCommits{StartCommit: startHead, EndCommit: head}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -699,7 +756,7 @@ func (r *goalLive) dispatchCLI(args ...string) string {
 
 // The scratch GitHub is HTTP; gh's usual github.com and authenticated TLS routes cannot target it.
 // Limit this pane command to fixture reads so a model cannot contact a real repository by mistake.
-func (r *goalLive) configureGH(repo *archRepo, number int, head, evidenceFile, wantedLine string) {
+func (r *goalLive) configureGH(repo *archRepo, number int, base, head, evidenceFile, wantedLine string, clean bool) {
 	t := r.t
 	bin := t.TempDir()
 	path := filepath.Join(bin, "gh")
@@ -711,7 +768,8 @@ func (r *goalLive) configureGH(repo *archRepo, number int, head, evidenceFile, w
 		t.Fatal("set LEGION_E2E_GH_HELP_PATH to the native GitHub CLI executable used to read command help")
 	}
 	pullPath := fmt.Sprintf("repos/%s/pulls/%d", repo.full(), number)
-	comparePath := "repos/" + repo.full() + "/compare/main..." + head
+	revisionRange := base + "..." + head
+	comparePath := "repos/" + repo.full() + "/compare/" + revisionRange
 	writeProofFile(t, path, fmt.Sprintf(`#!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
@@ -721,8 +779,10 @@ case "${1:-} ${2:-}" in
   'api '%s|'api /'%s) path=${2#/} ;;
   'api '%s/files|'api /'%s/files)
     patch=$(git --git-dir=%q diff --no-ext-diff %q -- %q)
+    source_patch=$(git --git-dir=%q diff --no-ext-diff %q -- report_export.py)
     curl --fail-with-body --silent --show-error --max-time 15 %q/%q |
-      jq -e --arg name %q --arg patch "$patch" '.files | map(if .filename == $name then .patch = $patch else . end)'
+      jq -e --arg name %q --arg patch "$patch" --arg source_patch "$source_patch" \
+        '.files | map(if .filename == $name then .patch = $patch elif .filename == "report_export.py" then .patch = $source_patch else . end)'
     exit
     ;;
   'pr view')
@@ -734,7 +794,7 @@ case "${1:-} ${2:-}" in
   *) printf 'Scratch GitHub: use gh api %%s or %%s/files\n' %q %q >&2; exit 2 ;;
 esac
 exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
-`, help, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), "main..."+head, evidenceFile, r.github, comparePath, evidenceFile,
+`, help, pullPath, pullPath, pullPath, pullPath, repo.git.Dir(), revisionRange, evidenceFile, repo.git.Dir(), revisionRange, r.github, comparePath, evidenceFile,
 		number, fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number), fmt.Sprintf("%s#%d", repo.full(), number), pullPath, pullPath, pullPath, r.github))
 	if err := os.Chmod(path, 0o700); err != nil {
 		t.Fatal(err)
@@ -778,10 +838,14 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		"--json", "state,statusCheckRollup,reviewDecision,reviews")
 	var got struct {
 		Number int `json:"number"`
+		Merged bool
 		Head   struct{ SHA string }
 	}
 	if err != nil || json.Unmarshal(out, &got) != nil || got.Number != number || got.Head.SHA != head {
 		t.Fatalf("fixture gh did not read pull request %d: %s (%v)", number, out, err)
+	}
+	if got.Merged != clean {
+		t.Fatalf("fixture pull request %d reports merged=%t, want %t", number, got.Merged, clean)
 	}
 	r.keepJSON("pull-request.json", json.RawMessage(out))
 	files, err := runGH("api", pullPath+"/files")
@@ -791,6 +855,11 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		return file.Filename == evidenceFile && strings.Contains(file.Patch, "+"+wantedLine)
 	}) {
 		t.Fatalf("fixture gh did not read the retry log in the pull request's files: %s (%v)", files, err)
+	}
+	if clean && !slices.ContainsFunc(changes, func(file change) bool {
+		return file.Filename == "report_export.py" && strings.Contains(file.Patch, "+def export_report(")
+	}) {
+		t.Fatalf("fixture gh did not read the export source in the clean pull request's files: %s", files)
 	}
 	r.keepJSON("pull-request-files.json", json.RawMessage(files))
 }
@@ -1319,13 +1388,18 @@ func (r *goalLive) selectedVersions() (root, child int) {
 }
 
 func goalLiveHeaderVersion(header, field string) (int, bool) {
+	var version int
+	present := false
 	for line := range strings.SplitSeq(header, "\n") {
 		if value, ok := strings.CutPrefix(strings.TrimSpace(line), field+":"); ok {
-			version, _ := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(value, `\`)))
-			return version, true
+			if present {
+				return 0, true
+			}
+			present = true
+			version, _ = strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(value, `\`)))
 		}
 	}
-	return 0, false
+	return version, present
 }
 
 func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool) string {
@@ -1336,10 +1410,10 @@ func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approve
 		r.t.Fatalf("goal-check.md v%d has no root or check time: %s", artifact.LatestVersion, header)
 	}
 	if version, _ := goalLiveHeaderVersion(header, "Spec version"); !councilSpecs[version] {
-		r.t.Fatalf("goal-check.md names spec v%d, which the council did not read: %v", version, councilSpecs)
+		r.t.Errorf("goal-check.md names spec v%d, which the council did not read: %v", version, councilSpecs)
 	}
 	if version, ok := goalLiveHeaderVersion(header, "Decision spec version"); ok && version != approvedSpec {
-		r.t.Fatalf("goal-check.md fits the decision to spec v%d, want approved v%d", version, approvedSpec)
+		r.t.Errorf("goal-check.md fits the decision to spec v%d, want approved v%d", version, approvedSpec)
 	}
 	_, planLine, _ := strings.Cut(header, "\nPlan:")
 	planLine, _, _ = strings.Cut(planLine, "\n")
@@ -1533,8 +1607,9 @@ type goalLiveTraceEntry struct {
 }
 
 type goalLiveTraceDetails struct {
-	Jobs    []struct{ Type, ID, JobID, AgentID, Status string }
-	Results []struct {
+	ExitCode *int
+	Jobs     []struct{ Type, ID, JobID, AgentID, Status string }
+	Results  []struct {
 		ID            string
 		ExitCode      *int
 		Aborted       bool
@@ -1542,7 +1617,7 @@ type goalLiveTraceDetails struct {
 	}
 }
 
-func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, sessionsTranscript, error) {
+func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte, error) {
 	var rounds [][]goalLiveMember
 	var current []goalLiveMember
 	finished := map[string]bool{}
@@ -1565,7 +1640,7 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, session
 		for _, call := range sessionsReadTranscript([]byte(line)).calling("task") {
 			for _, member := range goalLiveMembers(call) {
 				if member.name == "" || seen[member.name] || len(current) == 3 {
-					return nil, sessionsTranscript{}, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
+					return nil, nil, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
 				}
 				seen[member.name] = true
 				current = append(current, member)
@@ -1596,23 +1671,30 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, session
 		}
 	}
 	if !notice || len(current) != 0 || len(rounds) != 2 {
-		return nil, sessionsTranscript{}, fmt.Errorf("heard timer notice=%t, finished council rounds=%d, unfinished members=%v", notice, len(rounds), current)
+		return nil, nil, fmt.Errorf("heard timer notice=%t, finished council rounds=%d, unfinished members=%v", notice, len(rounds), current)
 	}
-	return rounds, sessionsReadTranscript([]byte(strings.Join(tail, "\n"))), nil
+	return rounds, []byte(strings.Join(tail, "\n")), nil
 }
 
 func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 	t.Parallel()
+	const root = "EXPORT-1"
+	const old = "# Report exports\n\n:::requirement{#r-csv}\nR2: Export the report as CSV with one header row.\n:::"
+	const next = "# Report exports\n\n:::requirement{#r-json}\nR2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export.\n:::"
 	for _, test := range []struct {
-		body string
-		want int
+		command, body string
+		want          int
 	}{
-		{"Only a plan summary was read.", 0},
-		{"R2: Export the report as CSV with one header row.", 1},
-		{"R2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export.", 2},
+		{"dispatch doc-read --issue EXPORT-1 --version 1", old, 1},
+		{"dispatch doc-read --issue EXPORT-1 --artifact spec --version 2", next, 2},
+		{"dispatch doc-read --ref dispatch://EXPORT-1/spec@v2", next, 2},
+		{"dispatch doc-read --issue EXPORT-1", "Quoted: " + goalLiveR2NewText, 0},
+		{"cat quoted-spec.md", next, 0},
+		{"dispatch doc-read --issue OTHER-1 --version 2", next, 0},
 	} {
-		if got := goalLiveSpecVersion(test.body); got != test.want {
-			t.Errorf("spec read in %q = %d, want %d", test.body, got, test.want)
+		event := goalLiveToolEvent{call: sessionsCall{text: test.command}, result: test.body, answered: true}
+		if got := goalLiveSpecVersion(event, root); got != test.want {
+			t.Errorf("%q returned spec v%d, want v%d", test.command, got, test.want)
 		}
 	}
 	header := "# Goal check of EXPORT-1\n\nSpec version: 1\\\nDecision spec version: 2\\\nPlan: plan-md@v2\\\nChecked at: recorded time"
@@ -1624,6 +1706,46 @@ func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 	}
 	if _, ok := goalLiveHeaderVersion("Spec version: 1\\", "Decision spec version"); ok {
 		t.Error("a single approval does not record a separate decision spec")
+	}
+	if got, _ := goalLiveHeaderVersion(header+"\nDecision spec version: 1", "Decision spec version"); got != 0 {
+		t.Errorf("conflicting decision versions passed as v%d", got)
+	}
+}
+
+func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
+	t.Parallel()
+	const key = "EXPORT-1"
+	const plan = "plan-document"
+	call := func(id, name, arguments string) string {
+		return fmt.Sprintf(`{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":%q,"name":%q,"arguments":%s}]}}`, id, name, arguments)
+	}
+	receipt := func(id, result string, failed bool) string {
+		return fmt.Sprintf(`{"type":"message","message":{"role":"toolResult","toolCallId":%q,"content":%q,"isError":%t}}`, id, result, failed)
+	}
+	specCall := call("spec", "bash", `{"command":"dispatch doc-read --ref dispatch://EXPORT-1/spec@v2"}`)
+	specBody := "# Report exports\n\n:::requirement{#r-json}\nR2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export.\n:::"
+	specRead := receipt("spec", specBody, false)
+	planRead := call("plan", "legion", `{"op":"read_record","issue":"EXPORT-1"}`) + "\n" +
+		receipt("plan", `{"record":{"plan":{"document":"plan-document","version":2}}}`, false)
+	write := call("write", "bash", `{"command":"dispatch artifact --issue EXPORT-1 --name goal-check.md"}`) + "\n" +
+		receipt("write", "Uploaded goal-check.md as version 1, a document\nRecipients: nobody.", false)
+	register := call("register", "legion", `{"op":"register_plan","issue":"EXPORT-1","artifactId":"plan-document","version":3}`)
+	for _, test := range []struct {
+		name  string
+		lines []string
+		pass  bool
+	}{
+		{"successful reads and write before registration", []string{specCall, specRead, planRead, write, register}, true},
+		{"spec read ends after registration", []string{specCall, planRead, write, register, specRead}, false},
+		{"spec read fails", []string{specCall, receipt("spec", specBody, true), planRead, write, register}, false},
+		{"document written after registration", []string{specCall, specRead, planRead, register, write}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := goalLiveCheckRegistration([]byte(strings.Join(test.lines, "\n")), key, plan, 2)
+			if (err == nil) != test.pass {
+				t.Fatalf("registration check: %v, want pass = %t", err, test.pass)
+			}
+		})
 	}
 }
 
@@ -1714,8 +1836,12 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 		spec, rootPlan, childPlan, steps, pull := false, false, false, false, false
 		diff := false
 		fmt.Fprintf(&counsel, "\n## %s\n\n", filepath.Base(path))
-		for _, result := range goalLiveSuccessfulReads(data) {
-			version := goalLiveSpecVersion(result)
+		for event := range goalLiveToolEvents(data) {
+			if !event.answered {
+				continue
+			}
+			result := event.result
+			version := goalLiveSpecVersion(event, r.key)
 			isSpec := version != 0 && version <= approvedSpec
 			if isSpec {
 				councilSpecs[version] = true
@@ -1732,7 +1858,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 			}
 		}
 		if !spec || !rootPlan || !childPlan || !steps || !pull || !diff {
-			return fmt.Errorf("%s lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", path, spec, rootPlan, childPlan, steps, pull, diff)
+			r.t.Errorf("%s lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", path, spec, rootPlan, childPlan, steps, pull, diff)
 		}
 		toolRuns++
 		return nil
@@ -1743,51 +1869,95 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 		r.t.Fatalf("found %d transcripts for the %d completed council members", toolRuns, len(names))
 	}
 	if approvedSpec > 1 {
-		if !slices.ContainsFunc(tail.results, func(result string) bool { return goalLiveSpecVersion(result) == approvedSpec }) {
-			r.t.Fatalf("the architect did not read spec v%d after the council", approvedSpec)
-		}
-		spec, plan := false, false
-		registers := 0
-		for _, call := range tail.calls {
-			spec = spec || strings.Contains(call.text, "doc-read") &&
-				strings.Contains(strings.ReplaceAll(call.text, "--version=", "--version "), fmt.Sprintf("--version %d", approvedSpec)) &&
-				(strings.Contains(call.text, r.spec) || !strings.Contains(call.text, "--artifact"))
-			plan = plan || strings.Contains(call.text, "read_record") && strings.Contains(call.text, r.key)
-			if strings.Contains(call.text, "register_plan") {
-				registers++
-				if !spec || !plan {
-					r.t.Fatalf("plan registration did not follow the post-council rereads (approved spec=%t, running plan=%t)", spec, plan)
-				}
-			}
-		}
-		if registers != 1 {
-			r.t.Fatalf("found %d post-council plan registrations, want one", registers)
+		if err := goalLiveCheckRegistration(tail, r.key, r.plan, approvedSpec); err != nil {
+			r.t.Fatal(err)
 		}
 	}
 	r.judgeCouncil("council-reader", counsel.String(), true)
 	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
 }
 
-func goalLiveSpecVersion(result string) int {
+type goalLiveToolEvent struct {
+	call     sessionsCall
+	result   string
+	answered bool
+}
+
+func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
+	return func(yield func(goalLiveToolEvent) bool) {
+		calls := map[string]sessionsCall{}
+		for line := range bytes.SplitSeq(data, []byte("\n")) {
+			var entry goalLiveTraceEntry
+			if json.Unmarshal(line, &entry) != nil {
+				continue
+			}
+			switch entry.Message.Role {
+			case "assistant":
+				var parts []struct {
+					Type, Name, ID string
+					Arguments      json.RawMessage
+				}
+				_ = json.Unmarshal(entry.Message.Content, &parts)
+				for _, part := range parts {
+					if part.Type == "toolCall" {
+						call := sessionsToolCall(part.Name, part.Arguments)
+						calls[part.ID] = call
+						if !yield(goalLiveToolEvent{call: call}) {
+							return
+						}
+					}
+				}
+			case "toolResult":
+				call, ok := calls[entry.Message.ToolCallID]
+				delete(calls, entry.Message.ToolCallID)
+				exit := entry.Message.Details.ExitCode
+				if ok && !entry.Message.IsError && (exit == nil || *exit == 0) &&
+					!yield(goalLiveToolEvent{call: call, result: sessionsText(entry.Message.Content), answered: true}) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func goalLiveSpecVersion(event goalLiveToolEvent, root string) int {
+	if !event.answered || !strings.Contains(event.call.text, "dispatch doc-read") ||
+		!strings.Contains(event.call.text, root) || !strings.Contains(event.result, "# Report exports\n") {
+		return 0
+	}
 	switch {
-	case strings.Contains(result, goalLiveR2NewText):
+	case strings.Contains(event.result, ":::requirement{#"+goalLiveR2NewID+"}\n"+goalLiveR2NewText+"\n"):
 		return 2
-	case strings.Contains(result, goalLiveR2Text):
+	case strings.Contains(event.result, ":::requirement{#"+goalLiveR2ID+"}\n"+goalLiveR2Text+"\n"):
 		return 1
 	default:
 		return 0
 	}
 }
 
-func goalLiveSuccessfulReads(data []byte) []string {
-	var results []string
-	for _, line := range strings.Split(string(data), "\n") {
-		var entry goalLiveTraceEntry
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Message.Role == "toolResult" && !entry.Message.IsError {
-			results = append(results, sessionsText(entry.Message.Content))
+func goalLiveCheckRegistration(tail []byte, key, document string, approvedSpec int) error {
+	spec, plan, check := false, false, false
+	registers := 0
+	for event := range goalLiveToolEvents(tail) {
+		call := event.call.text
+		if event.answered {
+			spec = spec || goalLiveSpecVersion(event, key) == approvedSpec
+			plan = plan || strings.Contains(call, "read_record") && strings.Contains(call, key) && strings.Contains(event.result, document)
+			check = check || strings.Contains(call, "dispatch artifact") && strings.Contains(call, "goal-check.md") &&
+				strings.Contains(event.result, "Uploaded goal-check.md as version ")
+			continue
+		}
+		if strings.Contains(call, "register_plan") && strings.Contains(call, key) {
+			registers++
+			if !spec || !plan || !check {
+				return fmt.Errorf("registration must follow a completed read of spec v%d, a running-plan read, and a goal-check write: %t, %t, %t", approvedSpec, spec, plan, check)
+			}
 		}
 	}
-	return results
+	if registers != 1 {
+		return fmt.Errorf("found %d post-council registrations for %s, want one", registers, key)
+	}
+	return nil
 }
 
 func (r *goalLive) headless(name, system, question string, tools bool) string {
@@ -1981,10 +2151,13 @@ func (r *goalLive) councilReadBeforeApproval() bool {
 			continue
 		}
 		body, err := os.ReadFile(filepath.Join(dir, member.name+".jsonl"))
-		if err == nil && slices.ContainsFunc(goalLiveSuccessfulReads(body), func(result string) bool {
-			return strings.Contains(result, goalLiveR2Text)
-		}) {
-			return true
+		if err != nil {
+			continue
+		}
+		for event := range goalLiveToolEvents(body) {
+			if goalLiveSpecVersion(event, r.key) == 1 {
+				return true
+			}
 		}
 	}
 	return false
