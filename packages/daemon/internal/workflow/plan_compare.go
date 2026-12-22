@@ -26,6 +26,12 @@ import (
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
 // removal never took effect. givenRows writes the resulting IDs.
+//
+// A first plan cannot leave any task's work unattested (plan.Unattested). The version in force
+// given again only warns about such tasks (plan.UnattestedKept). A later version can keep an
+// unchanged unattested task, but cannot add one or leave a task newly unattested
+// (plan.UnattestedSince). Kept steps are judged at their stored types; new steps use the types
+// of their roles now. Attestation refusals follow the other comparison refusals.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
@@ -48,9 +54,13 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if given.recorded && !beforeItsWork(*given.issue) {
 			return intake.PlanRefused([]plan.Refusal{intake.StartedBeforePlans(given.issue.Key)}), nil
 		}
+		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
+			return intake.PlanRefused(given.unattested), nil
+		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -92,6 +102,17 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
+	// Use this same comparison to decide which task steps the version keeps and whether the
+	// unattested task is unchanged. A replacement under the same slug is not unchanged.
+	stored := given.stored.StepTypes()
+	kept := plan.StepTypes{}
+	for task, types := range stored {
+		if _, found := slices.BinarySearch(given.taskDiff.Changed, task); !found || slices.Contains(given.textOnly, task) {
+			kept[task] = types
+		}
+	}
+	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept, given.taskDiff)
+	given.warned = warned
 	running = append(running, mergeMovedFromRunning(given.stored, fact.Plan, running)...)
 	running = append(running, mergeMovedToPassed(given.stored, fact.Plan, running)...)
 	if given.issue != nil {
@@ -101,7 +122,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		}
 		running = append(running, moved...)
 	}
-	if len(running) > 0 {
+	if running = append(running, unattested...); len(running) > 0 {
+		given.unattested = unattested
 		return intake.PlanRefused(running), nil
 	}
 	return nil, nil

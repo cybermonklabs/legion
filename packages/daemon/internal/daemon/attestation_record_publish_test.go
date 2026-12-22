@@ -229,11 +229,27 @@ func TestAttestationOutboxRoundTripsAgainstLiveDispatch(t *testing.T) {
 // An attestation row that names no step record, drained on the record lane, ends with no write and
 // one Warn line that names its issue and its key and says Dispatch does not hold it, and the row is
 // gone: the finish of a row that ended with no refusal of Dispatch's names no status or code.
+// The same row with a step record is the control: Dispatch takes that write.
 func TestAnAttestationOfNoRunEndsWithOneWarning(t *testing.T) {
 	t.Parallel()
-	rig := newStepRecordRigOf(t, record.AttestationRecord{Generation: 1, Task: "default", Attester: "default", Place: 3, Entry: 41,
-		SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222", Verdict: "read"}, nil)
+	payload := record.AttestationRecord{Generation: 1, Task: "default", Attester: "default", Place: 3, Entry: 41,
+		SourceHead: "1111111111111111111111111111111111111111", ReadHead: "2222222222222222222222222222222222222222", Verdict: "read"}
+	rig := newStepRecordRigOf(t, payload, nil)
+	attestations := &attestationDispatch{stepRecordDispatch: rig.client}
+	rig.runner.dispatch = attestations
+
+	named := payload
+	named.Step = stepRecordID
+	if err := rig.runner.run(t.Context(), mustOutboxRow(t, stepIssue, named, rig.clock.Now())); err != nil {
+		t.Fatalf("publish the control, the same row naming a step: %v", err)
+	}
+	if len(attestations.taken) != 1 || attestations.taken[0].Step != named.Step {
+		t.Fatalf("Dispatch took %+v, want the control's one write", attestations.taken)
+	}
 	rig.run()
+	if len(attestations.taken) != 1 {
+		t.Fatalf("Dispatch took %+v, want the control's write alone; the queued row names no step", attestations.taken)
+	}
 	if left := rig.left(); left != 0 {
 		t.Fatalf("the row of an attestation of no run is still queued (%d rows), want it ended", left)
 	}
