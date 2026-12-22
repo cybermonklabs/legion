@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -560,27 +561,33 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // request recorded merged changes nothing either: GitHub synchronizes only an open pull request,
 // so one observed after the merge is older than it, a late redelivery the merge's missing clock
 // cannot fence, as a close or a reopen of a merged pull request is (closed, pullRequestOpened). A
-// synchronize that moves no head because it is older than the newest applied
-// (classify.LateLifecycle, by GitHub's clock alone, as the release before), or because it returned
-// the branch to the recorded head, still names the push its move took, by its sender, while a head
-// run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
-// record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// every phase the head is then the workflow core's pull_request event (raisePullRequest), which
+// synchronize older than the recorded clock, or one that returns the branch to the recorded
+// head without moving it, can still name a push a head run waits for (classify.NameMove).
+// When a named move at the recorded clock starts elsewhere, neither its clock nor its arrival
+// order tells which head is current. It writes nothing and asks for one delayed GitHub head
+// read. A newer named move that returns to the recorded head still advances the clock and asks
+// for that read: it might have arrived before the departure from that head.
+// In every phase the head is then the workflow core's pull_request event (raisePullRequest), which
 // moves the task on only where it stands in implementing: at the commit the implementer's held
 // completion reports it moves the task on, and a head it moves to at any other commit moves nothing
 // and is told to the architect.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
-// synchronize applies nothing. A webhook leaves these fields empty and uses the lifecycle
-// clock alone. GitHub's whole-second clock cannot distinguish a move away and back to the same
-// head within the recorded second; a later read follows GitHub again.
+// synchronize applies nothing. A webhook leaves these fields empty.
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
 // handling below, which goes on as it would for any move.
-func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
+func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized, askMergeState bool) (result intake.Result, err error) {
+	if askMergeState {
+		defer func() {
+			if askMergeState && err == nil && result.Refusal == nil {
+				err = e.askMergeState(ctx, tx, fact)
+			}
+		}()
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
@@ -598,6 +605,17 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	}
+	if classify.SynchronizeNeedsHeadRead(*pr, named) {
+		if askMergeState && e.cfg.ReadMergeState != nil {
+			read := keyOf(*pr)
+			read.RecheckClock = fact.UpdatedAt
+			pg.OnCommit(ctx, func() { e.cfg.ReadMergeState(read) })
+		}
+		askMergeState = false
+		if fact.UpdatedAt.Equal(pr.HeadUpdatedAt) {
+			return intake.Result{}, nil
+		}
 	}
 	if fact.Base != "" {
 		pr.Base = fact.Base
@@ -649,6 +667,16 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	}
 	return intake.Result{}, e.raisePullRequest(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 }
+
+type headRecheckKey struct{}
+
+// HeadRecheckContext keeps the facts rebuilt by a one-shot head read from restarting the
+// ordinary merge-state ladder. A webhook or a regular merge-state read uses no such context.
+func HeadRecheckContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, headRecheckKey{}, true)
+}
+
+func headRecheckOnly(ctx context.Context) bool { return ctx.Value(headRecheckKey{}) != nil }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the
 // review round (reaskRound). It records nothing for a push whose After is GitHub's zero commit

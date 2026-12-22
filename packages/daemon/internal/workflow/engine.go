@@ -343,12 +343,14 @@ func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRen
 // every externally visible consequence is an outbox row committed with the record change.
 //
 // After applying a fact, askMergeState schedules a read if the round needs one. A refused
-// fact asks for no read. The central switch keeps an early return from a handler from
-// silently stopping the ladder.
+// fact asks for no read. A synchronize chooses its read against the head before it writes.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
 	if err != nil || result.Refusal != nil {
 		return result, err
+	}
+	if _, sync := fact.(intake.PullRequestSynchronized); sync || headRecheckOnly(ctx) {
+		return result, nil
 	}
 	return result, e.askMergeState(ctx, tx, fact)
 }
@@ -408,7 +410,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, !headRecheckOnly(ctx))
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {

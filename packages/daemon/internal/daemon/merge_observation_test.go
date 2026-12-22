@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -245,6 +246,99 @@ func TestAReadDoesNotUndoAHeadRecordedWhileItRan(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAmbiguousSynchronizeReadsTheHeadOnceAfterTheDelay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		supersede bool
+	}{
+		{name: "uses an unconditional read"},
+		{name: "newer synchronize wins", supersede: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			if tc.supersede {
+				seedCapture(t, pool, phase.Done, "done")
+			} else {
+				captureInTesting(t, pool)
+			}
+			clock := clocktest.New(captureHeadUpdated.Add(time.Hour))
+			due := clock.Now().Add(30 * time.Second)
+			cached := observedPull(t, cleanPull, "code", captureHeadUpdated, false)
+			fresh := observedPull(t, cleanPull, "read-head", captureHeadUpdated, false)
+			headers := make(chan string, 8)
+			api := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/pulls/86":
+					condition := r.Header.Get("If-None-Match")
+					select {
+					case headers <- condition:
+					default:
+						t.Error("too many pull request reads")
+					}
+					w.Header().Set("ETag", `"kept"`)
+					if condition == `"kept"` {
+						w.WriteHeader(http.StatusNotModified)
+					} else if clock.Now().Before(due) {
+						w.Write([]byte(cached.body))
+					} else {
+						w.Write([]byte(fresh.body))
+					}
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			w.mergeStateClock = clock
+			_, pr := capturePhase(t, pool)
+			for _, want := range []string{"", `"kept"`} {
+				if _, got, err := w.readPullRequest(t.Context(), *pr); err != nil || got.Head.SHA != "code" {
+					t.Fatalf("prime the cache: head = %s, error = %v", got.Head.SHA, err)
+				}
+				if got := <-headers; got != want {
+					t.Fatalf("cache control request used If-None-Match %q, want %q", got, want)
+				}
+			}
+			go w.readMergeStates(t.Context())
+			synchronize := func(id, before, after string, updated time.Time) {
+				t.Helper()
+				applyFact(t, pool, "github", id, intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 86,
+					Branch: "legion/CAPTURE-1", Before: before, HeadSHA: after, UpdatedAt: updated}, w.handlers...)
+			}
+			synchronize("ambiguous", "unseen", "webhook-head", captureHeadUpdated)
+			if _, pr := capturePhase(t, pool); pr.HeadSHA != "code" {
+				t.Fatalf("head before the delayed read = %s, want code", pr.HeadSHA)
+			}
+			waitForLadderTimer(t, clock, "the delayed head read", due)
+			clock.Advance(29 * time.Second)
+			if got := len(headers); got != 0 {
+				t.Fatalf("%d GitHub reads before the delay ended, want none", got)
+			}
+			if tc.supersede {
+				synchronize("newer", "code", "newer-head", captureHeadUpdated.Add(time.Second))
+			}
+			clock.Advance(time.Second)
+			want := "read-head"
+			if tc.supersede {
+				want = "newer-head"
+				if got := len(headers); got != 0 {
+					t.Fatalf("%d GitHub reads for the superseded synchronize, want none", got)
+				}
+			} else if got := testwait.Receive(t, "the delayed pull request GET", headers); got != "" {
+				t.Fatalf("the delayed read used If-None-Match %q, want no condition", got)
+			}
+			if _, pr := capturePhase(t, pool); pr.HeadSHA != want {
+				t.Fatalf("head after the delay = %s, want %s", pr.HeadSHA, want)
+			}
+			clock.Advance(time.Minute)
+			if got := len(headers); got != 0 {
+				t.Fatalf("%d additional pull request reads, want none", got)
+			}
+		})
 	}
 }
 

@@ -2253,17 +2253,10 @@ func toldFinding(r round) record.StuckTold {
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
 //
-// Every fact that can change GitHub's answer asks, and the list is this function's switch rather
-// than calls spread through the handlers: pull request events, a push, a review, a CI settlement,
-// a reviewer's completion, and a push to the base.
-// It names a head move for an opened or reopened pull request, a synchronize, and a CI settlement
-// of a head the record does not hold. A push to the branch leaves its head move to its synchronize
-// (its case says why the push is not one). Apply calls it once, after the handler,
-// so a handler's own early return cannot drop the read and no handler recomputes the round
-// settleRound has just computed (dispatch://INFRA-714 R3). GitHub's own answer does not ask - the
-// fact a read applies is mergeability, and a read that asked for another would read the same head
-// for as long as GitHub kept answering the same way. What a read answers is the ladder's to decide
-// (daemon's mergeStateLadder), and the next fact of the issue asks again.
+// The read follows the handler so it can use the round the handler left. A synchronize
+// must choose the type of read before writing the head (pullRequestSynchronized). A push
+// to the head branch leaves the head move to its synchronize. GitHub's mergeability
+// answer asks for no read: otherwise a read could keep asking for the same answer.
 //
 // A base push is the one fact of many pull requests, and the one this leaves alone: its handler
 // walks the open pull requests recorded on the base once, and asks for their reads as one batch

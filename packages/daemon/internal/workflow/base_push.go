@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +21,9 @@ import (
 type PullRequestKey struct {
 	Repo   string
 	Number int
+	// RecheckClock asks for one delayed head read, not a merge-state ladder. A newer head
+	// clock supersedes that read.
+	RecheckClock time.Time
 }
 
 // keyOf is pr's PullRequestKey.

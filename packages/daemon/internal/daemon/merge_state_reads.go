@@ -94,10 +94,14 @@ func (w *workflowRuntime) queueMergeState(pull pullRead) {
 }
 
 // queueMergeStateOf is the engine's Config.ReadMergeState: the read of GitHub's merge state a fact
-// owes one pull request, which the workflow names by its repository and number (workflow's
-// askMergeState), queued on that pull request's ladder (queueMergeState).
+// owes one pull request. An ambiguous synchronize asks instead for a delayed head recheck.
 func (w *workflowRuntime) queueMergeStateOf(pr workflow.PullRequestKey) {
-	w.queueMergeState(pullReadOf(pr.Repo, pr.Number))
+	read := pullReadOf(pr.Repo, pr.Number)
+	if !pr.RecheckClock.IsZero() {
+		w.queueHeadRecheck(read, pr.RecheckClock)
+		return
+	}
+	w.queueMergeState(read)
 }
 
 // queueMergeStateFollow hands follow, the pull request as the read that hands it over held it - its
@@ -168,14 +172,14 @@ func newMergeStateSet() *wakeSet[pullRead] {
 // running ladder's last answer was, though the fact behind it - a check that concluded, a push, a
 // review - is exactly what changes GitHub's answer.
 //
-// mergeStateRunning is that bookkeeping: a pull request is in it while its ladder runs
-// (mergeStateRun). One a wake carries with no request standing in mergeStateQueued is skipped: its
-// request was recorded while an earlier wake took it, and that wake took it up.
+// mergeStateRunning tracks requests that arrive during a climb. The same wake also arms
+// a delayed head recheck if the pull request has one, with or without a ladder.
 //
 // It runs the reader of the bases' batches beside it for as long as it runs
 // (readBaseMergeStates), since its ladders hand their follows to them.
 func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 	go w.readBaseMergeStates(ctx)
+	defer w.stopHeadRechecks()
 	for {
 		reads, ok := w.mergeStates.take(ctx)
 		if !ok {
@@ -187,6 +191,7 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 		}
 		started := make(map[pullRead]*record.PullRequest, len(reads))
 		for _, read := range reads {
+			w.armHeadRecheckLocked(ctx, read)
 			follow, queued := w.mergeStateQueued[read]
 			if !queued {
 				continue

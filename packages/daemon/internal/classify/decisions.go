@@ -854,12 +854,8 @@ func HeadPushKnown(pr record.PullRequest, head string) bool {
 //     (TestAnArrivalThatNamesNoMoveIsJudgedAsTheReleaseBefore), a head run that a lost push opened
 //     closing at its bound the one change; so this daemon may deploy before the listener.
 //
-// The rule over before and sender has three floors, each pinned by the fuzz of a sender's moves
-// (TestEveryOrderOfASendersMovesIsJudgedAsTheOracleJudgesThem), which delivers every synchronize as
-// the workflow does - late only when GitHub's clock puts it before the newest applied
-// (LateLifecycle), exactly as the release before - and outside which every order of delivery is
-// judged alike and as the fresh-commit oracle judges it. A synchronize is never dropped that the
-// release before would apply.
+// The sender fuzz test runs the head reducer without the workflow's GitHub head read
+// (SynchronizeNeedsHeadRead). It checks these three limits of classifying from events alone:
 //
 //   - A loop in a skipped gap: the moves whose synchronizes are late reach a head twice (the record's
 //     head, or one between it and before). The late names of a loop that ends where it began are
@@ -873,14 +869,9 @@ func HeadPushKnown(pr record.PullRequest, head string) bool {
 //     often than the reverse; counting the loop's pushes, they did not agree. In the fuzz's long
 //     mode about 119,700 of 200,000 histories have such a loop, and about 78,800 of those are judged
 //     unlike their reference order or the oracle, or leave a run open.
-//   - Two moves in one GitHub second whose synchronizes arrive reversed: the older is not late by
-//     the clock, so it moves the record's head back, as on the release before, and the pull request
-//     is judged from there. About 40,400 of 200,000 histories deliver two synchronizes of one
-//     second reversed with no loop, and about 36,600 of those are judged unlike the oracle or leave
-//     a run open. Three rules that read such a synchronize as late from what the record knew of its
-//     heads each dropped a real move the release before applies; this floor is the release
-//     before's. With no synchronize lost, about 108,400 of the 200,000 histories leave a head run
-//     open to its bound, every one in this floor or the one before.
+//   - GitHub gives two different moves the same clock when they happen within a second. An older
+//     synchronize delivered second is not late by the clock. The workflow reads GitHub when the
+//     recorded head and the synchronize's before do not agree.
 //   - A synchronize never delivered: the arrival after it waits for the move it names, judged for
 //     now by the newest push of each two heads (provisional, the release before's), until the run's
 //     bound cuts it off. About 169,600 to 170,600 of 200,000 histories with one lost leave a run
@@ -1121,13 +1112,19 @@ func ApplySettlement(pr record.PullRequest, candidate SettlementCandidate) (reco
 	return pr, true
 }
 
-// LateLifecycle reports whether a pull request lifecycle observation (opened, reopened,
-// synchronize or closed) at observed is older than the newest one applied, at applied: a late
-// redelivery, which must change nothing. Both are the pull request's updated_at. An equal clock is
-// not late, since GitHub's clock is to the second and two real events can share one; a missing
-// clock on either side fences nothing.
+// LateLifecycle compares GitHub's updated_at on a lifecycle event with the recorded clock.
+// Neither an equal clock nor a missing clock establishes lateness. For synchronizes that
+// name a starting head, SynchronizeNeedsHeadRead handles the cases the clock cannot order.
 func LateLifecycle(observed, applied time.Time) bool {
 	return !observed.IsZero() && !applied.IsZero() && observed.Before(applied)
+}
+
+// SynchronizeNeedsHeadRead reports whether a named move that starts elsewhere can make a
+// same-second sequence ambiguous. A newer no-op may be a return delivered before its departure.
+func SynchronizeNeedsHeadRead(pr record.PullRequest, move record.Named) bool {
+	return pr.State == record.PullRequestOpen && move.Before != "" && move.SHA != "" &&
+		move.Before != pr.HeadSHA && !move.At.IsZero() &&
+		(move.At.Equal(pr.HeadUpdatedAt) || move.At.After(pr.HeadUpdatedAt) && move.SHA == pr.HeadSHA)
 }
 
 // RepeatedClose reports whether a close at observed repeats the close already applied to pr: pr is

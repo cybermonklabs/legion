@@ -1415,7 +1415,7 @@ type PullRequestSynchronized struct {
 	UpdatedAt time.Time
 	// ReadHeadSHA and ReadHeadUpdatedAt fence a read-origin synchronize against the record it
 	// looked up. When ReadHeadSHA is set, both must still match in the apply transaction.
-	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
+	// Webhooks leave these two fields empty.
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
