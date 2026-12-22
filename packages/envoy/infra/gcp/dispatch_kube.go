@@ -1313,7 +1313,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if entry.hasAPI() {
 			opts = append(opts, pulumi.DependsOn(others))
 		}
-		env := dispatchRoleEnv(withEventStore(appEnv, entry.runsWorker()), entry, s.connectionBudgets[entry.name])
+		env := dispatchRoleEnv(withEventStore(appEnv, true), entry, s.connectionBudgets[entry.name])
 		workload, err := deployment(entry.name, entry.strategyReplicas, entry.maxSurge, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, opts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
