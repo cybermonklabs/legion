@@ -71,6 +71,20 @@ Each migration the store has applied, written by Dispatch's migration runner.
 | `applied_checksum` | `String` | The SHA-256 of the text the runner applied. |
 | `applied_at` | `DateTime64(3, 'UTC')` | When the runner recorded it. |
 
+### events.code_repositories
+
+The repository list for code-survival measurements.
+A deployment loads the whole list with one version; the job reads only the highest version through the deployment's `events.code_repository_list` view.
+The table can name private projects and repositories, so `legion_dispatch_reader` alone reads it: `legion_reader` cannot, and no `_public` view of it exists.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `version` | `UInt32` | The version of the complete list. |
+| `project` | `LowCardinality(String)` | The project that lists the repository. |
+| `repository` | `String` | The repository's current `owner/name` on GitHub. |
+| `former_names` | `Array(String)` | Earlier `owner/name` values to match in stored GitHub messages. |
+| `start_at` | `DateTime64(3, 'UTC')` | Measure pull requests merged after this time. |
+
 ### events.bus
 
 Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows. Every table the migration makes sets `replicated_deduplication_window = 0`, so no Replicated block dedup drops a delivery; the typed tables count each event once by their keys. `events.legion_schema_versions`, which the runner makes, keeps the block dedup on purpose: its rows are the runner's record, one insert of each version under its key, read with `FINAL`, so no count rests on how many of its inserts were kept.
