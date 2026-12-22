@@ -65,6 +65,9 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if !given.recorded {
 		return intake.Result{}, nil
 	}
+	if err := e.tellInertAttests(ctx, tx, fact, given.stored); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
@@ -84,6 +87,48 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 	e.logOnCommit(ctx, "workflow: an owner's plan is given again by another owner", "issue", fact.Issue, "generation", fact.Generation,
 		"version", fact.Plan.Version, "document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "giver", giversOf(held))
 	return nil
+}
+
+// tellInertAttests tells the issue's architect, in one plan-not-taken notice, each task whose
+// attests list the version adds or changes over held, the version in force, where the run started
+// without task attestations: that run keeps the completion rules it started with, so the lists
+// select nothing in it, and only a run of the issue that starts later reads them. A run that has
+// no run row yet but whose tasks already stood at an act is such a run; one that has not started is
+// not, since its first step reads the version with task attestations.
+func (e *Engine) tellInertAttests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held *record.StoredPlan) error {
+	if held == nil || held.TaskAttestations {
+		return nil
+	}
+	var changed []string
+	for _, task := range fact.Plan.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		if row, ok := held.TaskOf(task.ID); ok && row.Attests != nil && sameIDs(row.Attests, task.Attests) {
+			continue
+		}
+		changed = append(changed, task.ID)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil || run != nil && run.TaskAttestations {
+		return err
+	}
+	if run == nil && !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }) {
+		return nil
+	}
+	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Version %d of the plan of %s names attests for %s, but its run started without task attestations: "+
+			"Legion took the version, and those lists select nothing in this run, which keeps the completion rules it started with. "+
+			"A run of %s that starts later reads them.",
+		fact.Plan.Version, fact.Issue, strings.Join(changed, ", "), fact.Issue)})
+}
+
+// sameIDs says whether a and b hold the same ids, whatever their order.
+func sameIDs(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(b, func(id string) bool { return !slices.Contains(a, id) })
 }
 
 // givenVersion is what versionRefusal read of a version it judged: the issue the record holds (nil

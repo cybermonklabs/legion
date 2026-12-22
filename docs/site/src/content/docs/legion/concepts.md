@@ -271,11 +271,11 @@ Its steps attest only the tasks it lists in `attests`, in the same form as `need
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
 A testing or review step of a task with an implementation step attests its own task and then each task its `attests` lists.
-A task that `attests` lists and the task does not need is added to its needs, so the attester waits for that task and works from its joined work; attests lists that make tasks wait for each other in a cycle are refused as a cycle.
-Legion refuses an `attests` reference that names no task in the plan, or a task of another issue, as it refuses such a `needs` reference.
+Legion refuses an `attests` reference that names no task in the plan, a task of another issue, or a task the listing task does not need, naming both: an attester reads the work its needs supply.
 A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
+The order of an `attests` list changes nothing, so a later version that reorders it leaves the task as it was.
 The owner's acceptance attests no task.
-A run that started before task attestations keeps its original completion rules and does not use `attests`.
+A run that started before task attestations keeps its original completion rules and does not use `attests`; Legion takes a version that adds or changes a list in such a run and tells the architect once that the list selects nothing there.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

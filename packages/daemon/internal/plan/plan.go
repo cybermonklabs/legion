@@ -139,17 +139,17 @@ type Task struct {
 	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
 	// Attests are the other tasks whose work this task's testing and review steps attest, each by
-	// its id, in the order the block writes them (R24): nil or empty attests no other task.
-	// FromBlocks reads each `attests` word as `needs` words are read, adds each task it names that
-	// Needs lacks to Needs, so the attester waits for that task and joins its work, and keeps a
-	// reference into another issue in AttestsOutsideIssue and any other word that names no task in
-	// AttestsUnresolved. A word naming the task itself names its own work, which a task that
-	// implements attests anyway, and is dropped.
+	// its id, in the order the block writes them (R24): nil or empty attests no other task. A task
+	// that implements attests its own work as well. FromBlocks reads each `attests` word as `needs`
+	// words are read, keeps a reference into another issue in AttestsOutsideIssue, any other word
+	// that names no task in AttestsUnresolved, and each task it names that Needs lacks, the task
+	// itself included, in AttestsNotNeeded.
 	Attests []string
-	// AttestsUnresolved and AttestsOutsideIssue are the `attests` words that name no task of the
-	// plan, and those that are references into another issue, in the block's order; Validate
-	// refuses each one, as it refuses such `needs` words.
-	AttestsUnresolved, AttestsOutsideIssue []string
+	// AttestsUnresolved, AttestsOutsideIssue and AttestsNotNeeded are the `attests` words that name
+	// no task of the plan, those that are references into another issue, and the tasks named that
+	// the task does not need, in the block's order; Validate refuses each one, since an attester
+	// reads the work its needs supply.
+	AttestsUnresolved, AttestsOutsideIssue, AttestsNotNeeded []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.

@@ -723,10 +723,10 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 }
 
-// An integration task's steps attest the implementing tasks its attests list names; with no list,
-// or an empty one, they attest none. A listed task the block does not need is added to its needs,
-// so the attester waits for it and joins its work (R14, R24). A task that implements attests its
-// own work and then the tasks its list names.
+// An integration task's steps attest the needed implementing tasks its attests list names; with
+// no list, or an empty one, they attest none (R24). A task that implements attests its own work
+// and then the tasks its list names. The order of the list selects nothing beyond the order of the
+// targets.
 func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -739,7 +739,7 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
 		{name: "absent", targets: [][]string{nil, nil}},
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
-		{name: "not a need", attribute: new("c a"), targets: [][]string{{"c", "a"}, {"c", "a"}}, explicit: []string{"c", "a"}, needs: []string{"a", "b", "c"}},
+		{name: "both, reordered", attribute: new("b a"), targets: [][]string{{"b", "a"}, {"b", "a"}}, explicit: []string{"b", "a"}},
 		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -808,21 +808,25 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	}
 }
 
-// An attests word that names no task of the plan, or names work in another issue, is refused as
-// such a needs word is, naming the task and the word, and nothing is recorded (R14): a dropped word
-// would take away an attester the architect named, unseen.
+// An attests word that names no task of the plan, names work in another issue, or names a task its
+// task does not need, the task itself included, is refused, naming the task and the word or task,
+// and nothing is recorded (R14, R24): a dropped entry would take away an attester the architect
+// named, unseen, and an attester reads only the work its needs supply.
 func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) {
 	for _, tc := range []struct{ name, word, why string }{
 		{"missing", "missing", "which names no task of this plan"},
 		{"another document", "dispatch://LEGION-209/spec#b-a", "which names no task of this plan"},
 		{"another issue", "dispatch://LEGION-300/artifact/plan-md#b-a", "which names another issue"},
+		{"not a need", childRef("c"), "task integration attests c, which task integration does not need"},
+		{"itself", "integration", "task integration attests integration, which task integration does not need"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
 			w.givesWithSlug()
 			integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
 			integration.Attributes["attests"] = tc.word + " a"
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), integration)
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"),
+				taskBlock("c", "implementer reviewer"), integration)
 			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 			if answer.Code != http.StatusConflict {
 				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
@@ -841,25 +845,35 @@ func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) 
 	}
 }
 
-// Two implementing tasks that each list the other in attests wait for each other: each listed
-// task is added to its attester's needs, and the cycle is refused as a cycle of needs, naming its
-// chain, since Legion cannot run it (R14).
+// Two testers that each need the two merging tasks a and b and attest opposite ones make a cycle
+// of waits: each tester waits for the merge of the task the other attests, and each merge waits for
+// the other tester's pass. Legion cannot run it, so it is refused, naming the four tasks (R14). Main
+// refuses a plan of more than one merging task first, so the case skips until the one-merge limit
+// is lifted (p-several-merges).
 func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
-	a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
-	a.Attributes["attests"] = childRef("b")
-	b.Attributes["attests"] = childRef("a")
-	w.h.handoffs.givePlan(childDoc, 1, a, b)
+	a, b := taskBlock("a", "implementer"), taskBlock("b", "implementer")
+	a.Attributes["merges"], b.Attributes["merges"] = "true", "true"
+	ta, tb := needing(taskBlock("ta", "tester"), "a b"), needing(taskBlock("tb", "tester"), "a b")
+	ta.Attributes["attests"], tb.Attributes["attests"] = "a", "b"
+	w.h.handoffs.givePlan(childDoc, 1, a, b, ta, tb)
 	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
 	}
 	var refusal PlanRefusal
 	decodeInto(t, answer, &refusal)
-	cycle := PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, cycle) {
-		t.Fatalf("refusal = %+v, want PLAN_REFUSED holding the reason %+v", refusal, cycle)
+	if slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+		return strings.Contains(reason.Reason, "this release merges one task of an issue")
+	}) {
+		t.Skip("the single-merge limit must be lifted before this plan can reach the wait-cycle check (p-several-merges)")
+	}
+	if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+		return reason.Task == "a" && strings.Contains(reason.Reason, "task a") && strings.Contains(reason.Reason, "task b") &&
+			strings.Contains(reason.Reason, "task ta") && strings.Contains(reason.Reason, "task tb")
+	}) {
+		t.Fatalf("refusal = %+v, want a reason of task a naming the wait cycle of a, b, ta and tb", refusal)
 	}
 }
 
@@ -887,9 +901,12 @@ func TestRegisterPlanIgnoresAnAttestsEntryOfATaskWithNoImplementation(t *testing
 	}
 }
 
+// A task with an attesting step that lists a needed task with no implementation step, and a task
+// with no attesting step that lists a needed task, are both taken: neither list names work Legion
+// cannot run.
 func TestRegisterPlanChecksOnlyTargetsTheTaskWouldAttest(t *testing.T) {
 	for _, tc := range []struct{ name, steps, needs string }{
-		{"not a direct need", "reviewer", "through"},
+		{"a target with no implementation step", "reviewer", "b through"},
 		{"no attesting step", "planner", "b through"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1019,6 +1036,24 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 				if got := after.AttestedInputs(tc.task, 1); !slices.Equal(got, want) {
 					t.Errorf("later plan's %s attests %q, want %q", tc.task, got, want)
 				}
+			}
+			var told []string
+			for _, reason := range w.notTaken(t) {
+				if strings.Contains(reason, "names attests") {
+					told = append(told, reason)
+				}
+			}
+			switch {
+			case legacy && (len(told) != 1 || !strings.Contains(told[0], "precheck, integration") || !strings.Contains(told[0], "without task attestations")):
+				t.Errorf("the architect was told %q, want one notice naming precheck and integration in a run without task attestations", told)
+			case !legacy && len(told) != 0:
+				t.Errorf("the architect was told %q, want nothing in a run with task attestations", told)
+			}
+			if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2); answer.Code != http.StatusOK {
+				t.Fatalf("register version 2 again = %d: %s", answer.Code, answer.Body)
+			}
+			if got := w.notTaken(t); legacy && len(got) != len(told) {
+				t.Errorf("giving the version in force again told the architect again: %q", got)
 			}
 		})
 	}

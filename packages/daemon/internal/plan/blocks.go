@@ -214,8 +214,9 @@ func elementNeeds(p Plan, document string) Plan {
 // other word that names no task of p in Task.Unresolved, each once however often the block writes
 // it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
 // element is never one of them. The `attests` words are read the same way into Task.Attests,
-// Task.AttestsUnresolved and Task.AttestsOutsideIssue, and each task Attests names that Needs lacks
-// is added to the end of Needs, so the attester waits for that work and joins it (R14, R24).
+// Task.AttestsUnresolved and Task.AttestsOutsideIssue, and each task Attests names that the task
+// does not need, itself included, is kept in Task.AttestsNotNeeded, which Validate refuses too: a
+// need supplies the work an attester reads (R24).
 func resolveTaskReferences(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -226,19 +227,17 @@ func resolveTaskReferences(p Plan, document string) Plan {
 	for i, task := range p.Tasks {
 		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
 		if task.Attests != nil {
-			var targets []string
-			targets, task.AttestsUnresolved, task.AttestsOutsideIssue = resolved(task.Attests, ids, document, issue)
-			task.Attests = slices.DeleteFunc(targets, func(id string) bool { return id == task.ID })
+			task.Attests, task.AttestsUnresolved, task.AttestsOutsideIssue = resolved(task.Attests, ids, document, issue)
 			if task.Attests == nil {
 				task.Attests = []string{}
 			}
-			have := make(map[string]bool, len(task.Needs))
+			needed := make(map[string]bool, len(task.Needs))
 			for _, id := range task.Needs {
-				have[id] = true
+				needed[id] = true
 			}
 			for _, id := range task.Attests {
-				if !have[id] {
-					task.Needs = append(task.Needs, id)
+				if !needed[id] {
+					task.AttestsNotNeeded = append(task.AttestsNotNeeded, id)
 				}
 			}
 		}
@@ -466,9 +465,28 @@ func sameBlock(a, b Task) bool {
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
-		(a.Attests == nil) == (b.Attests == nil) && slices.Equal(a.Attests, b.Attests) &&
+		(a.Attests == nil) == (b.Attests == nil) && sameSet(a.Attests, b.Attests) &&
 		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) &&
-		slices.Equal(a.AttestsOutsideIssue, b.AttestsOutsideIssue) && slices.Equal(a.AttestsUnresolved, b.AttestsUnresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.AttestsOutsideIssue, b.AttestsOutsideIssue) && slices.Equal(a.AttestsUnresolved, b.AttestsUnresolved) &&
+		slices.Equal(a.AttestsNotNeeded, b.AttestsNotNeeded) && slices.Equal(a.Steps, b.Steps)
+}
+
+// sameSet says whether a and b hold the same ids, whatever their order: the order of an attests
+// list selects nothing, so a reorder changes no task.
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	held := make(map[string]bool, len(a))
+	for _, id := range a {
+		held[id] = true
+	}
+	for _, id := range b {
+		if !held[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one
