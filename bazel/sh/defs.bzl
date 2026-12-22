@@ -38,10 +38,10 @@ test carries deadline:<seconds> and the shortest Bazel timeout category that cov
 requires-docker: the tag of a test that starts containers. It runs in the sandbox, with Bazel's
 requires-network, so it shares the runner's network namespace, where Docker answers and publishes
 the ports of the containers it starts (a network namespace of the test's own, block-network's,
-reaches neither). It names the images it starts in `images` (bazel/images: oci_load targets of
-images MODULE.bazel pulls by digest), which with-tools.sh loads into Docker before the test, and
-it is cached, since those images are inputs of its key. It starts each by the tag
-bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
+reaches neither). It names the images it starts in `images`: a digest-pinned pull or a
+Bazel-built OCI image, through its registered loader (bazel/images). with-tools.sh loads
+those images before the test, and their bytes are inputs of its cache key. It starts each by
+the tag bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
 the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
 cannot pull and whose containers reach no address outside its own networks, and, for the test and
 every process it starts, no route but to that Docker's networks, where every container of the
@@ -58,7 +58,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "go_program_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
 
 # How long and how a test runs, which the service_test takes from the inner test.
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -76,6 +76,9 @@ _DOCKER_REFUSED = ["block-network", "local", "no-sandbox"]
 DOCKER_ENV = ["DOCKER_HOST", "LEGION_TEST_DOCKER_HOST", "LEGION_TEST_NET_CGROUP"]
 IMAGE_TAG = "image="
 
+_LOADER_TAGS = IMAGE_TAGS | {loader: built_image_tag(loader) for loader in BUILT_IMAGE_LOADERS}
+_LOADER_LABELS = [str(Label(loader)) for loader in _LOADER_TAGS]
+
 def _docker_tags_refusal(tags):
     """Why a requires-docker test may not carry these other tags, or "" where it may."""
     refused = [tag for tag in _DOCKER_REFUSED if tag in tags]
@@ -88,9 +91,9 @@ def docker_refusal(tags, images = [], env = {}):
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; each of its images is a loader of bazel/images/tags.bzl, which ties the loader to
-    an oci.pull and the tag of its .github/ci-images.yaml row; and no value of its env is the tag
-    of a loader its images do not name, since the requires-docker tests of a job share one image
+    no-sandbox; each of its images is a registered loader of bazel/images/tags.bzl: a
+    digest-pinned OCI pull or a locally built OCI image. No value of its env is the tag of a
+    loader its images do not name, since the requires-docker tests of a job share one image
     store. A service owner may be one: it runs under requires-network rather than block-network
     (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
     this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
@@ -103,15 +106,16 @@ def docker_refusal(tags, images = [], env = {}):
     refused = _docker_tags_refusal(tags)
     if refused:
         return refused
-    loaders = [str(Label(loader)) for loader in IMAGE_TAGS]
     loaded = [str(Label(image)) for image in images]
     for image in loaded:
-        if image not in loaders:
-            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to an oci.pull and the tag of its .github/ci-images.yaml row" % image
+        if image not in _LOADER_LABELS:
+            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only a digest-pinned pull or a registered built image" % image
     for variable, value in sorted((env or {}).items()):
-        for loader, tag in IMAGE_TAGS.items():
+        for loader, tag in _LOADER_TAGS.items():
             if value == tag and str(Label(loader)) not in loaded:
                 return "env %s is the tag %s loads, and images do not name %s: every requires-docker test of a job shares one image store, so the test would start an image in none of its inputs" % (variable, loader, loader)
+        if value.startswith(BUILT_IMAGE_REPOSITORY) and value not in _LOADER_TAGS.values():
+            return "env %s is %s, which has no declared image loader in bazel/images/tags.bzl" % (variable, value)
     return ""
 
 def docker_images_check(target, tags, images, env = {}):
@@ -122,9 +126,7 @@ def docker_images_check(target, tags, images, env = {}):
         fail("%s: %s" % (target, reason))
 
 def without_docker(tags):
-    """The tags of a part that starts none of its base's images (bazel/go/defs.bzl): without
-    requires-docker, and without the requires-network that tag brought (test_tags), which would
-    make the part external."""
+    """Remove the Docker contract from a part that starts none of its base's images."""
     if REQUIRES_DOCKER not in tags:
         return tags
     return without(tags, [REQUIRES_DOCKER, "requires-network"])
@@ -132,17 +134,17 @@ def without_docker(tags):
 def test_tags(tags, cacheable = False):
     """tags, with external added to a target that reads the network or runs outside the sandbox.
 
-    requires-docker becomes requires-network and is never made external: the images it starts are
-    inputs of its key, and CI's runner closes every other route (the module docstring). Any other
-    requires-network always remains external: the network is not a keyed input. cacheable lifts
-    only the external added for no-sandbox or local, not an explicitly supplied external tag.
+    requires-docker keeps requires-network for the runner's Docker ports and is never made
+    external; its loaders are inputs of its key. Other requires-network tests stay external;
+    cacheable lifts only the external added for no-sandbox or local.
     """
     tags = list(tags or [])
     if REQUIRES_DOCKER in tags:
         reason = _docker_tags_refusal(tags)
         if reason:
             fail("tags %r: %s" % (tags, reason))
-        return without(tags, ["requires-network"]) + ["requires-network"]
+        tags = without(tags, ["requires-network"]) + ["requires-network"]
+        return tags
     if "external" in tags:
         return tags
     if "requires-network" in tags or (("no-sandbox" in tags or "local" in tags) and not cacheable):

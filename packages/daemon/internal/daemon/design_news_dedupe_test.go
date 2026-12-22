@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases here put the shim's own delivery dedupe (shimwire.Dedupe) between the daemon and the
@@ -70,7 +71,7 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	if err := machine.Handle(r.ctx, supervise.StreamPromptResult{Claim: token, DeliveryID: earlier, AgentInvoked: true}); err != nil {
 		t.Fatalf("the earlier prompt's result: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
 // theReopeningIsToldByTheNextNewsTask ends the earlier prompt's turn, whose result settled the
@@ -81,7 +82,7 @@ func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *
 	t.Helper()
 	shim.FailPrompt(nil)
 	endTurn(r.ctx, t, machine, machine.Claim().Token)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim().Pending; held != nil {
 		t.Fatalf("the reviewer holds %+v after the earlier prompt's turn, want the task that turn ran settled", held)
 	}
@@ -159,7 +160,7 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 	shim.lose.Store(true)
 	r.conns.Register(token, shim)
 	r.queueNewsTask(pathRoot)
-	reviewer.Wait()
+	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	first := reviewer.Claim().Pending
 	if first == nil || !first.ConfirmedAt.IsZero() || !first.DeliveredAt.IsZero() {
 		t.Fatalf("the reviewer holds %+v after the lost answer, want its news task waiting, unread", first)
