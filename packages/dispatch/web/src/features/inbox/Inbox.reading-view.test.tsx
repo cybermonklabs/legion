@@ -73,49 +73,56 @@ beforeAll(async () => {
 
 const mocks = installInboxApiMocks();
 
-test("a reference-heavy Inbox update gathers the changed short row's summaries into a batch", async () => {
-  const ask = inboxIssue("ask-a", "CORE-1", "Original question");
-  const keys = Array.from({ length: 16 }, (_, index) => `CORE-${index + 2}`);
-  const changed = { ...ask, question: `Read ${keys.join(" ")}` };
-  const getInbox = spyOn(api, "getInbox").mockResolvedValueOnce([ask]).mockResolvedValue([changed]);
-  const getAsk = mockAskReads([ask]);
-  const getIssue = mockIssueReads();
-  const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
-    documents: [],
-    key,
-    project: "CORE",
-    status: "in_progress",
-    title: `Issue ${key}`,
-  }));
-  const getBatches = spyOn(api, "getReferenceReads");
-  const { queryClient, unmount } = renderInbox();
-  try {
-    await waitFor(() => expect(shortRow(ask.id)).toHaveTextContent("Original question"));
-    await act(async () =>
-      queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
-    );
-    const read = keys.map((key) => `/api/v1/issues/${key}/summary`);
-    await waitFor(() =>
+test.each(["page", "drawer"])(
+  "the Inbox %s batches a changed row's issue summaries",
+  async (layout) => {
+    const ask = inboxIssue("ask-a", "CORE-1", "Original question");
+    const keys = Array.from({ length: 16 }, (_, index) => `CORE-${index + 2}`);
+    const changed = { ...ask, question: `Read ${keys.join(" ")}` };
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce([ask])
+      .mockResolvedValue([changed]);
+    const getAsk = mockAskReads([ask]);
+    const getIssue = mockIssueReads();
+    const getSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: `Issue ${key}`,
+    }));
+    const getBatches = spyOn(api, "getReferenceReads");
+    const { queryClient, unmount } = renderInbox("/", { pane: layout === "page" });
+    try {
+      await waitFor(() => expect(shortRow(ask.id)).toHaveTextContent("Original question"));
+      await act(async () =>
+        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
+      );
+      const read = keys.map((key) => `/api/v1/issues/${key}/summary`);
+      await waitFor(() =>
+        expect(
+          keys.every(
+            (key) => queryClient.getQueryState(["issue-summary", key])?.status === "success"
+          )
+        ).toBe(true)
+      );
+      const batches = getBatches.mock.calls
+        .map(([paths]) => paths.filter((path) => read.includes(path)))
+        .filter((paths) => paths.length > 0);
+      expect(batches).toEqual([read]);
       expect(
-        keys.every((key) => queryClient.getQueryState(["issue-summary", key])?.status === "success")
-      ).toBe(true)
-    );
-    const batches = getBatches.mock.calls
-      .map(([paths]) => paths.filter((path) => read.includes(path)))
-      .filter((paths) => paths.length > 0);
-    expect(batches).toEqual([read]);
-    expect(
-      shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-2"]')
-    ).not.toBeNull();
-  } finally {
-    unmount();
-    getBatches.mockRestore();
-    getSummary.mockRestore();
-    getIssue.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
+        shortRow(ask.id).querySelector('[data-dispatch-ref="dispatch://CORE-2"]')
+      ).not.toBeNull();
+    } finally {
+      unmount();
+      getBatches.mockRestore();
+      getSummary.mockRestore();
+      getIssue.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
   }
-});
+);
 
 test("a short Inbox row shares one plain projection between its control and preview title", async () => {
   const ask = inboxIssue("ask-a", "CORE-1", "Compare with CORE-2");
