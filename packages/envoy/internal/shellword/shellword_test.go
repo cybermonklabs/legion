@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 func TestWordReadsBackAsItself(t *testing.T) {
@@ -27,7 +29,7 @@ func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 	const account = "operator@example.test"
 	dir := t.TempDir()
 	script := "#!/bin/sh\nprintf '%s\\000' \"$CLOUDSDK_CORE_ACCOUNT\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "agent-secrets"), []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "agent-secrets"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
