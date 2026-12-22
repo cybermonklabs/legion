@@ -742,7 +742,10 @@ text, so a log store such as Cloud Logging keeps its fields. A reading costs eac
 one REST core call, and one more when the server lists the installation's repositories again: at
 its first reading, and after GitHub no longer has the repository it read before. It holds:
 
-- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `program` (`dispatch`), `process` (the server's host name), `process_started_at` (when the
+  server's process started, in RFC 3339 with nanoseconds) and `project` (empty). A restarted
+  server keeps its host name and counts its own calls from zero again, so `process` and
+  `process_started_at` together name one run; a `github_rate_conflict` line carries both too.
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
@@ -780,6 +783,8 @@ its first reading, and after GitHub no longer has the repository it read before.
   The account link's calls (`githuboauth`) count in neither own count: GitHub charges none of them
   to an installation, since its `/user` read spends the person's own limit and its token requests
   and revocation the App's OAuth client's.
+  The first counted call from each code path that names no kind logs a JSON `github_call_untagged`
+  warning with the request's method, path, installation and caller stack.
 - `graphql_points_own` and `graphql_points_bound`: the GraphQL points of this server's own calls
   since the counter's last reset, by the part of Dispatch that made them. `graphql_points_own`
   holds the measured points: how far each answer raised GitHub's used count over the largest that
@@ -1152,11 +1157,16 @@ The actual-server proofs and their controls are documented in the [scenario proo
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything.
+Dispatch applies required database migrations before it serves.
 Servers starting together take turns, so a migration runs once.
-Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
-When something holds the table longer, the start fails and names the migration and
-what it waited on; end the holder, or let it finish, and start again.
+If a required migration gives up waiting for a lock, startup fails and logs the migration and its blocker.
+The [operating limits reference](/legion/dispatch/reference/limits/) lists the lock timeouts.
+
+The optional indexes for unread threads, dismissed threads, and the Legion facts tree walk build after the server starts serving.
+While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
+A failed build leaves its migration pending and does not prevent the other builds.
+Do not start a release that defers these indexes while an earlier release is still building them during startup.
+Before rolling back to a release that builds them at startup, wait until all three migration versions are recorded.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
