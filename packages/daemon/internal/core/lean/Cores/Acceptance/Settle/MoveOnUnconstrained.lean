@@ -61,18 +61,18 @@ def stopOut : Stepping :=
 
 /-- Along any chain from `enterCase`, `x` moves on to place 2: the chain is the copy's settle. -/
 theorem chain_enters (A : Stepping) (h : SettleChain enterCase A) : (A.s.tasks.getD 0 default).«at» = 2 := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl rfl rfl h]
   exact enter_facts.2.2.1
 
 theorem not_entered (A : Stepping) (hA : (A.s.tasks.getD 0 default).«at» ≠ 2) :
     ¬ AttestationsSettled enterCase A ∧ ¬ SettleMovesFor (patched enterCase A) := by
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hA (chain_enters A (hr rfl rfl).2)
+    exact hA (chain_enters A (hr rfl rfl rfl).2)
   · have hb := h enterCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hA (chain_enters A (hr rfl rfl).2)
+    exact hA (chain_enters A (hr rfl rfl rfl).2)
 
 /-- `stayOut`, which leaves `x` at place 1, is no settle. -/
 theorem stayOut_is_not_a_settle :
@@ -109,7 +109,7 @@ theorem firstOnly_facts :
 /-- Along any chain from `twoCase`, `y` moves past its last place and waits for nothing: the chain is the copy's
 settle. -/
 theorem chain_moves_second (A : Stepping) (h : SettleChain twoCase A) : (A.s.tasks.getD 1 default).wait = "" := by
-  rw [chain_is_the_copy (by decide) rfl rfl h]
+  rw [chain_is_the_copy (by decide) rfl rfl rfl h]
   decide +kernel
 
 /-- `firstOnlyOut`, which leaves `y` waiting, is no settle. -/
@@ -118,11 +118,11 @@ theorem firstOnlyOut_is_not_a_settle :
   have hw : (firstOnlyOut.s.tasks.getD 1 default).wait ≠ "" := by decide +kernel
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hw (chain_moves_second _ (hr rfl rfl).2)
+    exact hw (chain_moves_second _ (hr rfl rfl rfl).2)
   · have hb := h twoCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hw (chain_moves_second _ (hr rfl rfl).2)
+    exact hw (chain_moves_second _ (hr rfl rfl rfl).2)
 
 /-- `completeCase`'s task made done, as the rule says, with an open of an obligation the copy never emits. -/
 def junkOut : Stepping :=
@@ -148,11 +148,11 @@ theorem junkOut_is_not_a_settle :
     rcases hf _ (by rw [hl']; exact List.mem_singleton_self _) with h | h <;> exact absurd h (by decide)
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
   · have hb := h completeCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact key (hr rfl rfl).2
+    exact key (hr rfl rfl rfl).2
 
 /--
 info: 'Workflow.Acceptance.Settle.MoveOnUnconstrained.stayOut_is_not_a_settle' depends on axioms: [propext,

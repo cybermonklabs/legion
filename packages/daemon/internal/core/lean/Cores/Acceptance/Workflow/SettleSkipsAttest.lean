@@ -54,7 +54,7 @@ theorem skip_fails_settle_passes :
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   obtain ⟨hK, -, -, -, hid, m, -, -, hr⟩ := hA
   have hAc : A = settleAttestations { s := SettleFrame.soloCase.s, effects := [], «at» := 300 } :=
-    chain_is_the_copy (by decide) rfl rfl (hr rfl rfl).2
+    chain_is_the_copy (by decide) rfl rfl rfl (hr rfl rfl rfl).2
   have hAw : (A.s.tasks.getD 0 default).wait = "" := by
     rw [hAc]
     decide +kernel

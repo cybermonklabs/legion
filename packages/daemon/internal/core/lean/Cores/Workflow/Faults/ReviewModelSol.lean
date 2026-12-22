@@ -50,29 +50,33 @@ theorem copy_returns :
 /-- `endOnly` owes no start at the destination. -/
 theorem endOnly_refused : ¬ ReturnRule endOnly := by
   intro h
-  have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.2.1
-  exact absurd this (by decide)
+  have hback := h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+  simp only [fixing_goesOn, Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd hback.2.2.1 (by decide)
 
 /-- `noOp` does not raise the pass of a failed fix. -/
 theorem noOp_refused : ¬ ReturnRule noOp := by
   intro h
-  have := (h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
-  exact absurd this (by decide)
+  have hback := h fixing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+  simp only [fixing_goesOn, Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd hback.2.1 (by decide)
 
 /-- `ignoreNonFix` does not return a failed tester. -/
 theorem ignoreNonFix_refused : ¬ ReturnRule ignoreNonFix := by
   intro h
-  have := (h testerFailing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))).2.1
-  exact absurd this (by decide)
+  have hback := h testerFailing 0 0 default "" default default (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide) (fun h => absurd h (by decide))
+  simp only [show goesOn testerFailing.s (testerFailing.s.tasks.getD 0 default) 0 = false from rfl,
+    Bool.false_eq_true, ↓reduceIte] at hback
+  exact absurd hback.2.1 (by decide)
 
 /-- info: 'Workflow.Faults.ReviewModelSol.copy_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms copy_returns
 /-- info: 'Workflow.Faults.ReviewModelSol.endOnly_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms endOnly_refused
-/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.ReviewModelSol.noOp_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms noOp_refused
 /--
 info: 'Workflow.Faults.ReviewModelSol.ignoreNonFix_refused' depends on axioms: [propext, Classical.choice, Quot.sound]

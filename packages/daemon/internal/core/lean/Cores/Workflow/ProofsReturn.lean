@@ -901,7 +901,7 @@ def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   else p
 
 theorem returnLacking_eq (st : Stepping) :
-    returnLacking st = if (!st.s.attests || st.s.lingers) = true then st
+    returnLacking st = if (!st.s.attests || st.s.lingers || st.s.outOfWorkflow) = true then st
       else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (lackingStep st.s t p))) := by
   unfold returnLacking
   simp only [Id.run_bind, Id.run_pure]
@@ -914,6 +914,9 @@ theorem returnLacking_eq (st : Stepping) :
       · rfl
       · rw [← returnInput_moved]
     · split <;> rfl
+
+theorem returnLacking_idle_backlog (st : Stepping) (h : st.s.outOfWorkflow = true) : returnLacking st = st := by
+  simp [returnLacking_eq, h]
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
 tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead

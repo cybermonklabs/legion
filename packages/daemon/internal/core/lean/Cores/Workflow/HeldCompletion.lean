@@ -670,10 +670,10 @@ def mergedIntoIssueWords : String :=
     "If h7 holds your work, complete again with a report whose head is h7; otherwise open a pull request of the task's branch to its base and complete again."
 
 /-- The refusal's words at a pull request merged at `h7` to main: the implementer tells its architect what `h7` lacks,
-which stops the task with stop_task and gives a plan version with a new task in its place. -/
+which adds a task in a later plan version, and the implementer completes `a` again at `h7`. -/
 def mergedToMainWords : String :=
   "pull request o/r#42 of task a is merged at head h7, not at this completion's commit h2, so this completion cannot move the task; nothing was recorded. " ++
-    "If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it stops task a with stop_task, then gives a plan version with a new task in its place for that work."
+    "If h7 holds your work, complete again with a report whose head is h7; otherwise tell your architect what h7 lacks: it adds a new task for that work in a later plan version, and you complete task a again with a report whose head is h7."
 
 /-- Merged at another head (LEGION 2026-12-18 15:40Z): into another issue's branch or into the issue's base, the
 completion at `h2` is refused 409 HANDOFF_NO_PULL_REQUEST with words that name the merged head `h7` and the route that

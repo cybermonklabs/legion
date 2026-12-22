@@ -12,8 +12,8 @@ statement word for word). `settle_passes` reads each pass of its first pass as `
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
 of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`, `settle_moves_iff`).
-These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. Where the plan does not attest
-or the tree lingers, the relation names its output, the input.
+These read the settle's pass; `ReportRuleSettle.settleRepeatsTo_iff` fixes the repeat. With no attestation, a lingering
+tree, or a backlogged issue, the relation names its output: the input.
 Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
@@ -65,7 +65,7 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 /-- `settle_moves`' relation fixes its output: two outputs of one input are one. -/
 theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' : MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  by_cases h : st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true
   · exact (hA.1 h).trans (hA'.1 h).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
@@ -74,10 +74,14 @@ theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' 
     have hl : st.s.lingers = false := by
       cases hx : st.s.lingers
       · rfl
-      · exact absurd (Or.inr hx) h
+      · exact absurd (Or.inr (Or.inl hx)) h
+    have hactive : st.s.outOfWorkflow = false := by
+      cases hx : st.s.outOfWorkflow
+      · rfl
+      · exact absurd (Or.inr (Or.inr hx)) h
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact chain_determines (hr ha hl).2 (hr' ha hl).2
+    exact chain_determines (hr ha hl hactive).2 (hr' ha hl hactive).2
 
 /-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's pass (`settlePass`). -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
@@ -188,9 +192,9 @@ def OldSettleChain (st A : Stepping) : Prop :=
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → OldSettleStep st k (X k) (X (k + 1))) ∧ RoundsFrame st (X 0)
 
-/-- `settle_moves`' relation before the restatement. -/
+/-- The settle relation before its restatement, with the same backlog guard as `MovesBody`. -/
 def OldMovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    ((st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -201,7 +205,7 @@ def OldMovesBody (st out : Stepping) : Prop :=
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
            (holdable (st.s.tasks.getD j default) = true ∧
             out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true → st.s.lingers = false → st.s.outOfWorkflow = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
 
@@ -353,8 +357,8 @@ theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
 theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
   obtain ⟨h1, h2, h3, h4, m, hm, hall, hr⟩ := h
-  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl =>
-    ⟨fun j hj => oldRule_of ((hr ha hl).1 j hj), oldChain_of (hr ha hl).2⟩⟩
+  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl hactive =>
+    ⟨fun j hj => oldRule_of ((hr ha hl hactive).1 j hj), oldChain_of (hr ha hl hactive).2⟩⟩
 
 /-- Every output of `AttestationsSettled` is an output of it before the restatement. -/
 theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) : OldSettled st A :=
@@ -394,14 +398,14 @@ abbrev carried0 (st : Stepping) : Handoff :=
     (stepRow st.s (st.s.tasks.getD 0 default))
 
 /-- An input with one task, running and waiting for attestation, that the rounds leave as it is and that moves on by
-the rule where no merge's gate is read, on an attesting plan whose tree does not linger. -/
+the rule where no merge's gate is read, on an attesting plan whose tree does not linger and whose issue is active. -/
 def OneMove (st : Stepping) : Prop :=
   st.s.attests = true ∧ st.s.lingers = false ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
     ¬ Rejoins st.s (st.s.tasks.getD 0 default) ∧
-    (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default
+    (settleAt st 0).s.tasks.getD 0 default = st.s.tasks.getD 0 default ∧ st.s.outOfWorkflow = false
 
 instance (st : Stepping) : Decidable (OneMove st) := by unfold OneMove; infer_instance
 
@@ -415,7 +419,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
-  obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
+  obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX, hactive⟩ := hO
   have hlenA : A.s.tasks.length = 1 := by
     have := congrArg List.length hids
     simp only [List.length_map] at this
@@ -424,10 +428,11 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     unfold OldMovedStep
     dsimp only
     exact ⟨fun _ => ⟨B, hAF, hB, hMF⟩, fun h => absurd h hng⟩
-  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ => ⟨fun j hj => ?_, ?_⟩⟩
-  · rcases h with h | h
+  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ _ => ⟨fun j hj => ?_, ?_⟩⟩
+  · rcases h with h | h | h
     · rw [ha] at h; cases h
     · rw [hl] at h; cases h
+    · rw [hactive] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
       exact Or.inr (Or.inr (Or.inl ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩))
@@ -995,7 +1000,7 @@ theorem solo_rejects :
     simp only [List.length_append] at this
     exact List.eq_nil_of_length_eq_zero (by omega)
   subst hm'
-  obtain ⟨f, hf, -⟩ := (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  obtain ⟨f, hf, -⟩ := (((hr rfl rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd hf (by simp)
 
 /-- `SoloShape` rejects the copy's output with other runs. -/

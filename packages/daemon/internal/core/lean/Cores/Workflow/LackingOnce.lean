@@ -799,19 +799,20 @@ theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb
   exact ⟨ht'.trans hm.1, hp'.trans hm.2⟩
 
 /-- What the last pass's cases read of the other tasks and of the state: `sb` is `sa` with some tasks lowered or held,
-the same plan, tree, evidence, and every run of `sa` standing at its task and place. -/
+the same attestation, linger and backlog flags and evidence, and every run of `sa` standing at its task and place. -/
 structure Low (sa sb : State) : Prop where
   tasks : LowerLe sa.tasks sb.tasks
   attests : sb.attests = sa.attests
   lingers : sb.lingers = sa.lingers
   evidence : sb.evidence = sa.evidence
   runs : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place
+  outOfWorkflow : sb.outOfWorkflow = sa.outOfWorkflow
 
 /-- A task the last pass returns on `sb` it returns on `sa`. -/
 theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : returnsLacking sb t = true) :
     returnsLacking sa t = true := by
   unfold returnsLacking at hl ⊢
-  rw [h.attests, h.lingers] at hl
+  rw [h.attests, h.lingers, h.outOfWorkflow] at hl
   simp only [Bool.and_eq_true, Bool.or_eq_true] at hl ⊢
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
@@ -823,7 +824,7 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
     rejoinsUnread sa t = true := by
   unfold rejoinsUnread at hl ⊢
-  rw [h.attests, h.lingers] at hl
+  rw [h.attests, h.lingers, h.outOfWorkflow] at hl
   simp only [Bool.and_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
   exact ⟨hA, unreadable_low h.tasks h.evidence h.runs t hu⟩
@@ -924,12 +925,13 @@ theorem lacking_task (st : Stepping) (hc : Contract st.s) (j : Nat) :
     have h1 : (returnLacking st).s.tasks.length ≤ j := by rw [hKD.2.2.2.1]; omega
     simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none h1, List.getElem?_eq_none (Nat.le_of_not_lt hj)]
 
-/-- The last pass's output is its input with some tasks lowered or held, the same plan, tree and evidence, and every
-run of the input standing at its task and place. -/
+/-- The last pass's output is its input with some tasks lowered or held. It keeps the attestation, linger and backlog
+flags and evidence, and every run of the input stands at its task and place. -/
 theorem lacking_low (st : Stepping) (hc : Contract st.s) : Low st.s (returnLacking st).s := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   have hK := SettleKeeps.Kept.returnLacking (SettleKeeps.Kept.refl st)
-  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hK.2.2.2.1, hKD.2.2.1, RunsAt.returnLacking (RunsAt.refl st)⟩
+  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hK.2.2.2.1, hKD.2.2.1,
+    RunsAt.returnLacking (RunsAt.refl st), hK.2.2.2.2.2.1⟩
   rcases lacking_task st hc j with h | ⟨h, -, -⟩ | ⟨h, -, -⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl h)

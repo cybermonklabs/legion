@@ -12,7 +12,7 @@ functions a report's taken path calls around its entries:
 - `moveOn_keeps`: the pass is recorded, the merge's gate read and the task either held for its attestation, ended, or
   entered at its next place;
 - `returnInput_keeps`, `returnInputs_keeps`, `returnAttested_keeps`, `returnWork_keeps`: a fail returns the failed
-  inputs, each entered at its last implementing place, or the task itself to the place it returns to;
+  inputs to their last implementing place, or it enters the reporting task forward or at its return place;
 - `settleRound_keeps`: the review round rejects (a return), approves (a move on) or tells.
 
 Every change in between writes no occupant and starts nothing: its tasks are the input's or alike to them
@@ -776,8 +776,8 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
   · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 
-/-- A fail's return keeps the invariant: the failed inputs returned, or the task entered at the place it returns
-to. -/
+/-- A fail keeps the invariant: the failed inputs return, or the reporting task enters forward or at its
+return place. -/
 theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (returnWork st ti returnTo carried reason ended worked).s := by
@@ -791,6 +791,11 @@ theorem returnWork_keeps (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
   · have hP : P = st := hF rfl
     subst hP
     simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ false carried reason ended)
+      · rw [C5Reach.mootOwed_tasks]; exact hti
+      · rw [C5Reach.mootOwed_tasks]
+      · exact (calm_keeps (StartAgentMove.mootOwed_calm _ _ _) h).but _
     split
     · exact h
     · refine keeps_emit _ (move_entry_inv _ ti _ ?_ ?_ ?_ true carried reason ended)

@@ -140,7 +140,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
 
 /-- `settlePass` (`Step.lean`), the copy's one pass, over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let mut st := finishAttested st
   let settled := st.s

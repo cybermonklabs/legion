@@ -96,7 +96,7 @@ task verifies, held waiting for that verifying (`verifyingHeld`), or moved on; a
 steps from the tasks the rounds leave (`SettleAttest.SettleStep`). -/
 def AttestationsSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧
-  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
+  ((st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true) → A = st) ∧
   A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
   ∃ m, A.effects = st.effects ++ m ∧
     (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -107,7 +107,7 @@ def AttestationsSettled (st A : Stepping) : Prop :=
                     (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
          (holdable (st.s.tasks.getD j default) = true ∧
           A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
-    (st.s.attests = true → st.s.lingers = false →
+    (st.s.attests = true → st.s.lingers = false → st.s.outOfWorkflow = false →
       (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleAttest.SettleChain st A)
 
@@ -159,10 +159,10 @@ theorem AttestationsRepeated.ids {st A : Stepping} (h : AttestationsRepeated st 
   h.rel (fun a b => b.s.tasks.map (·.id) = a.s.tasks.map (·.id)) (fun _ => rfl)
     (fun _ _ _ h1 h2 => h2.trans h1) fun _ _ hs => hs.2.2.2.2.1
 
-/-- On a plan that does not attest, or a tree that lingers, `AttestationsRepeated` names its input: a pass changes
-nothing there, so the chain has no pass. -/
+/-- On a plan that does not attest, a tree that lingers, or an issue out of workflow, `AttestationsRepeated` names
+its input: a pass changes nothing there, so the chain has no pass. -/
 theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st A)
-    (hi : st.s.attests = false ∨ st.s.lingers = true) : A = st := by
+    (hi : st.s.attests = false ∨ st.s.lingers = true ∨ st.s.outOfWorkflow = true) : A = st := by
   obtain ⟨k, X, -, h0, hk, hs, -⟩ := h
   cases k with
   | zero => rw [← hk, h0]
@@ -192,9 +192,9 @@ theorem AttestationsRepeated.last {st A : Stepping} (h : AttestationsRepeated st
 /-- Where the tasks' ids are distinct, `AttestationsSettled` names the copy's pass. -/
 theorem settled_eq_pass {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h : AttestationsSettled x y) :
     y = settlePass x := by
-  by_cases hi : x.s.attests = false ∨ x.s.lingers = true
+  by_cases hi : x.s.attests = false ∨ x.s.lingers = true ∨ x.s.outOfWorkflow = true
   · rw [h.2.1 hi]
-    exact (SettleFrame.pass_idle x hi).symm
+    exact ((settle_moves x hN).1 hi).symm
   · have ha : x.s.attests = true := by
       cases hx : x.s.attests
       · exact absurd (Or.inl hx) hi
@@ -202,9 +202,13 @@ theorem settled_eq_pass {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h
     have hl : x.s.lingers = false := by
       cases hx : x.s.lingers
       · rfl
-      · exact absurd (Or.inr hx) hi
+      · exact absurd (Or.inr (Or.inl hx)) hi
+    have hactive : x.s.outOfWorkflow = false := by
+      cases hx : x.s.outOfWorkflow
+      · rfl
+      · exact absurd (Or.inr (Or.inr hx)) hi
     obtain ⟨-, -, -, -, -, _m, -, -, hr⟩ := h
-    exact SettleAttest.chain_is_the_copy hN ha hl (hr ha hl).2
+    exact SettleAttest.chain_is_the_copy hN ha hl hactive (hr ha hl hactive).2
 
 /-- Where the tasks' ids are distinct, `AttestationsRepeated` names the copy's settle of the attestations: each pass is
 the copy's (`settled_eq_pass`), and the chain ends at the first pass that changes nothing. -/
@@ -240,7 +244,7 @@ rule makes it done. -/
 theorem identity_does_not_settle :
     ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
   rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-  have hA := ((hr rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
+  have hA := ((hr rfl rfl rfl).1 0 (by decide)).1 rfl (by decide +kernel)
   have h1 := congrArg Task.state hA
   exact absurd h1 (by decide)
 

@@ -74,11 +74,11 @@ theorem keepOut_is_not_a_settle :
   have hk : keepOut.s.owed ≠ [] := by decide
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact hk (chain_moots keepOut (hr rfl rfl).2)
+    exact hk (chain_moots keepOut (hr rfl rfl rfl).2)
   · have hb := h rejoinOwedCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact hk (chain_moots keepOut (hr rfl rfl).2)
+    exact hk (chain_moots keepOut (hr rfl rfl rfl).2)
 
 /--
 info: 'Workflow.Acceptance.Settle.RejoinKeepsOwed.keepOut_is_not_a_settle' depends on axioms: [propext,

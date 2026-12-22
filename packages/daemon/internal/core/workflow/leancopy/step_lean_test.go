@@ -3063,6 +3063,19 @@ func stepCases() []stepCase {
 
 	testerPass := caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
 	testerFail := caseReport("tester-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
+	selfAttesting := caseAt(0, false)
+	selfAttesting.Attests = true
+	selfAttesting.Tasks = []workflow.Task{{ID: "a", At: 1, State: workflow.TaskRunning, Line: []workflow.LineStep{
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting, Attests: true},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Type: workflow.TypeImplementation, Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting, Attests: true},
+	}}}
+	selfAttesting.Runs = []workflow.Run{caseRun("a", 1, workflow.Tester, 1)}
+	selfAttesting.Rows, selfAttesting.Applied = nil, nil
+	backloggedLacking := lackingReadHead(workflow.PullRequestOpen)
+	backloggedLacking.OutOfWorkflow = true
+	backloggedMerged := mergedUnreadHead()
+	backloggedMerged.OutOfWorkflow = true
 
 	failA := caseReport("c-fail", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
 	failA.Task, failA.Commit, failA.FailedTasks = "c", "c1", []string{"a"}
@@ -3564,6 +3577,35 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			name:   "first_self_attesting_step_fails_and_goes_on",
+			start:  selfAttesting,
+			events: []workflow.Event{workflow.NewReport(200, testerFail)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 2 || a.Pass != 0 || a.State != workflow.TaskRunning || a.Wait != "" {
+					t.Fatalf("failed self-attesting step: task a at %d pass %d state %q wait %q; want running at 2 with no return counted",
+						a.At, a.Pass, a.State, a.Wait)
+				}
+				owes, ends := 0, 0
+				for _, e := range effects[0] {
+					switch e.Kind {
+					case workflow.EffectOweTask:
+						owes++
+						if e.Owe.Role != workflow.Implementer || e.Owe.Place != 2 || e.Owe.MovedBack {
+							t.Fatalf("next task = %+v; want the implementer at 2, not moved back", e.Owe)
+						}
+					case workflow.EffectEndStep:
+						ends++
+						if e.Step.Role != workflow.Tester || e.Step.Place != 1 || e.Step.Result != workflow.ResultFailed || e.Step.ReturnedTo != 0 {
+							t.Fatalf("ended run = %+v; want tester at 1 failed, returning nowhere", e.Step)
+						}
+					}
+				}
+				if owes != 1 || ends != 1 {
+					t.Fatalf("got %d starts and %d ended runs; want one each", owes, ends)
+				}
+			},
+		},
+		{
 			// cybermonklabs/legion#9982, the copy's Witnesses/OwnHeadRead.lean merged_head_is_read: c passed at
 			// head-c, its pass carrying its join's input a@head-a, its pull request merged at head-c, and no read
 			// of head-c. A merge proves no head: the settle keeps c passed and asks the read.
@@ -3588,6 +3630,28 @@ func stepCases() []stepCase {
 				wantKinds(t, "the settle of a head whose read lacks an input", effects[0], workflow.EffectOweTask, workflow.EffectOpen)
 				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.Pass != 1 {
 					t.Fatalf("the settle left c %s at Pass %d; want it returned, running at Pass 1", c.State, c.Pass)
+				}
+			},
+		},
+		{
+			name:   "backlog_leaves_read_lacking_task_passed",
+			start:  backloggedLacking,
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "settle in backlog", effects[0])
+				if !reflect.DeepEqual(states[0], backloggedLacking) {
+					t.Fatalf("settle moved a read-lacking task in backlog: %+v", states[0].Tasks)
+				}
+			},
+		},
+		{
+			name:   "backlog_does_not_ask_for_merged_head_read",
+			start:  backloggedMerged,
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				wantKinds(t, "settle of a merged head in backlog", effects[0])
+				if !reflect.DeepEqual(states[0], backloggedMerged) {
+					t.Fatalf("settle changed a merged task in backlog: %+v", states[0].Tasks)
 				}
 			},
 		},

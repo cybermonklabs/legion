@@ -13,8 +13,8 @@ function of the copy keeps it (`KeepsPast.f` for each function `f`, through its 
   test, `passAttested`'s gate), so it takes that as `ha`;
 - a move on (`moveOn`) makes its task done only past its line (`doneState`, `Step.lean:290`), and moves it one place on
   only where it does not stand past its line, so a done task it moves was done where the reference says so;
-- a return of the step's own task (`returnWork`) writes it at an earlier place, keeping its state: it takes `hst`,
-  that the task, where done, is done in the reference or the plan attests.
+- a return of the step's own task (`returnWork`) can enter it at the next place or at its return
+  place, keeping its state: `hst` says that if the task is done, it is done in the reference or the plan attests.
 
 The statement over every step is `DoneKeptStep.lean`.
 -/
@@ -792,8 +792,8 @@ theorem KeepsPast.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsPast a) htells fun _ _ p hp => KeepsPast.returnInputStep hp
 
-/-- A return of the step's own task `ti`, which stands in the list and, where done, is done where the reference says so
-(`hst`): it writes the task at an earlier place, keeping its state, where the attested work claims nothing. -/
+/-- The failed step's task enters forward or at its return place without changing state. If it is done,
+`hst` says it is done in the reference or the plan attests. -/
 theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
@@ -804,8 +804,8 @@ theorem KeepsPast.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
   ok_unfold [Workflow.returnWork]
   repeat' kp_step
   all_goals
-    rename_i hret _
-    have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (by simpa using hret)
+    have hret : ¬ (Workflow.returnAttested x ti c).1 = true := by assumption
+    have he : (Workflow.returnAttested x ti c).2 = x := returnAttested_false (Bool.of_not_eq_true hret)
     first
       | exact TaskPast.strict (hr.task ti) rfl rfl (by rw [he]; exact hst)
       | (show TaskPast a.s (taskIndex a.s.tasks _).1 _
@@ -855,7 +855,12 @@ theorem attests_of_guard {s : State} (h : ¬ ((!s.attests || s.lingers) = true))
 theorem KeepsPast.settlePass {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settlePass x) := by
   ok_unfold [Workflow.settlePass]
   repeat' kp_step
-  all_goals exact attests_of_guard (by assumption)
+  all_goals
+    apply attests_of_guard
+    intro hg
+    apply (show ¬ ((!x.s.attests || x.s.lingers || x.s.outOfWorkflow) = true) from by assumption)
+    simp only [Bool.or_eq_true] at hg ⊢
+    exact Or.inl hg
 
 /-- The settle of the attestations: its pass, again until a pass is quiet. -/
 theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :

@@ -412,9 +412,15 @@ def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Step
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
   return (true, st)
 
+/-- Go's `goesOn`: a failed self-attesting step with no earlier implementation goes on
+when the report names no return place. -/
+def goesOn (s : State) (t : Task) (returnTo : Int64) : Bool :=
+  s.attests && returnTo == 0 && implements t && isStepPlace t t.«at» &&
+    (stepAt t t.«at»).1.attests && returnTarget t == 0
+
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
 names a step; else the first step before it of the type implementation (`returnTarget`); else the step
-itself, which runs again. -/
+itself, which runs again if it does not go on. -/
 def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
   if returnTo > 0 then returnTo
   else
@@ -422,8 +428,9 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     if target != 0 then target else t.«at»
 
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
-is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
-own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
+is mooted, no longer wanted, before the return writes it (`leftFrom`). A step that goes on moots its old place
+and enters the next one without counting a return. A step run again at its own place leaves nothing; its entry
+withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
@@ -434,6 +441,12 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  if goesOn st.s t returnTo then
+    st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+    t := { t with wait := "", «at» := t.«at» + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := enter st t false carried reason ended
+    return (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
   let target := returnPlace t returnTo
   if target == 0 then
     return st
@@ -559,9 +572,9 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
 /-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
 then, over the tasks the finish left, each stale join rejoined, and each wait for attestation whose work stands moved
 on (its merge's gate read on the way), or rejoined where the task implements nothing and its work was rejected, its
-reviewer's row holds no report on this join, or its join is no longer current. -/
+reviewer's row holds no report on this join, or its join is no longer current. A backlogged issue stays as it was. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -1136,9 +1149,9 @@ and waits for attestation at the merge's gate, which has not merged it, and `t` 
 head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
 implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
 decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). While a task verifies
-the pass holds such a task instead (`returnLacking`). -/
+the pass holds such a task instead (`returnLacking`). An issue in backlog returns no task. -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !s.outOfWorkflow && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t)
 
@@ -1150,9 +1163,9 @@ passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its ga
 read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
 asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
 which joins again such a task at its gate too). While a task verifies `rejoinAttester` holds such a task
-instead. -/
+instead. An issue in backlog rejoins no task. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !s.outOfWorkflow && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
@@ -1177,9 +1190,9 @@ can read; a task that merges reaches the merge's gate again only through a read 
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
 stands as merged at the merge's gate. While a task of `s0` verifies (`aTaskVerifies`), the pass returns and rejoins
 nothing: each task it would return or rejoin stays where it stands, and a passed one, or one that waits for its
-attestation, records the verifying it waits for (`waitVerifying`; LEGION's rule and ruling (a)). -/
+attestation, records the verifying it waits for (`waitVerifying`). A backlogged issue returns and rejoins nothing. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let s0 := st.s
   let mut st := st

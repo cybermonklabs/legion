@@ -23,7 +23,7 @@ open Workflow Workflow.SettleAttest Workflow.FirstJoinRules
 /-- `Step.lean`'s `settlePass` without the `RejoinsUnjoined` clause, its comments dropped: a task waiting for
 attestation whose work does not stand is skipped, whatever its joined head. -/
 def passBefore (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests || st.s.lingers || st.s.outOfWorkflow then
     return st
   let mut st := finishAttested st
   let settled := st.s
@@ -100,7 +100,7 @@ theorem never_rejoined (n : Nat) :
 theorem refutes : ¬ UnjoinedIn passBefore := by
   intro h
   obtain ⟨hR, -, -, hP, -⟩ := control
-  have e := ((h fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)).1
+  have e := ((h fjCase fj_ids rfl rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)).1
   rw [hP] at e
   have := congrArg Task.wait e
   exact absurd this (by decide +kernel)
