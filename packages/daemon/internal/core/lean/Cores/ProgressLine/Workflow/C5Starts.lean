@@ -755,6 +755,11 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
   rw [_root_.ProgressLine.Workflow.clearRejoinedRound_frame]
   exact h
 
+theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' keeps_step
+
 theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
