@@ -204,6 +204,7 @@ func TestDispatchPodWithoutOutsideInputsIsUnchanged(t *testing.T) {
 		{dispatchIAPGolden, dispatchIAPArgs},
 		{dispatchStreamsOperatorMadeGolden, dispatchArgsWith(setStreamsOperatorMade)},
 		{dispatchServiceIdentityGolden, dispatchServiceIdentityArgs},
+		{dispatchEventStoreGolden, dispatchArgsWith(setEventStore)},
 	}
 	committed, err := filepath.Glob("testdata/dispatch-pod*.golden")
 	require.NoError(t, err)

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -17,11 +16,14 @@ import (
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// without making network calls under the project barrier or resetting any agent's branch. An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
-// (record.ReadInputsKey) and finishes without acting.
+// (record.ReadInputsKey) and finishes without acting. The read is of the task's joined head, the
+// head of its last own pass, a commit that does not change: where the task's branch or pull
+// request stands now does not fence it, and whether a pass at that head stands at the pull
+// request's head is the workflow core's to read (its carriedTo).
 func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBranch, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) error {
 	if !stored.TaskAttestations || task.JoinAttempt != payload.Attempt ||
 		!(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation) {
@@ -33,7 +35,6 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	var evidence []record.Attestation
 	var current bool
 	var starts int64
-	var mergedHead string
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		run, found, err := r.records.LatestRun(ctx, tx, issue.Key, task.Place.StepPlace(task.Task))
 		if err != nil {
@@ -48,17 +49,7 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 		starts = run.Ref.Starts()
 		evidence, err = r.records.Attestations(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		pr, err := r.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-		if err != nil {
-			return err
-		}
-		if pr != nil && pr.State == record.PullRequestMerged && pr.HeadSHA == task.JoinedHead {
-			mergedHead = pr.HeadSHA
-		}
-		return nil
+		return err
 	}); err != nil {
 		return err
 	}
@@ -69,21 +60,15 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		return nil
 	}
 	inputs, _ := stored.ReadInputs(task.Task, evidence)
+	if task.JoinedHead == "" {
+		return fmt.Errorf("task %s has no last-step pass whose head to read", task.Task)
+	}
+	head := task.JoinedHead
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
-	github, repo, err := r.branchClient(ctx, issue)
+	github, _, err := r.branchClient(ctx, issue)
 	if err != nil {
 		return err
-	}
-	head := mergedHead
-	if head == "" {
-		head, err = ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-	}
-	if task.JoinedHead == "" || head != task.JoinedHead {
-		return fmt.Errorf("task %s branch head %s has no last-step pass (last passed head %s)", task.Task, head, task.JoinedHead)
 	}
 	covered := make(map[string]string, len(inputs)+1)
 	for id, source := range inputs {
@@ -104,15 +89,6 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 		}
 	}
 	covered[record.HeadReadKey(task.Task)] = head
-	if mergedHead == "" {
-		now, err := ghbranch.Head(ctx, github, repo, task.BranchOf(issue.Key))
-		if err != nil {
-			return err
-		}
-		if now != head {
-			return fmt.Errorf("task %s moved from %s to %s during its ancestry read", task.Task, head, now)
-		}
-	}
 	snapshot, err := json.Marshal(inputs)
 	if err != nil {
 		return err

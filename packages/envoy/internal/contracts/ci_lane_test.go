@@ -220,8 +220,9 @@ func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 	if !maps.Equal(marker, want) {
 		t.Errorf("marker = %v, want %v", marker, want)
 	}
-	if !strings.HasPrefix(item.PayloadSummary, "workflow_run completed scrubbed-login-1/octo-repo: body left out") {
-		t.Errorf("summary = %q, want it to begin with the event, the action and the repository and say the body is left out", item.PayloadSummary)
+	if summary := item.PayloadSummary; !strings.HasPrefix(summary, "workflow_run completed scrubbed-login-1/octo-repo: ") ||
+		!strings.Contains(summary, " run 1000006 attempt 3 ") || !strings.Contains(summary, "; body left out, ") {
+		t.Errorf("summary = %q, want it to begin with the event, the action and the repository, name the run and its attempt, and say the body is left out", summary)
 	}
 }
 

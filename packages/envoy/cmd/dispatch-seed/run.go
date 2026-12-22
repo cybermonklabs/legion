@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -20,6 +21,13 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -60,7 +68,7 @@ type seedRun struct {
 	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
 	// records each primary document's count with the server's own writer, which stamps it with the
 	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
-	// counts no seeded issue again (docs.RecordTaskProgressMarkdown), and one without it with the
+	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
 	// statement of the releases before it, which writes the three count columns alone, at the
 	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
@@ -116,7 +124,11 @@ func (r *seedRun) startDraw() {
 // history's sessions write their events in the filler log (writeEvents), and its own tables follow
 // the log, whose filing events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
-	var err error
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
