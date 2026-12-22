@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const inputLimit = 64 << 20
@@ -29,30 +30,13 @@ func (e *statusError) Error() string {
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
-}
-
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	req, err := c.newRequest(ctx, method, path, body)
-	if err != nil {
-		return nil, nil, err
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, nil, requestFailed(method, req.URL.Path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var answer struct {
-			Message string `json:"message"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
-	}
-	return b, resp.Header, nil
+	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
+	// and each search while the shared search budget is spent, until the budget's reset (goal).
+	budget *goalBudget
+	// tokenCommand, when set, is goal's --github-token-command: it gives githubToken, and gives it
+	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
+	tokenCommand string
+	tokenRenewAt time.Time
 }
 
 // newRequest makes a GitHub request of method to path, a path under c.github or a whole URL, with
@@ -164,6 +148,26 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
+// nextLink is the rel="next" target of a GitHub Link header, "" where there is none. A target on
+// another host than base, the GitHub API the reading was given, is refused: the token goes only
+// there.
+func nextLink(header, base string) (string, error) {
+	for part := range strings.SplitSeq(header, ",") {
+		target, params, found := strings.Cut(strings.TrimSpace(part), ";")
+		if !found || !strings.Contains(params, `rel="next"`) {
+			continue
+		}
+		link := strings.Trim(strings.TrimSpace(target), "<>")
+		next, err := url.Parse(link)
+		api, apiErr := url.Parse(base)
+		if err != nil || apiErr != nil || next.Scheme != api.Scheme || next.Host != api.Host {
+			return "", fmt.Errorf("GitHub's next page link %s leaves %s", link, base)
+		}
+		return link, nil
+	}
+	return "", nil
+}
+
 // pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
 func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
 	var list []T
@@ -176,6 +180,37 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 		return nil
 	})
 	return list, err
+}
+
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
+// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
+func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
+	query := "repo:" + repo + " is:pr " + qualifiers
+	path := "/search/issues?q=" + url.QueryEscape(query)
+	var prs []pullRequest
+	for page := 1; ; page++ {
+		var result struct {
+			Total      int           `json:"total_count"`
+			Incomplete bool          `json:"incomplete_results"`
+			Items      []pullRequest `json:"items"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("%s&per_page=100&page=%d", path, page), &result); err != nil {
+			return nil, err
+		}
+		if result.Incomplete || result.Total > 1000 {
+			return nil, fmt.Errorf("pull-request search is incomplete (%d results)", result.Total)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("pull-request search page %d has no items", page)
+		}
+		prs = append(prs, result.Items...)
+		if len(prs) >= result.Total || len(result.Items) == 0 {
+			if len(prs) != result.Total {
+				return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), result.Total)
+			}
+			return prs, nil
+		}
+	}
 }
 
 func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {

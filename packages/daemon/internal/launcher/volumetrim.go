@@ -118,7 +118,8 @@ const (
 	volumeFaultLimit = 3
 	// volumeSettingsWait is how often a trimmer with no settings it can run asks for settings
 	// again (awaitSettings). It is no part of how fast an operator's change reaches the pod:
-	// the launcher redials once a second (reconnectDelay) and an acknowledgement is put in
+	// the launcher redials a second after its connection ends (reconnectDelay), and at most
+	// reconnectCap apart while the daemon stays away, and an acknowledgement is put in
 	// force the moment it arrives (manager.applyAck), so this is only how long a pod goes on
 	// guarding nothing after the settings it may run by are already in force — ten seconds
 	// against an interval that is sixty by default, and against a volume that took hours to
@@ -881,7 +882,7 @@ func (t *trimmer) intervalReading(set shimwire.LauncherVolumeTrim, left int) (vo
 // down (riseAt), so it costs at most 3 × ⌊(100 − A) / 5⌋ such notices, nine at the default high
 // mark of 85, besides its recovery episode's reports, which come at most one an hour. What fills
 // of a given shape cost a pod in a day, measured through this loop and those bounds, is in
-// docs/kubernetes.md, in the paragraph on `runtime.kubernetes.volume_trim` under "Configuration"
+// docs/kubernetes/configuration.md, in the paragraph on `runtime.kubernetes.volume_trim` under "Configuration"
 // of "Kubernetes runtime: the Go daemon on Agent Sandbox".
 func (t *trimmer) episodeOf(percent float64, set shimwire.LauncherVolumeTrim) {
 	// Marked before either line below is written, so a panic of that line leaves the volume

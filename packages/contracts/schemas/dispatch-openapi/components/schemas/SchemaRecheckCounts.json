@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "closed": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "live_window_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "passes": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "passes",
+    "closed",
+    "live_window_ms"
+  ],
+  "type": "object"
+}

@@ -21,20 +21,24 @@ A run whose two trees' migrations differ prints `VERDICT not-run` before any bui
 
 Each run of an arm starts its own PostgreSQL 18 with `initdb`, loaded with `shared_preload_libraries=pg_stat_statements`, and its own `nats-server -js` at `scripts/e2e/lib/live-daemon-proof.sh`'s pin.
 It sets `track_activity_query_size=65536` so `pg_stat_activity` retains the full live-records query, including the slot subquery that identifies the backend for the planted failure.
+Every run's PostgreSQL serves on `127.0.0.1:15100`, a port the script fixes, because PostgreSQL can take neither a socket the run holds nor port 0 with a report of the port it got.
+No other proof uses that port, and it lies below the machine's ephemeral port range: a gVisor pod's range is 16000–65535, and a port inside it can be held by a client socket of the run itself, which fails the server's bind.
+Before any build, the script checks 15100 against this machine's range, read from `/proc/sys/net/ipv4/ip_local_port_range`, with `ports_below_ephemeral_range` ([`lib/port-range.sh`](lib/port-range.md)), and stops with a `FAIL` line when the port lies inside it.
 The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `admission_load_rig_live_test.go`) then:
 
-- generates the seed from INFRA's shape: 3,600 live records, 300 roots waiting in the line, a cap of 157 with 157 non-P0 and 227 P0 slot holders, no P0 bound, 20 leaf roots whose planner's claim is mid-launch so the boot starts its stand-in, and every other claim operator-suspended with its session kept, so the boot starts nothing for it;
+- generates the seed from INFRA's shape: 3,600 live records, 300 roots waiting in the line, a cap of 157 with 157 non-P0 and 227 P0 slot holders, no P0 bound, 20 leaf roots whose planner's claim is mid-launch with its start's task pending and 5 slot holders in reviewing whose reviewer's claim is mid-launch, so the boot launches each of those claims again and starts its stand-in, and every other claim operator-suspended with its session kept, so the boot starts nothing for it;
 
 - writes the seed into the arm's database with the head's record writers, and onto the daemon package's board stand-in (`liveDispatch`), which serves the boot listing, the issue reads, the handoff records, the delivery-rank route and the read-back of each Dispatch event the driver publishes;
 
   Running subtrees have separate roots in `awaiting_children`, so open children do not hold the planners whose completions the run drives.
   Each running issue has a phase row and a matching claim.
   The fixture's bare origin holds the seed commit by a full fetch: a shallow origin makes the daemon's `jj git clone` take no `main`, and every launch is then refused for an untracked `main@origin`.
-  The five reviewers have entry tasks and matching claims, and the GitHub stand-in serves their pull requests and merge state so their approvals can settle.
+  The five reviewers have entry tasks and matching claims, each mid-launch rather than operator-suspended: the load approves each reviewer's pull request with the session its stand-in registers, and nothing wakes an operator-suspended claim, so its stand-in would never register.
+  The GitHub stand-in serves their pull requests and merge state so those approvals can settle.
   Each of the 300 seeded roots of the line has a `blocked_by` link to a running issue that no step finishes, and every event of such a root keeps that link, so only the roots a step mints compete for the free slots; the first boot's settle fails the run unless the state route's free count (`cap - inUse + p0`) equals the seed's.
   The blocked roots stay in the line, so every pass still reads and judges all 300, and the `c-same-decisions` dump holds them, identical on both arms.
   Every seeded slot holder is in a phase that keeps its slot without a review binding, so the boot gives none back.
-  After the records, the seed writer writes the `step_starts` row of each run in progress with the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), in one transaction on the direct connection, as a production daemon holds those rows; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
+  The seed writes each issue past `admitted` where it stands with `recordtest.SeedAt`, the `step_starts` row of each run in progress among it, as a production daemon holds those rows, so the engine's own boot pass (`workflow.Engine.OpenUncountedRuns`), which the seed writer runs after the records in one transaction on the direct connection, opens none; each boot of each arm then fails the run, naming the count, when it logs `opened the runs a start of an earlier release began` with a count above 0.
   It then applies the cutover merger repair once, the real fact under its one event id `cutover-merger-repair:ACME`, as a production daemon's `processed_events` already holds it; each boot fails the run when its repair line shows the repair ran rather than being taken as a duplicate (`… the repair ran at an earlier boot`).
   Every other boot step up to the consumers' start runs at every boot, as in production, so a delay at which one of them overruns its bound is `not-run`, with that step's error as the reason.
 
@@ -45,17 +49,17 @@ The driver (`packages/daemon/internal/daemon/admission_load_live_test.go` and `a
   The next tick comes 3,600 s later, so no tick falls inside a burst or a load window: every step of every mode begins after the first tick, and no mode's run lasts an hour after a boot.
   Each report lists every tick the run applied, and the judge records a `c-coalesce` burst or a `c-keeps-up` window that a tick fell in as `not-run`, naming the tick.
 
-- publishes Dispatch issue events and `project.updated`, GitHub check settlements and review approvals, and listener wakes straight onto JetStream in the shapes of `packages/daemon/internal/intake/testdata`, drawing each Dispatch event's issue by the class shares of `packages/daemon/internal/daemon/testdata/admission-load/event-mix.json`, and moving the board with each event;
+- publishes Dispatch issue events and `project.updated`, GitHub check settlements, and listener wakes straight onto JetStream in the shapes of `packages/daemon/internal/intake/testdata`, drawing each Dispatch event's issue by the class shares of `packages/daemon/internal/daemon/testdata/admission-load/event-mix.json`, and moving the board with each event;
   Each Dispatch event is first stored on the board under the next global id, as Dispatch stores an event before it publishes it (`liveDispatch.storeNext`), and its envelope's `event_id` is `dispatch-<id>`.
   The daemon reads each Dispatch event back by that id before it applies it, an issue event from `GET /api/v1/issues/<key>/events?ids=<id>` and `project.updated` from the global log `GET /api/v1/events/log`, and drops an event Dispatch does not store with `intake: a Dispatch event that Dispatch does not store was dropped`.
   The fact's `processed_events` row takes the id `dispatch-<id>`, and `project.updated`'s takes `rank:<project>:dispatch-<id>`, which the driver's waits and judges read.
 
-- completes a phase as a planner does, with a grant and `POST /legion/v1/handoff/complete`, as the session and secret the stand-in wrote into its `standin-<pid>.json` report;
+- completes a phase as a planner does, with a grant and `POST /legion/v1/handoff/complete`, and approves a reviewer's pull request as the reviewer does, with a grant and `POST /legion/v1/reviews/submit`, each as the session and secret the claim's stand-in wrote into its `standin-<pid>.json` report;
 
 - reads the daemon's JSON log (`admission: pass`, the owed pass's failure line, `api: handoff completion answered`, the temporary `daemon: live records refresh timing (temporary)` where the arm's tree writes it, each boot's `opened the runs a start of an earlier release began` and cutover merger repair line, and each `intake: a Dispatch event that Dispatch does not store was dropped`), `GET /legion/v1/state`, each consumer's pending count and next message from JetStream, `pg_stat_statements`, and the database's `processed_events`, outbox and slots, and writes each arm's report and raw series as it goes.
   It reads the log from where its last read ended, and the live records read's counter by its `queryid`, found once, so its own reads add little to the database it measures.
 
-The readers of those lines and reads carry no build tag (`admission_load_readers_test.go`), and their unit tests hold them to the lines under `packages/daemon/internal/daemon/testdata/admission-load/`, each captured from a real run.
+The readers of those lines and reads are in `admission_load_readers_test.go`, which carries `//go:build e2e` as the driver does.
 
 A run whose daemon logs `delivery rank fallback: Dispatch serves no delivery-rank route`, and a run whose publisher reached less than 95% of a stated rate, is `not-run`.
 An arm whose daemon's log in a mode holds any `intake: a Dispatch event that Dispatch does not store was dropped` line ran less load than the mode states, so that arm's result for the mode is `not-run`, naming how many such lines the log holds, whatever the check's rule read.
@@ -113,7 +117,7 @@ A smoke requires one such line of each arm that ran with the patch.
 - `c-same-decisions`: the scripted steps one at a time, each settled 30 s, on both arms alike, and dumped (every issue's phase, status, tree, slot, hold and awaiting kind; the state route's admission block with its times removed and its lists sorted; the set of notices published to the project's controller role topic, by kind and issue, excluding other topics): roots up to and above the cap, a P0 root at the bound, a catch-up hold and its release, a slot released, a root moved under a live tree and back 200 ms later, a planted failure of a pass (`pg_terminate_backend` of the backend running the live records read), and a stop while a pass is owed.
   The settle is at least the rest, one pass, one rank read and its pass: the daemon's rest is twice the summed passes of its cycle, never less than 2 s, about 14.4 s with those at X = 1.5 s.
 
-- `c-keeps-up`: 30 minutes of Dispatch events at 1/s, GitHub check settlements at 0.5/s (5 of them review approvals) and listener wakes at 2/s, with the 20 completions spread over the window and each consumer read every minute.
+- `c-keeps-up`: 30 minutes of Dispatch events at 1/s, GitHub check settlements at 0.5/s, of which 5 turns each submit a reviewer's approval through the daemon's API instead, and listener wakes at 2/s, with the 20 completions spread over the window and each consumer read every minute.
 
 - `c-keeps-up-9x`: the head arm alone, for 30 minutes:
   Dispatch events at 2/s, GitHub envelopes at nine times the measured rate in the measured mix (`LOAD_GITHUB_MIX_FILE`), and listener wakes at 1.5/s.
@@ -166,12 +170,16 @@ Shortened load windows cannot produce an accepted measured result.
 The head uses pass lines for the burst and rest rule.
 The rest rule checks R1's floor, `max(2 s, the last pass's duration)` after the last pass of any kind ended; the daemon's rest is longer, twice the summed passes of its cycle and never less than 2 s, so a rest it keeps holds the floor (`restViolations`).
 A listed fact's own pass is matched by where it stands against the fact's own transaction, never by its fact's type alone: for a fact with a processed event, the first pass of its type, not owed, that began at or after that event's processed time (when its transaction wrote it); a pass of its type that began before it is another fact's, such as another position fact of the same boot.
-The rig waits for that pass from the processed time on, so another fact's pass of the same type never ends the wait (`listedOwnPass`, `ownTransaction`, with unit rows over the measured run that showed the case).
+The rig waits for that pass from the processed time on, so another fact's pass of the same type never ends the wait (`listedOwnPass`, `ownTransaction`, and their unit rows).
 `c-same-decisions` compares each settled dump, holds the planted failure to R2's retry, and permits only a boot or rank-read pass to admit the root after the restart.
 The retry is the timer's own owed pass, which pays the owe the failure left and begins at least `max(2 s, the failed pass's read)` after the failure; both it and the failure line are required, in `c-same-decisions` and in the smoke.
-The head plants the failure only once its launches have settled: no claim mid-launch; each completion root's planner's task confirmation since the boot either committed (`processed_events`) or failed (the daemon's `apply the confirmation of a task` line naming its claim, which the workflow runtime drops for the next tick to decide, and at the hourly wake no tick comes within the wait); and none committed or failed in the last 5 s (`confirmationsSettled`).
-It then publishes nothing else until the retry is read.
-Neither rule changes a check's pass rule; both came from the measured run of `8988ce4c`, whose head waited out the planted failure behind 22 failed confirmations and whose judge took another position fact's pass for the listed one's.
+The head plants the failure only once its launches have settled (`launchesUnsettled`): no claim of the project is mid-launch (queued, launching, launch uncertain, its shim connected, or registered and not yet ready); no task confirmation of any claim has a `processed_events` row whose `processed_at` falls in the last 5 s, and none failed in the last 5 s; and each completion root's planner's confirmation of its current task either committed or failed.
+The rig reads that confirmation's `processed_events` row under the daemon's own event id, `task-confirmed:<claim>:<the id of its pending delivery>`, or `task-confirmed:<claim>:<the claim's generation>` where no delivery is pending, whenever it committed.
+A restart sends a task whose confirmation it holds in doubt again under the same delivery id, so that row can be one an earlier boot committed.
+A confirmation failed where the daemon logged `apply the confirmation of a task` naming the claim after the last boot (`confirmationsSettled`).
+The workflow runtime drops a failed confirmation for the next tick to decide, and at the hourly wake no tick comes within the wait, so a planner whose confirmation failed holds nothing that could pay the owe before the timer's retry.
+The head then publishes nothing else until the retry is read.
+Neither the wait for settled launches nor the match of a listed fact's own pass above changes a check's pass rule.
 A listed fact's own pass that pays the owe first, such as a task confirmation or a controller tick, is right but exercises no retry: the step plants again, up to 3 times, naming that fact for each attempt, and fails where no attempt shows the timer's retry.
 `c-keeps-up` reads lag and pending over the last 20 minutes and the 19th of the 20 next-start latencies.
 Its report keeps the refresher's read, lock-wait and lock-held medians where the arm's tree writes the temporary refresh timing line, as the base does through the instrumentation patch named on its `ARM` line; the `ARM` line's `instrumented` says whether it does.

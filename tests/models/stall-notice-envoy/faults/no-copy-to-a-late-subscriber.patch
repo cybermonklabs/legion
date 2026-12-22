@@ -1,0 +1,12 @@
+# no-copy-to-a-late-subscriber: the scan marks a late subscriber reached but sends it no copy, so a session that subscribed after its head was published is never told; violates lateSubscriberTold.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -553,7 +553,7 @@
+       not(x.owed),
+       not(x.reached.contains(session.get(i))),
+       rec' = rec.set(i, { ...x, reached: x.reached.union(Set(session.get(i))), history: x.history.union(Set((x.standing, session.get(i)))) }),
+-      inbox' = if (stream.get(i).contains((x.standing, session.get(i)))) inbox else inbox.set(i, inbox.get(i).union(Set(x.standing))),
++      inbox' = inbox,
+       watch' = { ...watch, copied: if (not(stream.get(i).contains((x.standing, session.get(i)))))
+         watch.copied.set(i, watch.copied.get(i).union(Set(x.standing))) else watch.copied },
+     },
