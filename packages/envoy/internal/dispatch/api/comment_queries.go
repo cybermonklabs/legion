@@ -355,12 +355,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
+	comment, replies, err := s.readCommentThreadRows(r.Context(), s.deps.Store.Pool, who, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -485,19 +480,14 @@ func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Acto
 }
 
 // readCommentThreadRows is the rows readCommentThread answers, read through q: the comment id
-// names with its side tables (hydrateCommentSideTables), and every comment replying to it with
-// theirs, oldest first; a comment that does not exist is pgx.ErrNoRows.
+// names with its side tables (hydrateCommentSideTables), and the comments under it with theirs,
+// oldest first: every reply to a thread's root, or a reply's own subtree (focusedReplyChainQuery);
+// a comment that does not exist is pgx.ErrNoRows.
 func (s *server) readCommentThreadRows(ctx context.Context, q queryer, who model.Actor, id string) (model.Comment, []model.Comment, error) {
 	comment, err := s.loadComment(ctx, q, id)
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
-	return s.readCommentThreadAround(ctx, q, who, comment)
-}
-
-// readCommentThreadAround is readCommentThreadRows from the comment row it loads first, so a
-// handler can hold that row to its document before anything else of the thread is read.
-func (s *server) readCommentThreadAround(ctx context.Context, q queryer, who model.Actor, comment model.Comment) (model.Comment, []model.Comment, error) {
 	comments, err := s.hydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, nil, err

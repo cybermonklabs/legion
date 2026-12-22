@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  `GET /api/v1/comments/{id}` answers the selected comment's own thread: the comment and its
-  replies, read by the comment's id. A caller who cannot see the comment's document still gets the
-  route's sight gate's `404`, as for an id no comment holds, before any of the thread is read.
+  `GET /api/v1/comments/{id}` answers the selected comment's own thread, read by the comment's id:
+  a thread's root with every reply to it, or a legacy reply with its own subtree, each with its
+  mentions, delivery attempts and the blocks its replies answer.
 time: 2026-12-16T14:54:24Z
 custom:
     Issue: LINUX-3826
