@@ -220,7 +220,7 @@ func newLeftReadsProof(t *testing.T) *leftReadsProof {
 		r.evidence = filepath.Dir(daemonLog)
 	}
 	r.github = startStatesGitHub(t)
-	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence)
+	r.dispatch = startStatesDispatch(t, root, natsURL, r.github.url, r.evidence, nil)
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
