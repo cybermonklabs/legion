@@ -162,7 +162,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # keep
+    size = "large",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -176,7 +176,7 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + GROUPS[5] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 840,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
     # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
@@ -400,7 +400,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tools = ["tmux"],
 )
@@ -413,7 +413,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tags = [
         "cpu:16",
@@ -434,7 +434,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tags = [
         "cpu:16",
@@ -452,7 +452,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[3]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tags = [
         "cpu:16",
@@ -470,7 +470,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[4]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tags = [
         "cpu:16",
@@ -488,7 +488,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[5]),
     ],
-    deadline = 1800,
+    deadline = 840,
     shared = True,
     tags = [
         "cpu:16",
@@ -511,7 +511,7 @@ go_test_part(
         "-test.run",
         anchored(KEPT_PROPERTY),
     ],
-    deadline = 1800,
+    deadline = 840,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
     services = [
         "nats_jetstream",
@@ -537,6 +537,11 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
+    # Its own size and timeout, those it had before daemon_test became large, so its rule stays as
+    # it was: as a requires-docker test it also carries requires-network (service_test_tags), and a
+    # test whose rule changes carries no network tag.
+    size = "medium",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
