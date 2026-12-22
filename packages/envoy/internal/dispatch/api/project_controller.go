@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,9 +130,16 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	// The project is held to the request's one read of what its caller sees (viewerAt), the read
-	// the sight gate held this path's project to; the binding is read in a snapshot of its own.
-	viewer, err := s.viewerAt(ctx, actor)
+	// What the caller sees is read first in the binding's snapshot, on its own connection, so the
+	// project is held to that snapshot's grants: a project the caller lost after the sight gate's
+	// read answers as one that does not exist, and no binding written since is read for it.
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -140,12 +148,6 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, errProjectNotFound())
 		return
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	state, err := readProjectController(ctx, tx, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
