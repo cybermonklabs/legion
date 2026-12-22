@@ -30,7 +30,9 @@ import (
 )
 
 var (
-	rosterProjectKey  = regexp.MustCompile(contracts.ProjectKeyPattern)
+	// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by, which both
+	// the exclusion roster's readers and the parent status rule's projects are read by.
+	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
@@ -39,7 +41,7 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 	readers := make(map[string]string)
 	for i, entry := range strings.Fields(value) {
 		project, service, found := strings.Cut(entry, "=")
-		if !found || !rosterProjectKey.MatchString(project) || !rosterServiceName.MatchString(service) {
+		if !found || !projectKeyPattern.MatchString(project) || !rosterServiceName.MatchString(service) {
 			return nil, fmt.Errorf("%s entry %d must be PROJECT=service", setting, i+1)
 		}
 		if readers[project] != "" {
@@ -401,9 +403,6 @@ func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	}
 	return projects, nil
 }
-
-// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by.
-var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // devSignInFence is the dev sign-in fence over the environment; devSignInLoadedFence covers what
 // main loads after it. With the flag any loopback client signs in as any person it names, so the
