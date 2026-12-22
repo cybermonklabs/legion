@@ -1107,14 +1107,16 @@ func queuedClaim() Claim {
 	}
 }
 
-// rootClaim is the tree's root claim: the architect of the issue the tree is named for.
-func rootClaim() Claim {
+// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
 	return Claim{
-		Token:   rootToken,
+		Token:   testerToken,
 		Project: "legion",
 		Tree:    "LEGION-208",
-		Issue:   "LEGION-208",
-		Role:    claim.RoleArchitect,
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
 		State:   StateQueued,
 	}
 }
@@ -1125,17 +1127,14 @@ func controllerClaim() Claim {
 	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
 }
 
-// testerToken and testerClaim are the tester of the implementer's own issue (queuedClaim): two
-// roles of one issue, and so of the one jj workspace its roles share.
-const testerToken claim.Token = "legion-LEGION-209-tester"
-
-func testerClaim() Claim {
+// rootClaim is the tree's root claim: the architect of the issue the tree is named for.
+func rootClaim() Claim {
 	return Claim{
-		Token:   testerToken,
+		Token:   rootToken,
 		Project: "legion",
 		Tree:    "LEGION-208",
-		Issue:   "LEGION-209",
-		Role:    claim.RoleTester,
+		Issue:   "LEGION-208",
+		Role:    claim.RoleArchitect,
 		State:   StateQueued,
 	}
 }
@@ -1641,13 +1640,13 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 
 var errBoom = errors.New("boom")
 
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+// promptRefusal is the agent answering a prompt `success: false`, as that answer reaches the
+// machine from the stream: an error that is runtime.ErrPromptRefused (stream.RefusedError.Is) and
+// carries the agent's own words, which the refusal's log line names. The sentinel is passed in
+// from here rather than scripted on the connection double, so what a test drives is the error the
+// connection really returns.
+func promptRefusal(reason string) error {
+	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
 
 // providerRefusal is what the agent answers a prompt with when its model provider refused the
@@ -1655,8 +1654,7 @@ func adoptRefusal(reason string) error {
 const providerRefusal = "the model provider refused the request: the organization's rate limit was " +
 	"exceeded after 31m of retries"
 
-// readyPhaseHarness is a machine at ready with nothing pending, whose daemon mints no role's
-// identity, so a phase task sent through it adopts no working copy (adopts).
+// readyPhaseHarness is a machine at ready with nothing pending.
 func readyPhaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
