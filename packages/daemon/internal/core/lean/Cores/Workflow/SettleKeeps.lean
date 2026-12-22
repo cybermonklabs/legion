@@ -97,13 +97,13 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
-    {g : Option GroupTake} {cy : List GroupReport} (h : Kept a x) :
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
+    {lostWorkers : List LostWorker} {g : Option GroupTake} {cy : List GroupReport} (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
-      x.effects, x.«at», g, cy⟩ :=
+      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, openStep,
+      lostWorkers⟩, x.effects, x.«at», g, cy⟩ :=
   h
 
 theorem kept_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Kept a m) (hk : ∀ y, Kept a y → Kept a (k y)) :
@@ -458,8 +458,8 @@ theorem Kept.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : Str
   repeat' kept_step
 
 theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Kept a st) :
-    Kept a (enterReady st t step claim mb c reason n fromAgent failed) := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : Kept a st) :
+    Kept a (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   kept_unfold [Workflow.enterReady]
   repeat' kept_step
 
@@ -550,8 +550,8 @@ theorem Kept.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {re
   unfold Workflow.enterGroup
   exact Kept.enterMembers (Kept.mootAgentTask (kept_update (Kept.retireEntryRuns h)))
 
-theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Kept a st) : Kept a (enter st t mb c reason n) := by
+theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Kept a st) : Kept a (enter st t mb c reason n fresh) := by
   kept_unfold [Workflow.enter]
   repeat' kept_step
 

@@ -159,10 +159,14 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend marks work of the entry the run already names: a held phase's retry or
-	// a level-entry resume. The latter uses that entry to fence its start row and queues its
-	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
+	// resend lets a start give the run's current entry to a claim that already received it.
+	// A level-entry resume uses that entry as a fence but queues its delivery at entry zero.
 	resend bool
+	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
+	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
+	// runs again. A lost worker's re-owe names none.
+	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a
@@ -191,9 +195,8 @@ type startMarks struct {
 	// well as on the phase's resume task (sendOwedEntry), and changing what the task says does not
 	// change whose budget is at risk.
 	ruleResume bool
-	// freshSession says the start must not resume the session the claim records but begin one of
-	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
-	// --fresh-session` asks for it, which reaches the retry of a held phase alone (restart).
+	// The operator's fresh-session retry needs the claim to begin a new session, including
+	// when the core holds the start for a busy agent before it can send the request.
 	freshSession bool
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches

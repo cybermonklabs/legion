@@ -797,8 +797,8 @@ theorem frame_takeMerge_of_same {st X : Stepping} {t : Task} {line : LineStep} {
 set_option maxHeartbeats 1000000 in
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
-    (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterReady st t step claim mb c reason n fromAgent failed) := by
+    (hti : taskIndex st.s.tasks t.id = (j, true)) {fresh : Bool} :
+    Frame j st (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
@@ -820,8 +820,9 @@ theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id))
 set_option maxHeartbeats 1000000 in
 /-- A member's entry moves the task of its id only. -/
 theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterMember st t p mb c reason told fa fd) := by
+    (told : Notice) (fa : Bool) (fd : FailedInput) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true))
+    (fresh : Bool := false) :
+    Frame j st (enterMember st t p mb c reason told fa fd fresh) := by
   unfold enterMember
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
@@ -850,9 +851,9 @@ theorem frame_handMembers (ti : Nat) (start : Owe) (j : Nat) :
     split
     · exact frame_handMembers ti start j ps st hti
     · have h1 := frame_enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed j hti
+        default true start.failed j hti start.fresh
       have hid : ((enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason default
-          true start.failed).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id :=
+          true start.failed start.fresh).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id :=
         getD_id h1.1.2.2.1 ti
       exact h1.trans (frame_handMembers ti start j ps _ (by rw [hid, taskIndex_of_map h1.1.2.2.1]; exact hti))
 
@@ -879,8 +880,8 @@ theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
+    (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) (fresh : Bool := false) :
+    Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n fresh) := by
   have hid := taskIndex_found hf
   have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := by
     have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c reason n

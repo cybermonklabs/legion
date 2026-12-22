@@ -616,8 +616,8 @@ theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : Str
 
 set_option backward.split false in
 theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Waits s src x.s.tasks) :
-    Waits s src (enterReady x t step claim mb c reason n fromAgent failed).s.tasks := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : Waits s src x.s.tasks) :
+    Waits s src (enterReady x t step claim mb c reason n fromAgent failed fresh).s.tasks := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -669,8 +669,8 @@ theorem Waits.getD' {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src
   | none => exact fun hr => absurd hr (by decide)
   | some u => exact h u (List.mem_of_getElem? hx)
 
-theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n).s.tasks := by
+theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n fresh).s.tasks := by
   have h1 : Waits s src (holdsStart (forgetRunningAgent x t.id) t mb c reason n).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter

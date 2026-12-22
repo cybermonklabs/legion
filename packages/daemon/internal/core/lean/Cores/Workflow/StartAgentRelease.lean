@@ -52,15 +52,16 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
     exact absurd h (by decide)
   rw [ite_eq_right hg] at h
   dsimp only at h
-  by_cases hk : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
-      memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true
-  · rw [ite_eq_right (not_not_intro hk)] at h
+  by_cases hk : tookReport (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true ∨
+      ¬ (KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
+        memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true)
+  · rw [ite_eq_left hk] at h
+    exact absurd h (by decide)
+  · rw [ite_eq_right hk] at h
     by_cases hw : WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w
     · exact hw
     · rw [ite_eq_left hw] at h
       exact absurd h (by decide)
-  · rw [ite_eq_left hk] at h
-    exact absurd h (by decide)
 
 /-- What the start of the held start `i` reads where its agent is free (`agentWaitReady`): the start's claim is its
 task's step's at the wait's place, and no other task's occupant, not held by its children, shares the agent the start

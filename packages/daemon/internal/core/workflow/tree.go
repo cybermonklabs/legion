@@ -68,6 +68,7 @@ type retroHold struct {
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
 	if hold, ok := retroHoldOf(st.s, t); ok {
+		t.RetroHeldMovedBack = movedBack
 		st.holdRetro(ti, t, hold, ended)
 		return true
 	}
@@ -121,7 +122,8 @@ func heldBefore(t Task) (string, bool) {
 
 // holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
-// same hold tells nothing new.
+// same hold tells nothing new, in the words of the move that entered the hold, which t carries
+// (RetroHeldMovedBack, set by holdsStart from its move and kept by the settle's later tells).
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	t.State, t.Wait = TaskHeldForChildren, ""
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
@@ -133,7 +135,7 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	st.tellEnded(ended)
 	if tells {
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
 	}
 }
 
@@ -160,12 +162,13 @@ func openChildHolds(p Phase) bool {
 // of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
 // return starts that work again on an entry of its own, so no such run reports its phase. The owner
 // is told the wait in place of the step's end (ended), since no phase starts. The held start keeps
-// the report, the reason and every report of a group (stepping.carry) the move would start with.
+// the move's reason (Owe.Reason), report, and group reports (stepping.carry). The separate wait
+// reason (Notice.Why) names what the held start was for (heldCause).
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
 	from := ended.Phase
-	cause := heldCause(from, ended.Role, movedBack)
+	cause := heldCause(from, ended.Role, movedBack, ended.Why)
 	var children []string
 	for _, child := range s.OpenChildren {
 		if !slices.Contains(children, child.Key) {
@@ -184,7 +187,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, Notice: Notice{Why: cause}})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})

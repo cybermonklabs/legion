@@ -126,13 +126,13 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 }
 
 // waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
-// since: the start's Claim, MovedBack, Report, Reason and Failed, and that step's Role, Task, Place
-// and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
+// since: the start's Claim, MovedBack, Report, Reason, Failed, GroupReports and Fresh, and that
+// step's Role, Task, Place and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
 func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
@@ -288,7 +288,7 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		}
 		t = st.s.Tasks[ti]
 		st.carry = w.Start.GroupReports
-		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed, w.Start.Fresh)
 		st.carry = nil
 	}
 	return st.s, st.effects
@@ -344,9 +344,9 @@ func agentWaitReady(s State, index int) bool {
 // A valid wait the core already holds for that task, place and generation stays as it is
 // (invalidAgentWait): a start found busy again opens no second wait. If the agent is busy, the
 // core withdraws any start still owed at that place and role, forgets the task's reservation,
-// and opens an agent wait carrying start's MovedBack, Report, Reason and Failed. The wait keeps
-// the Since of a wait the engine kept for that task and place (Episode 0), or takes the hand-off's
-// time if there is none.
+// and opens an agent wait carrying start's MovedBack, Report, Reason, Failed, GroupReports and
+// Fresh. The wait keeps the Since of a wait the engine kept for that task and place (Episode 0),
+// or takes the hand-off's time if there is none.
 //
 // Obligations (C5): it opens the start obligation of the start it holds, or none where that
 // start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
@@ -388,7 +388,7 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 			return s, nil
 		}
 		st.carry = start.GroupReports
-		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed)
+		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 		st.carry = nil
 		st.clearOwedHandOffWait(ti, 0)
 		return st.s, st.effects

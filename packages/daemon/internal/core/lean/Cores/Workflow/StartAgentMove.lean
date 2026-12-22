@@ -112,9 +112,9 @@ theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFr
   · exact mootOwed_calm _ _ _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho) (waits_of_eq rfl rfl rfl rfl)
 
-theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
-    AgentInv (refuse st status code words).1 :=
-  (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩).keeps h
+theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) {unspent : Bool} (h : AgentInv st.s) :
+    AgentInv (refuse st status code words unspent).1 :=
+  (show Fixed st.s (refuse st status code words unspent).1 from ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩).keeps h
 
 theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuseSpent st r code words).1 :=
@@ -125,19 +125,21 @@ no start in the agent queue at their place (each already a live start where it r
 theorem calm_of_owe {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgentsKnown = X.runningAgentsKnown)
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (hw : ∀ u ∈ X.tasks, MemberWaitsAt X u → MemberWaitsAt Y u)
-    (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨ ∀ u ∈ X.tasks, u.id = o.task → u.wait = "" ∧ ¬ MemberWaitsAt X u) : Calm X Y := by
+    (ho : ∀ o ∈ Y.owed, o ∈ X.owed ∨
+      ∀ u ∈ X.tasks, u.id = o.task → u.«at» = o.place → u.wait = "" ∧ ¬ MemberWaitsAt X u) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
+  obtain ⟨h1, h2, hg, h3⟩ := hl
+  refine ⟨h1, h2, hg, ?_⟩
   rcases h3 with ⟨h3, h4⟩ | ⟨o, hoY, h4⟩
   · exact Or.inl ⟨h3, fun hX => h4 (hw u (by rw [← ht]; exact hu) hX)⟩
   · rcases ho o hoY with hoX | hfree
     · exact Or.inr ⟨o, hoX, h4⟩
-    · exact Or.inl (hfree u (by rw [← ht]; exact hu) h4.1.symm)
+    · exact Or.inl (hfree u (by rw [← ht]; exact hu) h4.1.symm h4.2.1.symm)
 
 /-- `owe` of a task that waits for nothing and holds no start in the agent queue at its place keeps the invariant. -/
 theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv st.s)
-    (hw : ∀ u ∈ st.s.tasks, u.id = o.task → u.wait = "" ∧ ¬ MemberWaitsAt st.s u) : AgentInv (owe st k o).s := by
+    (hw : ∀ u ∈ st.s.tasks, u.id = o.task → u.«at» = o.place → u.wait = "" ∧ ¬ MemberWaitsAt st.s u) :
+    AgentInv (owe st k o).s := by
   rw [owe_eq]
   refine calm_keeps (X := st.s) (calm_of_owe (by rfl) (by rfl) (by rfl) (by rfl) (waits_of_eq rfl rfl rfl rfl) ?_) h
   intro x hx
@@ -151,7 +153,7 @@ the agent queue at its place. -/
 theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.map (·.id)).Nodup)
     (h : runsFreeAt s id place = true) : ∀ u ∈ s.tasks, u.id = id → u.wait = "" ∧ ¬ MemberWaitsAt s u := by
   intro u hu hut
-  unfold runsFreeAt at h
+  unfold runsFreeAt heldStartAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨⟨hf, -⟩, hw⟩, hat⟩, hq⟩ := h
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -162,28 +164,49 @@ theorem runsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.m
   rw [Bool.not_eq_true', List.any_eq_false] at hq
   exact hq w hwm (by simp only [Bool.and_eq_true, beq_iff_eq]; exact ⟨⟨h1.trans hut, h2.trans hat⟩, h3⟩)
 
+/-- A new owe at a member other than the standing task's place does not make the task live at that place.
+When the places do match, the worker-loss guard supplies the same wait facts as `runsFreeAt`. -/
+theorem workerRunsFree_wait {s : State} {id : String} {place : Int64} (hd : (s.tasks.map (·.id)).Nodup)
+    (h : workerRunsFreeAt s id place = true) : ∀ u ∈ s.tasks, u.id = id → u.«at» = place →
+      u.wait = "" ∧ ¬ MemberWaitsAt s u := by
+  intro u hu hut hat
+  unfold workerRunsFreeAt heldStartAt at h
+  rcases hi : taskIndex s.tasks id with ⟨i, found⟩
+  simp only [hi, Bool.and_eq_true, beq_iff_eq] at h
+  obtain ⟨⟨⟨⟨⟨hf, -⟩, hw⟩, -⟩, -⟩, hq⟩ := h
+  have hf' : (taskIndex s.tasks id).2 = true := by rw [hi]; exact hf
+  obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf'
+  rw [hi] at hlt hid
+  have hu' := same_task hd hlt hu (hut.trans hid.symm)
+  rw [← hu'] at hw
+  refine ⟨hw, ?_⟩
+  rintro ⟨w, hwm, h1, h2, h3⟩
+  rw [Bool.not_eq_true', List.any_eq_false] at hq
+  exact hq w hwm (by simp only [Bool.and_eq_true, beq_iff_eq]; exact ⟨⟨h1.trans hut, h2.trans hat⟩, h3⟩)
+
 /-! ## Tasks alike -/
 
 /-- `v` is `u` as far as the invariant reads it: the same id, line, place and owner's retro, and where `v` runs, it
-runs as `u` did, with the same hold by its children and the same wait. -/
+runs as `u` did, with the same hold by its children, wait and reports taken. -/
 def Alike (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧
-    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait)
+    (v.state = TaskRunning → v.state = u.state ∧ v.agentHeldByChildren = u.agentHeldByChildren ∧
+      v.wait = u.wait ∧ v.groupTaken = u.groupTaken)
 
-theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+theorem Alike.refl (u : Task) : Alike u u := ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 theorem Alike.trans {u v w : Task} (h1 : Alike u v) (h2 : Alike v w) : Alike u w := by
   obtain ⟨i1, l1, a1, o1, r1⟩ := h1
   obtain ⟨i2, l2, a2, o2, r2⟩ := h2
   refine ⟨i2.trans i1, l2.trans l1, a2.trans a1, o2.trans o1, fun hw => ?_⟩
-  obtain ⟨s2, c2, w2⟩ := r2 hw
-  obtain ⟨s1, c1, w1⟩ := r1 (by rw [← s2]; exact hw)
-  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1⟩
+  obtain ⟨s2, c2, w2, t2⟩ := r2 hw
+  obtain ⟨s1, c1, w1, t1⟩ := r1 (by rw [← s2]; exact hw)
+  exact ⟨s2.trans s1, c2.trans c1, w2.trans w1, t2.trans t1⟩
 
 /-- `v` is `u` in every field the invariant reads. -/
 def Like (u v : Task) : Prop :=
   v.id = u.id ∧ v.line = u.line ∧ v.«at» = u.«at» ∧ v.ownersRetro = u.ownersRetro ∧ v.state = u.state ∧
-    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait
+    v.agentHeldByChildren = u.agentHeldByChildren ∧ v.wait = u.wait ∧ v.groupTaken = u.groupTaken
 
 theorem Like.alike {u v : Task} (h : Like u v) : Alike u v :=
   ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, fun _ => h.2.2.2.2⟩
@@ -313,7 +336,7 @@ theorem getD_eq_getElem {l : List Task} {i : Nat} (h : i < l.length) : l.getD i 
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some]
 
 /-- A held start's validity reads, of the state, its generation, the owner's architect and the tasks' ids, and of the
-task of its id, its state, wait, place, line and owner's retro. -/
+task of its id, its state, wait, place, line, owner's retro and reports taken. -/
 theorem invalidAgentWait_alike {a b : State} (hg : b.generation = a.generation) (ho : b.ownArchitect = a.ownArchitect)
     (hids : b.tasks.map (·.id) = a.tasks.map (·.id)) (w : AgentWaiter) {j : Nat}
     (hj : (taskIndex a.tasks w.task).1 = j)
@@ -321,7 +344,8 @@ theorem invalidAgentWait_alike {a b : State} (hg : b.generation = a.generation) 
     (hw : (b.tasks.getD j default).wait = (a.tasks.getD j default).wait)
     (hat : (b.tasks.getD j default).«at» = (a.tasks.getD j default).«at»)
     (hl : (b.tasks.getD j default).line = (a.tasks.getD j default).line)
-    (hr : (b.tasks.getD j default).ownersRetro = (a.tasks.getD j default).ownersRetro) :
+    (hr : (b.tasks.getD j default).ownersRetro = (a.tasks.getD j default).ownersRetro)
+    (ht : (b.tasks.getD j default).groupTaken = (a.tasks.getD j default).groupTaken) :
     invalidAgentWait b w = invalidAgentWait a w := by
   have hi : taskIndex b.tasks w.task = taskIndex a.tasks w.task := C5Frames.taskIndex_ids hids w.task
   unfold invalidAgentWait claimOf
@@ -330,12 +354,12 @@ theorem invalidAgentWait_alike {a b : State} (hg : b.generation = a.generation) 
   obtain ⟨ti, ok⟩ := p
   dsimp only at hj ⊢
   subst hj
-  generalize b.tasks.getD ti default = u at hs hw hat hl hr ⊢
-  generalize a.tasks.getD ti default = u0 at hs hw hat hl hr ⊢
+  generalize b.tasks.getD ti default = u at hs hw hat hl hr ht ⊢
+  generalize a.tasks.getD ti default = u0 at hs hw hat hl hr ht ⊢
   have hm : ∀ p, memberStanding u p = memberStanding u0 p := fun p => by
     unfold memberStanding
     rw [hs, hw, grouped_congr hl hat, groupOf_congr hl hat]
-  simp only [hm, hs, hw, hat, stepAt_congr hl, hr]
+  simp only [hm, hs, hw, hat, stepAt_congr hl, hr, tookReport, ht]
 
 /-- A change that writes no occupant, owes no new task, keeps the agent queue, the generation and the tasks' ids and
 number, and leaves every task alike but those of ids `xs`, is calm but for `xs`: a task alike to a running one holds
@@ -362,12 +386,15 @@ theorem calmBut_of {X Y : State} {xs : List String} (hk : Y.runningAgentsKnown =
   have hxid : (X.tasks.getD i default).id ∉ xs := by rw [← hid i, hY]; exact hux
   obtain ⟨i0, l0, a0, o0, run⟩ := hal i hxid
   rw [hY] at i0 l0 a0 o0 run
-  obtain ⟨hl1, hl2, hl3⟩ := hl
-  obtain ⟨s0, c0, w0⟩ := run hl1
+  obtain ⟨hl1, hl2, hReport, hl3⟩ := hl
+  obtain ⟨s0, c0, w0, t0⟩ := run hl1
   refine ⟨X.tasks.getD i default, by rw [hX]; exact List.getElem_mem hiX, i0.symm, l0.symm, a0.symm, o0.symm,
-    ?_, ?_, ?_⟩
+    ?_, ?_, ?_, ?_⟩
   · rw [← s0]; exact hl1
   · rw [← c0]; exact hl2
+  · intro hg
+    have hg' : grouped Y.tasks[i] = true := by rw [grouped_congr l0 a0]; exact hg
+    simpa only [tookReport, t0, a0] using hReport hg'
   · rcases hl3 with ⟨hw, hnw⟩ | ⟨o, hoY, hot, hop, hor⟩
     · refine Or.inl ⟨by rw [← w0]; exact hw, ?_⟩
       rintro ⟨w, hwm, h1, h2, h3⟩
@@ -376,7 +403,7 @@ theorem calmBut_of {X Y : State} {xs : List String} (hk : Y.runningAgentsKnown =
       have hj : (taskIndex X.tasks w.task).1 = i := by
         rw [h1, C5Frames.taskIndex_nodup hd hiX]
       rw [invalidAgentWait_alike hg ha hids w hj (by rw [hY]; exact s0) (by rw [hY]; exact w0)
-        (by rw [hY]; exact a0) (by rw [hY]; exact l0) (by rw [hY]; exact o0)]
+        (by rw [hY]; exact a0) (by rw [hY]; exact l0) (by rw [hY]; exact o0) (by rw [hY]; exact t0)]
       exact h3
     · refine Or.inr ⟨o, ho o hoY, hot.trans i0, hop.trans a0, ?_⟩
       rw [hor]
@@ -476,7 +503,7 @@ theorem waitAttestation_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.
         simp only [Bool.and_eq_true, beq_iff_eq] at hm; exact hm.1.1) ho, SameWaitsBut.of_eq hq _,
         SameValidBut.set hg ha ht rfl⟩
     obtain ⟨h1, h2⟩ := entered_quiet hF (entryAgents_forgot hr) (snapshotBut_of h.1 _) (apartBut_of' h.2.1 _) (by
-      rintro ⟨⟨-, -, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
+      rintro ⟨⟨-, -, -, ⟨hwait, -⟩ | ⟨o, ho', hot, hop, hor⟩⟩, -⟩
       · exact absurd hwait (by show WaitAttestation ≠ ""; unfold WaitAttestation; decide)
       · rw [ho, List.mem_filter] at ho'
         have hm : (o.task == (st.s.tasks.getD ti default).id && o.place == (st.s.tasks.getD ti default).«at» &&
@@ -588,8 +615,8 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
 passed task, and the tasks alike to the input's but at its index, where its id stands. -/
@@ -659,9 +686,9 @@ theorem finish_keeps (B : Stepping) (ti : Nat) (T' : Task) (hti : ti < B.s.tasks
 the copy's id contract (`move_entry_keeps`'s `h0` and `hpos`). -/
 theorem move_entry_inv (B : Stepping) (ti : Nat) (T' : Task) (hti : ti < B.s.tasks.length)
     (hid : (B.s.tasks.getD ti default).id = T'.id) (hB : AgentInvBut B.s T'.id) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (h0 : 0 ≤ B.s.lastEffect.toInt)
-    (hids : IdsPositive (enter { B with s.tasks := putTask B.s.tasks ti T' } T' mb c reason ended).effects) :
-    AgentInv (enter { B with s.tasks := putTask B.s.tasks ti T' } T' mb c reason ended).s := by
+    (reason : String) (ended : Notice) (h0 : 0 ≤ B.s.lastEffect.toInt) {fresh : Bool}
+    (hids : IdsPositive (enter { B with s.tasks := putTask B.s.tasks ti T' } T' mb c reason ended fresh).effects) :
+    AgentInv (enter { B with s.tasks := putTask B.s.tasks ti T' } T' mb c reason ended fresh).s := by
   have hidx : (taskIndex B.s.tasks T'.id).1 = ti := by
     rw [← hid, C5Frames.taskIndex_nodup hB.2.2 hti]
   obtain ⟨h1, h2⟩ := move_entry_keeps hid hidx hti mb c reason ended hB.2.2 hB.1 hB.2.1 h0
@@ -674,11 +701,9 @@ theorem move_entry_inv (B : Stepping) (ti : Nat) (T' : Task) (hti : ti < B.s.tas
     have := C5Frames.taskIndex_nodup hN (by simpa [putTask] using hti)
     rw [putTask, getD_set_self_proof hti] at this
     rw [putTask, this]
-  have := C5Reach.ids_enter (st := { B with s.tasks := putTask B.s.tasks ti T' }) (t := T') (mb := mb) (c := c)
-    (reason := reason) (n := ended) hf hN
+  have := SettleFrame.frame_enter ({ B with s.tasks := putTask B.s.tasks ti T' }) T' mb c reason ended hf hN fresh
   unfold C5Frames.DistinctTasks
-  simp only [C5Reach.ids] at this
-  rw [this]
+  rw [this.1.2.2.1]
   exact hN
 
 /-- An entry within a change keeps the invariant: the ids the change mints before it keep the counter at or above 0
@@ -1133,7 +1158,7 @@ theorem keeps_passedHead (M : Stepping) (ti : Nat) (head : String) (flag : Bool)
     rfl rfl rfl (fun _ ho => ho) rfl rfl ?_ h
   exact alikeAll_set M.s.tasks ti
     (x := { M.s.tasks.getD ti default with passedHead := head, passedHeadOnMain := flag })
-    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩
+    ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl, rfl⟩⟩
 
 /-- The end of a hold as work on main keeps the invariant: a move on, then the moved task's passed head written
 (`applyOnMain`). -/

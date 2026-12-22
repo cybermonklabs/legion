@@ -573,6 +573,11 @@ MODULES = {
         "Cores.Workflow.Faults.RoundStuckOpened",
         "Cores.Workflow.Faults.RunEndLeavesOwed",
         "Cores.Workflow.Faults.RunEndOwnEnds",
+        "Cores.Workflow.Faults.S6CountedTwice",
+        "Cores.Workflow.Faults.S6FreshDropped",
+        "Cores.Workflow.Faults.S6LostWorkerSilent",
+        "Cores.Workflow.Faults.S6OnMainMovesBack",
+        "Cores.Workflow.Faults.S6RetryStartsHeld",
         "Cores.Workflow.Faults.SettleGateFaults",
         "Cores.Workflow.Faults.SettleLeavesComplete",
         "Cores.Workflow.Faults.SettleReleaseFirst",
@@ -620,6 +625,8 @@ MODULES = {
         "Cores.Workflow.Rows.OpenSpec",
         "Cores.Workflow.Rows.ReturnRule",
         "Cores.Workflow.Rows.ReturnWhole",
+        "Cores.Workflow.S6Cases",
+        "Cores.Workflow.S6Guarantees",
         "Cores.Workflow.SettleDetermined",
         "Cores.Workflow.SettleFixpoint",
         "Cores.Workflow.SettleHolds",
@@ -686,6 +693,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
+        "Cores.Workflow.S6Judge",
         "Cores.Workflow.SettleWaits",
     ],
     "Cores.Workflow.C5Answers": [
@@ -740,6 +748,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyStep": [
         "Cores.Workflow.DoneOnlyWalk",
+        "Cores.Workflow.S6Judge",
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
@@ -1113,6 +1122,40 @@ MODULES = {
     "Cores.Workflow.Faults.RunEndOwnEnds": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.S6CountedTwice": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6FreshDropped": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6LostWorkerSilent": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6OnMainMovesBack": [
+        "Cores.Workflow.MergedNeverBack",
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RestartReadyClears": [
+        "Cores.Workflow.S6Bound",
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RestartUnbounded": [
+        "Cores.Workflow.S6Bound",
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RetellPassed": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RetryReadsStepRole": [
+        "Cores.Workflow.S6Cases",
+    ],
+    "Cores.Workflow.Faults.S6RetryStartsHeld": [
+        "Cores.Workflow.S6Cases",
+        "Cores.Workflow.StartAgentWhole",
+    ],
+    "Cores.Workflow.Faults.S6StepNamedByRole": [
+        "Cores.Workflow.S6Cases",
+    ],
     "Cores.Workflow.Faults.SettleGateFaults": [
         "Cores.Workflow.SettleAttest",
     ],
@@ -1402,6 +1445,7 @@ MODULES = {
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressRequests",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
         "Cores.Workflow.ProgressRelease2",
@@ -1459,6 +1503,12 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportTaken": [
         "Cores.Workflow.ProgressReportStill",
+    ],
+    "Cores.Workflow.ProgressRequests": [
+        "Cores.Workflow.ProgressEventsWhole",
+        "Cores.Workflow.ProgressReport",
+        "Cores.Workflow.ProgressWrites",
+        "Cores.Workflow.S6Judge",
     ],
     "Cores.Workflow.ProgressSelfCovered": [
         "Cores.Workflow.DoneOnly",
@@ -1544,6 +1594,12 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.Faults.HeldGroupReport",
     ],
+    "Cores.Workflow.RequestWords": [
+        "Cores.Workflow.Tree",
+    ],
+    "Cores.Workflow.RetroHeldMove": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
@@ -1604,6 +1660,24 @@ MODULES = {
     ],
     "Cores.Workflow.Rows.StartsExact": [
         "Cores.Workflow.Rows.Effects",
+    ],
+    "Cores.Workflow.S6Bound": [
+        "Cores.Workflow.S6LostFrame",
+    ],
+    "Cores.Workflow.S6Cases": [
+        "Cores.Workflow.S6Guarantees",
+        "Cores.Workflow.StartHandedOff",
+    ],
+    "Cores.Workflow.S6Guarantees": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.RevokeRules",
+    ],
+    "Cores.Workflow.S6Judge": [
+        "Cores.Workflow.C5Frames",
+    ],
+    "Cores.Workflow.S6LostFrame": [
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.SettleAttest": [
         "Cores.Workflow.GateRules",
@@ -1677,6 +1751,7 @@ MODULES = {
         "Cores.Workflow.StartAgentExclusive",
     ],
     "Cores.Workflow.StartAgentWhole": [
+        "Cores.Workflow.S6Judge",
         "Cores.Workflow.StartAgentRelease",
         "Cores.Workflow.StartAgentReport",
     ],
@@ -1703,6 +1778,7 @@ MODULES = {
     ],
     "Cores.Workflow.Step": [
         "Cores.Workflow.Merger",
+        "Cores.Workflow.RequestWords",
         "Cores.Workflow.Techread",
         "Cores.Workflow.Tree",
     ],
@@ -1962,6 +2038,16 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.ReleaseForgotten",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
+            "Cores.Workflow.Faults.S6CountedTwice",
+            "Cores.Workflow.Faults.S6FreshDropped",
+            "Cores.Workflow.Faults.S6LostWorkerSilent",
+            "Cores.Workflow.Faults.S6OnMainMovesBack",
+            "Cores.Workflow.Faults.S6RestartReadyClears",
+            "Cores.Workflow.Faults.S6RestartUnbounded",
+            "Cores.Workflow.Faults.S6RetellPassed",
+            "Cores.Workflow.Faults.S6RetryReadsStepRole",
+            "Cores.Workflow.Faults.S6RetryStartsHeld",
+            "Cores.Workflow.Faults.S6StepNamedByRole",
             "Cores.Workflow.Faults.StaleAgentReservations",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
@@ -2008,6 +2094,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressReportRound",
             "Cores.Workflow.ProgressReportStill",
             "Cores.Workflow.ProgressReportTaken",
+            "Cores.Workflow.ProgressRequests",
             "Cores.Workflow.ProgressSelfCovered",
             "Cores.Workflow.ProgressSettle",
             "Cores.Workflow.ProgressStalls",
@@ -2017,6 +2104,13 @@ ENTRIES = {
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.ReportTaken",
+            "Cores.Workflow.RequestWords",
+            "Cores.Workflow.RetroHeldMove",
+            "Cores.Workflow.S6Bound",
+            "Cores.Workflow.S6Cases",
+            "Cores.Workflow.S6Guarantees",
+            "Cores.Workflow.S6Judge",
+            "Cores.Workflow.S6LostFrame",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

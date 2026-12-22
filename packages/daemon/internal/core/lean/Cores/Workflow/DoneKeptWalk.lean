@@ -578,8 +578,8 @@ theorem KeepsPast.releaseVerifying {a x : Stepping} (h : KeepsPast a x) : KeepsP
   ok_unfold [Workflow.releaseVerifying]
   repeat' kp_step
 
-theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsPast a x) :
-    KeepsPast a (endOverRuns x starting) := by
+theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} {inScope : OpenRun → Bool}
+    (h : KeepsPast a x) : KeepsPast a (endOverRuns x starting inScope) := by
   ok_unfold [Workflow.endOverRuns]
   repeat' kp_step
 
@@ -641,8 +641,9 @@ theorem KeepsPast.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
   all_goals (rw [(KeepsPast.emit (KeepsPast.mootAgentTask h)).index]; exact TaskPast.congr ht rfl rfl rfl)
 
 theorem KeepsPast.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (ht : EnterPast a t) : KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' kp_step
@@ -661,9 +662,9 @@ theorem KeepsPast.waitMember {a x : Stepping} {t : Task} {place : Int64} {step :
 
 /-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
 theorem KeepsPast.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsPast a x)
-    (hm : step.phase ≠ Merging) :
-    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (hm : step.phase ≠ Merging) :
+    KeepsPast a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   ok_unfold [Workflow.enterReady]
   dsimp only
@@ -672,8 +673,9 @@ theorem KeepsPast.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} 
 
 /-- A member's entry (`enterMember`), at a step that is no merge. -/
 theorem KeepsPast.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsPast a x) (hm : (stepAt t p).1.phase ≠ Merging) :
-    KeepsPast a (enterMember x t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool}
+    (h : KeepsPast a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsPast a (enterMember x t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   dsimp only
   split
@@ -696,18 +698,19 @@ theorem KeepsPast.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handof
 theorem KeepsPast.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : KeepsPast a x) (ht : EnterPast a t) (hs : isStepPlace t t.«at» = true) :
     KeepsPast a (enterGroup x t mb c reason n) := by
-  have hti : TaskPast a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+  let B := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
+  have hB : KeepsPast a B := KeepsPast.mk h (Rows.endGroupEntryRuns_tasks ..) (Rows.endGroupEntryRuns_attests ..)
+  have hti : TaskPast a.s (taskIndex B.s.tasks t.id).1 t := by rw [hB.index]; exact ht
   unfold Workflow.enterGroup
   dsimp only
-  refine KeepsPast.enterMembers (KeepsPast.mootAgentTask (KeepsPast.put h rfl rfl (TaskPast.congr hti rfl rfl rfl)))
+  refine KeepsPast.enterMembers (KeepsPast.mootAgentTask (KeepsPast.put hB rfl rfl (TaskPast.congr hti rfl rfl rfl)))
     fun p hp => ?_
-  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
   rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
   exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
 
 theorem KeepsPast.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsPast a x) (ht : EnterPast a t) :
-    KeepsPast a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsPast a x) (ht : EnterPast a t) :
+    KeepsPast a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' kp_step
   all_goals first

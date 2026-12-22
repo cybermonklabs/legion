@@ -119,7 +119,7 @@ func (st *stepping) endHold(ti int, reason string, worked StepRecord) {
 			worked.Claim, worked.Generation = r.Claim, r.Generation
 		})
 		st.emit(Effect{Kind: EffectEndStep, Step: worked})
-		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{})
+		st.enterMember(t, t.At, true, Handoff{}, reason, Notice{}, false, FailedInput{}, false)
 		return
 	}
 	t.Wait = ""

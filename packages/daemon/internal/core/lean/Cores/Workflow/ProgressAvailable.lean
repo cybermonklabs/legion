@@ -56,14 +56,14 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
   obtain ⟨c1, c2, c6, c7, c8, c9, c11⟩ := hc.parts
   have hsub : ∀ w ∈ (removeAgentWait st i).s.agentWaiters, w ∈ st.s.agentWaiters := fun w hw =>
     mem_of_drop_one (l := st.s.agentWaiters) hw
-  obtain ⟨n1, n2, n3, n4, n5, n6⟩ := hN
+  obtain ⟨n1, n2, n3, n4, n5, n6, n7⟩ := hN
   have hheld : ∀ t, (∃ j, HeldStart st.s t j) → ∃ j, HeldStart (removeAgentWait st i).s t j := fun t hh => by
     obtain ⟨w, hw, hW⟩ := heldStart_iff.mp hh
     refine heldStart_iff.mpr ⟨w, mem_drop_one hw fun he => hi ?_, hW⟩
     rw [← he]
     exact hW.2.2.2.2.1
   refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub),
-    ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw)⟩,
+    ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw), n7⟩,
     fun t ht => ⟨(hL t ht).1, fun hr hwa => hheld t ((hL t ht).2.1 hr hwa), fun hq => ?_⟩, hO⟩
   exact ProgressSettle.carried_of ((hL t ht).2.2 hq) (hheld t) rfl rfl fun _ hic => hic
 
@@ -172,11 +172,14 @@ abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
+/-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
-  enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+  let out := enterReady { (heldHold st i).2 with carry := (heldW st i).start.groupReports }
+    ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+    (heldW st i).start.fresh
+  { out with carry := [] }
 
 theorem grows_released (st : Stepping) (i : Nat) : ProgressEntry.Grows st (released st i) :=
   ⟨[st.s.lastEffect + 1], by simp [released, emit, removeAgentWait], Or.inr (by simp [released, emit, removeAgentWait])⟩
@@ -214,11 +217,9 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
     h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
-  obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
+  obtain ⟨u, hu, hu', hidle, -⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
-  rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
-  · exact absurd (hw.symm.trans hi.2) (by decide)
-  · exact absurd (hw.symm.trans hj) (by decide)
+  exact absurd (hw.symm.trans hidle.2) (by decide)
 
 theorem released_tasks (st : Stepping) (i : Nat) :
     (released st i).s.tasks = putTask st.s.tasks (heldIdx st i) (releasedT st i) := rfl
@@ -320,7 +321,7 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
       EventSettle, EventSettleStart, EventWorkPoint]
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint]
+      EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
 
 /-- The release where nothing holds the start keeps the invariant, for every list of starts still owed. -/
 def ReleasesKeep : Prop :=

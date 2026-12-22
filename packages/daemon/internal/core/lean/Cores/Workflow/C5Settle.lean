@@ -430,8 +430,9 @@ theorem AddsOwes.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim 
   repeat' adds_step
 
 theorem AddsOwes.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : AddsOwes a x) :
-    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : AddsOwes a x) :
+    AddsOwes a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre
@@ -461,7 +462,7 @@ theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff
   exact AddsOwes.enterMembers (AddsOwes.mootAgentTask (AddsOwes.mk h rfl rfl))
 
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' adds_step
 

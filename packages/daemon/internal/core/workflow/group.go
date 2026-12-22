@@ -170,7 +170,7 @@ func tookReport(t Task, place int64) bool {
 // for it in the agent queue at its own place (waitMember) and starts once that agent is free
 // (startWaitingMembers, agentAvailable). The group's entry supersedes every earlier wait of the
 // task, as a step's entry does. The owner is told the step the move ended once.
-func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	members := groupOf(t)
 	st.endGroupEntryRuns(t, members[len(members)-1])
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
@@ -182,7 +182,7 @@ func (st *stepping) enterGroup(t Task, movedBack bool, carried Handoff, reason s
 		if i == 0 {
 			told = ended
 		}
-		st.enterMember(t, p, movedBack, carried, reason, told, false, FailedInput{})
+		st.enterMember(t, p, movedBack, carried, reason, told, false, FailedInput{}, fresh)
 	}
 }
 
@@ -209,10 +209,10 @@ func namesRun(step StepRecord, r OpenRun) bool {
 
 // enterMember starts t's member at place p, or holds its start in the agent queue where its agent
 // is busy (waitMember): its row's last completion cleared and any start still owed for it withdrawn
-// either way, so the held start answers for the owed start its entry withdraws. fromAgent and
-// failed are enterReady's: whether the start comes from a hand-off of the engine's (awaitAgent), and
-// the input a failure returned it for.
-func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff, reason string, told Notice, fromAgent bool, failed FailedInput) {
+// either way, so the held start answers for the owed start its entry withdraws. fromAgent, failed
+// and fresh are enterReady's: the engine's start hand-off (awaitAgent), the failed input, and
+// whether the start asks for a fresh session.
+func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff, reason string, told Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	view := memberView(t, p)
 	step := t.Line[p-1]
 	claim := claimOf(st.s, view, p)
@@ -238,11 +238,11 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p }, core.EntrySuperseded)
 		st.waitMember(t, p, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed,
-			GroupReports: st.carry}, st.at)
+			GroupReports: st.carry, Fresh: fresh}, st.at)
 		st.tellEnded(told)
 		return
 	}
-	st.enterReady(view, step, claim, movedBack, carried, reason, told, fromAgent, failed)
+	st.enterReady(view, step, claim, movedBack, carried, reason, told, fromAgent, failed, fresh)
 }
 
 // waitMember holds start, the start of the member of t's group at place, on a wait for its busy
@@ -257,7 +257,7 @@ func (st *stepping) waitMember(t Task, place int64, step LineStep, start Owe, si
 	st.forgetMember(t.ID, place)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: place, Phase: step.Phase,
-		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports, Fresh: start.Fresh}
 	a := agentOfStep(step, claim)
 	f := Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned,
 		ClaimAgent: a.claim}}
@@ -282,10 +282,8 @@ func WaiterOfAwait(f Effect) AgentWaiter {
 
 // startMemberWait starts the member whose wait is the agent queue's at i, a member of the group of
 // the task at ti: its wait ends as started, and its task is owed from the wait at its own place,
-// carrying the start the wait kept whole (its report, reason, failed input and the group's reports),
-// as agentAvailable starts a free waiter of a step of its own. The runner keeps the await_agent that
-// opened the wait, and the loader reads the wait back from it (WaiterOfAwait), so the start is the
-// one waitMember held.
+// carrying the start the wait kept whole. The runner keeps the await_agent that opened the wait;
+// the loader reads it back (WaiterOfAwait) so the start is the one waitMember held.
 func (st *stepping) startMemberWait(ti, i int) {
 	w := st.s.AgentWaiters[i]
 	t := st.s.Tasks[ti]
@@ -295,18 +293,17 @@ func (st *stepping) startMemberWait(ti, i int) {
 	st.removeAgentWait(i)
 	st.carry = w.Start.GroupReports
 	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true,
-		w.Start.Failed)
+		w.Start.Failed, w.Start.Fresh)
 	st.carry = nil
 }
 
 // handGroup takes start, a start of the first active member of the group the task at ti stands at
 // that the engine handed the core (awaitAgent), as the start of each active member the group has
 // not started this round (memberStarted): each starts at its own place, or waits where its agent
-// is busy (enterMember), carrying start's report, reason and failed input and the reports start
-// carries. A hand-off names the step's claim, role and phase and the move's reason, but no report
-// (Events.Start): where start carries no report and no group's reports, every member reads the
-// work the group reads, as a member started in the group's entry does, where the record holds that
-// step's completion (completedWork); a start after a group carries that group's reports instead.
+// is busy (enterMember), carrying the start's report, reason, failed input, group reports and
+// request for a fresh session. An engine hand-off (Events.Start) carries no report: where start
+// names neither a report nor group reports, every member reads the work the group reads
+// (workFromHandoff), if the record holds that step's completion (completedWork).
 func (st *stepping) handGroup(ti int, start Owe) {
 	t := st.s.Tasks[ti]
 	places := groupOf(t)
@@ -342,7 +339,7 @@ func (st *stepping) handGroup(ti int, start Owe) {
 		if memberStarted(st.s, t, p) {
 			continue
 		}
-		st.enterMember(t, p, start.MovedBack, report, start.Reason, Notice{}, true, start.Failed)
+		st.enterMember(t, p, start.MovedBack, report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 	}
 	st.carry = nil
 	st.clearOwedHandOffWait(ti, from)
@@ -750,7 +747,7 @@ func (st *stepping) rerunMembers(ti int, reports, stale []memberReport, head str
 	st.endRerunRuns(t.ID, reasons)
 	for _, m := range reports {
 		if why, rerun := reasons[m.place]; rerun {
-			st.enterMember(st.s.Tasks[ti], m.place, false, Handoff{}, why, Notice{}, false, FailedInput{})
+			st.enterMember(st.s.Tasks[ti], m.place, false, Handoff{}, why, Notice{}, false, FailedInput{}, false)
 		}
 	}
 }

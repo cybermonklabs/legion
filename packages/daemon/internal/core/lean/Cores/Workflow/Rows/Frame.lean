@@ -354,7 +354,7 @@ theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   split
-  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 t _ ended
+  · obtain ⟨u, hu, h⟩ := holdRetro_tasks st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended
     rw [h]
     exact Frame.put (hu.trans hk)
   · split
@@ -391,8 +391,9 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
 
 /-- `enterReady` at a step that is no merge writes no task. -/
 theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) :
+    (enterReady st t step claim mb c reason ended fromAgent failed fresh).s.tasks = st.s.tasks := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,

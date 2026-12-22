@@ -852,8 +852,9 @@ theorem KeepsMerged.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
   all_goals (rw [(KeepsMerged.emit (KeepsMerged.mootAgentTask h)).index]; exact TaskOK.congr ht.1 rfl rfl rfl rfl rfl rfl)
 
 theorem KeepsMerged.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMerged a x)
-    (ht : StartOK a t) : KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsMerged a x) (ht : StartOK a t) :
+    KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   repeat' km_step
@@ -872,9 +873,9 @@ theorem KeepsMerged.waitMember {a x : Stepping} {t : Task} {place : Int64} {step
 
 /-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
 theorem KeepsMerged.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsMerged a x)
-    (hm : step.phase ≠ Merging) :
-    KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsMerged a x) (hm : step.phase ≠ Merging) :
+    KeepsMerged a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   ok_unfold [Workflow.enterReady]
   dsimp only
@@ -883,8 +884,9 @@ theorem KeepsMerged.enterReady_step {a x : Stepping} {t : Task} {step : LineStep
 
 /-- A member's entry (`enterMember`), at a step that is no merge. -/
 theorem KeepsMerged.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsMerged a x) (hm : (stepAt t p).1.phase ≠ Merging) :
-    KeepsMerged a (enterMember x t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool}
+    (h : KeepsMerged a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsMerged a (enterMember x t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   dsimp only
   split
@@ -907,17 +909,19 @@ theorem KeepsMerged.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Hand
 theorem KeepsMerged.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String}
     {n : Notice} (h : KeepsMerged a x) (ht : StartOK a t) (hs : isStepPlace t t.«at» = true) :
     KeepsMerged a (enterGroup x t mb c reason n) := by
-  obtain ⟨hti, -⟩ := StartOK.at_index h ht
+  let B := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
+  have hB : KeepsMerged a B := KeepsMerged.mk h (Rows.endGroupEntryRuns_tasks ..)
+  obtain ⟨hti, -⟩ := StartOK.at_index hB ht
   unfold Workflow.enterGroup
   dsimp only
   refine KeepsMerged.enterMembers
-    (KeepsMerged.mootAgentTask (KeepsMerged.put h rfl (TaskOK.congr hti rfl rfl rfl rfl rfl rfl))) fun p hp => ?_
-  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+    (KeepsMerged.mootAgentTask (KeepsMerged.put hB rfl (TaskOK.congr hti rfl rfl rfl rfl rfl rfl))) fun p hp => ?_
   rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
   exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
 
 theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsMerged a x) (ht : StartOK a t) :
+    KeepsMerged a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' km_step
   all_goals first

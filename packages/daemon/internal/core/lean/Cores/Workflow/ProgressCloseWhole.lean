@@ -225,13 +225,13 @@ theorem fields_carry (x : State) (at_ : Core.Time) (cy : List GroupReport) :
 
 /-- An entry from a held start (`fromAgent`) of the task at index `ti`, which runs and does not attest, keeps what the
 acts inside the close keep: it writes the task only at a merge the step takes (verifying), and the rows of its own id
-alone; whatever group reports the start carries (`cy`). -/
+alone; whatever group reports the start carries (`cy`) and whether its entry is fresh. -/
 theorem enterAgent_keeps {y : State} {at_ : Core.Time} {cy : List GroupReport} {ti : Nat} {T : Task} {stp : LineStep}
-    {claim reason : String} {mb : Bool} {c : Handoff} {failed : FailedInput} (hti : ti < y.tasks.length)
+    {claim reason : String} {mb : Bool} {c : Handoff} {failed : FailedInput} {fresh : Bool} (hti : ti < y.tasks.length)
     (hyT : y.tasks.getD ti default = T) (hidx : taskIndex y.tasks T.id = (ti, true)) (hrun : T.state = TaskRunning)
     (hnat : ¬ Attesting T) (hmerge : stp.phase = Merging → merges T = true) :
     MidKeeps y (enterReady { s := y, effects := [], «at» := at_, carry := cy } T stp claim mb c reason default true
-      failed).s := by
+      failed fresh).s := by
   subst hyT
   have hrows : ∀ (z : Stepping), z.s.tasks.length = y.tasks.length →
       (∀ j, CloseMoved (y.tasks.getD j default) (z.s.tasks.getD j default)) →
@@ -244,18 +244,18 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {cy : List GroupReport} {
     exact hya
   have hre : ∀ id, (y.tasks.getD ti default).id ≠ id → ∀ p r,
       rowOf (enterReady { s := y, effects := [], «at» := at_, carry := cy } (y.tasks.getD ti default) stp claim mb c
-        reason default true failed).s.rows id p r = rowOf y.rows id p r :=
+        reason default true failed fresh).s.rows id p r = rowOf y.rows id p r :=
     fun id hne p r => rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne p r
   have hF := Fields.enterReady (fields_carry y at_ cy)
     (t := y.tasks.getD ti default) (step := stp) (claim := claim) (mb := mb) (c := c) (reason := reason)
-    (n := default) (fromAgent := true) (failed := failed)
+    (n := default) (fromAgent := true) (failed := failed) (fresh := fresh)
   rcases enterReady_agent_tasks { s := y, effects := [], «at» := at_, carry := cy } (y.tasks.getD ti default) stp claim
-      reason mb c default failed with ht | ⟨hph, ht⟩
+      reason mb c default failed (fresh := fresh) with ht | ⟨hph, ht⟩
   · have hl : (enterReady { s := y, effects := [], «at» := at_, carry := cy } (y.tasks.getD ti default) stp claim mb c
-        reason default true failed).s.tasks.length = y.tasks.length := by
+        reason default true failed fresh).s.tasks.length = y.tasks.length := by
       rw [ht]
     have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_, carry := cy }
-        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+        (y.tasks.getD ti default) stp claim mb c reason default true failed fresh).s.tasks.getD j default) := fun j => by
       rw [ht]; exact Or.inl rfl
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre) fun j hj => by rw [ht] at hj; exact hj
   · have hi : (taskIndex y.tasks (y.tasks.getD ti default).id).1 = ti := by rw [hidx]
@@ -263,10 +263,10 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {cy : List GroupReport} {
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hrun, Or.inr (Or.inr ⟨rfl, hmerge hph⟩)⟩
     obtain ⟨h1, h2⟩ := moved_set hmv
     have hl : (enterReady { s := y, effects := [], «at» := at_, carry := cy } (y.tasks.getD ti default) stp claim mb c
-        reason default true failed).s.tasks.length = y.tasks.length := by
+        reason default true failed fresh).s.tasks.length = y.tasks.length := by
       rw [ht]; unfold putTask; rw [hi]; exact h1
     have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_, carry := cy }
-        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+        (y.tasks.getD ti default) stp claim mb c reason default true failed fresh).s.tasks.getD j default) := fun j => by
       rw [ht]; unfold putTask; rw [hi]; exact h2 j
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre) fun j hj => by
       rw [ht] at hj; unfold putTask at hj; rw [hi] at hj
@@ -284,8 +284,8 @@ theorem rows_waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineS
 /-- A member's entry from a hand-off (`fromAgent`) writes the rows of its own task alone: an acceptance puts a run, a
 busy member's wait writes its row (`rowsIf`), and a free member's entry clears its own row's decision. -/
 theorem rowOf_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fd : FailedInput) {x : String} (hx : t.id ≠ x) (q : Int64) (r : String) :
-    rowOf (enterMember st t p mb c reason told true fd).s.rows x q r = rowOf st.s.rows x q r := by
+    (told : Notice) (fd : FailedInput) {fresh : Bool} {x : String} (hx : t.id ≠ x) (q : Int64) (r : String) :
+    rowOf (enterMember st t p mb c reason told true fd fresh).s.rows x q r = rowOf st.s.rows x q r := by
   rw [Rows.EnterExact.enterMember_cases]
   split
   · exact congrArg (fun rows => rowOf rows x q r) (SettleAttest.rows_tellEnded _ _)
@@ -318,7 +318,7 @@ theorem handMembers_close {x : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
     · exact handMembers_close ps st hF ht hr hsp'
     · rw [ht]
       have hm := Rows.enterMember_tasks st (x.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed (hsp p List.mem_cons_self)
+        default true start.failed (hsp p List.mem_cons_self) (fresh := start.fresh)
       exact handMembers_close ps _ (Fields.enterMember hF) (hm.trans ht)
         (fun id hne q r => (rowOf_enterMember _ _ _ _ _ _ _ _ hne q r).trans (hr id hne q r)) hsp'
 

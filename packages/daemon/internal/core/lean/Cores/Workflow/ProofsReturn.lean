@@ -513,11 +513,12 @@ theorem WriteShape.compose {st q p : Stepping} {k : Nat} {t u : Task} (h1 : Writ
     · rw [c1, List.set_set]
 
 /-- `enter` holds the start, writing `t` at its index, or then enters the task it reloads from that index. -/
-theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
+theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
     ∃ st' : Stepping, WriteShape st st' (taskIndex st.s.tasks t.id).1 t ∧
       (taskIndex st'.s.tasks t.id).1 = (taskIndex st.s.tasks t.id).1 ∧
-      (WriteShape st (enter st t mb c reason ended) (taskIndex st.s.tasks t.id).1 t ∨
-        WriteShape st' (enter st t mb c reason ended)
+      (WriteShape st (enter st t mb c reason ended fresh) (taskIndex st.s.tasks t.id).1 t ∨
+        WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
   obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
@@ -566,10 +567,12 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     exact WriteShape.rememberHeldRetroAgent _ h
 
 /-- What `enter` keeps whatever the task at `t`'s index: the applied keys and `movedAt`, its effects appended. -/
-theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
-    (enter st t mb c reason ended).s.applied = st.s.applied ∧ (enter st t mb c reason ended).s.movedAt = st.s.movedAt ∧
-      ∃ m, (enter st t mb c reason ended).effects = st.effects ++ m := by
-  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended
+theorem enter_append (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
+    (fresh : Bool := false) :
+    (enter st t mb c reason ended fresh).s.applied = st.s.applied ∧
+      (enter st t mb c reason ended fresh).s.movedAt = st.s.movedAt ∧
+      ∃ m, (enter st t mb c reason ended fresh).effects = st.effects ++ m := by
+  obtain ⟨st', h1, -, h2 | h2⟩ := enter_parts st t mb c reason ended fresh
   · obtain ⟨a, b, -, m, e⟩ := h2
     exact ⟨a, b, m, e⟩
   · obtain ⟨a1, b1, -, m1, e1⟩ := h1
@@ -657,8 +660,8 @@ theorem waitMember_attests (q : Stepping) (t : Task) (place : Int64) (step : Lin
 
 set_option backward.split false in
 theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) :
-    (enterReady q t step claim mb c reason n fromAgent failed).s.attests = q.s.attests := by
+    (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) {fresh : Bool} :
+    (enterReady q t step claim mb c reason n fromAgent failed fresh).s.attests = q.s.attests := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -691,8 +694,8 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
   exact Rows.endGroupEntryRuns_attests _ _ _
 
 set_option backward.split false in
-theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    (enter st t mb c reason n).s.attests = st.s.attests := by
+theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
   have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c reason n
   rw [forgetRunningAgent_attests] at h
   unfold enter

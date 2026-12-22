@@ -426,7 +426,7 @@ theorem entered_exact (st : Stepping) (u : Task) (c : Handoff) (reason : String)
     ∃ A, (enter st u true c reason ended).effects = st.effects ++ A ∧ EnteredAs st u c reason ended A := by
   obtain ⟨-, -, -, -, hC, hB, hR⟩ := enter_exact st u c reason ended k hkk hkl hget hG ha hr hm
   by_cases hc : ChildrenHold st.s u ended.phase
-  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, h3, h4, h5⟩ := hC hc
+  · obtain ⟨-, -, -, -, -, -, aw, n, he, h1, h2, -, h3, h4, h5⟩ := hC hc
     exact ⟨[aw, n], he, fun _ => ⟨aw, n, rfl, h1, h2, h3, h4, h5⟩, fun hn => absurd hc hn, fun hn => absurd hc hn⟩
   · by_cases hb : Busy st.s u
     · obtain ⟨-, ms, aa, op, tail, -, he, hms, h1, h2, h3, h4, -⟩ := hB hc hb

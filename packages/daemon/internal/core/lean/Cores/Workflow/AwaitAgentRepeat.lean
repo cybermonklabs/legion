@@ -54,7 +54,7 @@ wait makes (`agentAvailable`'s `enterReady`, `fromAgentWait` true), carrying the
 (`awaitAgent`, `Step.lean:1616-1618`). -/
 def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
   enterReady { s, effects := [], «at» := at_, carry := start.groupReports } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed
+    start.movedBack start.report start.reason default true start.failed start.fresh
 
 /-- No claim of the step's agent holds it and no earlier waiter does: the copy's `startBusy` is false. -/
 def Free (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
@@ -441,7 +441,7 @@ def newWait (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : C
     start := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
       movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
-      groupReports := start.groupReports } }
+      groupReports := start.groupReports, fresh := start.fresh } }
 
 theorem waitAgent_waiters (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent q t step start since).s.agentWaiters =
@@ -864,7 +864,7 @@ private theorem MemberNotices.consPlace {t : Task} {p : Int64} {ps : List Int64}
 
 private theorem accepting_from_agent (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (ha : (stepAt t p).1.phase = Accepting) :
-    enterMember q t p start.movedBack start.report start.reason default true start.failed =
+    enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh =
       if acceptanceRun q.s t p ∈ q.s.runs then q
       else (emit { q with s.runs := putRun q.s.runs (acceptanceRun q.s t p) }
         { (default : Effect) with kind := EffectNotice, notice := ownerStartNotice q.s t p start.reason }).2 := by
@@ -882,7 +882,7 @@ private theorem accepting_from_agent (q : Stepping) (t : Task) (p : Int64) (star
 
 private theorem enterMember_architect (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (hp : isStepPlace t p = true) :
-    (enterMember q t p start.movedBack start.report start.reason default true start.failed).s.ownArchitect =
+    (enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh).s.ownArchitect =
       q.s.ownArchitect := by
   by_cases ha : (stepAt t p).1.phase = Accepting
   · rw [accepting_from_agent q t p start ha]
@@ -894,7 +894,7 @@ private theorem enterMember_architect (q : Stepping) (t : Task) (p : Int64) (sta
       obtain ⟨_, hr⟩ := Rows.EnterExact.rowsIf_eq q (memberView t p) (stepAt t p).1
       simp only [tell_default, waitMember, Id.run_bind, Id.run_pure, Rows.EnterExact.mootAgentMember_spec,
         mootOwed_eq, hr, emit_eq]
-    · rw [HandGroup.enterReady_split _ _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hp).2.2]
+    · rw [HandGroup.enterReady_split _ _ _ _ _ _ _ _ _ _ (isStepPlace_eq_true hp).2.2 (fresh := start.fresh)]
       generalize hx : mootOwed (HandGroup.readyHead q (memberView t p) (stepAt t p).1 true)
         (fun o => o.task == (memberView t p).id && o.place == (memberView t p).«at» &&
           o.role == (stepAt t p).1.role) Core.EntrySuperseded = X
@@ -927,9 +927,9 @@ private theorem handMembers_acceptance (ti : Nat) (start : Owe) :
       have hne : r ≠ p := fun h => Bool.noConfusion (hstarted.symm.trans (h ▸ hstart))
       exact handMembers_acceptance ti start ps q hdTail hsTail r ((List.mem_cons.1 hr).resolve_left hne) hstart haccept
     · rw [if_neg hstarted]
-      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed
+      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh
       have hframe : HandGroup.Adds q X t.id (· = p) :=
-        HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp
+        HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp (fresh := start.fresh)
       have ht : X.s.tasks.getD ti default = t := by rw [hframe.1]
       have haX := enterMember_architect q t p start hsp
       have hsTail' : ∀ u ∈ ps, isStepPlace (X.s.tasks.getD ti default) u = true := by rw [ht]; exact hsTail
@@ -1057,7 +1057,8 @@ private theorem memberBusyAt_tail (q : Stepping) (ti : Nat) (start : Owe) (ps : 
     (p r : Int64) (hne : p ≠ r) :
     memberBusyAt q ti start (p :: ps) t r = memberBusyAt
       (if memberStarted q.s (q.s.tasks.getD ti default) p = true then q
-       else enterMember q (q.s.tasks.getD ti default) p start.movedBack start.report start.reason default true start.failed)
+       else enterMember q (q.s.tasks.getD ti default) p start.movedBack start.report start.reason default true
+         start.failed start.fresh)
       ti start ps t r := by
   unfold memberBusyAt
   rw [List.takeWhile_cons_of_pos (p := fun x : Int64 => x != r) (a := p) (l := ps) (bne_iff_ne.2 hne)]
@@ -1067,7 +1068,7 @@ private theorem memberBusyAt_tail (q : Stepping) (ti : Nat) (start : Owe) (ps : 
 
 private theorem enter_pending_effects (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (hp : isStepPlace t p = true) (hn : memberStarted q.s t p = false) :
-    let out := enterMember q t p start.movedBack start.report start.reason default true start.failed
+    let out := enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh
     if (stepAt t p).1.phase = Accepting then
       if acceptanceRun q.s t p ∈ q.s.runs then out.effects = q.effects
       else ∃ n, out.effects = q.effects ++ [n] ∧ n.kind = EffectNotice ∧ n.notice = ownerStartNotice q.s t p start.reason
@@ -1102,7 +1103,8 @@ private theorem enter_pending_effects (q : Stepping) (t : Task) (p : Int64) (sta
       simp only [Bool.and_eq_true, beq_iff_eq] at hm
       exact hs.2.2.1 w hw hm.1 hm.2
     let g := HandGroup.memberAwaitEffect X t p (stepAt t p).1
-      (Rows.EnterExact.memberWaitOwe q t p start.movedBack start.report start.reason start.failed X.carry) X.«at»
+      (Rows.EnterExact.memberWaitOwe q t p start.movedBack start.report start.reason start.failed X.carry
+        (fresh := start.fresh)) X.«at»
     let opened : Core.Open :=
       { kind := "start", subject := agentWaitSubject X.s.issue (waiterOfAwait g), episode := g.id,
         owner := X.s.owner, workLimit := Core.StartBound, «until» := 0 }
@@ -1120,7 +1122,7 @@ private theorem enter_pending_effects (q : Stepping) (t : Task) (p : Int64) (sta
     · have h := (List.mem_filter.1 hm).2
       simp [hwt, hwp] at h
     · rfl
-  · rw [if_neg hb, HandGroup.enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
+  · rw [if_neg hb, HandGroup.enterReady_split _ _ _ _ _ _ _ _ _ _ hm (fresh := start.fresh)]
     have hmo := pending_mootOwed (HandGroup.readyHead q (memberView t p) (stepAt t p).1 true)
       (memberView t p) (memberView t p).«at» (stepAt t p).1.role hs.2.1
     rw [hmo]
@@ -1143,9 +1145,9 @@ private theorem handMembers_architect (ti : Nat) (start : Owe) :
     split
     · exact handMembers_architect ti start ps q fun r hr => hs r (List.mem_cons_of_mem _ hr)
     · let t := q.s.tasks.getD ti default
-      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed
+      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh
       have hp := hs p List.mem_cons_self
-      have ht : X.s.tasks = q.s.tasks := Rows.enterMember_tasks _ _ _ _ _ _ _ _ _ hp
+      have ht : X.s.tasks = q.s.tasks := Rows.enterMember_tasks _ _ _ _ _ _ _ _ _ hp (fresh := start.fresh)
       exact (handMembers_architect ti start ps X (by rw [ht]; exact fun r hr => hs r (List.mem_cons_of_mem _ hr))).trans
         (enterMember_architect q t p start hp)
 
@@ -1191,9 +1193,9 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
           (fun h => Bool.noConfusion (hstarted.symm.trans (h ▸ hf)))) hf ha
     · rw [if_neg hstarted]
       have hf := Bool.eq_false_iff.2 hstarted
-      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed
+      let X := enterMember q t p start.movedBack start.report start.reason default true start.failed start.fresh
       have hframe : HandGroup.Adds q X t.id (· = p) :=
-        HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp
+        HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp (fresh := start.fresh)
       have ht : X.s.tasks.getD ti default = t := by rw [hframe.1]
       obtain ⟨tail, xs, he, hFilt, hNotice, hLen, hsub, hval, hit⟩ :=
         handMembers_answers ti start ps X (by rw [ht]; exact hrest) hnd
@@ -1353,7 +1355,7 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
       (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
     intro x u st' c; unfold rememberRunningAgent; split <;> rfl
-  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
+  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm start.fresh, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
   unfold AwaitAgentRepeat.owes
   rw [enterReady_agent_owe { s, effects := [], «at» := at_, carry := start.groupReports } (s.tasks.getD ti default)
     step start.claim
@@ -1367,7 +1369,7 @@ theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
     ∀ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind ≠ EffectAwaitAgent := by
   have h := Rows.awaits_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
     (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed
+    start.movedBack start.report start.reason default true start.failed start.fresh
   simp only [Rows.count] at h
   intro g hg hk
   have hz : ((AwaitAgentRepeat.owes s at_ start ti step).effects.countP fun e => e.kind == EffectAwaitAgent) = 0 := by
@@ -1391,7 +1393,7 @@ theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
     ∃ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind = EffectOweTask := by
   have h := Rows.owes_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
     (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed hm
+    start.movedBack start.report start.reason default true start.failed hm start.fresh
   simp only [Rows.count] at h
   have hpos : 0 < (AwaitAgentRepeat.owes s at_ start ti step).effects.countP
       (fun e => e.kind == EffectOweTask) := by

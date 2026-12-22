@@ -63,17 +63,19 @@ def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
 
 /-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
 left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
-phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, MovedAt is the
-event's time, and its place is entered as a move enters it, not moved back, with no reason and no notice of the move,
-carrying the report of its last step. -/
+phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, the move that held
+it cleared (`retroHeldMovedBack`), MovedAt is the event's time, and its place is entered as a move enters it, not moved
+back, with no reason and no notice of the move, carrying the report of its last step. -/
 def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
   (¬ HeldAtRetro (X.s.tasks.getD k default) → Y = X) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = true →
     Y.«at» = X.«at» ∧ HoldTold X k Y) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
     Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
-      Entry { X with s.movedAt := X.«at» } k { X.s.tasks.getD k default with state := TaskRunning } false
-        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning }) "" default [] Y.s Y.effects)
+      Entry { X with s.movedAt := X.«at» } k
+        { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false } false
+        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false })
+        "" default [] Y.s Y.effects)
 
 /-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
 task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
@@ -315,8 +317,9 @@ theorem ReleasedSoFar.extend {B b b' : Stepping} {k : Nat} (h : ReleasedSoFar B 
     rw [hk]
     exact hR
 
-/-- The task at index `k` of `b`, running again. -/
-def runningAt (b : Stepping) (k : Nat) : Task := { b.s.tasks.getD k default with state := TaskRunning }
+/-- The task at index `k` of `b`, running again, the move that held it cleared. -/
+def runningAt (b : Stepping) (k : Nat) : Task :=
+  { b.s.tasks.getD k default with state := TaskRunning, retroHeldMovedBack := false }
 
 /-- `b` with the task at index `k` running again and `MovedAt` the stepping's time, as the release enters it. -/
 def releasedFrom (b : Stepping) (k : Nat) : Stepping :=
@@ -349,7 +352,8 @@ theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id
         have hc2' : (!(heldBefore (b.s.tasks.getD k default)).2) = false := by rw [hc2]; rfl
         cases hr : (retroHoldOf b.s (b.s.tasks.getD k default)).2
         · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hKX : SettleKeeps.Kept b (releasedFrom b k) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          have hKX : SettleKeeps.Kept b (releasedFrom b k) :=
+            ⟨rfl, (SettleKeeps.Kept.refl b).2.1, rfl, rfl, rfl, rfl, rfl⟩
           have hids2 : (releasedFrom b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
           have hti : taskIndex b.s.tasks (runningAt b k).id = (k, true) := SettleFrame.taskIndex_nodup hbN hbl
           have hti2 : taskIndex (releasedFrom b k).s.tasks (runningAt b k).id = (k, true) := by

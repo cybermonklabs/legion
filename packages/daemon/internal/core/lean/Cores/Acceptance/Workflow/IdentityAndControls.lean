@@ -45,7 +45,7 @@ theorem id_satisfies_rest :
   · intro s e _ _ _ f hf; exact absurd hf List.not_mem_nil
   · intro s e _ f hf; exact absurd hf List.not_mem_nil
   · intro s e _ g hg; exact absurd hg List.not_mem_nil
-  · intro s e _; exact ⟨by simp [idStep], fun f hf => absurd hf List.not_mem_nil⟩
+  · intro s e _; exact ⟨by simp [idStep], fun _ => by simp [idStep], fun f hf => absurd hf List.not_mem_nil⟩
   · intro s e _ _; rfl
   · intro s e _ _ _; rfl
   · intro s e _ i g hg; simp [idStep] at hg

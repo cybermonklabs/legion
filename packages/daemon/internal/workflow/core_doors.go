@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -27,14 +28,16 @@ import (
 // and the start is queued (started), carrying the original owed identity and its opening
 // generation. from is the phase the move left and movedBack whether it went back. agentWaitSince is
 // the moment the core's await_agent holds the start from where owed is that await's start
-// obligation, which the start keeps its wait from (keepStart), and zero otherwise. It answers
+// obligation, which the start keeps its wait from (keepStart), and zero otherwise. fresh, the owe's
+// Fresh (the retry of a step no run has entered asks a session of its own: the core's restartEnter),
+// starts the claim in a session of its own (record.SuperviseRequest.FreshSession). It answers
 // whether it started the step: a step whose role or model the deployment no longer defines starts
 // nothing (refuseLostStart), and its obligation stays open. reports is the row of each member of a
 // group whose reports the move carries, which the task names beside handoff (moveReport); at a
 // group, role's member starts alone, at its own place (startWith).
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 	reports []record.PhaseRow, from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
-	agentWaitSince time.Time,
+	agentWaitSince time.Time, fresh bool,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -44,6 +47,10 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession = fresh
+	if runs, err := factRunsOf(ctx); err == nil {
+		reason = withCarried(reason, runs.carried[issue.Key+"/"+task])
+	}
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
 		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
@@ -116,9 +123,10 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // the wait kept on the task's row, whole (record.PlanTask.WaitedStart: its report, reason, mark,
 // task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
-// a step waits for its agent, so the role is the role of a step place.
+// a step waits for its agent, so the role is the role of a step place. fresh, the held start's Fresh
+// (a retry's fresh session kept through the wait), starts the claim in a session of its own.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
-	obligationGeneration uint64,
+	obligationGeneration uint64, fresh bool,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -131,7 +139,9 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	agents, _ := stepAgentsAt(s.walk)
 	e.logOnCommit(ctx, "workflow: a freed agent starts the step that waited for it", "issue", issue.Key, "tree", issue.Tree, "task", id,
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
-	return e.startWaited(ctx, tx, s, role, row.WaitedStart, owedStartMarks(owed, obligationGeneration))
+	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession = fresh
+	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
 }
 
 // StartHandedStep starts role's step of task id of issue at place that the engine handed the
@@ -267,8 +277,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	m := owedStartMarks(owed, obligationGeneration)
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
-		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
-			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
+		start: record.WaitedStart{StartReport: moveReport(issue, handoff, reports, priorReportsOf(s.walk)), StartReason: withCarried(reason, runs.carried[issue.Key+"/"+id]),
+			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
@@ -303,20 +313,47 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	return TriggerStepPassed
 }
 
-// SendOwedEntryOfStep sends run's original entry with the exact obligation
-// identity and opening generation, then applies the engine's sent-worker hold.
+// SendOwedEntryOfStep sends run's original entry with the exact obligation identity and opening
+// generation, then applies the engine's sent-worker hold. The entry is the one the role's row
+// already names, which the claim may hold already (a retry of its step, its worker lost, a report
+// of an older entry), so the start is marked a resend (record.SuperviseRequest.ResendEntry) and the
+// claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
+// claim in a session of its own (record.SuperviseRequest.FreshSession), and reason, a retry's
+// reason, is named last in the work sent (startMarks.retryReason).
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
 ) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
+	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}
 	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+}
+
+// CarryReturn carries each open defect reported in issue's generation that no change carries yet for
+// task (carryReturn), which a move back out of its retro or its merge returns: the workflow core's
+// carry_defects, carried before the start of the place the move reaches. The defects it carried, and
+// every one an earlier return carried for task, are kept on the fact for that start's task to name
+// (EnterStep, withCarried).
+func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	carried, err := e.carryReturn(ctx, tx, issue, task)
+	if err != nil {
+		return err
+	}
+	if runs.carried == nil {
+		runs.carried = map[string][]record.Defect{}
+	}
+	runs.carried[issue.Key+"/"+task] = carried
+	return nil
 }
 
 // JudgeClose is the judge of issue's close (judgeClose), which the merger's completion in verifying
@@ -441,17 +478,11 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return e.childrenOpen(ctx, tx, issue, nil)
 }
 
-// AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
-// to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
-// the task that start would have given, built on the report of the step that ended, handoff, or for
-// a move of a group of joined steps on every step's row, reports (moveReport), with reason, the
-// move's reason (a group's return carries its reviewer's request for changes), at the standing of
-// the work there, with the start's pull request and the fact's re-admission; the issue is written
-// where its tasks put it, the pod's backstops cancelled and the merge forward dropped as
-// awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack whether it
-// went back. The core tells the awaiting-children notice itself, so this tells none.
+// AwaitChildren keeps the start on the issue's wait for its open children. The saved task includes
+// each joined report and the move's reason so the returning worker sees the same work as an
+// immediate start. The core supplies the hold's cause and tells the waiting notice itself.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	reports []record.PhaseRow, reason string, movedBack bool,
+	reports []record.PhaseRow, movedBack bool, reason, cause string,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -478,7 +509,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start,
 		Task: taskReported(s.issue, at, moveReport(s.issue, handoff, reports, at.reports), reason), TaskPull: pull.snapshot(),
-		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
+		Cause: cmp.Or(cause, heldCause(trigger, from, handoff.Role, record.Notice{}, "")), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }
 

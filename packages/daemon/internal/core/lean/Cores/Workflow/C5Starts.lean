@@ -898,8 +898,9 @@ theorem KeepsStarts.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {cla
   repeat' keeps_step
 
 theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
-    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsStarts a x) :
-    KeepsStarts a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} {fresh : Bool}
+    (h : KeepsStarts a x) :
+    KeepsStarts a (enterReady x t step claim movedBack carried reason ended fromAgent failed fresh) := by
   ok_unfold [Workflow.enterReady]
   dsimp only
   gen_pre
@@ -910,8 +911,8 @@ theorem KeepsStarts.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
   repeat' keeps_step
 
 theorem KeepsStarts.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsStarts a x) :
-    KeepsStarts a (enterMember x t p mb c reason told fa fd) := by
+    {told : Notice} {fa : Bool} {fd : FailedInput} {fresh : Bool} (h : KeepsStarts a x) :
+    KeepsStarts a (enterMember x t p mb c reason told fa fd fresh) := by
   ok_unfold [Workflow.enterMember]
   repeat' keeps_step
 
@@ -929,7 +930,8 @@ theorem KeepsStarts.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Hand
   exact KeepsStarts.enterMembers (KeepsStarts.mootAgentTask (KeepsStarts.mk h rfl rfl rfl))
 
 theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsStarts a x) : KeepsStarts a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} {fresh : Bool} (h : KeepsStarts a x) :
+    KeepsStarts a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
   repeat' keeps_step
 
@@ -1434,13 +1436,14 @@ theorem keptBy_of {s : State} {a X : Stepping} (h : KeepsStarts a X) (hw : a.s.a
       · exact Or.inl ⟨u, by rw [← hw]; exact hu, hwu⟩
       · exact Or.inr hf
 
-theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} (h : KeepsStarts a X)
-    (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
+theorem keptBy_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsStarts a X) (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
     (hr : a.s.runs = s.runs := by rfl) (hl : a.s.lastEffect = s.lastEffect := by rfl)
     (he : a.effects = [] := by rfl) :
-    KeptBy s (refuse X status code w) :=
-  keptBy_of (KeepsStarts.emit (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } })
-    h) hw hi hr hl he
+    KeptBy s (refuse X status code w unspent) :=
+  keptBy_of (KeepsStarts.emit
+    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w, unspent } }) h)
+    hw hi hr hl he
 
 theorem keptBy_refuseSpent {s : State} {a X : Stepping} {r : Report} {code w : String} (h : KeepsStarts a X)
     (hw : a.s.agentWaiters = s.agentWaiters) (hi : a.s.issue = s.issue := by rfl)
@@ -1652,6 +1655,58 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
   · exact keptBy_of (KeepsStarts.waitAgent (KeepsStarts.forgetRunningAgent (KeepsStarts.mootOwed h0))) rfl
   · exact keptBy_of (KeepsStarts.handGroup h0) rfl
 
+theorem KeepsStarts.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsStarts a x) : KeepsStarts a (moveBack x ti target reason n w) := by
+  ok_unfold [Workflow.moveBack]
+  repeat' keeps_step
+
+/-- A move back keeps the held starts or ends them: its refusal writes none, and its move enters the task as a move's
+entry does. -/
+theorem keptBy_backward (s : State) (t : Core.Time) (b : Backward) : KeptBy s (backward s t b) := by
+  unfold backward
+  split
+  · exact keptBy_refuse (KeepsStarts.refl _) rfl
+  · refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
+    unfold applyBackward
+    dsimp only
+    refine keeps_ite (KeepsStarts.moveBack ?_) (KeepsStarts.emit (KeepsStarts.moveBack ?_)) <;> split
+    all_goals first
+      | exact KeepsStarts.emit (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
+      | exact KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsStarts.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsStarts a x) :
+    KeepsStarts a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsStarts.mk h rfl rfl rfl
+
+/-- What a retry's or a lost worker's decision does keeps the held starts or ends them: a start held again ends the
+task's earlier wait (`waitAgent`), a step entered holds or owes its start as a move's entry does, and an owe, a re-send
+or the notice of a stop writes no wait. -/
+theorem keptBy_restartOut (s : State) (t : Core.Time) (j : Restart) : KeptBy s (restartOut s t j) := by
+  cases j with
+  | refused status code words => exact keptBy_refuse (KeepsStarts.refl _) rfl
+  | nothing => exact keptBy_same rfl
+  | rehold ti start since =>
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.waitAgent (KeepsStarts.forgetRunningAgent (KeepsStarts.mootOwed (KeepsStarts.refl _)))) rfl
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.owe (KeepsStarts.keepLost (KeepsStarts.refl _))) rfl
+  | resend o => exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.emit (KeepsStarts.refl _)) rfl
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.enter (KeepsStarts.refl _)) rfl
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t })
+      (KeepsStarts.emit (KeepsStarts.keepLost (KeepsStarts.refl _))) rfl
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.awaitChildren (KeepsStarts.refl _)) rfl
+
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1684,7 +1739,16 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventBackward) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact keptBy_backward _ _ _
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact keptBy_restartOut _ _ _
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact keptBy_restartOut _ _ _
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: under the runner's id contract the copy leaves no core-owned held start without its `Close`
