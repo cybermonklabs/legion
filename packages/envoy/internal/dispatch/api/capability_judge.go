@@ -153,8 +153,9 @@ func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller rule
 
 // judgeStep judges planned for caller on q, the check's read-only transaction: the predicates of
 // the layers routeLayers wraps the route's handler in, in the order a request meets them and under
-// the same conditions on the route's fields, then the read of the path's targets, where the
-// handler's first read stands (the judge's own, for a route of targetsReadByJudge), then judge.
+// the same conditions on the route's fields, on ctx marked as the hidden-target layer marks the
+// call's request (seenStepTarget), then the read of the path's targets, where the handler's first
+// read stands (the judge's own, for a route of targetsReadByJudge), then judge.
 // The first refusal is the step's denial, with the code and message the call answers, in the
 // version of r, the capability request (handlerRefusalOf); a refusal of the call's body is at-call
 // INPUT_REFUSED, and a target the call would answer as not found, or that the caller cannot read,
@@ -201,6 +202,9 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 	}
 	if !readable {
 		return unreadableTargetStep(), nil
+	}
+	if ctx, err = seenStepTarget(ctx, q, route, step.path, caller.viewer); err != nil {
+		return stepVerdict{}, err
 	}
 	if route.Method != http.MethodGet {
 		if err := signInRefusal(caller.actor, caller.broker); err != nil {

@@ -126,6 +126,7 @@ var walkStops = map[string]WalkStop{
 		"the rendering counts no element (readBackBudget), so REQUEST_TOO_LARGE never fires, and the tree reader refuses a stored attribute value first as a schema " +
 		"refusal, so INVALID_MARKDOWN never fires"},
 	"api.server.missingDocumentAnswer":   {Kind: Holds, Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
+	"api.missingAskAnswer":               {Kind: Holds, Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
 	"api.seenBy":                         {Kind: Holds, Reason: "a viewer filter: its access predicate (access.CredentialCovers) leaves out of an answer's body what the caller may not read, and answers no not-found"},
 	"docs.LoggedError":                   {Kind: Holds, Reason: "it renders an error for the operator's log line, and refuses nothing"},
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged"},

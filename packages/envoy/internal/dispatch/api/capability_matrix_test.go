@@ -364,6 +364,13 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)
 		return
 	}
+	requireStepAsCall(t, what, step, call)
+}
+
+// requireStepAsCall holds step's verdict to its call's answer: allowed with a 2xx, denied with the
+// call's refusal, code and message, and at-call TARGET_NOT_READABLE with the call's not-found.
+func requireStepAsCall(t *testing.T, what string, step capabilityStepForTest, call callResult) {
+	t.Helper()
 	switch step.Verdict {
 	case "allowed":
 		if call.status < http.StatusOK || call.status >= http.StatusMultipleChoices {
