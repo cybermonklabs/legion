@@ -115,7 +115,9 @@ func TestLean_old_no_lost_start_refuted(t *testing.T) {
 func TestLean_old_owed_start_not_checked_again_refuted(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.old_owed_start_not_checked_again_refuted")
 }
-func TestLean_controls_by_theorem(t *testing.T) { startOneDecider.Check(t, "Workflow.controls_by_theorem") }
+func TestLean_controls_by_theorem(t *testing.T) {
+	startOneDecider.Check(t, "Workflow.controls_by_theorem")
+}
 func TestLean_S2Witness_double_start_witness(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.S2Witness.double_start_witness")
 }
