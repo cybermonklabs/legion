@@ -23,7 +23,6 @@ exports_files(
     ],
 )
 
-
 exports_files(["chromium-runtime.lock.json"])
 
 # Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls

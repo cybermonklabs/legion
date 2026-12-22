@@ -164,14 +164,14 @@ type rig struct {
 	sessions []uuid.UUID
 }
 
-func newRig(t *testing.T, m mode) *rig {
+func newRig(t *testing.T, m mode, spans ...testwait.Span) *rig {
 	t.Helper()
-	return newRigWithModel(t, m, nil)
+	return newRigWithModel(t, m, nil, spans...)
 }
 
-func newRigWithModel(t *testing.T, m mode, wrap func(string) string) *rig {
+func newRigWithModel(t *testing.T, m mode, wrap func(string) string, spans ...testwait.Span) *rig {
 	t.Helper()
-	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
+	r := &rig{t: t, ctx: testwait.Context(t, spans...), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
 	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
