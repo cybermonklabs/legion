@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -132,4 +133,24 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 	r.log.Info("outbox removed the working copy of a task the plan removed", "row", row.ID, "issue", issue.Key, "task", payload.Task,
 		"branch", payload.Branch, "dir", taskCopy.Dir)
 	return nil
+}
+
+// overClaimsOf is the set of issue's claims that the store marks over (claims.over, read with the
+// issue's claims, record.Store.IssueClaims): each a queued claim whose issue left the workflow for
+// good, which holds no role. A claim the store holds no row of is not over.
+func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Token]bool, error) {
+	var claims []record.IssueClaim
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		claims, err = r.records.IssueClaims(ctx, tx, r.project, issue)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	over := make(map[claim.Token]bool)
+	for _, c := range claims {
+		if c.Over {
+			over[c.Token] = true
+		}
+	}
+	return over, nil
 }
