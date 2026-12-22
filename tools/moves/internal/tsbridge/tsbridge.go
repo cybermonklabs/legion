@@ -589,7 +589,7 @@ func (b *Bridge) fail(cause error) error {
 // call returns the context's error for.
 func (b *Bridge) contextEnded(ctx context.Context) error {
 	b.kill()
-	b.err = fmt.Errorf("tsbridge: the call's context ended, and the bridge with it: %w", ctx.Err())
+	b.err = fmt.Errorf("tsbridge: the call's context ended, and the bridge with it: %w", context.Canceled)
 	return b.err
 }
 
