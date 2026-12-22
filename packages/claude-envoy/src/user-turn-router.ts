@@ -680,7 +680,8 @@ interface AwaitedRow {
    *  words wrote goes only to a Send expected before that row came (`endWrite`). */
   readonly order: number
   /** The key its words are matched on (`wordsKey`). A Send the restore waits for again by the
-   *  digest its mark kept (`RecordTurnState.restoredWordWaits`) has this alone, and no `body`. */
+   *  digest its mark kept (`RecordTurnState.restoredWordWaits`), or counts late by the digest its
+   *  handed record kept (`lateAnswered`), has this alone, and no `body`. */
   readonly words: string
   /** When the person's wait for it began (`waitStart`), on the turn state's clock where the frame
    *  gave none: the start of the bound a Stop that covers it gives its cannot-tell reply
@@ -1018,7 +1019,8 @@ export async function preparedFrame(
 /** What a Send's body and a row's text are matched on in a terminal session: the SHA-256, in hex,
  *  of the comparable lines of the text (`comparableLines`, `@legion/contracts`) joined back into
  *  one string. Every wait for a row of a Send's words compares this key, live or restored, and a
- *  Stop's unknown mark saves it (`AttemptRecord.wordsDigest`), never the words. */
+ *  Send's handed record and a Stop's unknown mark save it (`AttemptRecord.wordsDigest`), never the
+ *  words. */
 function wordsKey(text: string): string {
   return createHash("sha256").update(comparableLines(text).join("\n")).digest("hex")
 }
@@ -1550,15 +1552,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     })
   }
 
+  /** The late Sends of the words `words` (`lateAnswered`): each whose record is still handed.
+   *  Whatever answers one moves its record on, as the answer to its frame's next write, a Stop's
+   *  mark or withdrawal, or a cannot-tell answer, and then it is late no more. */
+  const lateOf = (words: string): AwaitedRow[] =>
+    [...lateAnswered.values()].filter(
+      (send) =>
+        send.words === words &&
+        state.kind === "record" &&
+        state.record(send.key)?.state === "handed",
+    )
+
+  /** Whether `send`, one of the Sends of its words in flight (`inFlight`), is a late one
+   *  (`lateOf`), which takes no row of them and carries no link of one. */
+  const isLate = (send: AwaitedRow): boolean => lateAnswered.get(send.key) === send
+
   /** The Sends of the words `words` in flight, oldest first: each still writing that no Stop
-   *  withdrew (`writersOf`), and each that may take a row by its words (`takesByWords`). A Send
-   *  leaves when its write ends with no take, when it takes a row, when a Stop withdraws it, or
-   *  when its wait ends (`endUntold`). */
+   *  withdrew (`writersOf`), each that may take a row by its words (`takesByWords`), and each
+   *  late one, whose row may still come though it awaits none (`lateOf`). A Send leaves when its
+   *  write ends with no take, unless it ended unanswered, when it takes a row, when a Stop
+   *  withdraws it, or when its wait ends (`endUntold`). */
   const inFlight = (words: string): AwaitedRow[] =>
     [
       ...new Set([
         ...awaited.filter((send) => takesByWords(send) && send.words === words),
         ...writersOf(words),
+        ...lateOf(words),
       ]),
     ].sort((a, b) => a.order - b.order)
 
@@ -1567,8 +1586,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  Send waits or writes. The one Send of those words in flight takes it at once where it no
    *  longer writes. Otherwise the row is held, linked in the turn file to each Send of those words
    *  in flight before anything acts on it (`UserTurnState.linkRow`), until the rows held for those
-   *  words are decided (`settleHeld`). Past `AWAITED_ROWS_MAX` held rows, the oldest is no Send's,
-   *  and its hold and its links end. */
+   *  words are decided (`settleHeld`). A late Send gets no link: its record stays handed for its
+   *  own frame to decide, which a link would answer cannot-tell (`decide`). Past
+   *  `AWAITED_ROWS_MAX` held rows, the oldest is no Send's, and its hold and its links end. */
   const takeByWords = (row: string, said: () => string): void => {
     if (writingSends.size === 0 && !awaited.some(awaitedByWords)) return
     const words = said()
@@ -1577,7 +1597,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       takeAsLone(row, words, expectations, members[0])
       return
     }
-    for (const member of members) savingLinks(row, state.linkRow(row, member.key))
+    for (const member of members) {
+      if (!isLate(member)) savingLinks(row, state.linkRow(row, member.key))
+    }
     held.push({ decided: Promise.withResolvers(), expected: expectations, row, words })
     for (const dropped of held.splice(0, Math.max(0, held.length - AWAITED_ROWS_MAX))) {
       options.log?.(
@@ -1594,9 +1616,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  the first row that came after its write began goes to it and the rest to none; with none,
    *  each goes as `takePrompted` gives it. With more, no row can say whose it is until as many rows
    *  came as there are Sends, each after its Send's write began: then they go oldest first to
-   *  those Sends, oldest first; until then, or the end of their wait (`endUntold`), they stay held.
-   *  Each row this decides ends its hold (`heldRow`), and its links, which the row's record ends
-   *  (`UserTurnState.delivered`). */
+   *  those Sends, oldest first, and the one a late Send's place gets is no Send's; until then, or
+   *  the end of their wait (`endUntold`), they stay held. Each row this decides ends its hold
+   *  (`heldRow`), and its links, which the row's record ends (`UserTurnState.delivered`). */
   const settleHeld = (words: string): void => {
     if (writersOf(words).length > 0) return
     const release = (entry: HeldRow): void => {
@@ -1622,7 +1644,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (rows.some((entry, index) => entry.expected < (members[index]?.order ?? Infinity))) return
     rows.forEach((entry, index) => {
       const member = members[index]
-      if (member !== undefined) takeAwaited(awaited.indexOf(member), entry.row, "words")
+      if (member === undefined || isLate(member)) {
+        savingLinks(entry.row, state.endRowLinks(entry.row))
+      } else takeAwaited(awaited.indexOf(member), entry.row, "words")
       release(entry)
     })
   }
@@ -1657,12 +1681,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  Send at its own (376); undefined while one still writes. A Stop's unknown mark waits until its
    *  cannot-tell reply is due, `UNKNOWN_SEND_BOUND_MS` from its person's wait start
    *  (`AttemptRecord.since`), the same in the process that marked it and after a restart, so a
-   *  group with one ends no earlier. A recovery pass checks it with no timer of its own, so the
-   *  answer comes up to one heartbeat (`SESSION_HEARTBEAT_MS`, 90 s by default) after the bound,
-   *  which `ENVOY_HEARTBEAT_MS` changes. */
+   *  group with one ends no earlier. A late Send's row may come until its own bound, as long from
+   *  its person's wait start (`AwaitedRow.since`), so a group with one ends no earlier either. A
+   *  recovery pass checks it with no timer of its own, so the answer comes up to one heartbeat
+   *  (`SESSION_HEARTBEAT_MS`, 90 s by default) after the bound, which `ENVOY_HEARTBEAT_MS`
+   *  changes. */
   const waitEnds = (members: readonly AwaitedRow[]): number | undefined => {
     let end = 0
     for (const member of members) {
+      if (isLate(member)) {
+        end = Math.max(end, member.since + UNKNOWN_SEND_BOUND_MS)
+        continue
+      }
       const record = state.kind === "record" ? state.record(member.key) : undefined
       if (owedUnknownMark(record) && record?.since !== undefined) {
         end = Math.max(end, record.since + UNKNOWN_SEND_BOUND_MS)
@@ -1679,9 +1709,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  `same-words`, since no row can say whose it is; a lone Send `prompt` in a terminal session and
    *  `unguarded` in a pane whose released bridge writes no row under the attempt's own id. Either
    *  way no own row can come, so the answer is final and a row that comes after it gives no
-   *  receipt. Each row held for those words is no Send's. Each answer is saved before the pass
-   *  posts it; a member whose save fails stays ended (`ended`), so no row goes to it, and this pass
-   *  saves it again whatever is left of its group. */
+   *  receipt. Each row held for those words is no Send's. A late Send gets no answer here: its own
+   *  frame decides it. Each answer is saved before the pass posts it; a member whose save fails
+   *  stays ended (`ended`), so no row goes to it, and this pass saves it again whatever is left of
+   *  its group. */
   const endUntold = async (): Promise<void> => {
     // Only a session that keeps records holds rows for Sends of their words.
     if (state.kind !== "record") return
@@ -1699,7 +1730,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         entry.decided.resolve()
       }
       const cause = members.length > 1 ? "same-words" : paneWordsTake ? "unguarded" : "prompt"
-      for (const member of members) ended.set(member, cause)
+      for (const member of members) {
+        if (!isLate(member)) ended.set(member, cause)
+      }
     }
     for (const [member, cause] of [...ended]) {
       // A Stop's unknown mark keeps its cause, whose reply waits for the Send's bound.
@@ -1906,13 +1939,17 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     if (index >= 0) awaited.splice(index, 1)
   }
 
-  /** The awaited rows of the terminal Sends whose write the mod answered late
-   *  (`ModRequestUnansweredError`), by attempt key: the mod may have written each, so a Stop that
-   *  leaves one unknown sets it awaiting a row of its words again (`awaitWordsOf`). */
+  /** The awaited rows of the Sends whose host may have written them though no answer of their write
+   *  came, by attempt key: a terminal Send whose write the mod answered late
+   *  (`ModRequestUnansweredError`), one whose line a released bridge left unanswered
+   *  (`InboxUnansweredError`), and a handed Send a restart left with the digest of its words
+   *  (`AttemptRecord.wordsDigest`). Any row of its words may be its, so each counts among the Sends
+   *  of those words in flight while it is late (`lateOf`), and a Stop that leaves one unknown sets
+   *  it awaiting a row of its words again (`awaitWordsOf`). */
   const lateAnswered = new Map<string, AwaitedRow>()
-  /** Sets the terminal Send of the attempt `key`, whose write the mod answered late, awaiting a row
-   *  of its words from now on, as a prompt the mod took awaits one (`endWrite`): a Stop left it
-   *  unknown, and such a row, taken under the same-words rules (`takeByWords`), decides it. */
+  /** Sets the late terminal Send of the attempt `key` (`lateAnswered`) awaiting a row of its words
+   *  from now on, as a prompt the mod took awaits one (`endWrite`): a Stop left it unknown, and
+   *  such a row, taken under the same-words rules (`takeByWords`), decides it. */
   const awaitWordsOf = (key: string): void => {
     const row = lateAnswered.get(key)
     if (row === undefined) return
@@ -2423,7 +2460,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (frame !== "hand-over" && frame !== "card") {
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
-        await records.handOver(key, waitSince)
+        // Where only its words tie a row to the Send, the handed record keeps their digest, so a
+        // restart still counts the Send among the Sends of those words in flight (`lateAnswered`).
+        await records.handOver(
+          key,
+          waitSince,
+          inboxRows === undefined || paneWordsTake ? wordsKey(turn.body) : undefined,
+        )
         const withdrawnMeanwhile = state.withdrawal(key)
         if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
         startHandoff()
@@ -2545,8 +2588,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           // A mod that answered late may have written the row, so the Send stays handed and no
           // Stop withdraws it by this session's own record. One a Stop covered while it wrote is
           // left unknown, and stays awaiting a row of its words as a prompt the mod took does, so a
-          // row of them held while it wrote can still go to it; one a later Stop leaves unknown
-          // awaits one from then (`coverHanded`).
+          // row of them held while it wrote can still go to it; any other stays among the Sends of
+          // its words in flight, late, before its write's end decides the rows held for them, and
+          // one a later Stop leaves unknown awaits a row of them from then (`coverHanded`).
           const late = error instanceof ModRequestUnansweredError
           if (late && state.coveredByStop(key)) {
             const marking = state.coverUnanswered(key).catch((saveError: unknown) => {
@@ -2557,11 +2601,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             throw error
           }
           forgetRow(started.expected)
+          if (late) rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
           endWrite(started.expected)
-          if (late) {
-            rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
-            throw error
-          }
+          if (late) throw error
           state.uncover(key)
           if (!(error instanceof ComposerSendRefused)) {
             // Any other failure wrote nothing.
@@ -2675,6 +2717,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             }
           }
           forgetRow(started.expected)
+          // Where only its words tie a row to the Send, any row of those words may be its while the
+          // bridge may still write it: it stays among the Sends of those words in flight, late,
+          // before its write's end decides the rows held for them.
+          if (paneWordsTake && error instanceof InboxUnansweredError && !state.coveredByStop(key)) {
+            rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
+          }
           endWrite(started.expected)
           if (error instanceof InboxUnansweredError) {
             // No Stop may withdraw the Send by this session's own record: a record stays handed,
@@ -4237,6 +4285,36 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       })
     }
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+    // A Send handed over before the restart, whose handed record kept the digest of its words,
+    // may still be written by its host: it counts among the Sends of those words in flight, late,
+    // until its frame or a Stop decides it. A Stop that leaves it unknown sets it awaiting a row of
+    // its words (`awaitWordsOf`), whose take is synced as a restored mark's is.
+    for (const key of state.receiptAttempts()) {
+      const record = state.record(key)
+      const messageId = parseAttemptKey(key)?.messageId
+      if (
+        record?.state !== "handed" ||
+        record.wordsDigest === undefined ||
+        record.since === undefined ||
+        messageId === undefined
+      ) {
+        continue
+      }
+      rememberBoundedEntry(
+        lateAnswered,
+        key,
+        {
+          body: "",
+          words: record.wordsDigest,
+          messageId,
+          key,
+          written: () => syncedWrite(state.recordNativeWrite(key)),
+          order: ++expectations,
+          since: record.since,
+        },
+        AWAITED_ROWS_MAX,
+      )
+    }
   }
 
   return {
