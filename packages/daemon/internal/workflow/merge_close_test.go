@@ -286,7 +286,7 @@ func TestAWaitingRootTellsItsArchitectOnlyWhenTheWaitBegins(t *testing.T) {
 }
 
 // Parking a child does not close it. The merged root still waits if Dispatch lists it in backlog.
-func TestAMergedRootClosesWhenItsLastOpenChildLeaves(t *testing.T) {
+func TestAMergedRootWaitsUntilItsChildClosesNotWhenItIsParked(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
