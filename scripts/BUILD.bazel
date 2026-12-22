@@ -17,7 +17,6 @@ tool_harness_test(
         "//packages/pi-legion:package.json",
         "//scripts/e2e/lib:reads_stage1_skeleton",
     ],
-    deadline = 900,
     env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
     services = ["postgres"],
     tags = ["x86_64"],

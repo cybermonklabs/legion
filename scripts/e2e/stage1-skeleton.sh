@@ -37,7 +37,7 @@ container=
 database=
 database_created=
 scratch=${TMPDIR:-/tmp}
-# The port keepers bind Unix sockets. Bazel's nested scratch path can exceed Linux's 107-byte limit.
+# The daemon binds worker-stream.sock under its state directory. Bazel's nested scratch path can exceed Linux's 107-byte limit for a Unix socket path.
 if [ -n "${TEST_SRCDIR:-}" ]; then scratch=/tmp; fi
 work=$(mktemp -d "$scratch/legion-e2e.XXXXXXXX")
 # lib/rig.sh's process helpers log each service to $evidence/logs/<name>.log.
@@ -110,6 +110,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "$work/state" "$work/xdg" "$work/home"
+# lib/rig.sh's real_bin_path calls it inside $(…), which would swallow a message on stdout.
 fail() {
   echo "$*" >&2
   exit 1
