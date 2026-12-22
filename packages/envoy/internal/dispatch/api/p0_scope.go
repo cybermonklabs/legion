@@ -18,7 +18,8 @@ import (
 const p0GrantClause = "gives p0 to a personal token in Settings, Agent tokens, " +
 	"or ticks Set P0 for a Dispatch sign-in (dispatch login --device --scope person,p0)"
 
-const p0ControllerClause = " The project's controller can also make this write with its own broker credential."
+const p0ControllerClause = ". The project's registered controller can also make this write with its own broker credential; " +
+	"Dispatch binds a controller for P0 only when its project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it."
 
 // p0ScopeRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a write that makes an issue's own
 // priority 0 (P0) is refused with, where its credential does not hold the p0 scope. It names the
@@ -74,23 +75,11 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 	if !makesP0WithoutScope(writer.credential, named, stored) {
 		return "", nil
 	}
-	role, err := controllerP0Role(ctx, q, writer, project)
+	role, err := controllerRole(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}
 	return "", missingScopeError(model.ScopeP0, p0ScopeRefusal)
-}
-
-const controllerP0RoleName = "controller"
-
-// controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
-// the written project's binding. This read takes no row lock.
-func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
-	if err != nil || !matched {
-		return "", err
-	}
-	return controllerP0RoleName, nil
 }
 
 // makesP0WithoutScope is the rule of refuseP0WithoutScope as a predicate: whether a write that
@@ -307,7 +296,7 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	default:
 		return patchP0NoController, nil
 	}
-	role, err := controllerP0Role(ctx, q, writer, project)
+	role, err := controllerRole(ctx, q, writer, project)
 	if err != nil {
 		return patchP0NoController, err
 	}
@@ -330,7 +319,7 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return controllerP0RoleName, nil
+	return controllerRoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.
@@ -420,7 +409,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	if role == specWriterArchitectRole && (!standing.provenSessions || writer.actor.Proven) {
 		return "", nil
 	}
-	role, err = controllerP0Role(ctx, q, writer, project)
+	role, err = controllerRole(ctx, q, writer, project)
 	if err != nil || role != "" {
 		return role, err
 	}

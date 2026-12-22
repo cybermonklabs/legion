@@ -12,11 +12,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Mint a personal agent token: scopes is the set the new token holds, defaulting " +
-			"to the caller's own scopes except p0 and issue-create; a browser's default remains person and approve. " +
-			"A token holds p0 or issue-create only where the body names it, either may be held alone, and [] holds none. A blank name is 400 " +
+			"to the caller's own scopes except p0, settings and issue-create; a browser's default remains person and approve. " +
+			"A token holds p0, settings (which writes Dispatch settings) or issue-create only where the body names it, each may be held alone, and [] holds none. A blank name is 400 " +
 			"AGENT_TOKEN_INPUT. Read alone or with person mints a read-only token. An unknown scope, approve without " +
-			"person, or read with approve, p0 or issue-create is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
-			"hold itself, including p0 and issue-create, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the " +
+			"person, or read with approve, p0, settings or issue-create is 400 TOKEN_SCOPES_INPUT. Except for read, a scope the caller does not " +
+			"hold itself, including p0, settings and issue-create, is 403 OAUTH_SCOPE_REQUIRED. expires_at, an RFC 3339 time, is when the " +
 			"token stops working: after now and at most 366 days after it by the database's clock, and 400 " +
 			"AGENT_TOKEN_INPUT otherwise; with none the token expires 90 days after the mint, and from its expires_at " +
 			"on it is refused 401 TOKEN_EXPIRED. Answers 201 the " +
