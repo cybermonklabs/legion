@@ -343,10 +343,13 @@ func (l *heldReconnectListener) trial(t *testing.T, held string) heldReconnectTi
 	// moment the hold withholds it.
 	interest := l.hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.InterestBucket + ".$KV." + bus.InterestBucket + "." + held)
 	l.relays.setOwned(true)
-	testwait.Receive(t, "the hold to withhold the reply to the relay restart's read of "+held+"'s interests", interest.Withheld())
-	if users := lockUsers(&l.rig.deps.consumers.locks, held); users != 1 {
-		t.Fatalf("%d callers hold or wait for %s's lock while its relay restart waits for its read's reply, want the restart alone", users, held)
-	}
+	testwait.Receive(t, "the hold to withhold a reply to a read of "+held+"'s interests", interest.Withheld())
+	// The first reply withheld on held's row need not be the restart's; the hold withholds the
+	// restart's read too, which it makes once it holds the lock.
+	testwait.Until(t, "the relay restart of "+held+" to hold its lock alone while its read of the interests waits (the last read is how many callers held or waited for the lock)", func() (int, bool) {
+		users := lockUsers(&l.rig.deps.consumers.locks, held)
+		return users, users == 1
+	})
 	lost, ranOut := l.restartReadEnds(held)
 	// While that read waits, one registration of each session. Each send is timed before its request
 	// is handed to the route, which takes its budget's start after it. The held session's
