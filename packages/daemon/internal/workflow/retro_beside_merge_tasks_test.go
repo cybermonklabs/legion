@@ -339,3 +339,82 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 		t.Errorf("carrying the run changed the original retros to %+v, want %+v", got, want)
 	}
 }
+
+// A retro worker whose agent holds the retros of two tasks of the generation (their implementers
+// share one agent key) may report a defect: its retro is the one its claim serves (ReviewSMFinal's
+// item 12), not the one retro row of its agent, which two rows leave unanswered. Tasks a and b each
+// merge by themselves with the agent "implementer", each opens its retro beside its merge, and the
+// claim serves b's: the defect is recorded. The control is a claim serving a retro of neither task,
+// whose defect is refused DEFECT_CALLER_NOT_ALLOWED.
+func TestARetroWorkerOfTwoTasksWithOneAgentReportsADefectOfTheRetroItServes(t *testing.T) {
+	t.Parallel()
+	for _, serves := range []string{"b", "c"} {
+		t.Run("the claim serves task "+serves, func(t *testing.T) {
+			t.Parallel()
+			r := newRetroRig(t)
+			root := stepRoot(t, r.pool, phase.Merging)
+			key, generation := root.Key, root.Generation
+			merge := record.TaskPlace{Kind: record.PlaceMerge}
+			steps := []string{"implementer", "reviewer", "acceptance:owner"}
+			seedTasks(t, r.pool, key, generation,
+				planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "reviewer", ""}, state: record.TaskRunning, place: merge},
+				planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer", "reviewer", ""}, state: record.TaskRunning, place: merge})
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				return r.engine.store.MarkRunStarted(t.Context(), tx, key, generation, root.Tree, r.engine.now(), true)
+			})
+			branchA, branchB := claim.IssueBranch(key)+".a", claim.IssueBranch(key)+".b"
+			seedTaskBranch(t, r.pool, key, "a", branchA)
+			seedTaskBranch(t, r.pool, key, "b", branchB)
+			prA := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, Branch: branchA, HeadSHA: headOne, Base: "main",
+				State: record.PullRequestOpen, Failing: []string{}}
+			prB := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 45, Branch: branchB, HeadSHA: "head-b", Base: "main",
+				State: record.PullRequestOpen, Failing: []string{}}
+			seedPR(t, r.pool, prA)
+			seedPR(t, r.pool, prB)
+			for _, open := range []struct {
+				task string
+				pr   *record.PullRequest
+			}{{"a", &prA}, {"b", &prB}} {
+				factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+					issue, err := r.engine.store.Issue(ctx, tx, key)
+					if err != nil || issue == nil {
+						return fmt.Errorf("read %s: %v", key, err)
+					}
+					s, err := r.engine.scopeOf(ctx, tx, *issue, open.task)
+					if err != nil {
+						return err
+					}
+					return r.engine.giveRetroBesideMerge(ctx, tx, s, open.pr, false)
+				})
+			}
+			var agents []string
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				rows, err := tx.Query(t.Context(), `select agent from task_retros where issue = $1 and generation = $2 and opened_at is not null and ended_at is null order by task`, key, int64(generation))
+				if err != nil {
+					return err
+				}
+				agents, err = pgx.CollectRows(rows, pgx.RowTo[string])
+				return err
+			})
+			if len(agents) != 2 || agents[0] == "" || agents[0] != agents[1] {
+				t.Fatalf("the open retros of %s are worked by %v, want both by one agent (the premise)", key, agents)
+			}
+			seedRecord(t, r.pool, func(tx pgx.Tx) error {
+				_, err := tx.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+					state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_retro_run, serving_retro_task)
+					values ($1, 'legion', $2, $2, 'implementer', $3, 'ses', '/sessions/ses.jsonl', 'working', 0, 0, 0, 0, $3, $4)
+					on conflict (token) do update set serving_retro_run = excluded.serving_retro_run, serving_retro_task = excluded.serving_retro_task`,
+					agents[0], key, int64(generation), serves)
+				return err
+			})
+			report := intake.DefectReport{Issue: key, Role: claim.RoleImplementer, By: claim.Token(agents[0]), Text: "The retry never stops.", Head: headOne}
+			result := r.apply("retro-defect", report)
+			if serves == "b" && (result.Refusal != nil || result.Defect == nil) {
+				t.Fatalf("the defect of the worker serving b's retro = %+v (refusal %q), want it recorded", result, refusalCode(result))
+			}
+			if serves == "c" && refusalCode(result) != "DEFECT_CALLER_NOT_ALLOWED" {
+				t.Fatalf("the defect of a worker serving no open retro = %+v, want DEFECT_CALLER_NOT_ALLOWED", result)
+			}
+		})
+	}
+}

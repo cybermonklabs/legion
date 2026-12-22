@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // maxOpenDefects is the most open reported defects an issue holds (record.DefectKindDefect): each
@@ -251,16 +253,30 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if fact.By == "" {
 		return false, nil
 	}
-	// An open retro names its actual agent, which may work another role's step.
-	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
-	if err != nil || open == nil || !open.Open() {
+	// An open retro names its actual agent, which may work another role's step. One agent can hold
+	// the retros of two tasks of the generation (their implementers share an agent key), so the
+	// reporter's retro is the one its claim serves (retroOnClaim, as the completion route reads it),
+	// not the one row of the agent.
+	retros, err := e.store.OpenTaskRetrosOfIssue(ctx, tx, issue.Key)
+	if err != nil {
 		return false, err
+	}
+	retros = slices.DeleteFunc(retros, func(r record.RunRetro) bool { return r.Generation != issue.Generation })
+	ref, found, err := retroOnClaim(ctx, e.store, tx, fact.By, retros)
+	if err != nil || !found {
+		return false, err
+	}
+	i := slices.IndexFunc(retros, func(r record.RunRetro) bool {
+		return r.Agent == fact.By && supervise.RetroRun(r.Generation) == ref.Run && r.Task == ref.Task
+	})
+	if i < 0 || !retros[i].Open() {
+		return false, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	return record.TaskRetroHolds(issue, stored, *open), nil
+	return record.TaskRetroHolds(issue, stored, retros[i]), nil
 }
 
 // mergerMayReportDefect says whether merger, a merger's claim, may report a defect of issue, read
