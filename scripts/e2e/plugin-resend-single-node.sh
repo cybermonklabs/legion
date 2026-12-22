@@ -432,7 +432,9 @@ snapshot() {
   cp "$work/faults.json" "$dir/faults.json"
   note "snapshot $label: $dir"
 }
-log_lines() { grep -hF "$1" "$evidence"/logs/daemon-*.log 2>/dev/null || true; }
+# Each daemon's service name is a shell name (start_process sets <name>_pid), so its log is
+# logs/daemon_<build>.log.
+log_lines() { grep -hF "$1" "$evidence"/logs/daemon_*.log 2>/dev/null || true; }
 
 # ---- the issue and its plan -----------------------------------------------------------------------
 # create_issue TITLE PLAN: the issue with its spec and its plan document, admitted (todo); it sets
@@ -502,7 +504,7 @@ start_standin
 #   x-noask   first task dropped, on the noask profile (the plugin never asks): B0's sweep sends it
 #             its task unsolicited, so case B's no-unsolicited-delivery assertion fails on B0.
 begin control-b0
-daemon_start daemon-b0 "$legion_b0" b0
+daemon_start daemon_b0 "$legion_b0" b0
 plan_x="# Plan"$'\n\n'"$(task_block x-wrong 'Reply with one line that says TASK-RECEIVED x-wrong, and call no tool.')$(task_block x-noask 'Reply with one line that says TASK-RECEIVED x-noask, and call no tool.')$(task_block x-join 'Join.' 'x-wrong x-noask')"
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
@@ -525,7 +527,7 @@ begin open-y
 daemon_stop
 silence_minutes=30
 export LEGION_STALL_RESUME_MS=1200000
-daemon_start daemon-b0-y "$legion_b0" b0
+daemon_start daemon_b0_y "$legion_b0" b0
 plan_y="# Plan"$'\n\n'"$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')$(task_block y-old 'Reply with one line that says TASK-RECEIVED y-old, and call no tool.')$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')$(task_block y-join 'Join.' 'y-wait y-drop y-old y-noask')"
 create_issue "single-node plugin ask" "$plan_y"
 issue_y=$opened_key
@@ -536,13 +538,13 @@ write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issu
 register_plan_and_gate
 for task in y-wait y-drop y-old y-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
 y_launch_at=$(date -u +%s)
-until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon-*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
+until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon_*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
 snapshot y-declared
 
 # Case C's control: B0 again, with no boot step for an older plugin's session.
 begin control-c
 daemon_stop
-daemon_start daemon-b0-restart "$legion_b0" b0
+daemon_start daemon_b0_restart "$legion_b0" b0
 sleep 120
 snapshot c-control-b0-restart
 
@@ -554,7 +556,7 @@ write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-noask\"},{issu
   plugin_pins:[{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}]}"
 daemon_stop
 unset LEGION_STALL_RESUME_MS
-daemon_start daemon-b2 "$legion_b2" b2
+daemon_start daemon_b2 "$legion_b2" b2
 snapshot b2-booted
 until [ "$(prompts_of y-drop)" -ge 1 ] && [ "$(prompts_of y-old)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
 snapshot b2-asked
@@ -565,9 +567,9 @@ snapshot wait-end
 # ---- verdicts ---------------------------------------------------------------------------------------
 begin verdicts
 : >"$evidence/verdicts.txt"
-grep -hF 'api: answered a claim' "$evidence"/logs/daemon-*.log >"$evidence/captures/receipts.jsonl" || true
-grep -hF 'stagefault:' "$evidence"/logs/daemon-*.log >"$evidence/captures/stagefault.jsonl" || true
-grep -hiF 'silent' "$evidence"/logs/daemon-*.log >"$evidence/captures/silence-lines.jsonl" || true
+grep -hF 'api: answered a claim' "$evidence"/logs/daemon_*.log >"$evidence/captures/receipts.jsonl" || true
+grep -hF 'stagefault:' "$evidence"/logs/daemon_*.log >"$evidence/captures/stagefault.jsonl" || true
+grep -hiF 'silent' "$evidence"/logs/daemon_*.log >"$evidence/captures/silence-lines.jsonl" || true
 receipts_of() { grep -F "\"$1\"" "$evidence/captures/receipts.jsonl" | grep -c '"delivery"' || true; }
 x_noask=$(claim_of "$issue_x" x-noask)
 [ "$(prompts_of x-wrong)" -ge 1 ] && ! grep -qF '"x-wrong"' "$evidence/captures/stagefault.jsonl" &&
@@ -586,7 +588,7 @@ else
 fi
 [ "$(prompts_of y-noask)" -eq 0 ] && verdict control-A FAILS "as required: y-noask never asked and had no task $(( ($(date -u +%s) - y_launch_at) / 60 )) minutes after launch, past the former silence deadline" ||
   verdict control-A HOLDS "y-noask got its task ($(prompts_of y-noask) prompts) though it never asked"
-b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon-b2.log | grep -ciE 'found silent|worker-silent' || true)
+b2_silence=$(grep -hiF 'silent' "$evidence"/logs/daemon_b2.log | grep -ciE 'found silent|worker-silent' || true)
 [ "$(prompts_of y-wait)" -eq 1 ] && [ "$b2_silence" -eq 0 ] && [ "$(prompts_of y-noask)" -eq 0 ] &&
   verdict case-B PASS "B2 sent no task because of silence; y-wait has 1 prompt of its task through its wake time" ||
   verdict case-B FAIL "y-wait prompts $(prompts_of y-wait), B2 silence lines $b2_silence, y-noask prompts $(prompts_of y-noask)"
