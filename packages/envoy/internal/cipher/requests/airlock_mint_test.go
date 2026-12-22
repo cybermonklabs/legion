@@ -38,6 +38,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/oauth2"
+
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -62,8 +64,8 @@ const (
 	// GitHub refuses one of a repository the installation does not reach: the provider check a
 	// release makes for a profile naming it fails.
 	missingRepository = "missing"
-	// boundServiceAccount is the Google service account the stored value of SA_KEY and FED_KEY
-	// names (policytest.TypeValue), which the rig's deployment binds to both.
+	// boundServiceAccount is the Google service account the stored value of SA_KEY, FED_KEY and
+	// DATA_KEY names (policytest.TypeValue), which the rig's deployment binds to each.
 	boundServiceAccount = "robot-1@acme-deployment.iam.gserviceaccount.com"
 	// grantedSeconds is the lifetime every request of the rig names: an hour, the max-grant of
 	// the google-service-account and anthropic-federation secrets (policytest.FixtureMaxGrant).
@@ -153,6 +155,7 @@ func newMintRig(t *testing.T) *mintRig {
 		policytest.TypeSecret("INSTALLED_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)),
 		policytest.Proxied(policytest.TypeSecret("LOGIN_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
+		policytest.Proxied(policytest.TypeSecret("DATA_KEY", checkOperator, policy.TierAgent, policy.TypeUserData, policytest.TypeValue(policy.TypeUserData)), "example"),
 		policytest.Proxied(policytest.TypeSecret("FED_KEY", checkOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)), "example"),
 		policytest.Proxied(policytest.TypeSecret("AZURE_KEY", checkOperator, policy.TierHuman, policy.TypeAzureLogin, policytest.TypeValue(policy.TypeAzureLogin)), "example"),
 		policytest.Proxied(policytest.Secret("AWS_PAIR", checkOperator, policy.TierAgent, mintRigPair), "aws"),
@@ -260,6 +263,16 @@ func (r *mintRig) listsWith(trouble listingTrouble) {
 	r.trouble = trouble
 }
 
+// identitySource is the broker's own Google credential as the rig's userdata minter reads it: each
+// read is counted with the identity tokens (identities) and gives no token, so a release that
+// reaches past the userdata metadata to a mint is counted as a call even where it then fails.
+type identitySource struct{ reads *atomic.Int64 }
+
+func (s identitySource) Token() (*oauth2.Token, error) {
+	s.reads.Add(1)
+	return nil, errors.New("this rig holds no Google credential")
+}
+
 // machine is one pod's broker, as cmd/cipherd wires one: the production minter and metadata reader
 // of every type, each aimed at the rig's stand-ins, and the two GitHub App give-backs. Its
 // installations listing and its Cloud KMS client's held App token are its own, as each broker
@@ -280,6 +293,10 @@ func (r *mintRig) machine() *requests.Machine {
 		},
 		TokenURL: r.elsewhere.URL,
 	}
+	userData := &secrets.UserData{
+		IAMBaseURL: r.elsewhere.URL, STSURL: r.elsewhere.URL, Source: identitySource{&r.identities},
+		Accounts: map[string]string{"DATA_KEY": boundServiceAccount},
+	}
 	azure := secrets.AzureLogin{TokenFile: r.tokenFile, SecretName: "AZURE_KEY"}
 	m := &requests.Machine{
 		Store: r.st, Policy: r.policy, Secrets: r.local,
@@ -292,6 +309,7 @@ func (r *mintRig) machine() *requests.Machine {
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
+			policy.TypeUserData:             {Mint: userData.Mint, Metadata: userData.Metadata},
 			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
 		},
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack, policy.TypeGitHubAppKMS: app.GiveBackKMS},
@@ -563,6 +581,7 @@ var metadataRows = []metadataRow{
 	{name: "LOGIN_KEY", secretType: policy.TypeGoogleLogin, slots: []string{requests.SlotValue}},
 	{name: "SA_KEY", secretType: policy.TypeGoogleServiceAccount, slots: []string{requests.SlotValue}},
 	{name: "FED_KEY", secretType: policy.TypeAnthropicFederation, slots: []string{requests.SlotValue}},
+	{name: "DATA_KEY", secretType: policy.TypeUserData, slots: []string{requests.SlotValue}},
 	{name: "AZURE_KEY", secretType: policy.TypeAzureLogin, slots: []string{requests.SlotAzureFederated}, document: azureDocument},
 	{
 		name: "AWS_PAIR", slots: []string{requests.SlotAWSAccessKeyID, requests.SlotAWSSecretAccessKey},

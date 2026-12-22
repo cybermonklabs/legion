@@ -290,11 +290,14 @@ func TestUserDataRefusesAPersonWhoseAddressCouldLeaveThePrefix(t *testing.T) {
 // Mint makes before any credential is used, with the same error: an unbound secret, a stored value
 // naming another account, a stored value it cannot bound, a session with no person and a person of
 // another domain. For the request Mint would mint it answers metadata that names nothing, the
-// release being one bare token. None of it asks IAM or the token exchange anything, so a userdata
-// grant behind the airlock still costs its one mint, the proxy's.
+// release being one bare token. None of it asks IAM or the token exchange anything, nor looks up the
+// broker's own credential, so a userdata grant behind the airlock still costs its one mint, the
+// proxy's.
 func TestUserDataMetadataRefusesAsMintDoesAndAsksGoogleNothing(t *testing.T) {
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
 	rig := newUserDataRig(t, answerAccountToken("2026-12-18T13:00:00Z"), answerUserDataToken(3600))
 	minter := rig.minter(nil, time.Now())
+	minter.Source = nil
 	unbound := userDataRequest("ada@example.com")
 	unbound.Name, unbound.Source = "OTHER_DATA", "OTHER_DATA"
 	otherAccount := userDataRequest("ada@example.com")

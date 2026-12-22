@@ -353,7 +353,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if entry != nil && !want.airlockOnly {
-			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way)
+			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way, person)
 			if handled {
 				// Held for the give-back first: a check's value whose split failed is answered
 				// with that failure, and goes back with every value before it.
