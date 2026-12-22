@@ -543,7 +543,7 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // claim's hold (claimFailed) and its release (retryPhase); a stopped task's hold (stopTask), its
 // restart at its first step (startAtFirstStep) and its wait for that step again (waitForFirstStep); a
 // held parent's start of its retro (StartHeldRetro); a lingering tree's member's take of its merge
-// (takeLingering); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
+// (writeTake); a leave that writes done (endTaskWithLeave) and a member an adoption parks at done
 // (moveIntoTree); a root's move into awaiting_person (enterAwaiting) and admission's move of it
 // back to admitted once its wait is answered; a parent's move into awaiting_children
 // (awaitChildren) and its return once no child is open (ReturnFromChildren); and the record of an

@@ -259,7 +259,9 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5)`,
+		and (payload->>'generation')::bigint = $3 and payload->>'task' = $4 and coalesce((payload->>'attempt')::int, 0) = $5
+		and coalesce((payload->>'allocation')::bigint, 0) = coalesce(
+			(select branch_allocation from plan_tasks where issue = $1 and generation = $3 and task = $4), 0))`,
 		issue, string(OutboxKindTaskBranch), int64(generation), task, attempt).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
 	}
@@ -340,6 +342,27 @@ func (s *Postgres) OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, k
 		return OutboxRow{}, false, fmt.Errorf("read the %s row of %s that waits to run: %w", kind, issue, err)
 	}
 	return row, true, nil
+}
+
+// StackedCarryReadWaiting holds the row it finds until tx ends (for update), as OutboxWaiting does:
+// a writer that finds the read waiting queues none and relies on it running after the writer's
+// change commits, so a lane's claim of it waits for that commit.
+func (s *Postgres) StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error) {
+	payload, err := json.Marshal(read)
+	if err != nil {
+		return false, fmt.Errorf("encode the stacked carry read of %s: %w", issue, err)
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `select id from outbox
+		where issue = $1 and kind = $2 and not coalesce(lease_token <> '' and lease_until > now(), false) and payload = $3::jsonb
+		limit 1 for update`, issue, string(OutboxKindStackedCarryRead), string(payload)).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the stacked carry read of %s on %s waits to run: %w", issue, read.Base, err)
+	}
+	return true, nil
 }
 
 // UnfinishedLanes is every lane of project's issues with a row still in the outbox — due, running,

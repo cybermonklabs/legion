@@ -930,9 +930,13 @@ func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*reco
 		return nil, nil, nil, err
 	}
 	lines := linesOf(stored)
+	pulls, err := planPullRequests(ctx, tx, issue, lines)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	tasks := make([]workflow.Task, 0, len(lines))
 	for _, l := range lines {
-		task, err := e.core.task(ctx, tx, *stood, l)
+		task, err := e.core.task(ctx, tx, *stood, l, pulls)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1075,39 +1079,59 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 }
 
 // lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed: the reviewer's row of that report, as the engine tells it
-// (Engine.AttestationReport).
+// input before the reviewer completed, as the engine tells a reviewer's row (Engine.AttestationReport):
+// the row of the report l carries (carriedRow) and the review's head and body. It reads no row back:
+// the step that emitted l may have joined the reviewed task again since (the core's rejoinAttester),
+// which leaves the reviewer's row its completion alone (rejoinedRow), and Save wrote that row.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
 		return err
 	}
-	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
-	if err != nil {
-		return err
-	}
-	reviewed, ok := lineOf(linesOf(stored), l.Reviewed)
-	if !ok {
-		return fmt.Errorf("tell the late review of task %s of %s: the plan holds no such task", l.Reviewed, subject)
-	}
-	row, _, err := c.handoffOf(ctx, tx, owed{issue: issue, line: reviewed}, l.Report, 0)
-	if err != nil {
-		return err
-	}
+	row := carriedRow(issue.Key, l.Report)
+	row.Decision = &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: l.ReviewHead, Body: l.ReviewBody}
 	return c.flow.Enqueue(ctx, tx, subject, record.CapPrompt{Role: claim.Role(l.Role), Claim: claim.Token(l.Claim),
 		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
+}
+
+func (c Core) branchEffectAt(ctx context.Context, tx pgx.Tx, subject, task string) (generation uint64, allocation int64, err error) {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return 0, 0, err
+	}
+	tasks, err := c.store.PlanTasksAt(ctx, tx, subject, issue.Generation)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(tasks) == 0 && task == "" {
+		return issue.Generation, 0, nil
+	}
+	row, ok := (&record.StoredPlan{Tasks: tasks}).TaskOf(task)
+	if !ok {
+		return 0, 0, fmt.Errorf("carry an effect of task %s of %s: the plan holds no such task", task, subject)
+	}
+	return issue.Generation, row.BranchAllocation, nil
+}
+
+// carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the
+// engine reads a report (startReport, attestationReport): its role, record, version, session, body,
+// head, verdict and summary.
+func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
+	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
+		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
 }
 
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an
 // earlier fact queued the same read (record.Store.TaskAttestationReadQueued).
 func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadInputs) error {
-	issue, err := c.issue(ctx, tx, subject)
+	generation, allocation, err := c.branchEffectAt(ctx, tx, subject, r.Task)
 	if err != nil {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt), ReadAttestations: true,
+	read := record.TaskBranch{Generation: generation, Task: r.Task, Attempt: int(r.Attempt),
+		Allocation: allocation, ReadAttestations: true,
 		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
-	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
+	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, subject, read)
 	if err != nil || queued {
 		return err
 	}
@@ -1139,17 +1163,18 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 // re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
 // the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
-	issue, err := c.issue(ctx, tx, subject)
+	generation, allocation, err := c.branchEffectAt(ctx, tx, subject, j.Task)
 	if err != nil {
 		return err
 	}
-	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
+	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: generation, Task: j.Task,
+		Attempt: int(j.Attempt), Allocation: allocation}); err != nil {
 		return err
 	}
 	if j.Carried {
 		return nil
 	}
-	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
+	return c.store.KeepWaitedStart(ctx, tx, subject, generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
 		StartMovedBack: true, StartReason: j.Reason})
 }
 

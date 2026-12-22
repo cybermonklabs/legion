@@ -402,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -2852,20 +2852,23 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
-// waits on another issue or on its worker's declared wait (record.LineFacts.Waits, the pass's own
-// judgement by blockers.waitsOf), and reports the issues it took one from. It is the release for
-// a wait, beside releaseSlots, which frees the row of an issue that needs none at all
-// (record.NeedsSlot): an issue this one frees goes on working and keeps its place in the line, so
-// it takes a row again by itself in that place once the promotion sees its wait end and a row is
-// free (promoteHolds), which is why the two are written apart and why this one marks the issue.
-// The return from a declared wait takes its row whether or not one is free (capHold).
-// The cap counts the issues Legion is working on, and an issue waiting for another issue to
-// finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
-// there for a row of its own again. Nothing else of it moves —
-// no claim is suspended, no phase changes, no Dispatch status is written.
+// waits on another issue or on its workers' declared waits, with nothing it does beside them that
+// keeps a slot (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf), and reports
+// the issues it took one from. It is the release for a wait, beside releaseSlots, which frees the
+// row of an issue that needs none at all (record.NeedsSlot): an issue this one frees goes on
+// working and keeps its place in the line, so it takes a row again by itself in that place once
+// the promotion sees its wait end and a row is free (promoteHolds), which is why the two are
+// written apart and why this one marks the issue. The return from a declared wait, at its end or
+// once an act beside it needs the slot, takes its row whether or not one is free (capHold). The
+// cap counts the issues Legion is working on, and an issue waiting for another issue to finish,
+// or whose every act that needs a slot waits on its worker, is not one of them, so its row goes
+// to the line and it stands there for a row of its own again. Nothing else of it moves — no claim
+// is suspended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
 // and the mark that says why are written together, so no pass can read one without the other.
+// The mark says too whether the release was for the workers' declared waits alone, no issue among
+// what the issue waits on, the one release whose return takes its row above the cap (capHold).
 // The rows it frees are reported to the caller with the rows the ordinary release frees, because
 // the controller's free-slot wake is about the capacity of the project and not about the reason
 // a row came free. Each release is recorded on moves with what the issue waits on (waitReason),
@@ -2881,7 +2884,8 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		declared := waits.WaitingOn != "" && len(waits.Issues) == 0
+		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now(), declared); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
@@ -4010,7 +4014,7 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
-// the cap lets it through (capLets). An issue that returns from its worker's declared wait
+// the cap lets it through (capLets). An issue that returns from its workers' declared waits
 // (record.LineFacts.DeclaredWaitReturns) is never held: its row went to the line for a wait inside
 // its admitted run, and a return within an admitted run needs no spare slot. A cap that admits
 // nothing holds every other entry. An entry that takes no slot is never held. An entry that

@@ -10,13 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): the workflow core alone chooses a take's outcome, and the engine writes it by
@@ -102,63 +101,52 @@ func (p *closeReadProbe) NewestCheckRead(ctx context.Context, tx pgx.Tx, issue s
 // The close of an issue is read only once the issue stands in verifying: an early take (task a's
 // merge while b still works) reads no close at all, and the issue-final take (b done at its merge,
 // or a the plan's one task) reads it only after its move into verifying is written. GitHub's merge
-// of a's own pull request at its merge makes the take, in a tree that runs and in a lingering
-// tree. The final take's reads are the probe's control: the probe sees the reads a take makes.
-// The fault this catches is a take that reads the close to choose its move before the core's
-// outcome is written: the table's transition on the merge, or a lingering tree's take that reads
-// the close before it applies the core's choice, even for an early take.
+// of a's own pull request at its merge makes the take in a tree that runs; a lingering tree's take
+// is TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue's, which reads the same probe.
+// The final take's reads are the probe's control: the probe sees the reads a take makes. The fault
+// this catches is a take that reads the close to choose its move before the core's outcome is
+// written: the table's transition on the merge.
 func TestTheCloseIsReadOnlyOnceTheLastTakeStandsInVerifying(t *testing.T) {
 	t.Parallel()
-	for _, tree := range []struct {
-		name  string
-		build func(t *testing.T, pool *pgxpool.Pool, sibling s5Sibling) (record.Issue, *Engine)
-	}{
-		{"running", func(t *testing.T, pool *pgxpool.Pool, sibling s5Sibling) (record.Issue, *Engine) {
-			engine := noCheckEngine()
-			root := stepRoot(t, pool, phase.Implementing)
-			s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
-			return root, engine
-		}},
-		{"lingering", func(t *testing.T, pool *pgxpool.Pool, sibling s5Sibling) (record.Issue, *Engine) {
-			until := mergeCloseNow.Add(time.Hour)
-			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-				Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 7, Status: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
-			child := stepChildOn(t, pool, "LEGION-209", phase.Merging, func() {})
-			s5Merges(t, pool, child, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
-			return child, New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-				Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
-		}},
-	} {
-		for _, sibling := range s5Siblings() {
-			t.Run(tree.name+"/"+sibling.name, func(t *testing.T) {
-				t.Parallel()
-				pool := migratedPool(t)
-				issue, engine := tree.build(t, pool, sibling)
-				probe := &closeReadProbe{Store: engine.store, issue: issue.Key}
-				engine.store = probe
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-route-merged-a",
-					intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
-					t.Fatalf("apply a's merge: %v", err)
-				}
-				if a := mergeTaskState(t, pool, issue, "a"); a != record.TaskDone {
-					t.Fatalf("after a's merge task a stands %q, want done: the core took its merge", a)
-				}
-				if sibling.early {
-					if len(probe.phases) != 0 {
-						t.Fatalf("a's early take read %s's close %d times, with the issue at %v; want no read: an early take reads no close",
-							issue.Key, len(probe.phases), probe.phases)
-					}
-					return
-				}
+	for _, sibling := range s5Siblings() {
+		t.Run(sibling.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), noCheckEngine()
+			issue := stepRoot(t, pool, phase.Implementing)
+			s5Merges(t, pool, issue, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
+			probe := &closeReadProbe{Store: engine.store, issue: issue.Key}
+			engine.store = probe
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-route-merged-a",
+				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply a's merge: %v", err)
+			}
+			if a := mergeTaskState(t, pool, issue, "a"); a != record.TaskDone {
+				t.Fatalf("after a's merge task a stands %q, want done: the core took its merge", a)
+			}
+			if !sibling.early {
 				if got := storedIssue(t, pool, issue.Key); got.Phase != phase.Verifying {
 					t.Fatalf("after a's last take %s stands %s, want verifying", issue.Key, got.Phase)
 				}
-				if len(probe.phases) == 0 || slices.ContainsFunc(probe.phases, func(at phase.Phase) bool { return at != phase.Verifying }) {
-					t.Fatalf("a's last take read %s's close with the issue at %v; want at least one read, each with the issue in verifying",
-						issue.Key, probe.phases)
-				}
-			})
+			}
+			s5ReadsTheCloseOnlyInVerifying(t, probe, issue.Key, sibling.early)
+		})
+	}
+}
+
+// s5ReadsTheCloseOnlyInVerifying fails unless probe's reads of key's close are those a take of a's
+// merge makes: none after an early take, and after the issue-final take at least one, each with
+// the issue in verifying.
+func s5ReadsTheCloseOnlyInVerifying(t *testing.T, probe *closeReadProbe, key string, early bool) {
+	t.Helper()
+	if early {
+		if len(probe.phases) != 0 {
+			t.Fatalf("a's early take read %s's close %d times, with the issue at %v; want no read: an early take reads no close",
+				key, len(probe.phases), probe.phases)
 		}
+		return
+	}
+	if len(probe.phases) == 0 || slices.ContainsFunc(probe.phases, func(at phase.Phase) bool { return at != phase.Verifying }) {
+		t.Fatalf("a's last take read %s's close with the issue at %v; want at least one read, each with the issue in verifying", key, probe.phases)
 	}
 }
 

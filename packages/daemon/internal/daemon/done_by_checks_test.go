@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -257,6 +258,10 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	if status != http.StatusOK {
 		t.Fatalf("the primary merger's completion = %d %s, want 200", status, body)
 	}
+	atTake := readProductionCheck(t, r.st.Pool(), r.records, key)
+	if !atTake.Open() || !atTake.LookOpen || atTake.Looks != 1 || atTake.MergeSHA != doneByChecksMergeCommit {
+		t.Fatalf("primary production check at the take = %+v, want its first look open", atTake)
+	}
 	read := r.awaitCloseRead(key, "the later containing basis", merged, func(read doneByChecksRead) error {
 		if err := namesMerge(doneByChecksCheck, doneByChecksSecondMerge)(read); err != nil {
 			return err
@@ -333,7 +338,22 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 		t.FailNow()
 	}
 	tester := r.worker(claim.RoleTester)
-	opened, lookID, task := r.lookOf(tester, 1, stepRecordsWait)
+	opened, firstID, first := r.lookOf(tester, 1, stepRecordsWait)
+	if !opened.Equal(atTake.OpenedAt) || firstID != atTake.CurrentLookID() ||
+		!strings.Contains(first, "merge commit "+doneByChecksMergeCommit+". Look 1") ||
+		strings.Contains(first, "Production target: merge commit "+doneByChecksSecondMerge) {
+		t.Fatalf("the first look must keep the primary merge that opened it, not the later read's target: %s", first)
+	}
+	// The take has already told the first look. A later read does not replace it,
+	// but the next look can use the containing basis that the read proved.
+	wake := time.Now().Add(time.Second)
+	r.reportLook(tester, opened, 1, firstID, "pending", &wake)
+	tester.endTurn()
+	r.wakeComesDue(1, wake)
+	again, lookID, task := r.lookOf(tester, 2, stepRecordsWait)
+	if !again.Equal(opened) || lookID == firstID {
+		t.Fatalf("second look opens at %s with id %q, want the same check opened at %s with a new id", again, lookID, opened)
+	}
 	if !strings.Contains(task, "Production target: merge commit "+doneByChecksSecondMerge+", which contains the recorded merge.") ||
 		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the merge's branch that holds merge commit "+doneByChecksSecondMerge+".") {
 		t.Fatalf("normal descendant look targets no later containing basis: %s", task)
@@ -377,7 +397,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 			return nil
 		})
 		tester.endTurn()
-		r.reportRefused(tester, opened, 1, "pass")
+		r.reportRefused(tester, opened, 2, "pass")
 		planner := r.worker(claim.RolePlanner)
 		prompt := r.taskOf(planner)
 		if !strings.Contains(prompt.Message, doneByChecksCheck) {
@@ -421,10 +441,10 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 				return fmt.Errorf("the recorded-primary-head supplement has no pass")
 			})
 		}
-		if got := readProductionCheck(t, r.st.Pool(), r.records, key); !got.OpenedAt.Equal(opened) || got.Looks != 1 || got.CurrentLookID() != lookID {
+		if got := readProductionCheck(t, r.st.Pool(), r.records, key); !got.OpenedAt.Equal(opened) || got.Looks != 2 || got.CurrentLookID() != lookID {
 			t.Fatalf("a later descendant read reopened the normal check/look: %+v", got)
 		}
-		reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
+		reported := r.reportLook(tester, opened, 2, lookID, "pass", nil)
 		tester.endTurn()
 		r.awaitCloseReadApplied(key, "the real descendant look's pass report", reported, namesMerge(doneByChecksCheck, doneByChecksSecondMerge))
 		r.awaitIssue(key, "the normal descendant close", inPhase(phase.Done))
@@ -444,7 +464,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from production_checks where issue = $1", key).Scan(&checks); err != nil || checks != 1 {
 		t.Fatalf("descendant recovery made %d production checks, %v; want the original check alone", checks, err)
 	}
-	if check.MergeSHA != recorded.SHA || !check.OpenedAt.Equal(opened) || check.Looks != 1 || check.LookOpen {
+	if check.MergeSHA != recorded.SHA || !check.OpenedAt.Equal(opened) || check.Looks != 2 || check.LookOpen {
 		t.Fatalf("descendant recovery reopened or replaced the recorded check/look: %+v", check)
 	}
 }
@@ -1326,7 +1346,7 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 }
 
 // closedByAPersonAfterItsMerge walks issue to its merge with a pass of its check before the merge at
-// its head. Its production check opens at the first read after the merge, and the tester's look 1
+// its head. Its production check opens when the daemon takes the merge. The tester's first look
 // reports pass, so the check closes recorded at generation 1. Its check after the merge has no
 // pass, so it waits in verifying, and a person's done closes it. The done queues the close's
 // message, which waits until Dispatch holds it (awaitCloseMessage), and the close suspends its
@@ -1738,11 +1758,15 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 		}
 		return nil
 	})
-	if check := readProductionCheck(t, r.st.Pool(), r.records, issue); !check.Open() || check.Generation != 2 || check.MergeSHA != doneByChecksMergeCommit ||
+	check := readProductionCheck(t, r.st.Pool(), r.records, issue)
+	if !check.Open() || check.Generation != 2 || check.MergeSHA != doneByChecksMergeCommit ||
 		check.OpenedAt.Equal(first.OpenedAt) {
 		t.Fatalf("%s's production check after the change's end is %+v, want generation 2's own open at %s in place of generation 1's", issue, check, doneByChecksMergeCommit)
 	}
-	tester := r.worker(claim.RoleTester)
+	if check.Worker == "" || check.Worker == first.Worker {
+		t.Fatalf("generation 2 uses checker %q, want a fresh claim distinct from %q", check.Worker, first.Worker)
+	}
+	tester := r.workerNamed(issue, claim.RoleTester, check.Worker)
 	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
 	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
 	tester.endTurn()
@@ -1989,14 +2013,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want the predecessor's failed check, the passed assessment and no new look", checks, looks)
 			}
 
+			branch := claim.IssueBranch(r.key)
 			if scenario.held {
-				// A version that gives the stopped task new steps is the supported release; no store
-				// edit or forced execution stands in for the owner's decision. The task holds
-				// implementation work, so the version keeps it.
-				artifact := owner.document("plan.md", strings.Replace(planOf("implementer", "tester"), "#a ", "#default ", 1))
-				if status, body := owner.registerPlan(artifact, 1); status != http.StatusOK {
-					t.Fatalf("register_plan of %s's plan that gives task default new steps = %d %s, want 200", r.key, status, body)
-				}
+				owner.givePlanFor(planwords.DefaultTask, "implementer", "tester")
 			} else {
 				registerGate()
 				r.walkPlanning()
@@ -2008,10 +2027,10 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			implementer := r.worker(claim.RoleImplementer)
 			r.taskOf(implementer)
 			base := r.standIn.head("main")
-			if head := r.standIn.head(claim.IssueBranch(r.key)); head != base {
+			if head := r.standIn.head(branch); head != base {
 				t.Fatalf("the repair's branch starts at %s, want main's %s before its new commit", head, base)
 			}
-			r.standIn.open(doneByChecksSecondPull, claim.IssueBranch(r.key), doneByChecksSecondHead)
+			r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 			opened := r.publishPull(doneByChecksSecondPull, "opened")
 			r.awaitProcessed("github", opened)
 			r.awaitIssue(r.key, "the repair's own nonempty pull request", func(issue api.Issue) error {

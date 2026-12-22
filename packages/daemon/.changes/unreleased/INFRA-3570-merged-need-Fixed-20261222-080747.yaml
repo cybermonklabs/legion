@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A task that needs a task that merges by itself starts after that merge, from the default branch
+  as it stands, which holds the merge, and its first step is told so; each other need it joins is
+  named by its own branch. The join no longer reads the merged task's branch, which GitHub may have
+  deleted with the merge. A task that attests a task that merges by itself still starts once that
+  task's last step passed, also while it waits at its merge's gate.
+  A re-added task no longer lists an old join ref as unverified if its branch starts from main
+  without using that ref.
+time: 2026-12-22T08:07:47Z
+custom:
+    Issue: INFRA-3570

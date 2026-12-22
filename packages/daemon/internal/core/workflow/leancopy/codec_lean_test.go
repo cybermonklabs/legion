@@ -52,7 +52,7 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
+// codecList draws nil first and an empty list second. A plain list encodes both alike.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -180,10 +180,10 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), EndedUnmerged: g.flag(),
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		PullRepo: g.text(), PullNumber: g.num(), AttestationTargets: codecList(g, (*codecGen).text),
-		Forward: g.forward(),
+		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
+		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
 		DepartingPull: workflow.MergeEntryPull{Known: g.flag(), Key: workflow.PullRequestKey{Repo: g.text(), Number: g.num()},
 			State: g.text(), MergedIntoIssueBase: g.flag()},
 		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text())}
@@ -355,7 +355,7 @@ func (g *codecGen) failedInput() workflow.FailedInput {
 
 func (g *codecGen) handoff() workflow.Handoff {
 	return workflow.Handoff{Word: g.text(), Version: g.num(), Role: g.text(), Session: g.text(), Head: g.text(),
-		Verdict: g.text(), Summary: g.text(), Body: g.text()}
+		Verdict: g.text(), Summary: g.text(), Body: g.text(), Record: g.text()}
 }
 
 func (g *codecGen) notice() workflow.Notice {

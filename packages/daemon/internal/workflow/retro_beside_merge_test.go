@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // walksTodaysLine marks run generation of key, which has started, as a run whose row of run_retros
@@ -149,7 +151,7 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	seedStepsPlan(t, r.pool, "LEGION-208", 1, "implementer", "tester")
+	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "tester"}}
 	firstStep(t, r.pool, r.engine, "LEGION-208")
 	r.walkTo(t, "LEGION-208", phase.Testing)
 
@@ -634,7 +636,7 @@ func TestAHeldParentStartsTheMergerAndTheRetroTogether(t *testing.T) {
 		const key = "LEGION-208"
 		r := newRetroRig(t)
 		r.root(t, phase.Admitted)
-		seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
+		r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 		firstStep(t, r.pool, r.engine, key)
 		r.walkTo(t, key, phase.Reviewing)
 		approvesReviewOf(t, r.pool, r.engine, key)
@@ -896,7 +898,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
+	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	firstStep(t, r.pool, r.engine, key)
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)
@@ -954,7 +956,7 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
+	r.engine.cfg.DefaultSteps = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	firstStep(t, r.pool, r.engine, key)
 	r.walkTo(t, key, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, key)
@@ -1146,7 +1148,7 @@ func TestTheEndOfARetroBesideTheMergeIsTheEndOfItsStep(t *testing.T) {
 		}},
 		{name: "its bound", result: ResultStopped, end: func(t *testing.T, r *retroRig) {
 			r.at(RetroAfterCloseBound + time.Hour)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-208:1", intake.RetroBoundEnded{Issue: key, Generation: 1},
 				r.engine, admissionStub{}); err != nil {
 				t.Fatalf("the retro's bound row past its bound = %v, want the retro ended", err)
 			}

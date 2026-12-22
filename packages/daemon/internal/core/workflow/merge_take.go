@@ -1,12 +1,17 @@
 package workflow
 
-import "github.com/sjawhar/legion/daemon/internal/core"
+import (
+	"slices"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
 
 // S5 (INFRA-3570): the core decides the take of a merge GitHub already made, of the pull request the
 // task's own run selected, at each door that can reach it: the move into merging (enterReady), the
 // engine's observation of the merge (merge, merge_batch) and the core's recheck of a task at its
 // merge place (merge_recheck). It also orders the early own merge notice and the implementing gate
-// of an own merge observed while its task stands outside its merge.
+// of an own merge observed while its task stands outside its merge, and makes the issue-final
+// decision of an issue none of whose tasks stands at its merge (merge_final).
 
 // pullRequestStep is Step at a pull_request event: the implementing gate's own event (Cause ""), or
 // the decision of a merge cause.
@@ -18,6 +23,8 @@ func pullRequestStep(s State, at core.Time, p PullRequestEvent) (State, []Effect
 		return mergeRecheck(s, at, p)
 	case CauseMergeEntry:
 		return mergeEntry(s, at, p)
+	case CauseMergeFinal:
+		return issueFinal(s, at)
 	}
 	return pullRequestEvent(s, at, p)
 }
@@ -48,20 +55,6 @@ func mergePlaceOf(t Task) (LineStep, bool) {
 	return step, ok && step.Phase == Merging && (t.State == TaskRunning || t.State == TaskHeld)
 }
 
-// openRunAt is the run of task's step at place for role that the record holds open, the newest by
-// generation and then entry.
-func openRunAt(s State, task string, place int64, role string) (OpenRun, bool) {
-	var found OpenRun
-	open := false
-	for _, r := range s.OpenRuns {
-		if r.Task == task && r.Place == place && r.Role == role &&
-			(!open || r.Generation > found.Generation || r.Generation == found.Generation && r.Entry > found.Entry) {
-			found, open = r, true
-		}
-	}
-	return found, open
-}
-
 // standAtMerge decides, for the task at ti standing at its merge step, the merge its run selected:
 // takeStanding where takesMergeAtMove; else, where CloseHeld holds the close of a selected merge to
 // main, tell_close_holds has the runner tell the owner what holds it, and the task keeps that merge
@@ -81,16 +74,14 @@ func (st *stepping) standAtMerge(ti int, step LineStep) {
 
 // takeStanding takes, at the merge step where the task at ti already stands, the merge its run
 // selected: the merger's task still owed there is withdrawn as its run's end, and take_merge names
-// the merge run the record holds open there (its claim, entry and generation), else the step's
-// claim. It raises no entry and starts nothing; the runner writes the run's end.
+// the step (its task, place, role and the claim the line gives it), as the take at the move into
+// the merge does; the runner ends the run that stands there itself. It raises no entry and starts
+// nothing.
 func (st *stepping) takeStanding(ti int, step LineStep) {
 	t := st.s.Tasks[ti]
-	rec := StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claimOf(st.s, t, t.At)}
-	if run, open := openRunAt(st.s, t.ID, t.At, step.Role); open {
-		rec.Claim, rec.Entry, rec.Generation = run.Claim, run.Entry, run.Generation
-	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.RunEnd)
-	st.takeMerge(st.s.Tasks[ti], step, rec, selectedPull(t).Key, Notice{})
+	st.takeMerge(st.s.Tasks[ti], step, StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claimOf(st.s, t, t.At)}, selectedPull(t).Key,
+		Notice{})
 }
 
 // mergeObserved is Step at the engine's observation of a merge: merge outside a batch, merge_batch at
@@ -114,12 +105,9 @@ func mergeObserved(s State, at core.Time, p PullRequestEvent) (State, []Effect) 
 // mergeRecheck is Step at the core's recheck of the event's task at its merge place (merge_recheck):
 // the merge its merge run selected, whatever pull request the event carries, decided as an
 // observation of it would be (standAtMerge). A task at no merge place is not rechecked. A recheck
-// has no implementing gate or notice. A recheck that names no task is the issue-final decision
-// (issueFinal), which the engine asks where no task stands at its merge.
+// has no implementing gate or notice. The event's task is the task rechecked, task "" of a run with
+// no plan rows among them; the issue-final decision is merge_final's (issueFinal).
 func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
-	if p.Task == "" {
-		return issueFinal(s, at)
-	}
 	st := &stepping{s: s, at: at}
 	if ti, found := taskIndex(s.Tasks, p.Task); found {
 		if step, standsAt := mergePlaceOf(s.Tasks[ti]); standsAt {
@@ -129,25 +117,28 @@ func mergeRecheck(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// issueFinal is the issue-final decision where no merge candidate remains (s5-plan.md:74,103): no
-// take is left to move the issue, since each selected task that merged took its merge early, and
-// the last unfinished one was cancelled. Where the issue has no own state, every task of its plan
-// is finished (lastToFinish of no task: a task at its merge, or any other unfinished one, holds
-// it), and a task took its merge at its merge place on this generation (tookMergeAtMergePlace), the
-// issue enters verifying: enter_verifying names the last such task in plan order, the task the
-// verifying stands over, with no take, merger, check or taken merge of its own. Where CloseHeld
-// holds that move, merge_waiting says so, and nothing more. Anything else decides nothing. No state
-// changes: the runner writes the issue's own state, which the next load reads.
+// issueFinal is Step at the issue-final decision (merge_final), which the engine asks where no merge
+// candidate remains (s5-plan.md:74,103): no take is left to move the issue, since each selected task
+// that merged took its merge early, and the last unfinished one was cancelled. Where the issue has
+// no own state, every task of its plan is finished (stepsPassed: a task at its merge, or any other
+// unfinished one, holds it), and a task took its merge at its merge place on this generation
+// (tookMergeAtMergePlace), the issue enters verifying: enter_verifying names the last such task in
+// plan order, the task the verifying stands over, with no take, merger, check or taken merge of its
+// own. Where CloseHeld holds that move, merge_waiting says so, and nothing more. Anything else
+// decides nothing. No state changes: the runner writes the issue's own state, which the next load
+// reads. It reads each task by its state, never by its id, so task "" of a run with no plan rows
+// counts as any other task.
 func issueFinal(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	over := ""
+	over, took := "", false
 	for _, t := range s.Tasks {
 		if tookMergeAtMergePlace(t) {
-			over = t.ID
+			over, took = t.ID, true
 		}
 	}
+	finished := !slices.ContainsFunc(s.Tasks, func(t Task) bool { return !stepsPassed(t) })
 	switch {
-	case s.OwnState != "" || over == "" || !lastToFinish(s.Tasks, ""):
+	case s.OwnState != "" || !took || !finished:
 	case s.CloseHeld:
 		st.emit(Effect{Kind: EffectMergeWaiting})
 	default:

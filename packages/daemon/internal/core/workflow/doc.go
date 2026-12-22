@@ -54,9 +54,10 @@
 //   - PullRequest: the pull request the record holds for the task the event names (workflow's
 //     scopePullRequestRow, a pull_requests row): State "" (none), "open", "merged" or "closed"; its
 //     Head, Repo, Number and Branch, and the Task whose pull request it is; MergedIntoIssueBase,
-//     whether it merged into another issue's branch (merged_into_issue_base), which is no merge of
-//     the issue; WorkingCopy, the working copy a jj command of a remedy names for Branch (workflow's
-//     Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the record's ask that a role
+//     whether it merged into another issue's branch or a join branch (merged_into_issue_base),
+//     which is no merge of the issue; WorkingCopy, the working copy a jj command of a remedy names
+//     for Branch (workflow's Engine.WorkingCopyArg of the issue and Branch); and MergeForward, the
+//     record's ask that a role
 //     merge Base forward onto Head (record.PullRequest.MergeForward), which the merge-forward fence
 //     reads: the Role asked ("" the implementer's), the Phase it was asked in, Own (asked at the
 //     task's implementation step), Landed (the head the merge left, "" until it lands), Earlier
@@ -83,8 +84,9 @@
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
 //     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch, which is no merge of the task's work
-//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
+//     pull request merged into another issue's branch or a join branch, which is no merge of the
+//     task's work (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records
+//     the merge);
 //     and PassedHeadOnMain, that its last passed head is an ancestor of the head of the issue's base
 //     branch, the fact the loader reads with each task. PullRepo and PullNumber name that
 //     branch-ranked pull request (record.PullRequest.Repo and Number). DepartingPull (S5,
@@ -296,10 +298,10 @@
 //     engine's observation of a merge outside a batch; merge_batch, that observation at a batch's
 //     trigger; merge_batch_round, the implementing gate of a merge_batch whose effects held the
 //     early own merge notice, at the batch's flush; merge_recheck, the recheck of Task at its merge
-//     place, or, where Task is "", the issue-final decision of an issue none of whose tasks stands
-//     at its merge; and merge_entry, the engine's handed merge entry, right after its own move
-//     wrote Task into its merge with no merger started, carrying the pull request that move
-//     selected.
+//     place, task "" of a run with no plan rows among them; merge_entry, the engine's handed merge
+//     entry, right after its own move wrote Task into its merge with no merger started, carrying the
+//     pull request that move selected; and merge_final, the issue-final decision of an issue none of
+//     whose tasks stands at its merge, which names no task.
 //
 // # Effects
 //
@@ -309,10 +311,10 @@
 //   - owe_task: the next task is owed to Owe.Claim: the Role, Task, Place and Phase of the step,
 //     its new Entry and MovedBack, and the Report the task carries, from the row the report just
 //     completed: Word, the handoff word of the reported phase where r.Role writes its record and ""
-//     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body; Reason, the move's reason the task names: a request for changes' Body; and, owed for an
-//     input an attestation returned, Failed: the attesting Task and the Place of its step, the Input
-//     and the Head it failed at, and the review's head and body.
+//     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as
+//     Body and Record; Reason, the move's reason the task names: a request for changes' Body; and,
+//     owed for an input an attestation returned, Failed: the attesting Task and the Place of its
+//     step, the Input and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -369,8 +371,9 @@
 //     technical review waits for.
 //   - late_review: Late carries the report of a review whose request for changes returned its
 //     inputs before the reviewer completed, to the worker of each input it failed: that input's
-//     Claim, Role and Task, the Reviewed task, the Report the row now holds, and the review's head
-//     and body.
+//     Claim, Role and Task, the Reviewed task, the Report the row holds when the report is taken,
+//     its Record among it, and the review's head and body. The runner tells what Late carries and
+//     reads no row: the same step's settle may join the task again and clear that row.
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
@@ -400,11 +403,11 @@
 //     or nothing while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging or at the merge place where T stands,
 //     the merge GitHub already made of Merge, the pull request T's run selected (Repo, Number), as
-//     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried, and
-//     in takeLingering where the tree lingers): the merge step's record written whole on Step
-//     (Task, Place, Role and Claim of the merge; at a merge place T stands at, the Claim, Entry and
-//     Generation of the merge run the record holds open there, where one is), with the retro beside
-//     the merge where the move or a handed entry gives it; the issue's merge snapshot; the
+//     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried and its
+//     one writer, writeTake, in either tree): the merge step's record written whole at Step (Task,
+//     Place, Role and the Claim the line gives the merge step, at the move into merging and at a
+//     merge place T stands at alike; the engine reads the run that stands there itself), with the
+//     retro beside the merge where the move or a handed entry gives it; the issue's merge snapshot; the
 //     production check of that merge, where the project runs them; the merger's completion T's
 //     merge owes, kept on T; and T done at its merge. A take that leaves another task unfinished
 //     ends T's task alone: the issue goes on running its other tasks, and those T's merge made
@@ -412,7 +415,7 @@
 //     verifying with what that move writes: the change it ends, the stored wait, the merge forward
 //     cleared, the row that writes close-wait.md, the first read of the checks and the close-waits
 //     notice. It opens no wait.
-//   - enter_verifying: the issue-final decision with no take (a merge_recheck that names no task):
+//   - enter_verifying: the issue-final decision with no take (merge_final):
 //     the runner enters the issue into verifying over Step.Task, the task whose taken merge it
 //     stands over (the engine's Engine.EnterVerifyingAtNoTake): the issue's merge snapshot at the
 //     newest merge of its run, the change it ends, its own state verifying over Step.Task, the
@@ -562,10 +565,13 @@
 //     plan rows, which has no step to name, site 0, ReturnTo past T's last step, or ReturnTo not
 //     before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
-//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
-//     unless Attests and that step Attests; T itself where T implements and p is at or past T's
-//     last implementing place, since a step before it reads no implementation of T yet; else each
-//     task that implements whose work T reads, through each need that implements nothing.
+//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests. It
+//     attests nothing unless Attests and that step Attests. An attesting step reads T itself first
+//     if T implements and p is after T's last implementation step. It also reads each other
+//     known implementation task listed in T's attests, once and in list order, except tasks
+//     carried from an ended change whose work did not merge. A need alone does not attest.
+//     A new plan can list another task only if it is a direct need. Stored targets can also name
+//     implementation work reached through an intermediate task.
 //     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a
 //     merge forward, and r.Commit is not PullRequest.Head: where a merge forward of the record's
 //     stretch of work (its ask, else the newest that landed before it) replaced r.Commit, or where
@@ -705,20 +711,21 @@
 // affected input heads needed by the waiting gates. The extra run waits if its agent is merging.
 // Only that entry gets the result. If an input moves or the plan no longer names it, the core
 // discards the report before it can change any input. A lost worker gets the same extra entry.
-// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
-// before an attesting step, or the first before any other step. If none precedes it, the failed
-// step runs again. A return to another place than
+// To return: a failed attestation returns each other implementation task it failed (below).
+// If it failed T's own work, or if no failed attestation is on record, T returns to ReturnTo
+// if set, else to the last implementation step before an attesting step, or the first
+// implementation step before any other step. If none precedes it, the failed step runs again.
+// A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
 // (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
 // task stops. The core counts no review round: the record's counts are the engine's.
-// To return the inputs: T waits for attestation, and for each input its evidence of the step's
-// entry failed, the tasks that need that input are told its failed head where its work is not on
-// main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is
-// told to nobody), and an input whose steps passed (passed,
-// verifying or done) and whose own pull request did not merge to main is moved to its last
+// To return the inputs: unless its own work failed, T waits for attestation at the failed step.
+// For each other input its evidence of the step's entry and attempt failed, the tasks that need
+// that input are told its failed head where its work is not on main (tell, marked in Told under
+// "attestation-input-told" so it is told once; merged work failed is told to nobody). An input whose
+// steps passed (passed, verifying or done) and whose work is not on main is moved to its last
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
 // the implementation task it attested, and a done input is done
@@ -728,11 +735,8 @@
 // for that verifying ("verifying"), a done or verifying one as it was, and the next change returns
 // it where it still would, as the settle's last pass holds its own returns. An input on main by
 // its own pull request stays where it is; a failure that names only such inputs is refused before
-// it is taken (14c). A failure
-// that failed no input
-// returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
-// return), which enters the place ReturnTo names or runs T's own step again, since no step of a
-// task that attests its inputs implements.
+// it is taken (14c). If T returned to repair its own work, its failed attestation step waits
+// when T next reaches it, so the step can read the repaired inputs.
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
@@ -777,10 +781,11 @@
 // holds one already; T's merge owes its merger where a run of the merger given its task stands
 // there, the highest entry
 // (MergerDebt; the engine's mergedEntry); the move's phase-finished notice follows; and take_merge
-// asks the runner to take the merge. Where that pull request merged into another issue's branch, a
-// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
-// its completion, a task still owed there is mooted, T stands running at its merge with no entry
-// raised and no task owed, and the move's phase-finished notice follows. Any other merging place
+// asks the runner to take the merge. Where that pull request merged into another issue's branch or
+// a join branch, a merging place starts no merger and takes nothing (the engine's
+// startStandingStep): the row loses its completion, a task still owed there is mooted, T stands
+// running at its merge with no entry raised and no task owed, and the move's phase-finished notice
+// follows. Any other merging place
 // owes the merger as any place does, but the merger's one agent works one merge at a time (D4):
 // the move waits for that agent, as a step place waits for its own, where another task stands at
 // its merge with its merger at work (running or held there, waiting for nothing, on a selected
@@ -834,7 +839,8 @@
 // task not yet started is not rejoined: its first start reads its inputs. While a task verifies, no
 // task is rejoined: a passed one, or a running one that waits for its attestation, waits for that
 // verifying ("verifying"), and an idle running one keeps its wait; the next change reads its
-// inputs. Any other task that waits
+// inputs. An implementing task waiting after a failure of a listed input rejoins at the failed
+// step once its join and attestation inputs have passed at recorded heads. Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, or of a head from which only merges of main lead
 // to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
@@ -872,14 +878,15 @@
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
-// A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names:
+// A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names
+// (task "" of a run with no plan rows among them):
 //
 //   - Where T stands at its merge place (running there, or held there for a cause other than its
 //     children), merge and merge_batch decide only the merge of the pull request T's merge run
 //     selected (selectedPull), matched by repository and number; merge_recheck decides it whatever
 //     pull request p carries. Where the rule of a merging place takes it, the merger's task still
-//     owed there is mooted as run end and take_merge names that pull request, with the Claim, Entry
-//     and Generation of the merge run OpenRuns holds there (else the place's claim); T stands done,
+//     owed there is mooted as run end and take_merge names that pull request and T's merge step
+//     (its Task, Place, Role and the place's claim), naming no run; T stands done,
 //     or verifying where it is the last to finish, with it as TakenMerge unless T holds one already,
 //     raising no entry and starting nothing. Where CloseHeld holds that take, tell_close_holds names
 //     it and T keeps it as TakenMerge unless T holds one already, untaken, the take still coming once
@@ -895,12 +902,12 @@
 //   - merge_entry: where T stands at its merge place, p's pull request (the zero pull request for a
 //     known absence) becomes T's selection (DepartingPull, Known), decided as merge_recheck decides
 //     it; where nothing is taken, the engine starts the merger.
-//   - merge_recheck that names no task (p.Task ""), the issue-final decision the engine asks where
-//     no task stands at its merge (s5-plan.md:74,103): where OwnState is "", every task is finished
-//     (lastToFinish of no task) and a task stands done at a merge step of its line holding a
-//     TakenMerge (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no
-//     take), enter_verifying names the last such task in plan order, or, where CloseHeld holds the
-//     move, merge_waiting. Nothing else follows, and no state changes.
+//   - merge_final, the issue-final decision the engine asks where no task stands at its merge
+//     (s5-plan.md:74,103), which names no task: where OwnState is "", every task is finished
+//     (stepsPassed) and a task stands done at a merge step of its line holding a TakenMerge
+//     (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no take),
+//     enter_verifying names the last such task in plan order, or, where CloseHeld holds the move,
+//     merge_waiting. Nothing else follows, and no state changes.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //
@@ -935,8 +942,8 @@
 //     notice before it. Where none holds it, the task runs again where it stands, its
 //     RetroHeldMovedBack false, MovedAt is t, and its place is entered as a move enters it, not
 //     moved back, with no reason and no notice of the move, carrying the report of its last step:
-//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
-//     Body, under its phase's handoff word where the step's role writes that record.
+//     that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and
+//     Record, under its phase's handoff word where the step's role writes that record.
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
@@ -1070,10 +1077,10 @@
 // a head the approval read (the head itself, the head T's join took for it, or a read of this entry
 // and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
 // row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
-// that implements its own work returns as any other; a step that attests
-// nothing returns; else a request for changes returns the work only once it names what failed:
-// evidence of this entry and attempt, read at the decision's head and of the input's passed head;
+// main, a linked pull request's included: no step changes T except to close it. Otherwise a step
+// that attests nothing or only T's own work returns as any other step. A step that attests other
+// work returns it only once the request for changes identifies what failed: evidence of this
+// entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
 // input is recorded failed. Where every input it so fails is on main by its own pull request, the
 // failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
@@ -1088,8 +1095,8 @@
 // "attestation-failure-on-main" where T's work is on main (the failure names T), or
 // where every input the rejection fails (its failed evidence where the row holds a decision, else the
 // one input it attests, the row holding a decision) is on main by its own pull request; and
-// "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
-// its step attests inputs, and T's own row holds no decision.
+// "linked-rejection-undecided" where a linked pull request rejected the round, T's step attests
+// another task, and T's own row holds no decision.
 //
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
 // (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.

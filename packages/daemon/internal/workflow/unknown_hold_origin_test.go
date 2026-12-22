@@ -30,13 +30,14 @@ func legacyHeldRoot(t *testing.T, pool *pgxpool.Pool, key string, heldFrom any) 
 	legacyRoot(t, pool, key, phase.Held, heldFrom, "in_progress")
 }
 
-// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle.
+// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle,
+// both as the release before wrote them (legacyTreeLifecycle).
 func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, heldFrom any, status string) {
 	t.Helper()
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
 		repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main',
 		'sjawhar/legion')`, key, string(at), heldFrom, status)
-	seedTreeLifecycle(t, pool, key)
+	legacyTreeLifecycle(t, pool, key)
 }
 
 // legacyHoldRules are the two slot rules that tell held from admitted, each the daemon's own with
@@ -158,13 +159,16 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	// A rollback runs the ways back newest first: the round counts', which adds back the columns the
-	// step runs copy, the sign-off moment's, which drops its column of the step runs'
+	// A rollback runs the ways back newest first: the fixed task branches', which restores
+	// plan_branches.one_task for the step-run replay, the round counts', which adds back the columns
+	// the step runs copy, the sign-off moment's, which drops its column of the step runs'
 	// step_sign_offs, the generation bounds', which puts back the step runs' check on step_starts,
 	// the legacy reviewer runs', which deletes its version row alone, then those of the owner of a
 	// wait on open children and of the waits on step runs, which go back before the step runs do,
 	// then the step runs'.
-	wayBacks := []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	wayBacks := []int{fixedTaskBranchesMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration,
+		stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {
@@ -187,8 +191,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != len(wayBacks) {
-		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed: the step runs, the waits on step runs, the owner of a wait on open children, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop again",
-			applied, err, len(wayBacks))
+		t.Fatalf("the roll forward = %d migrations, %v; want the %d the ways back re-armed", applied, err, len(wayBacks))
 	}
 	for _, key := range keys {
 		writtenOver(t, pool, engine, key)

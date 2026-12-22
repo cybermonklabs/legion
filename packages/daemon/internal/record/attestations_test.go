@@ -223,20 +223,29 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	}
 }
 
-func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *testing.T) {
+// A testing or review step attests its own completed implementation and the implementation tasks
+// it lists in attests. A need alone attests nothing, and acceptance attests nothing.
+func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
-		{Task: "e", Needs: []string{"c", "a"}},
+		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
+		{Task: "e", Needs: []string{"c", "a"}, Attests: []string{"c", "a", "b"}}, {Task: "g", Needs: []string{"c", "a"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "packager", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"c": {{Position: 1, Role: "tester", Type: "testing"}, {Position: 2, Role: "reviewer", Type: "review"}, {Position: 3, Role: "acceptance", Type: "review", AgentKey: "owner"}},
 		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 		"e": {{Position: 1, Role: "tester", Type: "testing"}},
+		"g": {{Position: 1, Role: "tester", Type: "testing"}},
 	}}
+	if got := p.AttestedInputs("c", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("c's tester attests %v, want the tasks c lists, a and b", got)
+	}
 	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
-		t.Fatalf("chained inputs = %v, want each implementation input once", got)
+		t.Fatalf("e's tester attests %v, want a and transitive input b: c implements nothing", got)
+	}
+	if got := p.AttestedInputs("g", 1); len(got) != 0 {
+		t.Fatalf("g's tester attests %v, want nothing: g lists no task in attests", got)
 	}
 	if got := p.AttestedInputs("d", 2); !reflect.DeepEqual(got, []string{"d"}) {
 		t.Fatalf("an implementing dependent's reviewer attested upstream work: %v", got)
@@ -250,28 +259,24 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 	}
 }
 
-// A testing or review step that comes before its task's last implementation step attests no
-// input: the task's own passed head is recorded only at that implementation step, so its completion
-// is taken with the task's joined inputs alone. The steps after it attest the task's own work. In
-// `critic implementer reviewer`, a plan the validator takes, the critic's completion is ready while
-// the task has no passed head, and the reviewer's waits for it. The fault: the critic attested its
-// own task, whose passed head is empty, so every completion of it was refused
-// ATTESTATION_INPUT_RUNNING and the task stalled at its first step (its control: AttestedInputs
-// answering the task itself for every attesting step of an implementing task).
-func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
+func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T) {
 	t.Parallel()
-	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", Needs: []string{"b"}, Attests: []string{"b"}},
+		{Task: "b", State: TaskPassed, PassedHead: "b1"},
+	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "critic", Type: "review"}, {Position: 2, Role: "implementer", Type: "implementation"},
 			{Position: 3, Role: "reviewer", Type: "review"}},
+		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 	}}
-	if got := p.AttestedInputs("a", 1); len(got) != 0 {
-		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
+	if got := p.AttestedInputs("a", 1); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("the critic before the implementer attests %v, want [b]", got)
 	}
-	if _, ready := p.CompletionInputs("a", 1); !ready {
-		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
+	if got, ready := p.CompletionInputs("a", 1); !ready || !reflect.DeepEqual(got, map[string]string{"b": "b1"}) {
+		t.Errorf("the critic's completion inputs = %v, ready %t; want b at b1 with no passed head of a", got, ready)
 	}
-	if got := p.AttestedInputs("a", 3); !reflect.DeepEqual(got, []string{"a"}) {
-		t.Fatalf("the reviewer after the implementer attests %v, want its own task a", got)
+	if got := p.AttestedInputs("a", 3); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("the reviewer after the implementer attests %v, want [a b]", got)
 	}
 	if _, ready := p.CompletionInputs("a", 3); ready {
 		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")

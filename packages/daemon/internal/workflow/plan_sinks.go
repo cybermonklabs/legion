@@ -212,11 +212,14 @@ func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, versio
 // takeHeldTaskMerge takes the merge of pr, the own pull request of s's task, which stands at its
 // merge in an issue held for its plan's unrecorded needs (record.SinksHold: two of its tasks
 // at their merges, or one there while another has work). The hold starts no merger, but a person
-// may merge the pull request on GitHub anyway: the merge is that task's alone, so its open runs end
-// and it is done at its merge, and the issue is written where its rows then put it (writeIssue),
-// held still where no one task merges, its held notice standing, until the version its architect
-// registers (LEGION's ruling of 2026-12-20). The issue's merge, its snapshot and its close are no
-// part of it: no one task's merge is the issue's while the plan holds no one task that merges.
+// may merge the pull request on GitHub anyway: the merge is that task's alone, so its open runs end,
+// it is done at its merge, and it keeps pr as the merge it took (keepTakenMerge), as every take
+// does, so the workflow core reads it as a take at its merge place (Task.TakenMerge) once the hold
+// ends, the issue-final decision among them. The issue is written where its rows then put it
+// (writeIssue), held still where no one task merges, its held notice standing, until the version
+// its architect registers (LEGION's ruling of 2026-12-20). The issue's merge, its snapshot and its
+// close are no part of it: no one task's merge is the issue's while the plan holds no one task that
+// merges.
 func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {
 	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
 	if err != nil {
@@ -230,6 +233,9 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		}
 	}
 	if err := e.store.MoveTask(ctx, tx, s.walk.ID, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+		return err
+	}
+	if err := e.keepTakenMerge(ctx, tx, s, &pr); err != nil {
 		return err
 	}
 	issue, err := e.store.Issue(ctx, tx, s.issue.Key)

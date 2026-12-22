@@ -62,7 +62,7 @@ def guardBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepp
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- One pass of the settle of the attestations with `guardBody`, the waiting rejoin that excludes `onMain` tasks. -/
 def guardSettle (st : Stepping) : Stepping :=
@@ -95,6 +95,7 @@ holding `a` at head-a, its own pull request in `pull`. -/
 def mTask (pull : String) : Task :=
   { (default : Task) with
     id := "m", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "head-m", joinedInputs := [{ key := "a", head := "head-a" }], joinAttempt := 1, pullState := pull,
     pullHead := "head-m" }
 

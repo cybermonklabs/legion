@@ -45,8 +45,12 @@ func s5MergeStanding() State {
 	})
 }
 
-// s5MergeRun is the take's record of the standing merge run of s5MergeStanding.
-var s5MergeRun = StepRecord{Task: "a", Place: 6, Role: Merger, Claim: "merge-run", Entry: 5, Generation: 3}
+// s5MergeStep is the take's record of a's merge step in s5MergeStanding: its task, place and role,
+// and the claim the line gives the step (claimOf), as the take at the move into the merge names it.
+// The take names no run: the engine ends the run that stands at the step itself (Engine.TakeMerge
+// takes the task and the place alone), so neither the open run's claim nor its entry or generation
+// is the take's.
+var s5MergeStep = StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}
 
 func s5MergeFact(cause string, pr PullRequest) Event {
 	return NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: pr, Cause: cause})
@@ -155,8 +159,8 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 				return
 			}
 			f := s5RequireTake(t, effects, s5Key7)
-			if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != s5MergeRun {
-				t.Errorf("standing take emitted %+v; want only take_merge naming the open merge run %+v, no start, entry or end", effects, s5MergeRun)
+			if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != s5MergeStep {
+				t.Errorf("standing take emitted %+v; want only take_merge naming a's merge step %+v, no start, entry or end", effects, s5MergeStep)
 			}
 			if !isDone(a) || a.At != 6 || a.TakenMerge != s5Key7 {
 				t.Fatalf("after the take a is %s at %d with taken merge %+v; want it done at its merge 6, having taken o/r#7", a.State, a.At, a.TakenMerge)
@@ -196,8 +200,8 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		}
 		held.CloseHeld = false
 		next, effects := s5Step(t, held, s5MergeFact(CauseMergeRecheck, held.PullRequest))
-		if f := s5RequireTake(t, effects, s5Key7); f.Step != s5MergeRun || next.Tasks[0].State != TaskVerifying {
-			t.Errorf("recheck after the hold cleared took %+v and left a %s; want the take of the merge run, a verifying the issue", f, next.Tasks[0].State)
+		if f := s5RequireTake(t, effects, s5Key7); f.Step != s5MergeStep || next.Tasks[0].State != TaskVerifying {
+			t.Errorf("recheck after the hold cleared took %+v and left a %s; want the take at a's merge step, a verifying the issue", f, next.Tasks[0].State)
 		}
 		_, effects = s5Step(t, next, s5MergeFact(CauseMergeRecheck, next.PullRequest))
 		s5RequireNoTake(t, effects)
@@ -212,8 +216,8 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		s.Tasks = append(s.Tasks, s5Sibling())
 		for _, cause := range []string{CauseMerge, CauseMergeRecheck} {
 			next, effects := s5Step(t, s, s5MergeFact(cause, s.PullRequest))
-			if f := s5RequireTake(t, effects, s5Key7); !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != s5MergeRun {
-				t.Errorf("%s: early take under a close hold emitted %+v; want only the take of the merge run", cause, effects)
+			if f := s5RequireTake(t, effects, s5Key7); !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != s5MergeStep {
+				t.Errorf("%s: early take under a close hold emitted %+v; want only the take at a's merge step", cause, effects)
 			}
 			if a, b := taskIn(t, next, "a"), taskIn(t, next, "b"); a.State != TaskDone || a.TakenMerge != s5Key7 || b.State != TaskRunning || b.At != 1 {
 				t.Errorf("%s: early take left a %s with %+v and b %s at %d; want a done with o/r#7 taken, b still running at 1",
@@ -221,6 +225,73 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 			}
 		}
 	})
+}
+
+// s5NoPlanRowsStanding is s5MergeStanding as the loader reads a run with no plan rows: its one task,
+// standing at its merge with its own o/r#7 merged to main and selected by its merge run, is task ""
+// (corerun/workflowcore's line of today's steps, the engine's noPlanScope), and so are its runs and
+// its rows.
+func s5NoPlanRowsStanding() State {
+	return with(s5MergeStanding(), func(s *State) {
+		s.Tasks[0].ID, s.PullRequest.Task = "", ""
+		for i := range s.Rows {
+			s.Rows[i].Task = ""
+		}
+		for i := range s.Runs {
+			s.Runs[i].Task = ""
+		}
+		for i := range s.OpenRuns {
+			s.OpenRuns[i].Task = ""
+		}
+	})
+}
+
+// S5 (INFRA-3570): the recheck of a task at its merge (merge_recheck) names the task, and the task
+// of a run with no plan rows is "", as the engine's recheckMerges names it (TaskScope.taskID). That
+// recheck is the task's own: with no hold of the issue's close it takes the merge the task's merge
+// run selected, o/r#7, and the task, the issue's last, stands in verifying; while a hold stands it
+// tells what holds the close (tell_close_holds) and keeps o/r#7 as the task's witness, as the
+// recheck of a planned task does ("an issue-final close hold waits, and its recheck takes once").
+//
+// The fault it catches: a recheck that reads task "" as the issue-final decision of an issue none of
+// whose tasks stands at its merge, under which the task at its merge takes nothing and the hold is
+// told nothing: the boot's sweep and the clear of a link never take the merge of a run with no plan
+// rows.
+func TestARecheckOfTheTaskOfARunWithNoPlanRowsDecidesItsMerge(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		name := "no hold of the close"
+		if held {
+			name = "a hold of the close"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := s5NoPlanRowsStanding()
+			s.CloseHeld = held
+			next, effects := s5Step(t, s, NewPullRequest(300, PullRequestEvent{PullRequest: s.PullRequest, Cause: CauseMergeRecheck}))
+			task := taskIn(t, next, "")
+			if held {
+				if !slices.Equal(effectKinds(effects), []EffectKind{EffectTellCloseHolds}) || effects[0].Merge != s5Key7 {
+					t.Fatalf("the held recheck of task \"\" emitted %+v; want only tell_close_holds of o/r#7", effects)
+				}
+				if task.State != TaskRunning || task.At != 6 || task.TakenMerge != s5Key7 {
+					t.Fatalf("the held recheck left task \"\" %s at %d with taken merge %+v; want it running at its merge, o/r#7 kept as its witness",
+						task.State, task.At, task.TakenMerge)
+				}
+				return
+			}
+			f := s5RequireTake(t, effects, s5Key7)
+			want := s5MergeRun
+			want.Task = ""
+			if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) || f.Step != want {
+				t.Errorf("the recheck of task \"\" emitted %+v; want only take_merge naming its open merge run %+v", effects, want)
+			}
+			if task.State != TaskVerifying || task.At != 6 || task.TakenMerge != s5Key7 {
+				t.Fatalf("after the take task \"\" is %s at %d with taken merge %+v; want it verifying at its merge 6, having taken o/r#7",
+					task.State, task.At, task.TakenMerge)
+			}
+		})
+	}
 }
 
 // The engine's handed merge entry (merge_entry) comes right after its own move wrote the task into
@@ -266,7 +337,7 @@ func TestAHandedMergeEntryTakesOnlyTheRowItCarries(t *testing.T) {
 			case tc.take:
 				f := s5RequireTake(t, effects, s5Key7)
 				if !slices.Equal(effectKinds(effects), []EffectKind{EffectTakeMerge}) ||
-					f.Step != (StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}) {
+					f.Step != s5MergeStep {
 					t.Errorf("handed entry emitted %+v; want only the take of o/r#7 at the merge, naming no run", effects)
 				}
 				if !isDone(a) || a.At != 6 || a.TakenMerge != s5Key7 {

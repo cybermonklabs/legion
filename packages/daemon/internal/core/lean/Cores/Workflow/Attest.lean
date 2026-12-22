@@ -136,17 +136,19 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-/-- Only named attesters attest work (`workflow/attest.go`, `attestedInputs`).
-Ordinary needs order the join. A task's own attesting step runs on its implementation
-from the final implementation place onward. -/
+/-- The step reads its plan's explicit implementing targets. Ordinary needs do not select
+attestation targets. A step also reads its own implementation strictly after the last
+implementation place (`workflow/attest.go`, `plannedAttestedInputs`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   let (step, ok) := stepAt t place
   let last := lastImplementation t
-  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner || place < last then []
+  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner then []
   else
-    (if last != 0 then [t.id] else []) ++ (t.attestationTargets.getD []).filter (fun id =>
+    let own := if last != 0 && place > last then [t.id] else []
+    let others := (t.attestationTargets.getD []).eraseDups.filter fun id =>
       let (input, found) := taskOf s.tasks id
-      id != t.id && t.needs.contains id && found && !input.endedUnmerged)
+      id != t.id && found && implements input && !input.endedUnmerged
+    own ++ others
 
 def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
   (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id
@@ -184,21 +186,16 @@ def auxiliaryPending (s : State) (task : String) (place : Int64) : Bool :=
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
 
-/-- Go's `carriedUnmerged` (`attest.go`): `u`, a need, was carried from an ended change whose work did not merge, and
-stands as that change left it, its steps passed: it joins as nothing, so a task that needs it joins only what merged,
-the base where nothing did. A carried need the running change sends back to work loses the mark with that return
-(`returnInput`, `rejoinAttester`), so a join waits for it to pass as for any need and reads what it passes. -/
+/-- A carried need whose steps passed but whose change ended without merging joins as nothing. -/
 def carriedUnmerged (u : Task) : Bool :=
   u.endedUnmerged && stepsPassed u
 
-/-- A carried need that did not merge passed: the case reads a need whose steps passed. -/
 theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : stepsPassed u = true := by
   unfold carriedUnmerged at h
   simp only [Bool.and_eq_true] at h
   exact h.2
 
-/-- Go's `joinIds` (`attest.go`): the ids `t`'s join reads, each need and each implementation input, but a carried need
-that did not merge (`carriedUnmerged`). -/
+/-- Go's `joinIds` omits carried needs that ended unmerged. -/
 def joinIds (tasks : List Task) (t : Task) : List String :=
   (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
 
@@ -255,6 +252,11 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
     if ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt then
       failed := failed ++ [id]
   return failed
+
+def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
+  let (entry, _) := entryRun s.runs t.id t.«at» role
+  !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+    (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position
@@ -885,8 +887,10 @@ def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
       return false
   return true
 
-/-- The heads at which `t`'s implementation inputs passed attestation by a step that still attests the input in the
-current plan and does not read `t`. The keys are `attestation:<input>:<attester>:<position>`, in key order. -/
+/-- Go's `neededAttestationHeads`, main's `record.StoredPlan.NeededAttestationHeads` (`record/attestations.go:207-224`
+at 22fa0ba1): the heads at which `t`'s implementation inputs passed their attestation by an attester that does not
+read `t`, each under its key `attestation:<input>:<attester>:<position>`, in key order: the inputs whose heads
+`containsAttestationHeads` asks `t`'s join to hold. -/
 def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
   let inputs := implementationInputs s.tasks t
   let mut heads : List Input := []
@@ -962,8 +966,8 @@ def lackingInputs (s : State) (t : Task) : List Input :=
   (readInputs s t).1.filter fun «in» => headOf t.joinedInputs «in».key != «in».head && t.joinedHead != «in».head
 
 /-- Go's `readLacksInput`: `t` implements, its needs are done, a read of its own current head stands for the inputs it
-needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or a head
-required by a test or review step of the current plan (`containsAttestationHeads`). The head cannot
+needs now (`readStands`), and that read lacks one of them: one its join takes now (`joinedCurrent`), or the head at
+which an input was attested by an attester that does not read `t` (`containsAttestationHeads`). The head cannot
 change, so no read of it says otherwise: the settle returns `t` to its last implementation step (`returnLacking`,
 `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
 `workflow/attestation.go:216-229` at 22fa0ba1). -/

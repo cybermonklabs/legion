@@ -231,7 +231,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
@@ -324,17 +324,21 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	} else {
 		t.At++
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.enter(t, false, carried, "", ended)
+		if retriesListedInput(st.s, t, t.Line[t.At-1].Role) {
+			st.waitAttestation(ti)
+			st.tellEnded(ended)
+		} else {
+			st.enter(t, false, carried, "", ended)
+		}
 	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
 // reason for its task, telling the owner the step it left finished (ended), and ends that step's run
-// failed, returning to that place (worked). A task that attests inputs returns the inputs its
-// failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// failed, returning to that place (worked). A task's failed attestation can also return other
+// tasks (returnAttested). If it failed only that other work, its own run ends without returning to
+// another place, and it waits at its attestation step. The record counts review rounds.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -604,7 +608,7 @@ func takesMergeAtMove(s State, t Task) bool {
 
 // takeMerge takes, as t's own, the merge GitHub already made of merge, the pull request t's run
 // selected, at the merge step t moves into or stands at, or at the hand-off of the start of the
-// merger of t already at its merge (awaitAgent), rec naming that step's run: no merger is owed, the
+// merger of t already at its merge (awaitAgent), rec naming that step: no merger is owed, the
 // merger's completion is owed for t's merge alone and only where a run of the merger given its task
 // stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge) unless it holds a
 // witness already (an early merge of its own pull request to main or a hold that ended on main
@@ -638,7 +642,7 @@ func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullR
 
 // lastToFinish says whether every task of tasks but task has its steps passed (stepsPassed: passed,
 // verifying or done), so the take of task's merge is the issue's last and the issue enters verifying
-// (D2), as the engine's derivation of the issue over its tasks reads it (ownStateAfter): a task that
+// (D2), which the engine's take writes as the core chose it, reading no plan (writeTake): a task that
 // merges by itself stands at its merge until its own take, and it, or any task still working,
 // waiting or held, keeps the issue running.
 func lastToFinish(tasks []Task, task string) bool {

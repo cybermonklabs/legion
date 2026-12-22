@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A rollback hands the store to an earlier release, which moves the issue and starts and ends its
@@ -247,14 +247,18 @@ const noRoundCountMigration = 20261217084908
 // forward applies it again after them.
 const generationBoundsMigration = 20261215102522
 
+const fixedTaskBranchesMigration = 20261221082259
+
 // rollBackStepRecords runs the way back the roll forward's migration carries in its header
-// (migrations.WayBack), as an operator runs it with the daemon stopped. The round counts', the
-// sign-off moment's, the generation bounds', the legacy reviewer runs' and the step runs' ways
-// back run first, newest first, folding step_starts to its latest run of each place in the shape
+// (migrations.WayBack), as an operator runs it with the daemon stopped. The fixed task branches'
+// way back runs first to restore plan_branches.one_task for the step-run replay. The round counts',
+// the sign-off moment's, the generation bounds', the legacy reviewer runs' and the step runs'
+// ways back then run newest first, folding step_starts to its latest run of each place in the shape
 // the earlier release reads (docs/rollbacks/20261207052831_step_runs.md).
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range []int{fixedTaskBranchesMigration, noRoundCountMigration, signOffTimeMigration,
+		generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -263,19 +267,15 @@ func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// rollForwardStepRecords is the newer image's boot over the store the earlier release left: its
-// Migrate, which applies the six migrations the ways back re-armed, the roll forward, the step
-// runs, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts'
-// drop, in that order, and those alone, and the boot that follows it (rebooted).
 func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	st, err := store.Open(t.Context(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 6 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 7 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the seven the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
 }

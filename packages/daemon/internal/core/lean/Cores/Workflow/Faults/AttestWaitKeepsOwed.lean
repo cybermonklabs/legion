@@ -198,7 +198,7 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnOld st ti { word, version := row.version, role := row.role, session := row.session,
                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                               body := row.report } ended worked
+                               body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)

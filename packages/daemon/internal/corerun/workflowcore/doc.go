@@ -14,8 +14,8 @@
 // the task (take_merge) or a hold of its issue-final take (tell_close_holds), each with the pull
 // request it names (MergeDecision.Merge), which the engine reads under the configured renames as the
 // take does (Engine.TakeMerge); the early notice of an own merge (pr-merged); and, for a
-// merge_recheck that names no task, the issue-final decision of an issue none of whose tasks stands
-// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that recheck
+// merge_final, which names no task, the issue-final decision of an issue none of whose tasks stands
+// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that decision
 // where no task awaits its merge: at a link's change, at the boot, and after a version of the plan.
 //
 // # What each State field is read from and written to
@@ -48,14 +48,16 @@
 //     the retro and the merge for the task that merges, each with its role, the claim its start runs
 //     under, its type, whether it implements, attests (record.AttestingStep) or is the owner's; its
 //     place, its state (held for its children, awaiting them), counts, needs, heads, joins, wait and
-//     own pull request, and the retro holds told for its retro's latest run. Save writes a move, a
-//     stop or a hold for children, the counts, the heads, the wait (a join at the core's attempt),
-//     and the retro marks. A move past a task's last step starts, at the apply's settle, each task
+//     own pull request (record.PlanPullRequests.Ranked), and the retro holds told for its retro's
+//     latest run. One read of the issue's pull request rows and of what its tasks' runs name serves
+//     every task (record.ReadPlanPullRequests). Save writes a move, a stop or a hold for children,
+//     the counts, the heads, the wait (a join at the core's attempt), and the retro marks. A move
+//     past a task's last step starts, at the apply's settle, each task
 //     of the plan that waits and whose needs it made done (Engine.StartReady), as the engine's move
 //     past a task's last step does. An issue with no plan rows is its one task "" on today's line at
 //     the phase the issue stands in, which has no task row to write. Each task also reads what the
 //     core's take of its merge reads (S5): DepartingPull, the pull request the latest ordinary run of
-//     its present place at the generation selected (record.TaskRunPullRequestRows, the rule every
+//     its present place at the generation selected (record.PlanPullRequests.Run, the rule every
 //     reader of a task's run reads; its recorded absence where that run names none; not known where
 //     the place has no run; for a run with no plan rows, the issue's merge pull request at its
 //     merge); TakenMerge, its witness on the generation that its work is on main (the

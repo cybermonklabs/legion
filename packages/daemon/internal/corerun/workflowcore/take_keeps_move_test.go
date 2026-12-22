@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -77,7 +77,7 @@ func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), r.facts, "open the tree lifecycle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.Open(ctx, tx, project, issueKey, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {

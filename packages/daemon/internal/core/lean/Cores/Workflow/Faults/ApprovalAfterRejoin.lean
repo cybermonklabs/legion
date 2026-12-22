@@ -92,7 +92,8 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
   return st
 
 /-- `settleAttestations` without ruling (A), as the Go at 621108f3: it rejoins by the copy's `rejoinAttester` and holds
@@ -129,7 +130,8 @@ def stalledSettle (st : Stepping) : Stepping := Id.run do
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
     st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                         verdict := row.verdict, summary := row.summary, body := row.report,
+                         record := row.record } ended worked
   return st
 
 /-! ## The state -/
@@ -148,6 +150,7 @@ def taskA : Task :=
 
 def taskC : Task :=
   { (default : Task) with id := "c", line := [reviewStep], «at» := 1, state := TaskRunning, needs := ["a"],
+                          attestationTargets := some ["a"],
                           wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }],
                           joinAttempt := 1, pullState := PullRequestOpen, pullHead := "c1" }
 

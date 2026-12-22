@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): the boot's sweep takes the merge of a task at its merge through the pull request
@@ -161,7 +162,7 @@ func TestBootTakesTheMergeRunsSelectionAndNotTheBranchRanking(t *testing.T) {
 						ranked, run.PullRequest, ran, tc.ranked, tc.selected)
 				}
 				status, mark := storedIssue(t, pool, root.Key).Status, lastOutboxID(t, pool)
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the boot: %v", err)
 				}
 				if sibling.early {
@@ -252,5 +253,122 @@ func TestARunSelectionPassesOverAnExtraRunOfItsPlace(t *testing.T) {
 	}
 	if merge == nil || merge.Number != 46 {
 		t.Errorf("the merge read of a answers %+v, want #46, the pull request of its step's ordinary run, not the extra run's #47", merge)
+	}
+}
+
+// The workflow core's loader reads each task's own pull request and the selection its run made
+// from one read of the issue's pull requests (record.ReadPlanPullRequests), which answers as the
+// reads of one task do: its own pull request as record.Store.PullRequestRowOfTask ranks it, and the
+// run of its place as record.Store.PullRequestRowOfLatestRun reads it. Each task stands at its
+// first step: a's run there named #46 while its branch ranks #44 (a selection), b's run named none
+// while its branch ranks #45 (a run with no selection), and c's place has no run while its branch
+// ranks #47 (no run). The read keeps b and c apart: b's run is a known absence, which the core
+// takes as no merge, and c has none, where the core ranks the task's branch.
+//
+// The control (s5-integ2/plant-plan-pulls-no-run.patch): ReadPlanPullRequests answering a run
+// that names none for a task whose place has no run, under which c reads as b does.
+func TestOneReadOfAPlansPullRequestsAnswersAsEachTasksOwnReads(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation, s5TaskA(record.TaskRunning, stepPlace(1)), *s5BesideA(record.TaskRunning, stepPlace(1)),
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)})
+	records := record.NewStore()
+	var pulls []record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx := t.Context()
+		if err := records.DeletePullRequest(ctx, tx, s5SelectionRepo, 42); err != nil {
+			return err
+		}
+		for _, own := range []struct {
+			task    string
+			numbers []int
+		}{{"a", []int{44, 46}}, {"b", []int{45}}, {"c", []int{47}}} {
+			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, own.task))
+			if err != nil {
+				return err
+			}
+			for _, number := range own.numbers {
+				pr := s5SelectionRow(number, branch, time.Time{})
+				if number == 46 {
+					pr.State = record.PullRequestClosed
+				}
+				pulls = append(pulls, pr)
+			}
+		}
+		return nil
+	})
+	for _, pr := range pulls {
+		pr.Issue = root.Key
+		seedPR(t, pool, pr)
+	}
+	s5StartRunNaming(t, pool, root, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "implementer"),
+		record.RunEntry{Entry: 1, Task: "Do a."}, *storedPullRequest(t, pool, s5SelectionRepo, 46), nil, stepClock, false)
+	// b's start decided no pull request (record.RunStart.PullRequestRead with none), so its run
+	// names none.
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, place, token, started := t.Context(), record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "implementer-2"), stepClock
+		run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, root.Key, root.Generation, "b"), stepPlace(1),
+			record.RunStart{Claim: token, StartedAt: started, Entry: record.RunEntry{Entry: 1, Task: "Do b."}, PullRequestRead: true,
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: StepID(root.Key, root.Generation, place, ref.Starts()), Task: "b", Step: 1, Kind: record.PlaceStep,
+						Agent: string(token), Generation: root.Generation, StartedAt: &started}
+				}})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	})
+	type ownReads struct {
+		ranked, selected *record.PullRequest
+		ran              bool
+	}
+	var read record.PlanPullRequests
+	reads := map[string]ownReads{}
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		ctx := t.Context()
+		if read, err = record.ReadPlanPullRequests(ctx, tx, root.Key); err != nil {
+			return err
+		}
+		for _, task := range []string{"a", "b", "c"} {
+			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
+			var own ownReads
+			if own.ranked, err = records.PullRequestRowOfTask(ctx, tx, id); err != nil {
+				return err
+			}
+			if own.selected, own.ran, err = records.PullRequestRowOfLatestRun(ctx, tx, id, stepPlace(1)); err != nil {
+				return err
+			}
+			reads[task] = own
+		}
+		return nil
+	})
+	number := func(pr *record.PullRequest) int {
+		if pr == nil {
+			return 0
+		}
+		return pr.Number
+	}
+	for task, want := range map[string]struct {
+		ranked, selected int
+		ran              bool
+	}{"a": {44, 46, true}, "b": {45, 0, true}, "c": {47, 0, false}} {
+		if own := reads[task]; number(own.ranked) != want.ranked || number(own.selected) != want.selected || own.ran != want.ran {
+			t.Fatalf("the reads of task %s answer ranked #%d, run %t naming #%d; want #%d, %t, #%d (0: none): this case proves nothing", task,
+				number(own.ranked), own.ran, number(own.selected), want.ranked, want.ran, want.selected)
+		}
+	}
+	for _, task := range []string{"a", "b", "c"} {
+		own := reads[task]
+		if got := read.Ranked(task); number(got) != number(own.ranked) || got != nil && got.Repo != own.ranked.Repo {
+			t.Errorf("the one read ranks %+v for task %s, want %+v, as PullRequestRowOfTask ranks it", got, task, own.ranked)
+		}
+		run, ran := read.Run(task)
+		if ran != own.ran || number(run.Row) != number(own.selected) || run.Row != nil && run.Row.Repo != own.selected.Repo ||
+			ran && (run.Named == nil) != (own.selected == nil) {
+			t.Errorf("the one read answers task %s's run %+v (ran %t), want ran %t naming %+v, as PullRequestRowOfLatestRun reads it", task, run,
+				ran, own.ran, own.selected)
+		}
 	}
 }

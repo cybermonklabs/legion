@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The tree of dispatch://INFRA-5471's cases: a root a person moved out of the workflow and back,
@@ -88,7 +89,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 	if cleaned {
 		inTx(t, pool, func(tx pgx.Tx) {
-			if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", rmRoot, err)
 			}
 		})
@@ -366,7 +367,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the lifecycle of %s's tree: found %t, %v", rmRoot, found, err)
 		}
-		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
 		}
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
@@ -536,7 +537,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	takeSlot(t, pool, rmRoot)
 	root := issue(t, pool, rmRoot)
 	root.Status, root.DispatchStatus = "in_progress", "in_progress"
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
 			return err
@@ -562,7 +563,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow); err != nil {
+		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow, false); err != nil {
 			t.Fatalf("release the slot of %s for a wait: %v", key, err)
 		}
 	})

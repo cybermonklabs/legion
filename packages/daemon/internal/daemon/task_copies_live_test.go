@@ -141,10 +141,8 @@ func newTaskCopiesLive(t *testing.T) *taskCopiesLive {
 
 // twoTasksTwoCopies is the check two-tasks-two-copies, on the spec's example plan (examplePlan):
 // once the gate opens, a's and b's first steps are taken by two agents, each in a turn at one
-// time; a's task names the issue's own working copy, on legion/<KEY>, and b's the one of
-// legion/<KEY>.b, which b's agent's `legion working-copy --branch legion/<KEY>.b` made (inCopy):
-// two directories. Each
-// implementer then commits in the directory its task names.
+// time. Each agent makes its own working copy with `legion working-copy --branch` and commits
+// in the directory for its task's branch.
 func (l *taskCopiesLive) twoTasksTwoCopies() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -168,8 +166,8 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 		}
 	}
 	a, b := l.told["a"], l.told["b"]
-	if want := l.copyFor(claim.IssueBranch(l.key)); a != want {
-		l.t.Fatalf("task a's first step was told the working copy %+v, want the issue's own, %+v", a, want)
+	if want := l.copyFor(claim.TaskBranch(l.key, "a")); a != want {
+		l.t.Fatalf("task a's first step was told the working copy %+v, want %+v", a, want)
 	}
 	if branch := claim.TaskBranch(l.key, "b"); b != l.copyFor(branch) {
 		l.t.Fatalf("task b's first step was told the working copy %+v, want its own, on %s in %s", b, branch, l.taskDir(branch))
@@ -179,7 +177,7 @@ func (l *taskCopiesLive) twoTasksTwoCopies() {
 	if a.dir == b.dir {
 		l.t.Fatalf("tasks a and b, in a turn at one time, both work in %s, want two working copies", a.dir)
 	}
-	l.note("a's agent %s is in its turn in %s, the issue's own working copy on %s, while b's agent %s is in its turn in %s, the working copy its `legion working-copy --branch %s` made: two turns at one time in two directories",
+	l.note("a's agent %s is in its turn in %s on %s, while b's agent %s is in its turn in %s on %s: two turns at one time in two directories",
 		starts["a"].agent.token, a.dir, a.branch, starts["b"].agent.token, b.dir, b.branch)
 	for _, task := range []string{"a", "b"} {
 		step, _ := taskStepOf(starts[task].prompt)

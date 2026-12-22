@@ -16,7 +16,7 @@ import (
 
 // A read-only task_branch operation proves the needing task's second ancestry fence. Keeping
 // this operation in the outbox makes GitHub outages and an input still at work durable waits,
-// without making network calls under SerializeFacts or resetting any agent's branch. An input
+// without making network calls under the project barrier or resetting any agent's branch. An input
 // still at work is a wait (wait.ErrWaiting), not a failure, and ends once that input passes. A head
 // that lacks an input is a wait of the run that finds it, whose answer the engine keeps and acts on
 // by its own rules; a retry of the row finds that read standing for the same inputs
@@ -103,8 +103,11 @@ func (r *outbox) readTaskAttestations(ctx context.Context, payload record.TaskBr
 	// change and change back at one head are read again rather than dropped as the first read's duplicate.
 	key := fmt.Sprintf("task-head-read:%s:%d:%s:%d:%d:%d:%d:%s:%x:%s", issue.Key, issue.Generation, task.Task, task.JoinAttempt, task.Place.Position,
 		payload.AttestationEntry, starts, head, sha256.Sum256(snapshot), task.JoinedInputs[record.ReadInputsKey(task.Task)])
+	if payload.Allocation != 0 {
+		key += fmt.Sprintf(":allocation-%d", payload.Allocation)
+	}
 	result, err := intake.ApplyFact(ctx, r.pool, "outbox", key, intake.TaskJoined{Issue: issue.Key, Generation: issue.Generation,
-		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt,
+		Task: task.Task, Branch: task.BranchOf(issue.Key), Needs: task.Needs, Attempt: task.JoinAttempt, Allocation: payload.Allocation,
 		Head: head, Inputs: covered, SourceHeads: inputs, ReadAttestations: true,
 		AttestationPosition: task.Place.Position, AttestationEntry: payload.AttestationEntry}, r.handlers...)
 	if err != nil {

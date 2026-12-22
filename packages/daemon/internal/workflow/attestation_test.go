@@ -26,7 +26,7 @@ func TestFailedAttestedInputReturnsOnceToItsLastImplementationAndRejoins(t *test
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"planner", "implementer"}, agents: []claim.Agent{"planner", "implementer"}, state: record.TaskPassed, place: stepPlace(2)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester", "reviewer"}, agents: []claim.Agent{"tester", "reviewer"}, needs: []string{"a", "b"}, attests: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
 	records := record.NewStore()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
@@ -222,8 +222,8 @@ func TestEveryAttesterAndEveryCoReadInputMustPassBeforeDone(t *testing.T) {
 	stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{
 		{Task: "a", State: record.TaskPassed, PassedHead: "a"},
 		{Task: "b", State: record.TaskPassed, PassedHead: "b"},
-		{Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}},
+		{Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, Attests: []string{"a"}},
 	}, Steps: map[string][]record.PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
@@ -458,9 +458,9 @@ func TestAnImplementingDependentContinuesItsOwnStepsDuringAnInputRepair(t *testi
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c", "d"}, attests: []string{"d"}, state: record.TaskWaiting})
 	// C's tester and D's implementer each took the start of the step it works.
 	deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 	deliverStart(t, f.pool, f.issue.Key, "d", claim.RoleImplementer)
@@ -511,7 +511,7 @@ func TestReviewRejectionAndCompletionKeepTheReportInEitherOrder(t *testing.T) {
 		t.Run(first+" first", func(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			pr := f.pulls["c"]
 			rejection := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
 				CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true,
@@ -573,7 +573,7 @@ func TestAMultiInputReviewCompletedBeforeItsRejectionRequestsAndAcceptsClarifica
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a", "b"}, attests: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)})
 	mustTake(t, "the undecided completed read", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-report"))
 	pr := f.pulls["c"]
 	event := intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested", CommitID: "head-c", HeadSHA: "head-c",
@@ -609,7 +609,7 @@ func TestAnUnboundOpenChildHoldsNoAttestationReturnOrReread(t *testing.T) {
 		t.Run(boundary, func(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 			// C's tester took the start of its step before it failed A.
 			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
 			if boundary == "return" {
@@ -676,8 +676,8 @@ func TestANonImplementingChainWaitsForItsResolvedImplementationInputs(t *testing
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, attests: []string{"c"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "e", record.StepWaitAttestation, &since)
@@ -753,10 +753,10 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "f", steps: []string{"implementer"}, agents: []claim.Agent{"impl-f"}, needs: []string{"d"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-z"}, needs: []string{"c", "f"}, state: record.TaskWaiting})
+		planTask{id: "z", steps: []string{"tester"}, agents: []claim.Agent{"test-z"}, needs: []string{"c", "f"}, attests: []string{"f"}, state: record.TaskWaiting})
 	mustTake(t, "the failed input", f.complete("c", claim.RoleTester, "test-c", "fail", "failed-a", "a"))
 	if len(attestationMessages(t, f.pool, f.issue.Key)) != 2 {
 		t.Fatal("the direct and transitive started dependents did not each receive the failed head")
@@ -819,7 +819,7 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"c"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d"); err != nil {
@@ -1146,10 +1146,10 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	needs := []string{"c"}
 	tasks := []planTask{
 		{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+		{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 	}
 	if second {
-		tasks = append(tasks, planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		tasks = append(tasks, planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 		needs = append(needs, "k")
 	}
 	bSteps := []string{"implementer:b", "tester:b"}
@@ -1169,28 +1169,25 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	mustTake(t, "the owner's stop of C", apply("stop-c", ownersStop(t, f.issue, "c")))
 	assertTask(t, tasksOf(t, f.pool, f.engine, key), "c", record.TaskStopped, stepPlace(1))
 
-	cSteps := []string{"acceptance:owner"}
+	var c plan.Task
 	if keep {
-		cSteps = []string{"tester:c"}
+		c = keyed(t, "c", " Again.", []string{"tester:c"}, "a")
+		c.Attests = []string{"a"}
+	} else {
+		c = keyed(t, "c", " Again.", []string{"acceptance:owner"}, "a")
 	}
 	replanned := []plan.Task{
 		block("a", ""),
-		keyed(t, "c", " Again.", cSteps, "a"),
+		c,
 		keyed(t, "b", "", bSteps, needs...),
 		keyed(t, "m", "", mSteps, "a", "b"),
 	}
 	if second {
-		replanned = append(replanned, keyed(t, "k", "", []string{"tester:k"}, "a"))
+		k := keyed(t, "k", "", []string{"tester:k"}, "a")
+		k.Attests = []string{"a"}
+		replanned = append(replanned, k)
 	}
-	result := apply("plan-2", laterVersion(t, key, 1, 2, replanned...))
-	if !second && result.Refusal != nil && result.Refusal.Code == "PLAN_REFUSED" &&
-		slices.ContainsFunc(result.Refusal.Reasons, func(r plan.Refusal) bool {
-			return r.Task == "a" && strings.Contains(r.Reason, "no step that attests")
-		}) {
-		t.Log("the plan route refused dropping A's last attester")
-		return
-	}
-	mustTake(t, "the owner's replan of C", result)
+	mustTake(t, "the owner's replan of C", apply("plan-2", laterVersion(t, key, 1, 2, replanned...)))
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
 		evidence, err := f.engine.store.Attestations(ctx, tx, key, 1)
@@ -1225,7 +1222,7 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	if second {
 		answer.Inputs["attestation:a:k:1"] = "head-k"
 	}
-	result = apply("gate-read-without-c", answer)
+	result := apply("gate-read-without-c", answer)
 	if keep {
 		if result.Refusal == nil || result.Refusal.Code != "ATTESTATION_STALE_READ" {
 			t.Fatalf("the gate accepted a read that did not compare the still-required head-c: %+v", result)
@@ -1525,7 +1522,7 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, attests: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
 			pr := f.pulls["a"]
@@ -1569,7 +1566,7 @@ func TestARejectedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	merged := f.pulls["a"]
 	merged.State = record.PullRequestMerged
 	seedPR(t, f.pool, merged)
@@ -1618,7 +1615,7 @@ func TestATaskIsReadAgainWhenTheInputsItNeedsChangeAfterItsRead(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, state: record.TaskWaiting})
+		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"test-e"}, needs: []string{"c"}, attests: []string{"c"}, state: record.TaskWaiting})
 	settle := func() {
 		t.Helper()
 		applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -1723,7 +1720,7 @@ func TestATaskThatMergesWithNoImplementationAndNoStoredRunJoinsAgain(t *testing.
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		since := stepClock
 		return f.engine.store.SetStepWait(t.Context(), tx, f.issue.Key, 1, "c", record.StepWaitAttestation, &since)
@@ -1752,7 +1749,7 @@ func TestAPassedAttesterWithNoStoredRunJoinsAgain(t *testing.T) {
 	// E keeps the issue in the workflow once C is done.
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "e", steps: []string{"implementer"}, agents: []claim.Agent{"impl-e"}, needs: []string{"c"}, state: record.TaskWaiting})
 	if _, err := f.pool.Exec(t.Context(), `delete from step_starts where issue = $1 and task = 'c'`, f.issue.Key); err != nil {
 		t.Fatal(err)
@@ -1853,7 +1850,7 @@ func TestARejectedJoinedReviewOfMergedWorkIsTheFailureOfMain(t *testing.T) {
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-			state: record.TaskRunning, place: stepPlace(1)})
+			attests: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	merged := f.pulls["a"]
 	merged.State = record.PullRequestMerged
 	seedPR(t, f.pool, merged)

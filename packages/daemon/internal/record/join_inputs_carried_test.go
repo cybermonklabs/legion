@@ -81,7 +81,7 @@ func TestTheCarriedMarkRoundTrips(t *testing.T) {
 
 // A carried task that runs again is its change's own work. a, done and marked carried unmerged, is
 // moved to running (MoveTask), passes at a new head h2 (SetPassedHead) and is moved past its last
-// step: its mark is gone, so x, which needs a, joins it at h2, and t, a tester of a, attests it.
+// step: its mark is gone, so x, which needs a, joins it at h2, and t, which names a in attests, attests it.
 //
 // The fault it catches is a mark that outlives the task's return to work, under which the new work
 // at h2 is left out of the join and the attestation.
@@ -104,8 +104,11 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 		t.Fatalf("a after its return to work and its pass at h2 = %s at head %q, marked %t; want passed at h2 with no mark",
 			reworked.State, reworked.PassedHead, reworked.EndedUnmerged)
 	}
+	// The shared fixture's a says it merges by itself, and x, which does not attest it, would wait for
+	// that merge (PassedFor); here a merges nothing by itself, so x joins it at its pass.
+	reworked.Merges = false
 	stored := &StoredPlan{TaskAttestations: true,
-		Tasks: []PlanTask{reworked, {Task: "x", Needs: []string{"a"}, State: TaskRunning}, {Task: "t", Needs: []string{"a"}, State: TaskRunning}},
+		Tasks: []PlanTask{reworked, {Task: "x", Needs: []string{"a"}, State: TaskRunning}, {Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: TaskRunning}},
 		Steps: map[string][]PlanStep{
 			"a": stepsOf(steps, "a"),
 			"x": {{Task: "x", Position: 1, Role: "implementer", Type: "implementation"}},
@@ -115,7 +118,7 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 		t.Errorf("the join of x over the reworked a = %v (ready %t), want a at h2", inputs, ready)
 	}
 	if got := stored.AttestedInputs("t", 1); len(got) != 1 || got[0] != "a" {
-		t.Errorf("the tester's attested inputs over the reworked a = %v, want [a]", got)
+		t.Errorf("the reviewer's attested inputs over the reworked a = %v, want [a]", got)
 	}
 }
 

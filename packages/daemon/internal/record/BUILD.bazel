@@ -137,6 +137,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/workflow/attesttarget",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -207,6 +208,7 @@ go_test(
         "controller_notice_class_test.go",
         "copy_writers_test.go",
         "counter_generation_test.go",
+        "declared_waits_test.go",
         "defects_test.go",
         "deferred_review_backfill_test.go",
         "design_news_store_test.go",
@@ -319,6 +321,7 @@ go_test(
         "root_ancestors_test.go",
         "root_ask_test.go",
         "run_retro_test.go",
+        "run_waits_test.go",
         "running_steps_test.go",
         "running_test.go",
         "scaffold_test.go",

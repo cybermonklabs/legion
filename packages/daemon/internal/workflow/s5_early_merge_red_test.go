@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): each automatic take of a merge, which the workflow core chooses and the engine
@@ -19,18 +20,28 @@ import (
 // last (several merges, PLANS D2), and lets the issue enter verifying only at the last selected
 // task's merge. The tests below cover the engine's doors to the core's take: the entry into merging
 // (the core's entry take, and the engine-written entry it hands the core: startMove,
-// handMergeEntry), the take of a lingering tree's member (takeLingering), the link recheck
+// handMergeEntry), the take of a lingering tree's member (writeTake in a lingering tree), the link recheck
 // (judgeMergeWait's recheckMerges) and the boot's sweep (sweepMerged). GitHub's merge event itself
 // is several merges' own test.
 
 // s5Sibling is how a case places task b beside task a, whose own pull request merges to main: still
 // at work, so a's merge is before the last (early); done at its merge with its own pull request
-// merged, so a's is the last; at its merge with its own pull request merged too; or absent, so a is
-// the plan's one task.
+// merged, so a's is the last; at its merge with its own pull request merged too; never started
+// (unstarted: s5UnstartedB); or absent, so a is the plan's one task.
 type s5Sibling struct {
 	name  string
 	b     *planTask
 	early bool
+	// unstarted seeds b with no branch and no pull request: b holds no implementation work.
+	unstarted bool
+}
+
+// s5UnstartedB is b waiting at no act, never started, with no branch, pull request or run: the one
+// unfinished task a version of the plan may drop, since Legion refuses a version that removes a task
+// with implementation work (removalRefusal, intake.TaskWorkRemoved). A waiting b needing nothing
+// would start at a's take (writeTake's startReady), so a case that cancels it stops it first.
+func s5UnstartedB() s5Sibling {
+	return s5Sibling{name: "unstarted", early: true, unstarted: true, b: s5BesideA(record.TaskWaiting, record.TaskPlace{})}
 }
 
 func s5BesideA(state record.TaskState, place record.TaskPlace) *planTask {
@@ -56,10 +67,10 @@ func s5TaskA(state record.TaskState, place record.TaskPlace) planTask {
 
 // s5Merges seeds issue's plan at its generation: a, and the sibling's b where it has one, each
 // needing no other task, so each merges its own pull request; each task's own open pull request on
-// a branch of its own (#44 for a, #45 for b, at head-<task>, into main); a task at its merge with
-// its steps passed at that head; the run started on the line of the retro beside the merge; and the
-// pull request of each task of merged, and of a b done at its merge, merged to main (merge-<task>,
-// at stepClock). It answers each task's pull request as seeded.
+// a branch of its own (#44 for a, #45 for b, at head-<task>, into main), but none for an unstarted
+// b; a task at its merge with its steps passed at that head; the run started on the line of the
+// retro beside the merge; and the pull request of each task of merged, and of a b done at its merge,
+// merged to main (merge-<task>, at stepClock). It answers each task's pull request as seeded.
 func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, sibling s5Sibling, merged ...string) map[string]record.PullRequest {
 	t.Helper()
 	tasks := []planTask{a}
@@ -79,6 +90,9 @@ func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, 
 			return err
 		}
 		for i, task := range tasks {
+			if sibling.unstarted && task.id == sibling.b.id {
+				continue
+			}
 			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task.id))
 			if err != nil {
 				return err
@@ -99,7 +113,9 @@ func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, 
 		pulls[id] = pr
 	}
 	for _, task := range tasks {
-		seedPR(t, pool, pulls[task.id])
+		if pr, ok := pulls[task.id]; ok {
+			seedPR(t, pool, pr)
+		}
 	}
 	return pulls
 }
@@ -202,10 +218,13 @@ func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 }
 
 // A merge that lands while the tree lingers, of the own pull request of a member's task at its merge
-// (takeLingering, which writes the move and the status itself), ends that task alone
+// (writeTake in a lingering tree, where no transition runs), ends that task alone
 // before the last: a done, b where it stood, the member standing where b puts it, its status
-// unwritten. The last task's merge, and that of a plan's one task, stand the member in verifying,
-// its status testing, once.
+// unwritten, and its close never read. The last task's merge, and that of a plan's one task, stand
+// the member in verifying, its status testing, once, and read its close only once it stands there
+// (closeReadProbe, as TestTheCloseIsReadOnlyOnceTheLastTakeStandsInVerifying reads a tree that
+// runs). The faults this catches: a lingering take that ends the member at an early merge, and one
+// that reads the close before it applies the core's choice, even for an early take.
 func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range s5Siblings() {
@@ -219,17 +238,20 @@ func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing
 			s5Merges(t, pool, child, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 				Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
+			probe := &closeReadProbe{Store: engine.store, issue: child.Key}
+			engine.store = probe
 			status, mark := storedIssue(t, pool, child.Key).Status, lastOutboxID(t, pool)
 			// GitHub's merge carries no time here: the tree's run started at stepClock, after this rig's clock.
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-merged-a",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-merged-a",
 				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply a's merge in the lingering tree: %v", err)
 			}
 			if sibling.early {
 				s5EndsOnlyItsTask(t, pool, child, status, mark, phase.Implementing, "a's merge in the lingering tree")
-				return
+			} else {
+				s5VerifiesOnce(t, pool, child, mark, "a's merge in the lingering tree")
 			}
-			s5VerifiesOnce(t, pool, child, mark, "a's merge in the lingering tree")
+			s5ReadsTheCloseOnlyInVerifying(t, probe, child.Key, sibling.early)
 		})
 	}
 }
@@ -283,20 +305,24 @@ func TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t 
 }
 
 // The boot's sweep takes the merge of each task that stands at its merge with its own pull request
-// already merged to main, each through its own merge run's pull request: a while b still works ends
-// a alone, b running and the issue standing where b puts it, its status unchanged; a and b both at
-// their merges both end, and the issue verifies once; the last task's merge, and a plan's one task's,
-// verify once.
+// already merged to main, each through its own merge run's pull request: a and b both at their
+// merges both end, and the issue verifies once; the last task's merge, b done at its merge, verifies
+// once. The boot's take of a merge before the last, and of a plan's one task's, is
+// TestBootTakesTheMergeRunsSelectionAndNotTheBranchRanking's, where the selection and the ranking
+// agree.
 func TestBootRecheckTakesEachTasksSelectedMerge(t *testing.T) {
 	t.Parallel()
-	for _, sibling := range append(s5Siblings(), s5Sibling{name: "both-at-their-merges", b: s5BesideA(record.TaskRunning, s5AtMergePlace)}) {
+	for _, sibling := range []s5Sibling{
+		{name: "the-last", b: s5BesideA(record.TaskDone, s5AtMergePlace)},
+		{name: "both-at-their-merges", b: s5BesideA(record.TaskRunning, s5AtMergePlace)},
+	} {
 		t.Run(sibling.name, func(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), noCheckEngine()
 			root := stepRoot(t, pool, phase.Implementing)
 			merged := []string{"a"}
 			atMerge := []string{"a"}
-			if sibling.b != nil && sibling.b.state == record.TaskRunning && sibling.b.place == s5AtMergePlace {
+			if sibling.b.state == record.TaskRunning {
 				merged, atMerge = append(merged, "b"), append(atMerge, "b")
 			}
 			s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling, merged...)
@@ -305,20 +331,14 @@ func TestBootRecheckTakesEachTasksSelectedMerge(t *testing.T) {
 				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceMerge}, merger,
 					record.RunEntry{Entry: int64(i + 1), Task: "Merge the pull request of task " + task + "."}, stepClock, true)
 			}
-			status, mark := storedIssue(t, pool, root.Key).Status, lastOutboxID(t, pool)
+			mark := lastOutboxID(t, pool)
 			// The boot applies with no pass of these tests' own before it: that pass reopens runs the
 			// release before left, and two tasks at their merges are this boot's to take.
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
-			if sibling.early {
-				s5EndsOnlyItsTask(t, pool, root, status, mark, phase.Implementing, "the boot")
-				return
-			}
-			if sibling.b != nil {
-				if b := mergeTaskState(t, pool, root, "b"); b != record.TaskDone {
-					t.Fatalf("after the boot task b stands %q, want done", b)
-				}
+			if b := mergeTaskState(t, pool, root, "b"); b != record.TaskDone {
+				t.Fatalf("after the boot task b stands %q, want done", b)
 			}
 			s5VerifiesOnce(t, pool, root, mark, "the boot")
 		})

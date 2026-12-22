@@ -22,12 +22,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // heldParent is LEGION-208 held for its children on one line: the rig its record stands in and the
@@ -35,6 +36,12 @@ import (
 type heldParent struct {
 	r    *retroRig
 	line []phase.Phase
+}
+
+func seedHeldReviewPlan(t *testing.T, r *retroRig, key string, generation uint64) {
+	t.Helper()
+	given := ownersPlan(t, key, generation, 2, defaultBlock(t, "Build the widget.", "implementer", "reviewer"))
+	mustTake(t, "the owner's plan", r.apply(planID(key, generation, 2), given))
 }
 
 // parentInReviewOn is the rig heldParentOn holds its parent in, as it stands before the pass that
@@ -47,7 +54,7 @@ func parentInReviewOn(t *testing.T, oldLine bool) *retroRig {
 	const key = "LEGION-208"
 	r := newRetroRig(t)
 	r.root(t, phase.Admitted)
-	seedStepsPlan(t, r.pool, key, 1, "implementer", "reviewer")
+	seedHeldReviewPlan(t, r, key, 1)
 	firstStep(t, r.pool, r.engine, key)
 	if oldLine {
 		walksTodaysLine(t, r.pool, key, 1)
@@ -98,7 +105,7 @@ var errReaderRolledBack = errors.New("the reader's transaction is rolled back")
 func (h heldParent) rolledBack(t *testing.T, read func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error)) any {
 	t.Helper()
 	var got any
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(h.r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(t.Context(), testpg.ForProject(h.r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = h.r.engine.OpenFact(ctx)
 		issue, err := h.r.engine.store.Issue(ctx, tx, "LEGION-208")
 		if err != nil {
@@ -216,7 +223,7 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	r := newRetroRig(t)
 	r.root(t, phase.Implementing)
 	r.member(t, key, "LEGION-208", phase.Admitted, 43)
-	seedStepsPlan(t, r.pool, key, generation, "implementer", "reviewer")
+	seedHeldReviewPlan(t, r, key, generation)
 	firstStep(t, r.pool, r.engine, key)
 	from := phase.Merging
 	if oldLine {
@@ -260,7 +267,7 @@ func (r *retroRig) applying(fact intake.Fact) rigWrite {
 func (r *retroRig) written(t *testing.T, key string, writes ...rigWrite) string {
 	t.Helper()
 	var got string
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(t.Context(), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		mark := lastOutboxID(t, tx)
 		refused := []string{}
 		for _, write := range writes {
@@ -333,14 +340,14 @@ func comparedRow(queued heldRow) string {
 }
 
 // laterPlan is version 3 of the owner's plan of LEGION-208's run at generation, the version after
-// the one seedStepsPlan seeds, giving task, as register_plan's route records it (planGiven): with
-// its read of version 2, the plan in force, whose blocks name no part, parent or owner
+// the one seedHeldReviewPlan seeds, giving task, as register_plan's route records it (planGiven):
+// with its read of version 2, the plan in force, whose blocks name no part, parent or owner
 // (intake.PlanGiven.Held).
 func laterPlan(t *testing.T, generation uint64, task plan.Task) intake.PlanGiven {
 	t.Helper()
 	return intake.PlanGiven{Issue: "LEGION-208", Generation: generation, GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)),
-		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{task}},
-		Held: intake.HeldPlan{ArtifactID: "plan-artifact", Version: 2}}
+		Plan: plan.Plan{ArtifactID: planArtifact, Version: 3, Tasks: []plan.Task{task}},
+		Held: intake.HeldPlan{ArtifactID: planArtifact, Version: 2}}
 }
 
 // heldParentAsks are the three kinds of merge-forward ask the record can hold of #42's head while
@@ -516,7 +523,7 @@ func (relaunchSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnS
 func (h heldParent) operatorsRetries(t *testing.T, roles []claim.Role) []string {
 	t.Helper()
 	const key, operator = "LEGION-208", "operator-bearer"
-	st, err := store.Open(context.Background(), h.r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), h.r.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the rig's pool: %v", err)
 	}
@@ -868,7 +875,7 @@ func heldParentReaders() []heldParentReader {
 		{"workflow taskStopped and stopTask: the owner's stop_task of the held parent, the hold it writes, where the stopped parent then stands, and what it tells", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				mark := lastOutboxID(t, tx)
-				result, err := h.r.engine.taskStopped(ctx, tx, intake.TaskStopped{Issue: key, Task: "a",
+				result, err := h.r.engine.taskStopped(ctx, tx, intake.TaskStopped{Issue: key, Task: plan.DefaultTask,
 					By: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), Generation: issue.Generation})
 				if err != nil {
 					return nil, err
@@ -881,7 +888,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, *stopped, "a")
+				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, *stopped, plan.DefaultTask)
 				if err != nil {
 					return nil, err
 				}
@@ -984,23 +991,23 @@ func heldParentReaders() []heldParentReader {
 		{"workflow planGiven and afterVersion: a later version of the plan that changes only the text of the held parent's running task, and one that changes its steps", func(t *testing.T, h heldParent) any {
 			generation := h.issue(t).Generation
 			return []string{
-				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget and its tests.", "implementer", "reviewer")))),
-				h.r.written(t, key, h.r.applying(laterPlan(t, generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+				h.r.written(t, key, h.r.applying(laterPlan(t, generation, defaultBlock(t, "Build the widget and its tests.", "implementer", "reviewer")))),
+				h.r.written(t, key, h.r.applying(laterPlan(t, generation, defaultBlock(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
 		{"workflow startAtFirstStep: the owner's stop of the held parent, then a person's todo on the stopped root (releaseHeldRoot) or a later version of the plan that changes the stopped task (afterVersion)", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
-			stop := h.r.applying(ownersStop(t, issue, "a"))
+			stop := h.r.applying(ownersStop(t, issue, plan.DefaultTask))
 			return []string{
 				h.r.written(t, key, stop, h.r.applying(h.r.moved(t, key, "todo", ""))),
-				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer")))),
+				h.r.written(t, key, stop, h.r.applying(laterPlan(t, issue.Generation, defaultBlock(t, "Build the widget.", "implementer", "tester", "reviewer")))),
 			}
 		}},
 		{"workflow merged and closeMerged: GitHub's merge of the held parent's pull request, and of the pull request of the parent its owner then stopped", func(t *testing.T, h heldParent) any {
 			merged := h.r.applying(intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"})
 			return []string{
 				h.r.written(t, key, merged),
-				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), "a")), merged),
+				h.r.written(t, key, h.r.applying(ownersStop(t, h.issue(t), plan.DefaultTask)), merged),
 			}
 		}},
 		{"workflow tellChecks: the roles a settlement of the head's checks tells, in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {

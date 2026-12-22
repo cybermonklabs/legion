@@ -100,7 +100,8 @@ type Walk struct {
 	WaitSince *time.Time
 	// JoinAttempt is the attempt of the join the step waits for, or last waited for
 	// (record.PlanTask.JoinAttempt): the task_branch row of that join names it.
-	JoinAttempt int
+	JoinAttempt      int
+	BranchAllocation int64
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -172,8 +173,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Wal
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		Merges: stored.MergesTask(task.Task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
-		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
-		Roles: stored.Roles}
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, BranchAllocation: task.BranchAllocation,
+		Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -532,14 +533,16 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 //
 // A move to verifying is refused as a move to done is: its place and state must derive done
 // (record.PhaseAt, which derives no verifying), the task done or left there, and the issue then
-// stands in verifying over that done, its own state verifying once every task is done
-// (ownStateAfter). Two moves reach verifying, each at the place a move to done of its kind names.
-// The merge's (takeCarried's writers, enterVerifying and takeLingering) moves the task that merges,
-// done at its merge (record.PlaceMerge): the task's work merged, and what the issue waits for is its
-// close. The end of a next change with no pull request (endChange) moves every task of the
-// change's run where it stands (Walk.Place), as a leave does, in the state leaveState gives: done,
-// except that a task already left stays left. The issue's write keeps verifying over the done its
-// tasks derive (derivedStanding). The move that leaves the issue's own state verifying names the
+// stands in verifying over that done. Two moves reach verifying, each at the place a move to done of
+// its kind names. The merge's (writeTake, the workflow core's take) moves the task that merges, done
+// at its merge (record.PlaceMerge): the task's work merged, and what the issue waits for is its
+// close; it keeps the issue's own state (moveTaskKeeping), which the core's final take stands
+// verifying itself first (standVerifyingOver), so the move reads no plan for it. The end of a next
+// change with no pull request (endChange) moves every task of the change's run where it stands
+// (Walk.Place), as a leave does, in the state leaveState gives: done, except that a task already left
+// stays left, its own state verifying once every task is done (ownStateAfter). The issue's write
+// keeps verifying over the done its tasks derive (derivedStanding). The move that leaves the issue's
+// own state verifying names the
 // task that verifying stands over (verifyingOver, record.Store.MarkVerifyingOver), which the
 // workflow core reads as verifying while the issue's close waits, whatever task a later version
 // makes the plan's sink.
@@ -548,8 +551,21 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // Every other move clears the old wait. A move of another task does not end an existing merge
 // verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
+	return e.moveTaskKeeping(ctx, tx, s, to, place, state, false)
+}
+
+// moveTaskKeeping is moveTask, where keepOwn says the move keeps the issue's own state as the issue
+// holds it, reads no plan for it and names no task a verifying stands over: the move of a task whose
+// merge the workflow core took (writeTake; S5, INFRA-3570). The core alone decides whether a take is
+// the issue's last: a take before the last ends its task alone, done at its merge, whatever the plan
+// would derive, and the final take writes the issue's own state verifying itself before the move
+// (standVerifyingOver).
+func (e *Engine) moveTaskKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState, keepOwn bool) error {
 	issue, w := &s.issue, &s.walk
 	own := ownStateOf(to)
+	if keepOwn {
+		own = issue.OwnState
+	}
 	if !w.Stored {
 		if own == record.IssueStateNone {
 			return fmt.Errorf("move %s to %s: its run has no plan rows, so it holds no task to move and stands only at admitted, done or verifying", issue.Key, to)
@@ -571,7 +587,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		if starts && (w.Branch != claim.IssueBranch(issue.Key) || len(w.Needs) != 0 || w.BranchAllocation != 0) {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
@@ -580,9 +596,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 			w.Wait, w.WaitSince, w.JoinAttempt = record.StepWaitJoin, &since, attempt
 		}
 	}
-	if issue.OwnState == record.IssueVerifying && !w.Merges {
+	switch {
+	case keepOwn:
+	case issue.OwnState == record.IssueVerifying && !w.Merges:
 		own = record.IssueVerifying
-	} else if own != record.IssueStateNone {
+	case own != record.IssueStateNone:
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return err
@@ -609,11 +627,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 }
 
 // verifyingOver is the task the issue's verifying stands over once the move of task to place
-// leaves its own state verifying (moveTask): the task the merge's move takes into verifying at its
-// merge (takeCarried's writers, enterVerifying and takeLingering), whose work merged, and for the
-// end of a next change with no pull request, whose moves leave each task where it stands
+// leaves its own state verifying (moveTask): a task moved at its merge, whose work merged, and for
+// the end of a next change with no pull request, whose moves leave each task where it stands
 // (endChange), the change's one task that merges by itself (record.StoredPlan.MergingTasks), or
-// task where the plan holds no one such task.
+// task where the plan holds no one such task. The workflow core's take names the task it takes
+// itself (standVerifyingOver).
 func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
 	if place.Kind == record.PlaceMerge {
 		return task
@@ -645,10 +663,10 @@ func ownStateOf(to phase.Phase) record.IssueState {
 // left (issuePhaseOfTasks answers done), so the move of one task of several to done while another
 // waits, runs or is held leaves the issue standing where its tasks put it; admitted only where no
 // task has left its wait (each waits at no act); and none otherwise. The issue is done only where
-// the move of its last task closes it: the merge's, the close's on its checks (closeOnChecks) or a
-// leave's (endTasks); and it waits in verifying only where the move of its task that merges, done
-// at its merge, leaves each other task done, as the close wait reads it (enterVerifying,
-// endChange).
+// the move of its last task closes it: the close's on its checks (closeOnChecks) or a leave's
+// (endTasks); and it waits in verifying only where the end of a next change with no pull request
+// leaves each task done (endChange). The workflow core's take reads none of it: the core decides
+// whether the take is the issue's last (writeTake, standVerifyingOver).
 func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 	switch own {
 	case record.IssueDone, record.IssueVerifying:
@@ -671,11 +689,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 // the one writer keeps (putStanding) is read or written here.
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

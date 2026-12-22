@@ -359,22 +359,17 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
 	case AnswerPlanRegister:
-		// The rows of the running-step and several-tasks entries. Every numbered contract reads
-		// this answer whole, so it stands among the numbered entries' identity answers
-		// (frozenIdentityAnswers), and this case, which shapeAnswer reads first, takes `needs` and
-		// `added` off a caller below the several-tasks entry, and `running` off a caller below the
-		// running-step entry.
+		// Every numbered contract reads this answer whole (frozenIdentityAnswers). This case
+		// strips each field for callers below the entry that introduced it.
 		taken, isTaken := body.(PlanRegisterResponse)
 		if !isTaken {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))
 		}
-		if strip < entryNumber(severalTasksContract) {
-			taken = withoutNeedsOrAdded(taken)
-		}
-		if strip < entryNumber(runningStepContract) {
-			taken = withoutRunningSteps(taken)
-		}
-		return taken, took
+		return narrowRegisteredPlan(taken,
+			strip < entryNumber(planAttestsContract),
+			strip < entryNumber(severalTasksContract),
+			strip < entryNumber(runningStepContract),
+			strip < entryNumber(unverifiedTaskRefsContract)), took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
 		if !isRegistration {
@@ -2584,42 +2579,39 @@ func withoutResumePauses(records ReleaseRecordsResponse) ReleaseRecordsResponse 
 	return records
 }
 
-// withoutRunningSteps is taken with no task carrying `running`, the one key runningStepContract
-// added to register_plan's answer. The key is `omitempty` and absent from a task that does not
-// run, so an answer whose tasks carry none is returned as it is, with no copy made. Otherwise the
-// tasks are copied before one is written, so the body the route built is left as it was, and the
-// list stays non-nil, as register_plan writes it (RegisteredPlan).
-func withoutRunningSteps(taken PlanRegisterResponse) PlanRegisterResponse {
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Running != nil }) {
+func narrowRegisteredPlan(taken PlanRegisterResponse, omitAttests, omitNeeds, omitRunning, omitUnverifiedRefs bool) PlanRegisterResponse {
+	if !omitAttests && !omitNeeds && !omitRunning && !omitUnverifiedRefs {
 		return taken
 	}
-	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
+	if omitNeeds {
+		taken.Plan.Added = nil
+	}
+	var tasks []RegisteredTask
 	for i, task := range taken.Plan.Tasks {
-		task.Running = nil
+		if !(omitAttests && task.Attests != nil || omitNeeds && task.Needs != nil ||
+			omitRunning && task.Running != nil || omitUnverifiedRefs && len(task.UnverifiedRefs) != 0) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(taken.Plan.Tasks)
+		}
+		if omitAttests {
+			task.Attests = nil
+		}
+		if omitNeeds {
+			task.Needs = nil
+		}
+		if omitRunning {
+			task.Running = nil
+		}
+		if omitUnverifiedRefs {
+			task.UnverifiedRefs = nil
+		}
 		tasks[i] = task
 	}
-	taken.Plan.Tasks = tasks
-	return taken
-}
-
-// withoutNeedsOrAdded is taken with no `added` on the plan and no `needs` on any task, the two keys
-// severalTasksContract added to register_plan's answer. The reader of OwnerPlanContract parses the
-// plan and each task as zod objects, which drop a key they do not name, so it would read the body
-// either way; the band serves each contract below the entry the body its record describes. The
-// tasks are copied before one is written, so the body the route built keeps its own, and the list
-// stays non-nil, as register_plan writes it (RegisteredPlan); an answer whose tasks carry no
-// `needs` is not copied.
-func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
-	taken.Plan.Added = nil
-	if !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool { return task.Needs != nil }) {
-		return taken
+	if tasks != nil {
+		taken.Plan.Tasks = tasks
 	}
-	tasks := make([]RegisteredTask, len(taken.Plan.Tasks))
-	for i, task := range taken.Plan.Tasks {
-		task.Needs = nil
-		tasks[i] = task
-	}
-	taken.Plan.Tasks = tasks
 	return taken
 }
 

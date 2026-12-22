@@ -712,7 +712,7 @@ func productionRecoveryRig(t *testing.T, configure ...func(*ownerStepsRig)) (*ow
 		"\n:::check{#c-sibling surface=\"cli\" when=\"after_merge\" run=\"go test ./internal/widgets/\"}\nA sibling production observation is recorded.\n:::\n")
 	github.open(r.number, claim.IssueBranch(r.key), stepRecordsHead)
 	checks.awaitProcessed("github", checks.publishPull(r.number, "opened"))
-	r.givePlan("implementer", "tester")
+	r.givePlanFor("default", "implementer", "tester")
 	r.openGate(phase.Implementing)
 	r.runStep("implementer", answerPass, phase.Testing)
 	r.runStep("tester", answerPass, phase.Merging)

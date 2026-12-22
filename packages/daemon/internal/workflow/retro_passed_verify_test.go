@@ -89,7 +89,7 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 		}
 		for _, task := range others {
 			rows = append(rows, record.PlanTask{Issue: key, Generation: gen, Task: task.id, PlanVersion: version.Version, BlockText: "Do " + task.id + ".",
-				Needs: task.needs, State: task.state, Place: task.place})
+				Needs: task.needs, Attests: task.attests, State: task.state, Place: task.place})
 			for i, word := range task.steps {
 				role, agentKey, together := stepWord(word)
 				steps = append(steps, record.PlanStep{Issue: key, Generation: gen, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

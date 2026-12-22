@@ -39,8 +39,9 @@ func (m MergeResult) String() string {
 
 // Merge merges head, a branch or a full commit id, into base on repo, whose REST API github calls,
 // with message as the merge commit's message (POST /repos/{owner}/{repo}/merges). GitHub's 201 is
-// MergeJoined, its 204 MergeNothing and its 409 MergeConflict, none of them an error. Every other
-// answer is an error naming the repository, the base and the head: an answer other than 2xx wraps
+// MergeJoined with the created commit's id, its 204 MergeNothing and its 409 MergeConflict with no
+// commit id, none of them an error. Every other answer is an error naming the repository, the base
+// and the head: an answer other than 2xx wraps
 // GitHub's *githubrest.Answer (a 404 for a base or head GitHub does not have among them), and any
 // other 2xx names its status. The API takes no idempotency key, so a caller that may send a merge
 // again sends the commit it read (Head) rather than the branch, and the merge sent again joins the
@@ -53,28 +54,34 @@ func (m MergeResult) String() string {
 // nothing is sent. Nil rules are a deployment that names no rule file, and no private-name rule
 // runs. Either way the merge reads no environment: the rules are what its caller hands it, never a
 // rule file its process's environment may point at.
-func Merge(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, base, head, message string, rules *leakguard.RuleSet) (MergeResult, error) {
+func Merge(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, base, head, message string, rules *leakguard.RuleSet) (MergeResult, string, error) {
 	failed := func(err error) error {
 		return fmt.Errorf("merge %s into %s on %s: %w", head, base, repo, err)
 	}
 	if rules != nil {
 		if err := rules.Check(ctx, "the write", leakguard.Record{Label: "the merge's commit message", Text: message}); err != nil {
-			return 0, failed(err)
+			return 0, "", failed(err)
 		}
 	}
-	status, err := github.PostStatus(ctx, "/merges", map[string]string{"base": base, "head": head, "commit_message": message}, nil)
+	var merged struct {
+		SHA string `json:"sha"`
+	}
+	status, err := github.PostStatus(ctx, "/merges", map[string]string{"base": base, "head": head, "commit_message": message}, &merged)
 	var answer *githubrest.Answer
 	switch {
 	case err == nil && status == http.StatusCreated:
-		return MergeJoined, nil
+		if merged.SHA == "" {
+			return 0, "", failed(errNoCommit)
+		}
+		return MergeJoined, merged.SHA, nil
 	case err == nil && status == http.StatusNoContent:
-		return MergeNothing, nil
+		return MergeNothing, "", nil
 	case err == nil:
-		return 0, failed(fmt.Errorf("GitHub answered %d, which is neither a merge commit (201) nor nothing to merge (204)", status))
+		return 0, "", failed(fmt.Errorf("GitHub answered %d, which is neither a merge commit (201) nor nothing to merge (204)", status))
 	case errors.As(err, &answer) && answer.Status == http.StatusConflict:
-		return MergeConflict, nil
+		return MergeConflict, "", nil
 	default:
-		return 0, failed(err)
+		return 0, "", failed(err)
 	}
 }
 

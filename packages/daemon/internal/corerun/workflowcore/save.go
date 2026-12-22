@@ -279,10 +279,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", err
 			}
 		}
-		// A task the step starts gets its branch first, as the engine's start of a ready task gives
-		// it (record.Store.AssignTaskBranch through startTaskCopy: once, the issue's own branch for
-		// the first task of the generation, else a give of its slug), so its join, its pull request
-		// and its runs name its own branch.
 		if task.State == workflow.TaskRunning && l.task.Branch == "" && (task.At != before.At || task.Wait != before.Wait || task.State != before.State) {
 			if _, err := c.store.AssignTaskBranch(ctx, tx, l.task.ID); err != nil {
 				return "", err
@@ -336,7 +332,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			}
 			// A move past the task's last step starts, at the apply's settle, each task of the plan
 			// that move made ready, as the engine's move past a task's last step starts them after it.
-			if passedSteps(task.State) && !passedSteps(before.State) {
+			// A take queues none: its carrier starts them, once, in a tree that runs, and none in a
+			// lingering tree (writeTake).
+			if !take && passedSteps(task.State) && !passedSteps(before.State) {
 				role := ""
 				if before.At >= 1 && before.At <= int64(len(before.Line)) {
 					role = before.Line[before.At-1].Role

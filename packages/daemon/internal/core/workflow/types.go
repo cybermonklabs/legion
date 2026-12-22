@@ -207,6 +207,9 @@ type Task struct {
 	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
 	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
 	EndedUnmerged bool
+	// AttestationTargets is the task's attests list. Nil means the plan named no list, as in an
+	// older plan. An empty list names no task.
+	AttestationTargets []string
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared
@@ -224,9 +227,8 @@ type Task struct {
 	ReadComparedKnown bool
 	// PullRepo and PullNumber name the task's own branch-ranked pull request: the one its merge selects
 	// where the loader knows no selection of the run at its present place (selectedPull).
-	PullRepo           string
-	PullNumber         int64
-	AttestationTargets []string
+	PullRepo   string
+	PullNumber int64
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
@@ -599,15 +601,18 @@ type PullRequestEvent struct {
 // The causes of a pull_request event of a merge (S5, INFRA-3570): merge, the engine's observation of
 // a merge outside a batch; merge_batch, that observation at its trigger inside a batch; and
 // merge_batch_round, the implementing gate of a merge_batch whose effects held the early own merge
-// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of a task at
-// its merge place and the engine's handed merge entry: internal causes, which observe nothing on
-// GitHub.
+// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of the
+// event's task at its merge place and the engine's handed merge entry, and merge_final is the core's
+// issue-final decision of an issue none of whose tasks stands at its merge, which names no task:
+// internal causes, which observe nothing on GitHub. The task of a run with no plan rows is "", so a
+// merge_recheck of task "" is that task's recheck, never the issue-final decision.
 const (
 	CauseMerge           = "merge"
 	CauseMergeBatch      = "merge_batch"
 	CauseMergeBatchRound = "merge_batch_round"
 	CauseMergeRecheck    = "merge_recheck"
 	CauseMergeEntry      = "merge_entry"
+	CauseMergeFinal      = "merge_final"
 )
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -645,8 +650,15 @@ const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
-// EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
-// task's pull request as the issue's own: no merger starts, and the issue enters verifying.
+// EffectTakeMerge has the runner take, as the task's own, a merge GitHub already made of the pull
+// request the task's run selected (takeMerge), wherever the core reaches the task at its merge step:
+// the move into merging, the start of the merger of a task already there, GitHub's merge event, the
+// engine's handed entry (merge_entry) and the recheck of a task at its merge (merge_recheck: a link
+// change, a version or the boot). Step names that merge step (Task, Place, Role and the claim the
+// line gives it, never a run: the runner ends the run that stands there itself) and Merge the pull
+// request taken. No merger starts and the task stands done at its merge; only the take that leaves
+// no other task unfinished (lastToFinish) enters the issue into verifying, and an earlier take ends
+// its task alone.
 const EffectTakeMerge EffectKind = "take_merge"
 
 // EffectEnterVerifying has the runner enter the issue into verifying with no take, where no task
@@ -758,7 +770,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word      string
 	Version   int64
@@ -769,6 +783,7 @@ type Handoff struct {
 	Summary   string
 	Body      string
 	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+	Record    string
 }
 
 // AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.

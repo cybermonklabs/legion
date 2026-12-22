@@ -266,8 +266,7 @@ instance : Wire Forward where
     pure (⟨from_, to, carries⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-/-- The task wire appends the presence-encoded attestation targets, the forward read and then S5's
-selection, witness and notice phase. -/
+/-- Task's wire puts the presence-encoded attestation targets between `Forward` and `EndedUnmerged`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -276,7 +275,7 @@ instance : Wire Task where
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <|
     Wire.put x.readCompared <| Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.endedUnmerged <| Wire.put x.attestationTargets <| Wire.put x.forward <|
+    Wire.put x.forward <| Wire.put x.attestationTargets <| Wire.put x.endedUnmerged <|
     Wire.put x.departingPull <| Wire.put x.takenMerge <| Wire.put x.mergeNoticePhase rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
@@ -305,9 +304,9 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
-    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
-    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
+    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
+    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     let (departingPull, bs) ← Wire.get (α := MergeEntryPull) bs
     let (takenMerge, bs) ← Wire.get (α := PullRequestKey) bs
     let (mergeNoticePhase, bs) ← Wire.get (α := Phase) bs
@@ -447,7 +446,8 @@ instance : Wire (Option AuxiliaryHandoff) := presenceWire
 /-- `workflow/leancopy/codec.go`, `PutHandoff`, `GetHandoff`, and `MarkHandoff`. -/
 instance : Wire Handoff where
   put x rest := Wire.put x.word <| Wire.put x.version <| Wire.put x.role <| Wire.put x.session <|
-    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <| Wire.put x.auxiliary rest
+    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <|
+    Wire.put x.auxiliary <| Wire.put x.record rest
   get bs := do
     let (word, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
@@ -458,7 +458,8 @@ instance : Wire Handoff where
     let (summary, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
     let (auxiliary, bs) ← Wire.get (α := Option AuxiliaryHandoff) bs
-    pure (⟨word, version, role, session, head, verdict, summary, body, auxiliary⟩, bs)
+    let (record, bs) ← Wire.get (α := String) bs
+    pure (⟨word, version, role, session, head, verdict, summary, body, auxiliary, record⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
@@ -1143,9 +1144,9 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.retroHeldMovedBack,
-    Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 27) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
+    Mark.mark (p + 22) x.passedHeadOnMain, Mark.mark (p + 29) x.endedUnmerged, Mark.mark (p + 23) x.readCompared,
     Mark.mark (p + 24) x.readComparedKnown, Mark.mark (p + 25) x.pullRepo, Mark.mark (p + 26) x.pullNumber,
-    x.attestationTargets.map (Mark.mark (p + 28)), Mark.mark (p + 29) x.forward,
+    x.attestationTargets.map (Mark.mark (p + 28)), Mark.mark (p + 27) x.forward,
     Mark.mark (p + 30) x.departingPull, Mark.mark (p + 31) x.takenMerge, Mark.mark (p + 32) x.mergeNoticePhase⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
@@ -1188,7 +1189,8 @@ instance : Mark Handoff where
   mark p x := ⟨Mark.mark (p + 1) x.word, Mark.mark (p + 2) x.version, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.session, Mark.mark (p + 5) x.head, Mark.mark (p + 6) x.verdict,
     Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body,
-    x.auxiliary.map (fun a => ⟨Mark.mark (p + 9) a.phase, Mark.mark (p + 10) a.record⟩)⟩
+    x.auxiliary.map (fun a => ⟨Mark.mark (p + 9) a.phase, Mark.mark (p + 10) a.record⟩),
+    Mark.mark (p + 11) x.record⟩
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,

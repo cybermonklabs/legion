@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -21,13 +23,9 @@ import (
 )
 
 // seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
-// implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
-// legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, with a stored
-// run under that step's claim. The last implementing task's own phases row completed at
-// handoff-<task>. Each of prs is recorded. A plan of several tasks ends with z, needing each of
-// them and never started, its one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
+// implementer's step and a reviewer's, on its fixed branch. The task reviewing stands at its
+// review; the others stand at implementation. Task z remains unstarted: for a plan of several
+// tasks, it gives the plan one task that no other task needs.
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()
@@ -136,9 +134,22 @@ func openOn(number int, branch, head string) record.PullRequest {
 // with none, and recording the head branch each list asked for; any other read fails.
 func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 	t.Helper()
+	github, listed := taskPullReadStandIn(t)
+	return github.Server, listed
+}
+
+// Listing stays empty even when a pull request is available by number: a branch lookup must not
+// stand in for refreshing an open pull request the daemon already knows about.
+func taskPullReadStandIn(t *testing.T, prs ...record.PullRequest) (*issueReadStandIn, func() []string) {
+	t.Helper()
 	var mu sync.Mutex
 	var listed []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	github := &issueReadStandIn{read: make(map[string]int)}
+	github.Server = githubtest.Serve(t, githubtest.Spec{Record: func(r *http.Request) {
+		github.mu.Lock()
+		github.read[r.URL.Path]++
+		github.mu.Unlock()
+	}, Handle: func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(r.URL.Path, "/repos/acme/widgets/pulls") && r.URL.Query().Get("state") == "open" {
 			mu.Lock()
 			listed = append(listed, r.URL.Query().Get("head"))
@@ -146,10 +157,22 @@ func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 			_, _ = w.Write([]byte("[]"))
 			return
 		}
+		for _, pr := range prs {
+			path := fmt.Sprintf("/repos/%s/pulls/%d", pr.Repo, pr.Number)
+			switch r.URL.Path {
+			case path:
+				_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","html_url":"https://github.com/%s/pull/%d","body":%q,`+
+					`"base":{"ref":"main"},"head":{"ref":%q,"sha":%q},"updated_at":"2026-11-23T01:00:00Z","mergeable":true}`,
+					pr.Number, pr.Repo, pr.Number, "Dispatch: "+pr.Issue, pr.Branch, pr.HeadSHA)
+				return
+			case path + "/reviews":
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+		}
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
-	}))
-	t.Cleanup(server.Close)
-	return server, func() []string {
+	}})
+	return github, func() []string {
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), listed...)
@@ -157,18 +180,18 @@ func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 }
 
 // A missing pull request is the completing task's own. CAPTURE-1's task a stands at its review
-// with its pull request #86 open on legion/CAPTURE-1; its task b's implementer completed at
+// with its pull request #86 open on legion/CAPTURE-1.a; its task b's implementer completed at
 // handoff-b, and GitHub lists no open pull request on b's branch legion/CAPTURE-1.b. The read of
 // b's pull request lists b's branch alone and tells the architect pull-request-missing naming
 // legion/CAPTURE-1.b and handoff-b.
 //
 // The fault it catches is a's open pull request read as b's, so b stays in implementing and
-// nobody is told: the read of the issue's branch, and the workflow's read of the row of the
-// issue's branch, a's #86, which lets the implementation move.
+// nobody is told: the read of a's branch, and the workflow's read of the row of a's branch,
+// a's #86, which lets the implementation move.
 func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", "code"))
+	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1.a", "code"))
 	server, listed := listingStandIn(t)
 	w := readRuntime(pool, server.URL, quietLogger())
 
@@ -195,8 +218,9 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "b", openOn(87, "legion/CAPTURE-1.b", "pushed"))
-	github := newIssueReadStandIn(t, time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC))
+	pr := openOn(87, "legion/CAPTURE-1.b", "pushed")
+	seedTasks(t, pool, []string{"a", "b"}, "b", pr)
+	github, _ := taskPullReadStandIn(t, pr)
 	w := readRuntime(pool, github.URL, quietLogger())
 	w.handedOff = newWakeSetBy(compareTaskReads)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -212,36 +236,39 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 	})
 	cancel()
 	<-stopped
-	if read, other, listed := github.count("/repos/acme/widgets/pulls/87"), github.count("/repos/acme/widgets/pulls/86"), github.count("/repos/acme/widgets/pulls"); read != 1 || other != 0 || listed != 0 {
+	counts := github.counts()
+	if read, other, listed := counts["/repos/acme/widgets/pulls/87"], counts["/repos/acme/widgets/pulls/86"], counts["/repos/acme/widgets/pulls"]; read != 1 || other != 0 || listed != 0 {
 		t.Fatalf("the read after b's reviewer completed read #87 %d times, #86 %d times and listed the open pull requests of a branch %d times, want #87 once and nothing else: GitHub was read %v",
-			read, other, listed, github.counts())
+			read, other, listed, counts)
 	}
 }
 
 // The daemon's start reads the open pull request of each task of an issue (readIssuesAtStart), not
 // one pull request of the issue: GitHub can lose the deliveries of either task's pull request while
-// the daemon is down. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its
+// the daemon is down. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1.a, and its
 // task b its #87 open on legion/CAPTURE-1.b; the start reads each of them once, and the record each
 // read follows its head on is that pull request's own row (openRecord, by its repository and number).
 //
 // The fault it catches is a start read queued by the issue alone, which reads one pull request of
 // the issue and leaves the other as its lost webhooks left it, and a head followed on the row of
-// the issue's branch, a's, whatever task's pull request the read reads.
+// a's branch, whatever task's pull request the read reads.
 func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", "pushed"), openOn(87, "legion/CAPTURE-1.b", "pushed"))
-	github := newIssueReadStandIn(t, time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC))
+	prs := []record.PullRequest{openOn(86, "legion/CAPTURE-1.a", "pushed"), openOn(87, "legion/CAPTURE-1.b", "pushed")}
+	seedTasks(t, pool, []string{"a", "b"}, "a", prs...)
+	github, _ := taskPullReadStandIn(t, prs...)
 	w := readRuntime(pool, github.URL, quietLogger())
 
 	w.readIssuesAtStart(context.Background())
-	if a, b := github.count("/repos/acme/widgets/pulls/86"), github.count("/repos/acme/widgets/pulls/87"); a != 1 || b != 1 {
-		t.Fatalf("the start read a's #86 %d times and b's #87 %d times, want each once: GitHub was read %v", a, b, github.counts())
+	counts := github.counts()
+	if a, b := counts["/repos/acme/widgets/pulls/86"], counts["/repos/acme/widgets/pulls/87"]; a != 1 || b != 1 {
+		t.Fatalf("the start read a's #86 %d times and b's #87 %d times, want each once: GitHub was read %v", a, b, counts)
 	}
 	for _, want := range []struct {
 		task, branch string
 		number       int
-	}{{"a", "legion/CAPTURE-1", 86}, {"b", "legion/CAPTURE-1.b", 87}} {
+	}{{"a", "legion/CAPTURE-1.a", 86}, {"b", "legion/CAPTURE-1.b", 87}} {
 		got, err := w.openRecord(context.Background(), record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Branch: want.branch, Number: want.number})
 		if err != nil || got.Number != want.number || got.Task != want.task {
 			t.Fatalf("the open record of task %s's #%d = #%d of task %q, %v; want its own row", want.task, want.number, got.Number, got.Task, err)
@@ -252,7 +279,7 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 // The daemon's start looks up the branch of a task whose implementer handed off with no pull request
 // recorded on it, though another task of the issue has its pull request open: what the start reads
 // is chosen for each task (record.Store.HandedOffWithoutOpenOrMergedPullRequest), not for the
-// issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its task b's
+// issue. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1.a, and its task b's
 // implementer completed at handoff-b with none recorded on legion/CAPTURE-1.b, where GitHub lists
 // none either. The start reads #86 once, lists b's branch once, and tells the architect
 // pull-request-missing for b.
@@ -262,34 +289,13 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", "pushed"))
-	var mu sync.Mutex
-	var listed []string
-	read := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case strings.EqualFold(r.URL.Path, "/repos/acme/widgets/pulls") && r.URL.Query().Get("state") == "open":
-			listed = append(listed, r.URL.Query().Get("head"))
-			_, _ = w.Write([]byte("[]"))
-		case r.URL.Path == "/repos/acme/widgets/pulls/86":
-			read++
-			_, _ = w.Write([]byte(`{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",` +
-				`"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"pushed"},"updated_at":"2026-11-23T01:00:00Z","mergeable":true}`))
-		case r.URL.Path == "/repos/acme/widgets/pulls/86/reviews":
-			_, _ = w.Write([]byte("[]"))
-		default:
-			http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(server.Close)
-	w := readRuntime(pool, server.URL, quietLogger())
+	pr := openOn(86, "legion/CAPTURE-1.a", "pushed")
+	seedTasks(t, pool, []string{"a", "b"}, "a", pr)
+	github, listed := taskPullReadStandIn(t, pr)
+	w := readRuntime(pool, github.URL, quietLogger())
 
 	w.readIssuesAtStart(context.Background())
-	mu.Lock()
-	got, a := append([]string(nil), listed...), read
-	mu.Unlock()
+	got, a := listed(), github.count("/repos/acme/widgets/pulls/86")
 	if a != 1 || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
 		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v, want #86 once and b's branch alone, once", a, got)
 	}
@@ -303,7 +309,7 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 // stands at implementing unheld: a held task waits on its owner, whose decision restarts its
 // implementer, and no step works on the pull request the fact would ask its architect for. The
 // read of the held task's pull request lists its branch, applies no fact and tells nobody: for
-// task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1,
+// task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1.a,
 // and for the one task of a plan of one, held as the workflow holds it, with its issue held from
 // implementing. Each implementer completed with no pull request open on its task's branch.
 //
@@ -319,8 +325,8 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 		issueHeld          bool
 	}{
 		{name: "task b of two", task: "b", branch: "legion/CAPTURE-1.b", ids: []string{"a", "b"}, reviewing: "a",
-			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1", "code")}},
-		{name: "the one task of a plan of one", task: "a", branch: "legion/CAPTURE-1", ids: []string{"a"}, issueHeld: true},
+			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1.a", "code")}},
+		{name: "the one task of a plan of one", task: "a", branch: "legion/CAPTURE-1.a", ids: []string{"a"}, issueHeld: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -412,10 +418,10 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 		// TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff.
 		prs []record.PullRequest
 	}{
-		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
+		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1.a", commit: "handoff-a"},
 		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
 		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b",
-			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1", "code")}},
+			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1.a", "code")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -429,8 +435,8 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 				hold_reason = 'escalated' where key = 'CAPTURE-1'`); err != nil {
 				t.Fatalf("leave the copied standing stale: %v", err)
 			}
-			server, listed := listingStandIn(t)
-			w := readRuntime(pool, server.URL, quietLogger())
+			github, listed := taskPullReadStandIn(t, tc.prs...)
+			w := readRuntime(pool, github.URL, quietLogger())
 
 			w.readIssuesAtStart(context.Background())
 
