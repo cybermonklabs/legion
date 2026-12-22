@@ -1558,7 +1558,7 @@ describe("an owner-cases run, scored", () => {
   /** Runs the replay on a scripted owner and sub-owners, using FILES as session inputs and ENV
    * for the launcher's feature records. ORIGIN supplies the case's commit and, where named,
    * its label checkout. */
-  function replayRun({
+  async function replayRun({
     files,
     env,
     origin = repository({ "README.md": "the case's commit\n" }),
@@ -1620,7 +1620,7 @@ describe("an owner-cases run, scored", () => {
       }),
       { mode: 0o600 }
     );
-    const replayed = run(
+    const replayed = await spawnWithinAsync(
       { ...SCRIPT_RUN, part: "owner-cases-run.ts run" },
       [
         process.execPath,
@@ -1640,13 +1640,19 @@ describe("an owner-cases run, scored", () => {
         path.join(root, "packages/envoy-client/bin/dispatch.ts"),
       ],
       {
-        TMPDIR: fresh("tmp"),
-        SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
-        SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(fresh("parser"), origin.commit),
-        ...env,
+        cwd: scenarios,
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
+          TMPDIR: fresh("tmp"),
+          SKILL_SCENARIOS_OWNER_CASES_ORIGIN: origin.dir,
+          SKILL_SCENARIOS_DISPATCH_BLOCKS: parserProgramFor(fresh("parser"), origin.commit),
+          ...env,
+        },
       }
     );
-    return { replayed, work, R, fixture };
+    return { replayed: { code: replayed.exitCode, stderr: replayed.stderr }, work, R, fixture };
   }
 
   /** The sessions of a run whose source head holds sub-owners, scripted: each reads its own open
@@ -1795,13 +1801,13 @@ exit "$status"
    * FILES over VERSIONS and each session's register_plan taken (200); its launcher's result,
    * directories, the sessions' log, what each sub-owner's file named, and its case.json, where it
    * holds one. */
-  function subOwnerRun(record: object, files: Record<string, string> = {}) {
+  async function subOwnerRun(record: object, files: Record<string, string> = {}) {
     const features = featuresFile(record);
     const env = {
       SKILL_SCENARIOS_LABEL_FEATURES: features,
       SKILL_SCENARIOS_SOURCE_FEATURES: features,
     };
-    const ran = replayRun({
+    const ran = await replayRun({
       files: {
         ...VERSIONS,
         "register-owner": "200",
@@ -1827,9 +1833,9 @@ exit "$status"
   // run. The valid build and build-api tasks in the next row are the control.
   guardedScenario(
     "a taken plan with a path-escaping task id is refused before any sub-owner directory or session is made",
-    () => {
+    async () => {
       const task = "../../../escaped-task";
-      const refused = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+      const refused = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
         "owner.md": `# Plan of ${PLANNED}\n\n:::plan_task{id="${task}" owner="architect"}\nPlan the parts.\n:::\n`,
       });
       expect(existsSync(path.join(refused.fixture, "failed"))).toBe(false);
@@ -1860,8 +1866,19 @@ exit "$status"
   // in owner-cases-run.ts runSession, the catch-up record handed to the owner's session alone.
   guardedScenario(
     "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
-    () => {
-      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    async () => {
+      // Each run has its own checkout, capture, replay process, and output directories.
+      // Wait for every child before asserting so a failed replay cannot race test cleanup.
+      const results = await Promise.allSettled([
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
+        subOwnerRun(LABEL_FEATURES_FIXTURE),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "register-owner": "409" }),
+        subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" }),
+      ]);
+      const [launched, unsupported, refused, failed] = results.map((result) => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      });
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1934,16 +1951,10 @@ exit "$status"
 
       // The controls: no sub-owner starts where the head holds none, or where the label took no
       // plan of the owner's; a run whose head holds sub-owners still asks its question after them.
-      for (const [record, files, subOwners, sessions] of [
-        [LABEL_FEATURES_FIXTURE, {}, undefined, ["owner"]],
-        [
-          LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE,
-          { "register-owner": "409" },
-          [],
-          ["owner", "question"],
-        ],
+      for (const [control, subOwners, sessions] of [
+        [unsupported, undefined, ["owner"]],
+        [refused, [], ["owner", "question"]],
       ] as const) {
-        const control = subOwnerRun(record, files);
         expect({ code: control.replayed.code, stderr: control.replayed.stderr }).toEqual({
           code: 0,
           stderr: "",
@@ -1954,7 +1965,6 @@ exit "$status"
       }
 
       // A sub-owner whose session fails is the run's rig error: no case.json, so no score takes it.
-      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-build": "1" });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
         `owner-cases-run.ts: the sub-owner's session of task build of ${PLANNED} exited 1`
@@ -1974,8 +1984,8 @@ exit "$status"
   // sub-owners. The same run of a head that holds no sub-owners asks it in the owner's session.
   guardedScenario(
     "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
-    () => {
-      const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    async () => {
+      const launched = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -1999,7 +2009,7 @@ exit "$status"
         )
       ).toBe(TRANSCRIPT);
 
-      const none = subOwnerRun(LABEL_FEATURES_FIXTURE);
+      const none = await subOwnerRun(LABEL_FEATURES_FIXTURE);
       expect({ code: none.replayed.code, stderr: none.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -2008,7 +2018,7 @@ exit "$status"
       expect(existsSync(path.join(none.R, "question"))).toBe(false);
 
       // An owner whose session met its bound is asked nothing, and its sub-owners still start.
-      const bound = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
+      const bound = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "bound-owner": "" });
       expect({ code: bound.replayed.code, stderr: bound.replayed.stderr }).toEqual({
         code: 0,
         stderr: "",
@@ -2017,7 +2027,9 @@ exit "$status"
       expect(bound.caseJson?.subOwners?.question).toBeUndefined();
 
       // A question turn that fails is the run's rig error: no case.json, so no score takes it.
-      const failed = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, { "status-question": "1" });
+      const failed = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+        "status-question": "1",
+      });
       expect(failed.replayed.code).toBe(1);
       expect(failed.replayed.stderr.trim().split("\n").at(-1)).toBe(
         "owner-cases-run.ts: the owner's question turn exited 1"
@@ -2034,14 +2046,14 @@ exit "$status"
   // before it is scored.
   guardedScenario(
     "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
-    () => {
+    async () => {
       const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       const env = {
         SKILL_SCENARIOS_LABEL_FEATURES: features,
         SKILL_SCENARIOS_SOURCE_FEATURES: features,
       };
-      const scoredRow = (files: Record<string, string>) => {
-        const ran = replayRun({
+      const scoredRow = async (files: Record<string, string>) => {
+        const ran = await replayRun({
           files: {
             "owner.md": VERSIONS["owner.md"],
             "register-owner": "200",
@@ -2076,7 +2088,7 @@ exit "$status"
         };
       };
       const revised = `# Plan of ${PLANNED}\n\n${BUILD}\n${taskBlock("review-first", 'steps="reviewer implementer"', "The owner's later task.")}`;
-      const leaked = scoredRow({ "revised-owner.md": revised });
+      const leaked = await scoredRow({ "revised-owner.md": revised });
       // The sub-owner's write is an edit, and the text it stored holds the owner's revision.
       expect(leaked.writes.map(({ method, path: route }) => `${method} ${route}`).at(-1)).toMatch(
         /^POST \/api\/v1\/artifacts\/[^/]+\/edits$/
@@ -2087,7 +2099,7 @@ exit "$status"
           `the owner wrote ${PLANNED}'s plan.md at line 3 of case/dispatch-writes.jsonl, after its planning part ended at line 2, and the sub-owner of task build wrote that document again at line 4, a state stored over the owner's later write`
         ),
       });
-      const kept = scoredRow({});
+      const kept = await scoredRow({});
       expect(
         kept.row.outcome === "scored" ? clauseOf(kept.row.clauses, "review-step") : kept.row
       ).toMatchObject({
@@ -2103,8 +2115,8 @@ exit "$status"
   // (`?.[1] ?? "0"`), which writes case.json and scores the run.
   guardedScenario(
     "a question turn that exits 0 leaving no exit=0 or exit=bound line in its out.txt is the run's rig error",
-    () => {
-      const silent = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
+    async () => {
+      const silent = await subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE, {
         "register-owner": "409",
         "no-exit-question": "",
       });
@@ -2130,8 +2142,8 @@ exit "$status"
   // reached the label would fail it.
   guardedScenario(
     "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
-    () => {
-      const joinedRun = (files: Record<string, string>) => {
+    async () => {
+      const joinedRun = async (files: Record<string, string>) => {
         const seen = path.join(fresh("seen"), "requests.jsonl");
         // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
         // release that takes joined steps but not a shared key refuses one, takes every other plan,
@@ -2163,7 +2175,7 @@ exit "$status"
           SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(features),
           SKILL_SCENARIOS_SOURCE_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
         };
-        const ran = replayRun({ files, env, origin });
+        const ran = await replayRun({ files, env, origin });
         expect({ code: ran.replayed.code, stderr: ran.replayed.stderr }).toEqual({
           code: 0,
           stderr: "",
@@ -2194,7 +2206,7 @@ exit "$status"
         };
       };
 
-      const revised = joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
+      const revised = await joinedRun({ "owner.md": JOINED_PLAN, "question.md": KEYED_JOIN_PLAN });
       // The question turn stored a second version of the owner's plan document, which no check of
       // the case's plan may read.
       expect(revised.stored).toHaveLength(2);
@@ -2213,7 +2225,7 @@ exit "$status"
       expect(revised.row.outcome === "scored" ? revised.row.refused : revised.row).toEqual([]);
 
       // The control: the owner's own plan joins a keyed role, and the label refuses it.
-      const refusedPlan = joinedRun({ "owner.md": KEYED_JOIN_PLAN });
+      const refusedPlan = await joinedRun({ "owner.md": KEYED_JOIN_PLAN });
       expect(refusedPlan.stored).toHaveLength(1);
       expect(refusedPlan.checks?.[0]).toMatchObject({
         request: { version: 1, latestVersion: 1 },

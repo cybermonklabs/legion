@@ -103,15 +103,17 @@ _REPLAY_TESTS = [
 ]
 
 # The test files of `test:main` that build or run Go: the skill scenarios (the rig's Go programs,
-# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the two
-# controller-start files whose rows run on a real Dispatch server (useControllerDispatchServer).
+# label-texts.sh's test binaries, the daemon pane, Dispatch's parser), and the controller-start
+# cases that use a real Dispatch server or share its hosted controller fixtures.
 # bun_test runs them, and no other lane's copy holds them.
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
     exclude = ["scripts/skill-scenarios/score.test.ts"] + _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
+    "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-records.test.ts",
+    "extensions/controller-start-omp-reread-refusal.test.ts",
 ]
 
 # The test files of `test:main` that run no Go, but the skills' guard: the plugin's units and its
@@ -333,7 +335,7 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
-# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go, in four workers ordered by the
+# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go, in eight workers ordered by the
 # committed test-timings.json (timeouts and preloads from bunfig.toml), in a copy that holds no other
 # test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
 # an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
@@ -347,7 +349,7 @@ bun_test(
     timeout = "eternal",
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--update-timings"],
+    bun_args = ["--parallel=8", "--update-timings"],
     data = _PLUGIN_DATA,
     deadline = 1800,
     git_index = "objects",
@@ -358,7 +360,7 @@ bun_test(
         "nats_jetstream",
     ],
     tags = [
-        "cpu:4",
+        "cpu:8",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
@@ -372,19 +374,18 @@ bun_test(
 # (API_GENERATED); the commit leaves them out, as git ignores both.
 # It runs in the sandbox on its own servers: the nats service, as bun_test_plugin's; and the
 # postgres_bun service (its verifier at the 4,096 SCRAM iterations Bun's client needs), on which
-# the four rows of extensions/controller-start-omp-records.test.ts and
-# -handover.test.ts that run on a real Dispatch server, the one Bazel builds (_ROW_PROGRAMS), make
-# its database (DISPATCH_TEST_DATABASE_URL). Those four run only where LEGION_E2E_DISPATCH_STACK is
-# 1 (`dispatchStackEnabled`), which the target sets. Bun passes a run whose rows skipped, so the
-# check reads the run's report and fails, naming each, when one of the four is absent, failed or, in
-# CI, did not run (scripts/dispatch-stack-rows-check.py); it is spelt as _PACKAGE's glob spells it,
+# the four controller-start cases that run on a real Dispatch server, the one Bazel builds
+# (_ROW_PROGRAMS), make separate databases (DISPATCH_TEST_DATABASE_URL). They run only where
+# LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`), which the target sets. Bun passes a run
+# whose rows skipped, so the check reads the run's report and fails, naming any missing, failed,
+# or (in CI) skipped case (scripts/dispatch-stack-rows-check.py). It is spelt as _PACKAGE's glob spells it,
 # so data names the file once.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--update-timings"],
+    bun_args = ["--parallel=8", "--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
     deadline = 3600,
@@ -401,7 +402,7 @@ bun_test(
         "postgres_bun",
     ],
     tags = [
-        "cpu:4",
+        "cpu:8",
         "x86_64",
     ],
     tools = _GO_TOOLS,

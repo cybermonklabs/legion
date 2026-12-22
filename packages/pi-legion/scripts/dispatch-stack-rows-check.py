@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """The check of //packages/pi-legion:bun_test (its `check`, bazel/bun/defs.bzl): the rows of
-extensions/controller-start-omp-records.test.ts and controller-start-omp-handover.test.ts that run on
-a real Dispatch server ran and passed.
+the controller-start test files that run on a real Dispatch server ran and passed.
 
 Those rows skip unless LEGION_E2E_DISPATCH_STACK is 1 (`dispatchStackEnabled`,
 packages/envoy-client/test/dispatch-stack.ts), and Bun passes a run whose rows skipped, so a run
@@ -37,7 +36,8 @@ import xml.etree.ElementTree as ElementTree
 # The rows that run only where dispatchStackEnabled is true: test.skipIf(skip ||
 # !dispatchStackEnabled), each as (file, title as the file writes it).
 RECORDS = "extensions/controller-start-omp-records.test.ts"
-HANDOVER = "extensions/controller-start-omp-handover.test.ts"
+HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
+REFUSAL = "extensions/controller-start-omp-reread-refusal.test.ts"
 ROWS = (
     (RECORDS,
      "a person's requests are labelled issues on a real Dispatch, and the first model request after "
@@ -49,7 +49,7 @@ ROWS = (
     (HANDOVER,
      "a person's request waits in the relay while Dispatch cannot answer the read of its stored copy, "
      "and reaches the model after recovery"),
-    (HANDOVER,
+    (REFUSAL,
      "a re-read that Dispatch refuses says that the records could not be read, and the next request "
      "reads them again"),
 )
