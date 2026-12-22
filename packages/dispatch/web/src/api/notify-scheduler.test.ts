@@ -32,6 +32,19 @@ test("notifications queued together ask for one run, which tells them all in que
   expect(runs).toHaveLength(1);
 });
 
+// The test build's activity reading counts this (`api/query-activity.ts`): a notification queued
+// and not yet told can still start a read.
+test("queued counts the notifications waiting for a run, and a run that tells them leaves none", () => {
+  const { runs, schedule } = heldScheduler();
+  expect(schedule.queued()).toBe(0);
+  schedule(() => undefined);
+  schedule(() => undefined);
+  expect(schedule.queued()).toBe(2);
+
+  runs[0]();
+  expect(schedule.queued()).toBe(0);
+});
+
 // The notification queued by the first one is queued before the run tells the second, and still
 // waits for a run of its own.
 test("a notification queued while a run tells is not told by it, and asks for a second run that tells it", () => {
