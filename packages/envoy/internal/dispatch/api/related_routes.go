@@ -146,6 +146,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		excludeIssues: excluded,
 		keywordsOnly:  request.KeywordsOnly,
 		question:      question,
+		trees:         wantsDisplayTrees(r),
 		viewer:        fixedRelatedViewer(viewer),
 	})
 	WriteJSON(w, http.StatusOK, suggestions)
