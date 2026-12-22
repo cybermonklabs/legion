@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/lint/changekindarms",
         "//packages/envoy/internal/lint/changekinds",
         "//packages/envoy/internal/lint/changelocktakers",
+        "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/copylockorder",
         "//packages/envoy/internal/lint/copyrule",
         "//packages/envoy/internal/lint/decisionblock",
