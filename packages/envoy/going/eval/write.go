@@ -26,6 +26,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// listenPurpose is the listener pool WriteSeed's document service dials its dedicated connections
+// from (docs.Deps.Dedicated, store.Dedicated). Each connection is hijacked as soon as it is opened,
+// so the pool holds none between dials, and one bounds only the dials in flight, as cmd/dispatch's
+// listener pool argues of its own.
+var listenPurpose = store.Purpose{Name: "eval seed listener", Size: 1}
+
 // WriteSeed writes the seed into a migrated Dispatch database, in one transaction, as the rows a
 // Dispatch that lived through the seed's history would hold: every time the seed fixes (an issue's
 // creation and close, a claim, an ask, its answer, a comment, a message) is the row's own, which
@@ -79,8 +85,14 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 	}
 	// The transaction is the document service's, as a create route's is (docs.Service.Join), so
 	// each document's first update is written with the rows and the service credits it once the
-	// ledger commits the transaction.
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	// ledger commits the transaction. The service dials its room sync sender from a listener pool
+	// of the seed's own (listenPurpose), closed once the service has shut down.
+	listen := store.NewPurposePool(database.Pool, listenPurpose)
+	defer listen.Close()
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(),
+		Dedicated: func(ctx context.Context, applicationName string) (*pgx.Conn, error) {
+			return store.Dedicated(ctx, database.Pool, listen, applicationName)
+		}})
 	defer func() { _ = service.Shutdown(context.WithoutCancel(ctx)) }()
 	documentCtx, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
