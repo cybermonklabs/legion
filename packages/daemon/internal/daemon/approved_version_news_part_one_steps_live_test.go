@@ -5,8 +5,8 @@ package daemon
 // approved_version_news_part_one_steps_live_test.go holds part one's steps of the
 // approved-version-news live proof, which TestAnApprovedVersionReachesItsHolderLive
 // (approved_version_news_live_test.go) runs in the order its constants give, and the reads of an
-// issue's phase, of a claim's queued task and of a task's text that the steps check with. Part
-// two's steps are approved_version_news_steps_live_test.go.
+// issue's phase and of a task's text that the steps check with. Part two's steps are in
+// approved_version_news_steps_live_test.go.
 
 import (
 	"context"
@@ -44,29 +44,6 @@ func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-}
-
-// awaitQueued waits for, and returns, a task the daemon queued for c after mark and has not
-// published, which is a task waiting behind the turn c is in: a task that adopts the issue's
-// working copy waits for its own claim's turn to end (supervise's sendPending). A task it published
-// into that turn fails the run.
-func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) api.DeliveryView {
-	r.t.Helper()
-	var queued api.DeliveryView
-	r.await("a task queued for "+c.name()+" behind its open turn", versionNewsWait, func() (bool, string) {
-		pending := r.d.claim(c.token).Pending
-		switch {
-		case pending == nil:
-			return false, "its claim holds no task"
-		case !pending.QueuedAt.After(mark):
-			return false, fmt.Sprintf("its claim holds task %s, queued %s, before the approval", pending.ID, pending.QueuedAt.UTC().Format(time.RFC3339Nano))
-		case pending.DeliveredAt != nil:
-			r.fail("the daemon sent task %s into %s's open turn", pending.ID, c.name())
-		}
-		queued = *pending
-		return true, ""
-	})
-	return queued
 }
 
 // quiet holds that none of claimants was handed a task after mark until until, waiting until then:
@@ -118,10 +95,9 @@ func versionNewsNamesCheck(text, check string) bool {
 
 // Step A2. A tree registers its spec alone, and its gate opens on the setup approval of version 1.
 // A new version that changes `## Design` closes it, and while the reviewer is in a turn the person
-// approves it. A reviewer's task adopts no working copy, so nothing holds its news while its turn
-// runs: the daemon publishes the task into that turn, the reviewer's session takes its card at the
-// turn's next step, and the daemon leaves the turn running. The task names `Design` and the two
-// versions, and not the `Summary` that did not change, and the end of the turn settles it. The
+// approves it. The daemon publishes the task into that turn, the reviewer's session takes its card
+// at the turn's next step, and the daemon leaves the turn running. The task names `Design` and
+// both versions, but not the unchanged `Summary`. The end of the turn settles it. The
 // issue stays in reviewing until the reviewer's request_backward_move, which moves it to
 // implementing. The in-run negative: a second tree whose gate the approval did not move was sent
 // nothing, in the window the reviewer's task arrived in.
@@ -297,19 +273,12 @@ func (r *versionNewsLive) a3() {
 	r.held("a checks-only approval reached %s, naming the changed check %s and versions 1 and 2", implementer.name(), implementing.check)
 }
 
-// Step A5. The tester is in a turn when a checks-only version of its root's Verification document
-// is approved; the task that carries the news waits behind that turn, since a tester's task of its
-// phase adopts the issue's working copy, which its own turn may be editing (supervise's
-// sendPending). In that same turn the tester completes with a pass, and its turn ends. The tester
-// is sent nothing, since its phase is over, and the reviewer the pass starts is handed a start
-// task naming the changed check and the two versions. A checks-only version changes nothing a
-// root's child holds, since a root's checks
-// are the root's alone, so in the second tree, a5-child, the reviewer that its child's tester's
-// pass starts after its root's checks-only version is approved is handed a start task that
-// names no check and no change at all: the same read that found the first root reviewer's change.
-// The child stands in a tree of its own, under a root waiting at admitted, since a root in testing
-// with an open child waits in awaiting_children (dispatch://INFRA-3320 R9) and its tester's pass
-// is refused there.
+// Step A5. Approval sends the news to the tester during its open turn. Its handoff passes before
+// its next step can take the card, so the reviewer's start still names the changed check and both
+// versions. The tester is sent no second task. In the second tree, after the child's tester
+// passes, its reviewer's start names no change: the updated checks belong to the root alone.
+// That root waits at admitted because a root in testing with an open child would wait in
+// awaiting_children and refuse a pass.
 func (r *versionNewsLive) a5() {
 	tree := r.trees["a5"]
 	key := tree.root().key
@@ -317,16 +286,40 @@ func (r *versionNewsLive) a5() {
 	r.openTree(tree)
 	tester.startTurn()
 	r.held("%s is in a turn", tester.name())
+	tester.mu.Lock()
+	tester.deferNextCard = true
+	tester.mu.Unlock()
 	mark := time.Now()
 	r.newVersion(tree, record.DesignStepCriteria, versionNewsCheck, versionNewsCheckAgain, 2)
 	r.approve(tree.verification, 2)
-	queued := r.awaitQueued(tester, mark)
-	r.held("the news of version 2 is queued behind %s's open turn (delivery %s)", tester.name(), queued.ID)
+	news := tester.awaitTask("the news task in the tester's running turn", mark)
+	r.await("the news task "+news.delivery+" published before "+tester.name()+" takes it", versionNewsWait, func() (bool, string) {
+		held := r.d.claim(tester.token)
+		if held.State != string(supervise.StateWorking) {
+			r.fail("%s is %s after publication of %s, want its turn still running", tester.name(), held.State, news.delivery)
+		}
+		switch pending := held.Pending; {
+		case pending == nil || pending.ID != news.delivery:
+			return false, fmt.Sprintf("its claim holds %+v", pending)
+		case pending.ConfirmedAt != nil:
+			r.fail("%s took %s before its handoff", tester.name(), news.delivery)
+		case pending.DeliveredAt == nil:
+			return false, "its claim has not recorded the publication yet"
+		}
+		return true, ""
+	})
+	if !versionNewsNamesCheck(news.message, tree.check) || !versionNewsNamesVersion(news.message, 2) || !versionNewsNamesVersion(news.message, 1) {
+		r.fail("%s's in-turn task names %s, want the changed check %s and versions 2 and 1: %q",
+			tester.name(), versionNewsFirstLine(news.message), tree.check, news.message)
+	}
+	r.held("the news task (delivery %s) reached %s's open turn before its handoff, its card not yet taken", news.delivery, tester.name())
 	before := r.rt.Calls()
 	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", Report: versionNewsReport(key, "test")})
 	if status != http.StatusOK {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
+	tester.send(envoyCard(news.eventID))
+	tester.send(workedAnswer())
 	tester.endTurn()
 	r.awaitPhase(key, phase.Reviewing)
 	r.held("%s completed with a pass in that turn, and %s moved to reviewing", tester.name(), key)
@@ -337,8 +330,8 @@ func (r *versionNewsLive) a5() {
 		r.fail("%s's start task names %s, want the changed check %s and versions 2 and 1: %q", reviewer.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
 	r.held("%s's start task names the changed check %s and versions 1 and 2", reviewer.name(), tree.check)
-	r.quiet([]*versionNewsClaimant{tester}, mark, task.at.Add(liveSettle))
-	r.held("%s, whose phase ended before its task could go, was sent nothing in the window the reviewer's task arrived in", tester.name())
+	r.quiet([]*versionNewsClaimant{tester}, news.at, task.at.Add(liveSettle))
+	r.held("%s was sent no further task in the window the reviewer's start task arrived in", tester.name())
 
 	other := r.trees["a5-child"]
 	child := other.members[1]

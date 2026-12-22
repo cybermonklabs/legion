@@ -664,6 +664,8 @@ type versionNewsClaimant struct {
 	wmu  sync.Mutex
 	mu   sync.Mutex
 	turn bool
+	// deferNextCard lets a running tool finish before the agent reads the card at its next step.
+	deferNextCard bool
 	// taskTurns counts the turns on tasks begun or waiting their turn, and taskDone closes once
 	// the last of them has written its frames.
 	taskTurns int
@@ -673,11 +675,10 @@ type versionNewsClaimant struct {
 }
 
 // versionNewsTask is one task the daemon published to a claim's role and Envoy handed its session:
-// the moment it arrived, the delivery it carries and its text.
+// the moment it arrived, its delivery and card event IDs, and its text.
 type versionNewsTask struct {
-	at       time.Time
-	delivery string
-	message  string
+	at                         time.Time
+	delivery, eventID, message string
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
@@ -736,12 +737,17 @@ func (c *versionNewsClaimant) listen(d *daemon, st *store.Store) {
 // writing its frames.
 func (c *versionNewsClaimant) arrive(ctx context.Context, d *daemon, st *store.Store, task rigTask) {
 	c.mu.Lock()
-	c.tasks = append(c.tasks, versionNewsTask{at: time.Now(), delivery: task.DeliveryID, message: task.Message})
+	c.tasks = append(c.tasks, versionNewsTask{at: time.Now(), delivery: task.DeliveryID, eventID: task.EventID, message: task.Message})
 	select {
 	case c.arrived <- struct{}{}:
 	default:
 	}
 	if c.turn {
+		if c.deferNextCard {
+			c.deferNextCard = false
+			c.mu.Unlock()
+			return
+		}
 		c.send(envoyCard(task.EventID))
 		c.send(workedAnswer())
 		c.mu.Unlock()
