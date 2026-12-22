@@ -1263,7 +1263,7 @@ theorem releaseInv_length {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c) 
 theorem ReleaseInv.noVerifying {D c : Stepping} {k j : Nat} (h : ReleaseInv D k j c)
     (hv : aTaskVerifies D.s.tasks = false) : aTaskVerifies c.s.tasks = false := by
   refine Rows.aTaskVerifies_of_each (releaseInv_length h) hv fun i hi => ?_
-  by_cases hb : ReleasedBefore D.s k j i
+  rcases Classical.em (ReleasedBefore D.s k j i) with hb | hb
   · have hr := (h.2.2.2 i hi).1 hb
     cases hok : (stepAt (D.s.tasks.getD i default) (firstAttesting (D.s.tasks.getD i default))).2
     · exact Or.inl (hr.2 hok)
@@ -1476,7 +1476,7 @@ theorem rejoinBlocking_verifying (D : Stepping) (input : String) (identity : Age
   exact forIn_range_pos D.s.tasks.length D (attesterBody input identity) (fun _ b => b = D) rfl
     (fun j b _ hb => by
       subst b
-      by_cases hc : BlockingAttester D.s input identity (D.s.tasks.getD j default)
+      rcases Classical.em (BlockingAttester D.s input identity (D.s.tasks.getD j default)) with hc | hc
       · exact ⟨D, by rw [attesterBody_go hc, blocking_rejoin_verifying hv hc], rfl⟩
       · exact ⟨D, attesterBody_skip hc, rfl⟩)
 
@@ -1489,7 +1489,7 @@ theorem releaseBlocking_verifying (D : Stepping) (hv : aTaskVerifies D.s.tasks =
   · exact SettleFrame.forIn_pos D.s.agentWaiters D releaseBody (fun _ b => b = D) rfl
       (fun k _ b hb => by
         subst b
-        by_cases hc : WaiterReleases D.s (D.s.agentWaiters.getD k default)
+        rcases Classical.em (WaiterReleases D.s (D.s.agentWaiters.getD k default)) with hc | hc
         · exact ⟨D, by rw [releaseBody_go hc, rejoinBlocking_verifying D _ _ hv], rfl⟩
         · exact ⟨D, releaseBody_skip hc, rfl⟩)
 
