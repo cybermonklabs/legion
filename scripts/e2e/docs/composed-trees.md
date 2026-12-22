@@ -16,7 +16,7 @@ The PostgreSQL server must be on loopback, offer `pgvector`, and let the test ro
 The script starts no PostgreSQL server.
 It starts the run's own NATS server with JetStream, using `LEGION_E2E_NATS_BIN` when set or building the pinned version otherwise.
 To run at a pushed checkout, see the [GitHub-hosted runner guide](github-hosted-runner.md#proof-scripts).
-The hosted proof runs only on an explicit dispatch so that a run can measure a branch before its tree lock scopes are enabled.
+The hosted runner starts this proof only on an explicit dispatch, so a run can test either side of the table split.
 
 ## Checks
 
@@ -35,6 +35,7 @@ The handoff document in Dispatch is not a commit receipt: the route writes it be
 Both checks also require HTTP 200 and exactly one of each receipt and one implementer start per completion after A is released.
 The driver reports `judged nothing` if it cannot establish a completion or a wait with a peak reading while A is held.
 A checkout that serializes all facts at the pool's gate fails `overlap` with a peak of 1, even though both completions commit after release.
+With tree scopes enabled but without the split, B waits on the project's `core_obligation_tables` row instead and the `overlap` check still fails with a peak of 1.
 
 ## Real parts and stand-ins
 
