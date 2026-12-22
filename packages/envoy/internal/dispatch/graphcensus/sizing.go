@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -108,8 +109,18 @@ type SizingReport struct {
 // tuples and nodes a write of each kind states, where graph_tuples and graph_nodes reach in a
 // year at the rate the database has been written at, and what the block-index reconciliation
 // still owes documents.
+//
+// The sizing migrates nothing (`census --store --sizing`), so it can read a database this build's
+// migrations have not reached, as the release before left it. So the form its document versions
+// are stored in is read once from the catalogue (versions.ReadForm), and each read of a version's
+// text, the replay of the moved parents and the backlog's dates, is written for that form: on a
+// database without the version form's table it is the release before's own SQL.
 func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	report := &SizingReport{}
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	events, err := readEventRates(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -130,7 +141,7 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
 	}
-	kinds, err := readStoreKinds(ctx, tx)
+	kinds, err := readStoreKinds(ctx, tx, form)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +171,7 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		projected.YearBytes = size.Bytes + int64(growth.rowsADay*sizingYearDays)*projected.BytesARow
 		report.Growth = append(report.Growth, projected)
 	}
-	backlog, err := readBlockIndexBacklog(ctx, tx)
+	backlog, err := readBlockIndexBacklog(ctx, tx, form)
 	if err != nil {
 		return nil, err
 	}
