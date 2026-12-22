@@ -187,6 +187,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   turn: ThreadTurn;
   unread: boolean;
 }): ReactNode {
+  const head = useInboxOpenElementTiming();
   return (
     <div
       className={`rounded-lg p-2 text-sm ${surfaceMutedBg}`}
@@ -195,7 +196,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
       data-inbox-thread-unread={unread ? "" : undefined}
     >
       <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
+        <span {...{ elementtiming: head }}>
           <AgentName actor={turn.author} inline />
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
