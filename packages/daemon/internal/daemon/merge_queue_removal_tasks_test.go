@@ -76,7 +76,9 @@ type twoMerges struct {
 }
 
 // seedTwoMerges records, before the boot, one issue standing in stands whose plan holds a and b,
-// each an implementer's step that needs nothing, so each merges by itself (plan.Merging). a runs at
+// each an implementer's step that no task needs, so each merges by itself (plan.Merging), and n,
+// a done implementer's step that a needs, so the plan records needs and is not held for them
+// (record.SinksHold holds a plan of two or more tasks with no needs at all). a runs at
 // aAt, held there where aHeld says so, under its implementer at a step and under the merger's claim
 // at its merge; b stands at its merge, under the merger's claim, its merge run open where bRuns
 // says so and otherwise ended, as an earlier attempt left it. Each task runs on the branch its
@@ -109,13 +111,16 @@ func (r *dequeueRig) seedTwoMerges(t *testing.T, stands phase.Phase, aAt record.
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: now}
 	tasks := []record.PlanTask{
-		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Change a.", State: record.TaskRunning, Place: aAt},
+		{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Change a.", Needs: []string{"n"}, State: record.TaskRunning, Place: aAt},
 		{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Change b.", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}},
+		{Issue: key, Generation: 1, Task: "n", PlanVersion: 1, BlockText: "Change n.", State: record.TaskDone, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation", Agent: claim.RoleAgentName(claim.RoleImplementer)},
 		{Issue: key, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
 			Agent: claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)},
+		{Issue: key, Generation: 1, Task: "n", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
+			Agent: claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber+1)},
 	}
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		open, err := r.records.OpenRuns(ctx, tx, []string{key})

@@ -590,9 +590,9 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
 // (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
-// claim of the worker on the row's role's step as the executor read it when the row ran (the
-// daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
-// claim the delivery reached, which the executor reads before the publish, and 0 for a row that
+// claim the row names, else its role's own (record.ClaimOrOwn). delivered says whether the row was
+// delivered; told is the launch of that claim the delivery reached, which the executor reads
+// before the publish, and 0 for a row that
 // ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
 // has failed or retired or the daemon holds none. It answers whether it sent the ask again.
 //

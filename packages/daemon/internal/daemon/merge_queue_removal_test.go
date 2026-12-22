@@ -427,7 +427,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
-		}, "the record holds pull request")
+		}, "the record holds no pull request")
 	})
 
 	t.Run("a released merger owed news of the approved design is woken only once what changed is recorded", func(t *testing.T) {

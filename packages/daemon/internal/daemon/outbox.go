@@ -3960,41 +3960,6 @@ func (r *outbox) updateAskLeftRound(row record.OutboxRow, payload record.UpdateA
 		"row", row.ID, "issue", row.Issue, "round", payload.Round, "pod", payload.Pod, "current", current, "claim", string(token), "role", payload.Role)
 }
 
-// workerToken is the claim of the worker on role's step of issue as the record holds it at the
-// call, read in a standalone read-only transaction (store.ReadOnly around roleWorkerTx; the API
-// reads the role's open run for a claim named by its issue and role, its workerToken). A step's
-// agent can be a second agent of the role, on its own numbered claim, so the role's own token
-// would reach the wrong agent.
-//
-// Its one caller is mergeQueueRemoval, which reads it while a merge-queue removal row runs, with
-// that row's own issue (record.OutboxRow.Issue), for the merger's step, and delivers the row's
-// message to that claim's Envoy topic (deliverHeld, under notify.RoleTopicPrefix). phaseEnded,
-// hookPrompt and updateAsk publish to the claim their row names, else the role's own token, and
-// roleDecline names the claim its workspace check names, else the role's own token, in the role
-// message of a decline (record.ClaimOrOwn): none of them reads the record for it.
-func (r *outbox) workerToken(ctx context.Context, issue string, role claim.Role) (claim.Token, error) {
-	token, err := store.ReadOnly(ctx, r.pool, "read the claim that works its step", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
-		return roleWorkerTx(ctx, tx, r.records, r.project, issue, role)
-	})
-	if err != nil {
-		return "", fmt.Errorf("the %s of %s: %w", role, issue, err)
-	}
-	return token, nil
-}
-
-// roleWorkerTx is the claim of the agent that works role's step of issue now, in project (a
-// project token, claim.ProjectToken), read in tx from the issue's open runs
-// (record.Store.OpenRuns) by workflow.RoleWorker's rule, which refuses a role whose open runs name
-// two claims, for the daemon's reader that holds an issue's key and no read of its runs: the merge
-// queue's message (workerToken).
-func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project, issue string, role claim.Role) (claim.Token, error) {
-	runs, err := records.OpenRuns(ctx, tx, []string{issue})
-	if err != nil {
-		return "", fmt.Errorf("read the open runs of %s: %w", issue, err)
-	}
-	return workflow.RoleWorker(project, issue, role, runs)
-}
-
 // publishToRole publishes message to topic, the Envoy topic of one claim, the claim the row is for
 // (notify.RoleTopicPrefix and the claim's token), under the row's own key, so a retried row is one
 // delivery. It is updateAsk's publish, with keep: false; each kept role message publishes with

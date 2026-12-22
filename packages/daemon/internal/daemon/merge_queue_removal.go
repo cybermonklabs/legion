@@ -31,15 +31,16 @@ import (
 // of its role prompt reads the pull request merged and goes on to report the merge, and the
 // merge's own event applies it, so no second read is made for it.
 //
-// Each attempt first reads the issue, its tree's root and its pull request record, and finishes
-// the row without reading GitHub once the issue has left merging at the row's head (mergingAt,
-// workflow.MergingAt): nobody would be told of what the read says. Otherwise it reads the pull
-// request once, bounded by issueRead as the per-issue read bounds its own, and logs one line for
-// that read with what it came to. The row's context has no deadline, and a running row renews its
-// lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
-// read that runs out of issueRead is a failed read. A merged answer applies the merge as the
-// webhook's merge would (workflow's merged), at the head and base GitHub answers for, and nothing
-// is sent to the merger. A failed read is read again after the runtime's wait
+// Each attempt first reads the issue, its tree's root, its pull request record and that pull
+// request's task, and finishes the row without reading GitHub once that task has left its merge at
+// the row's head (mergingAt, workflow.MergingAt): nobody would be told of what the read says.
+// Otherwise it reads the pull request once, bounded by issueRead as the per-issue read bounds its
+// own, and logs one line for that read with what it came to. The row's context has no deadline,
+// and a running row renews its lease, so a read GitHub never answered would hold the issue's
+// role-message lane without end; a read that runs out of issueRead is a failed read. A merged
+// answer applies the merge as the webhook's merge would (workflow's merged), at the head and base
+// GitHub answers for, and nothing is sent to the merger. A failed read is read again after the
+// runtime's wait
 // (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
 // (readAgainAfter), as the merge-state ladder
 // reads a state GitHub has not computed yet, up to mergeStateLadderReads attempts in all. The
@@ -47,7 +48,7 @@ import (
 // (record.OutboxRow.Attempts) count an attempt that a database error or a failed apply ended too,
 // so the log names the attempt and not a count of reads. Any other answer, or the failed read of
 // the last attempt, applies intake.MergeQueueReadDone, whose transaction writes the merger's
-// message (record.MergeQueueRemoval) while the issue still merges at that head, Unread when no
+// message (record.MergeQueueRemoval) while the task still merges at that head, Unread when no
 // read succeeded.
 //
 // A read that answered and is no merge first applies what it says about merging the head
@@ -66,15 +67,16 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	at, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
-	if left != "" {
+	if at.Left != "" {
 		r.log.Info("outbox merge-queue read finished: the issue left merging at that head",
-			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", left)
+			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", at.Left)
 		return nil
 	}
+	pr := at.PullRequest
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, failed := r.readPullRequest(bounded, *pr)
@@ -115,10 +117,11 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // mergeQueueRemoval publishes the message of a merge-queue removal row (record.MergeQueueRemoval)
-// to the Envoy topic of the worker on the issue's merger step (workerToken), and to nothing else:
-// the pull request left the merge queue at the row's head, GitHub did not report it merged, and
-// the row carries no reason for the removal, so the merger reads the reason on GitHub and acts on
-// it, as the message says. It stops nothing it reaches, as a hook prompt stops nothing.
+// to the Envoy topic of the merger of the pull request's own task, the claim of that task's open
+// merge run (workflow.MergeAt.Merger), and to nothing else: the pull request left the merge queue
+// at the row's head, GitHub did not report it merged, and the row carries no reason for the
+// removal, so the merger reads the reason on GitHub and acts on it, as the message says. It stops
+// nothing it reaches, as a hook prompt stops nothing.
 //
 // The row is held as an architect's notice is held (notice_exceptions.go, noticeAnswered), not
 // ended as the row of a hook prompt nobody holds is (hookPrompt). That row can end because the
@@ -131,10 +134,13 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // earlier launch, whose stop has not reached the listener, would tell the merger of the new launch
 // nothing.
 //
-// Each attempt first finishes the row undelivered, with one log line naming why, once the issue
-// has left merging at the row's head (mergingAt, the read row's own rule); what follows - a claim
-// that failed or retired, the design gate and the news the merger is owed, the wake and the
-// publish - is deliverHeld's.
+// Each attempt first finishes the row undelivered, with one log line naming why, once the pull
+// request's task has left its merge at the row's head (mergingAt, the read row's own rule). While
+// that task stands at its merge with no merge run open, its merger's start is owed and waits, for
+// the merger's agent while another task's merge holds it, and the row waits for that start: the
+// message is for the merger of that task's merge, never for the session that works another task's
+// merge on the same claim. What follows - a claim that failed or retired, the design gate and the
+// news the merger is owed, the wake and the publish - is deliverHeld's.
 //
 // A merger the design gate holds may not know the gate closed, and woken by this message it could
 // enqueue the pull request again against the gate, which holds the merge; a merger woken before
@@ -146,21 +152,22 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if r.supervisor == nil {
 		return errors.New("merge-queue removal executor has no claim supervisor")
 	}
-	token, err := r.workerToken(ctx, row.Issue, claim.RoleMerger)
+	at, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
-	if err != nil {
-		return err
-	}
-	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "unread", payload.Unread}
-	if left != "" {
-		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
+	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "unread", payload.Unread,
+		"task", at.Task}
+	if at.Left != "" {
+		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", at.Left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+	what := "the merge-queue removal of " + row.Issue
+	if at.Merger == "" {
+		return wait.Errorf("%s waits for the start of task %s's merger: no merge run of that task is open", what, at.Task)
+	}
+	return r.deliverHeld(ctx, row, heldMessage{issue: *at.Issue, phase: phase.Merging, token: at.Merger, role: claim.RoleMerger,
+		what: what, message: payload.Message(row.Issue, at.PullRequest.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
@@ -390,29 +397,27 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 	return end(ctx, false, 0)
 }
 
-// mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
-// the issue, the pull request the record holds for it, and why the workflow no longer works the
-// issue's merging phase at head of pull request number of the repository repoOf names, "" while it
-// does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
-// MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release
-// before, which names none. The read row and the delivery row read it at every attempt, as every
-// fence of a row is read just before the row acts, and through the read the fact between them
-// judges the issue by (workflow's mergeQueueReadDone), so none of the three tells a merger of an
-// issue another of them found gone
-// from merging. An issue the record does not hold has left merging too.
-func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
-	var issue *record.Issue
-	var pr *record.PullRequest
-	var left string
+// mergingAt reads, in one transaction, what a merge-queue row reads of its pull request before it
+// acts (workflow.MergingAt): the issue, the pull request's row, its task and that task's merger,
+// and why the workflow no longer works that task's merge at head of pull request number of the
+// repository repoOf names, "" while it does, repoOf being the row's RepoOf
+// (record.MergeQueueRead.RepoOf, MergeQueueRemoval.RepoOf), which names the issue's own
+// repository for a row of the release before, which names none. The read row and the delivery row
+// read it at every attempt, as every fence of a row is read just before the row acts, and through
+// the read the fact between them judges the pull request by (workflow's mergeQueueReadDone), so
+// none of the three tells a merger of a merge another of them found gone. An issue the record does
+// not hold has left merging too; every answer with no reason holds the issue and the pull request.
+func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (workflow.MergeAt, error) {
+	var at workflow.MergeAt
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
+		at, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err
 	}); err != nil {
-		return record.Issue{}, nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
+		return workflow.MergeAt{}, fmt.Errorf("read the merge of %s's pull request %d: %w", key, number, err)
 	}
-	if issue == nil {
-		return record.Issue{}, nil, "the issue is not recorded", nil
+	if at.Issue == nil {
+		at.Left = "the issue is not recorded"
 	}
-	return *issue, pr, left, nil
+	return at, nil
 }
