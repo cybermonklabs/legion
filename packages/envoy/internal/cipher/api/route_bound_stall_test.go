@@ -61,8 +61,9 @@ const callerMargin = time.Second
 // through mintCall, so no read under the bound takes a reserve off ctx.Deadline() (a
 // clocktest.Fake deadline context reports its parent's deadline, never its own). A row that wires
 // one of those keeps the real clock or reads its deadline from the server's clock.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	// Each row builds a test server and Postgres database of its own and reads only its own

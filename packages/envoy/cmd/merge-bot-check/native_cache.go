@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 )
@@ -137,37 +136,35 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 	if a.Expired {
 		return evidence, fmt.Errorf("artifact %s expired", a.Name)
 	}
-	b, _, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, a.ID), nil)
+	var bepData []byte
+	err := c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+		for _, file := range archive.File {
+			switch file.Name {
+			case "empty-part":
+				evidence.EmptyPart = true
+				continue
+			case "ordinary/bep.json":
+			default:
+				continue
+			}
+			if bepData != nil {
+				return fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+			}
+			reader, err := file.Open()
+			if err != nil {
+				return fmt.Errorf("artifact %s %s is unreadable", a.Name, file.Name)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
+			closeErr := reader.Close()
+			if readErr != nil || closeErr != nil || len(data) > inputLimit {
+				return fmt.Errorf("artifact %s %s is unreadable or too large", a.Name, file.Name)
+			}
+			bepData = data
+		}
+		return nil
+	})
 	if err != nil {
 		return evidence, err
-	}
-	archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-	if err != nil {
-		return evidence, fmt.Errorf("artifact %s is unreadable", a.Name)
-	}
-	var bepData []byte
-	for _, file := range archive.File {
-		switch file.Name {
-		case "empty-part":
-			evidence.EmptyPart = true
-			continue
-		case "ordinary/bep.json":
-		default:
-			continue
-		}
-		if bepData != nil {
-			return evidence, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
-		}
-		reader, err := file.Open()
-		if err != nil {
-			return evidence, fmt.Errorf("artifact %s %s is unreadable", a.Name, file.Name)
-		}
-		data, readErr := io.ReadAll(io.LimitReader(reader, inputLimit+1))
-		closeErr := reader.Close()
-		if readErr != nil || closeErr != nil || len(data) > inputLimit {
-			return evidence, fmt.Errorf("artifact %s %s is unreadable or too large", a.Name, file.Name)
-		}
-		bepData = data
 	}
 	if bepData == nil {
 		if evidence.EmptyPart {
