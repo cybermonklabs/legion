@@ -1,7 +1,6 @@
 package record
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -76,12 +75,13 @@ func TestSubWorkflowReadinessQueuesAReplacementInTheWritersTransaction(t *testin
 		assertSnapshot(tx, 2, ready)
 	})
 	assertSnapshot(st.Pool(), 2, ready)
-	tx, err := st.Pool().Begin(ctx)
-	must(t, err)
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	must(t, records.DeleteTasks(ctx, tx, parent.Key, parent.Generation, []string{"bound"}))
-	must(t, records.QueueSubWorkflowState(ctx, tx, parent, planGivenAt))
-	assertSnapshot(tx, 3, "null")
-	must(t, tx.Rollback(ctx))
+	inTx(t, st, func(tx pgx.Tx) {
+		rolledBack, err := tx.Begin(ctx)
+		must(t, err)
+		must(t, records.DeleteTasks(ctx, rolledBack, parent.Key, parent.Generation, []string{"bound"}))
+		must(t, records.QueueSubWorkflowState(ctx, rolledBack, parent, planGivenAt))
+		assertSnapshot(rolledBack, 3, "null")
+		must(t, rolledBack.Rollback(ctx))
+	})
 	assertSnapshot(st.Pool(), 2, ready)
 }
