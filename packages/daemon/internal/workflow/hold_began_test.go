@@ -7,10 +7,45 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// The engine's move into held keeps when the hold began (record.Hold.Since), the time the slots
+// reading dates a held holder's stopped time by. A failed claim no longer holds the task, so the
+// owner's stop makes the hold. A second report of the same dead claim must leave that time alone.
+// A hold written by hand, as an earlier daemon wrote every hold, carries no time.
+func TestTheMoveIntoHeldKeepsWhenTheHoldBegan(t *testing.T) {
+	t.Parallel()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	pool, root := implementingRoot(t, engine)
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-209", Project: "LEGION", Title: "held by hand", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
+		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
+	began := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
+	apply := applyFacts(t, pool, engine)
+	failure := intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut}
+
+	apply("implementer-failed", failure)
+	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
+		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+	}
+	held := storedIssue(t, pool, root.Key)
+	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing || held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
+		t.Fatalf("the held issue reads %s with hold %+v, want held from %s with its hold begun at the engine's %s",
+			held.Phase, held.Hold, phase.Implementing, began.Format(time.RFC3339))
+	}
+	clockReads(engine, began.Add(time.Hour))
+	apply("implementer-failed-again", failure)
+	if again := storedIssue(t, pool, root.Key); again.Hold == nil || again.Hold.Since == nil || !again.Hold.Since.Equal(began) {
+		t.Fatalf("a second report of the dead claim left the hold %+v, want the moment it began kept", again.Hold)
+	}
+	if byHand := storedIssue(t, pool, "LEGION-209"); byHand.Hold == nil || byHand.Hold.Since != nil {
+		t.Fatalf("the hold written by hand reads %+v, want it with no time", byHand.Hold)
+	}
+}
 
 // Every move of an issue into held from a phase that is not held dates its hold at the engine's
 // clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a

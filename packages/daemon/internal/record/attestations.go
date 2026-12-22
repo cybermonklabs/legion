@@ -215,8 +215,10 @@ func (t PlanTask) CarriedUnmerged() bool {
 	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
-// CompletionInputs starts with the join the implementing task worked on, or the latest join
-// inputs for a task that only attests. For each task this step attests, it uses its latest passed head.
+// CompletionInputs starts with the join the implementing task worked on, until an ancestry read
+// of its passed head replaces that snapshot with the inputs the head contains. A task that only
+// attests starts from the latest join inputs. For each task this step attests, it uses its latest
+// passed head.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {

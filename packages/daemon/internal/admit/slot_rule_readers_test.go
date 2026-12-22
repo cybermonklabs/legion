@@ -913,7 +913,7 @@ func openChild(t *testing.T, pool *pgxpool.Pool, key, parent string) {
 func releaseForWaitAt(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, at); err != nil {
+		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, at, false); err != nil {
 			t.Fatalf("release the slot of %s for a wait: %v", key, err)
 		}
 	})

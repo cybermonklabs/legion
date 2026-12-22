@@ -237,7 +237,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 			if _, waits := facts.Waits[slot.Issue]; !waits {
 				continue
 			}
-			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)); err != nil {
+			if err := store.ReleaseSlotForWait(scoped, tx, slot.Issue, time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC), false); err != nil {
 				t.Fatalf("release the slot of %s for what it waits on: %v", slot.Issue, err)
 			}
 		}
