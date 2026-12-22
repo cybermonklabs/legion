@@ -297,8 +297,8 @@ def lastReport (s : State) (t : Task) : Handoff :=
 def ciTell (st : Stepping) (place : Int64) (t : Task) (why : String) : Stepping :=
   let (step, ok) := stepAt t place
   if !ok then st else
-    (emit st { (default : Effect) with kind := EffectTell,
-      tell := { claim := claimOf st.s t place, role := step.role, task := t.id, why } }).2
+    let tell : Tell := { claim := claimOf st.s t place, role := step.role, task := t.id, why }
+    (emit st { (default : Effect) with kind := EffectTell, tell }).2
 
 /-- Go's `strings.TrimSpace` removes Unicode White_Space at both ends. -/
 private def goTrimSpace (s : String) : String :=
@@ -321,9 +321,13 @@ def ciBrief (t : Task) (head : String) (checks : List String) : String :=
 def ciOwner (st : Stepping) (t : Task) (head check : String) : Stepping :=
   let mark := ciMark st.s t ToldCIFailure head check
   if st.s.told.contains mark then st else
-    (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with kind := EffectNotice,
-      notice := { (default : Notice) with to := st.s.owner, kind := NoticeCIFailed, task := t.id, place := t.«at»,
-        why := ciBrief t head [check] } }).2
+    let notice : Notice := { (default : Notice) with
+      to := st.s.owner
+      kind := NoticeCIFailed
+      task := t.id
+      place := t.«at»
+      why := ciBrief t head [check] }
+    (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with kind := EffectNotice, notice }).2
 
 /-- `ci_fix.go:394-402`: start with `enter` and mark the new start effects only. -/
 def enterCI (st : Stepping) (t : Task) (movedBack : Bool) (reason : String) : Stepping :=
@@ -379,17 +383,32 @@ def addFixChecks (st : Stepping) (ti : Nat) (f : CIFix) (t : Task) (failed : Lis
   let step := (stepAt t f.place).1
   if agentRunning st.s "" (agentOfStep step f.claim) then return st
   let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
-  let run : Run := { (default : Run) with task := t.id, place := f.place, role := step.role, claim := f.claim,
-    entry, phase := step.phase, given := true }
-  st := { st with s.runs := putRun st.s.runs run,
+  let run : Run := { (default : Run) with
+    task := t.id
+    place := f.place
+    role := step.role
+    claim := f.claim
+    entry
+    phase := step.phase
+    given := true }
+  st := { st with
+    s.runs := putRun st.s.runs run
     s.tasks := putTask st.s.tasks ti { t with ciFix := some { next with entry } } }
   st := rememberRunningAgent st { (default : Task) with id := t.id, «at» := f.place } step f.claim
-  return owe st EffectOweTask { (default : Owe) with claim := f.claim, role := step.role, task := t.id,
-    place := f.place, entry, phase := step.phase, fixHead := f.head, fixChecks := next.checks,
-    reason := ciBrief t f.head next.checks ++
-      " Use the task's working copy at this head. Read the job log. Fix failures caused by this change. Push a repair to the task branch. " ++
-      "For a failure outside the change, push nothing. Record that failure before a rerun. Rerun the job at most once at this head." ++
-      ciReportText next.stepReport }
+  let reason := ciBrief t f.head next.checks ++
+    " Use the task's working copy at this head. Read the job log. Fix failures caused by this change. Push a repair to the task branch. " ++
+    "For a failure outside the change, push nothing. Record that failure before a rerun. Rerun the job at most once at this head." ++
+    ciReportText next.stepReport
+  return owe st EffectOweTask { (default : Owe) with
+    claim := f.claim
+    role := step.role
+    task := t.id
+    place := f.place
+    entry
+    phase := step.phase
+    fixHead := f.head
+    fixChecks := next.checks
+    reason }
 
 /-- `ci_fix.go:167-173,192-199`: tell the worker each ended failure once for this entry and head. -/
 def tellCIStepFailures (st : Stepping) (t : Task) (head : String) (place entry : Int64) (failed : List String) :
@@ -557,17 +576,30 @@ def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (r : Report) : Option Step
   if !CIFix.runsAt t.ciFix f.place r.entry || r.entry != f.entry || r.claim != f.claim ||
       (stepAt t f.place).1.role != r.role then return none
   let head := ([r.commit, ciHead t, f.head].find? (· != "")).getD ""
-  let report : Handoff := { (default : Handoff) with role := r.role, summary := r.summary, body := r.body,
-    head, verdict := r.verdict, version := r.version, session := r.session }
+  let report : Handoff := { (default : Handoff) with
+    role := r.role
+    summary := r.summary
+    body := r.body
+    head
+    verdict := r.verdict
+    version := r.version
+    session := r.session }
   let mut next := { f with endHead := head, report }
   let mut result := ResultPassed
   if r.verdict == VerdictFail then
     result := ResultFailed
     next := { next with returnTo := earlierCIPlace f.returnTo (if r.returnTo == 0 then f.place else r.returnTo) }
   let mut st := closeOwed (spend st r) (fun o => o.task == t.id && o.place == f.place && o.entry == f.entry) Core.Advanced
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := { (default : StepRecord) with
-    task := t.id, place := f.place, role := r.role, claim := r.claim, entry := f.entry, result,
-    record := r.record, commit := head } }).2
+  let step : StepRecord := { (default : StepRecord) with
+    task := t.id
+    place := f.place
+    role := r.role
+    claim := r.claim
+    entry := f.entry
+    result
+    record := r.record
+    commit := head }
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step }).2
   if st.s.runningAgentsKnown then
     if let some i := st.s.runningAgents.findIdx? (fun a => a.task == t.id && a.place == f.place) then
       st := { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
@@ -1112,9 +1144,15 @@ def ciMergeReturn (st : Stepping) (w : TestingWait) : Stepping := Id.run do
   let told := (ciFailures st.s t ++ [""]).foldl (fun marks check =>
     putTold marks (ciMark st.s t ToldCIAttester w.tested check)) st.s.told
   let st := mootOwed { st with s.told := told } (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-  let st := (emit st { (default : Effect) with kind := EffectEndStep, step := { (default : StepRecord) with
-    task := t.id, place := t.«at», role := Merger, claim := entry.claim, entry := entry.entry, result := ResultFailed,
-    commit := w.tested } }).2
+  let step : StepRecord := { (default : StepRecord) with
+    task := t.id
+    place := t.«at»
+    role := Merger
+    claim := entry.claim
+    entry := entry.entry
+    result := ResultFailed
+    commit := w.tested }
+  let st := (emit st { (default : Effect) with kind := EffectEndStep, step }).2
   return wakeCIAttester st ti t place (s!"Task {t.id} cannot merge at {w.tested}: {w.reason}. Investigate and name only the affected inputs in a failed attestation.")
 
 /-- `ci_fix.go:313-319`. -/
@@ -1131,8 +1169,15 @@ def ciReviewResult (st : Stepping) (task : String) : Stepping := Id.run do
   let row := rowAt st.s.rows t.id t.«at» Reviewer
   if row.completed == 0 || row.decision.state == "" || row.decision.head != ciReviewHead f.head f.endHead (ciHead t) then
     return st
-  let report : Handoff := { word := (handoffOf Reviewing).1, role := row.role, version := row.version,
-    session := row.session, head := row.commit, summary := row.summary, body := row.report, verdict := row.verdict }
+  let report : Handoff := {
+    word := (handoffOf Reviewing).1
+    role := row.role
+    version := row.version
+    session := row.session
+    head := row.commit
+    summary := row.summary
+    body := row.report
+    verdict := row.verdict }
   let entry := (entryRun st.s.runs t.id t.«at» Reviewer).1
   let (ended, worked) := endingOf st.s t Reviewing row entry
   if row.decision.state == DecisionApproved then
@@ -1167,10 +1212,16 @@ def ciMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping :
       continue
     let body := s!"Task {t.id} reported a CI failure of input {id}, which is already on main." ++
       ciReportText { (default : Handoff) with role := r.role, summary := r.summary, body := r.body }
-    st := (emit st { (default : Effect) with kind := EffectCIMergedDefect,
-      message := { (default : Message) with role := r.role, body }, step := { (default : StepRecord) with commit := r.commit } }).2
-    st := (emit st { (default : Effect) with kind := EffectNotice,
-      notice := { (default : Notice) with to := st.s.owner, kind := "defect-reported", task := t.id, place := t.«at», why := body } }).2
+    let message : Message := { (default : Message) with role := r.role, body }
+    let step : StepRecord := { (default : StepRecord) with commit := r.commit }
+    st := (emit st { (default : Effect) with kind := EffectCIMergedDefect, message, step }).2
+    let notice : Notice := { (default : Notice) with
+      to := st.s.owner
+      kind := "defect-reported"
+      task := t.id
+      place := t.«at»
+      why := body }
+    st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
   return (all, st)
 
 /-- Go's `testingEvent` (`testing.go`) up to its drop: each task's step (`testingEventStep`) in task order, and the
