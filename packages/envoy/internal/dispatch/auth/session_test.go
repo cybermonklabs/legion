@@ -50,6 +50,16 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 	}
 }
 
+func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
+	t.Parallel()
+	expiry := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	value := signedCookie("sami@example.com", 7, expiry.UnixMilli(), "signing-key")
+	session, ok := VerifySession(value, testKeys)
+	if !ok || !session.Expires.Equal(expiry) {
+		t.Fatalf("verify returned expiry %v, valid %t; want %v", session.Expires, ok, expiry)
+	}
+}
+
 // An email holds the characters the payload's separators and a cookie value cannot: dots, a plus,
 // an at sign. The cookie carries any of them back unchanged.
 func TestSessionCookieRoundTripsAnyEmail(t *testing.T) {
