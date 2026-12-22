@@ -404,7 +404,7 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	// Both roles keep each join's right side as a view writes it (the timeline migration's ALTER
 	// ROLE) and read with the query condition cache off (the reader query condition cache
-	// migration's, INFRA-9398), from the role, with no setting on the query, and both migrations
+	// migration's), from the role, with no setting on the query, and both migrations
 	// kept the limits above. The control is the admin login, which holds neither role and reads
 	// ClickHouse's defaults.
 	const roleSettings = "SELECT getSetting('query_plan_join_swap_table'), getSetting('use_query_condition_cache')"
