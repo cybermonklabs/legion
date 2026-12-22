@@ -701,6 +701,45 @@ func TestLegionIssueHTTPAndLiveHidePrivateIssue(t *testing.T) {
 	}
 }
 
+func TestLegionIssueLiveRefusesMissingAndHiddenBeforeResume(t *testing.T) {
+	t.Parallel()
+	rig := newHubRig(t, nil)
+	issue := createInteractionIssue(t, rig.handler, "VAULT", "Private issue", "Private issue notes")
+	seedExec(t, rig.database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	for _, key := range []string{issue.Key, "VAULT-999"} {
+		for _, probe := range []struct {
+			name   string
+			resume *DeliveryLiveResume
+		}{
+			{"valid frame", nil},
+			{"bad resume", &DeliveryLiveResume{Seq: "not a sequence"}},
+		} {
+			t.Run(key+"/"+probe.name, func(t *testing.T) {
+				conn := newFakeLiveConn()
+				frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
+				frame.caller = model.BrowserActor("bob")
+				frame.Resume = probe.resume
+				if rig.hub.Subscribe(conn, frame) {
+					t.Error("the hub admitted an unseen issue")
+				}
+				refusal := conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+				if want := "no issue " + key; refusal.Message != want {
+					t.Errorf("refusal was %q, want %q", refusal.Message, want)
+				}
+				rig.hub.mu.Lock()
+				var retained bool
+				if generation := rig.hub.generation; generation != nil {
+					retained = generation.conns[conn][legionIssueSub] != nil
+				}
+				rig.hub.mu.Unlock()
+				if retained {
+					t.Error("the hub retained a subscription for an unseen issue")
+				}
+			})
+		}
+	}
+}
+
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an
 // issue of a project with a daemon, which the daemon does not record yet, is answered a snapshot
 // that is configured with a null state, and a delta with the state once a phase row and its notify

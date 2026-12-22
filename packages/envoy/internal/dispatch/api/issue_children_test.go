@@ -282,6 +282,66 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 }
 
+func TestIssueChildrenHidePrivateBlockerDetails(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	root := createInteractionIssue(t, handler, "OPEN", "Public parent", "Parent notes")
+	private := createInteractionIssue(t, handler, "VAULT", "Private blocker title", "Private notes")
+	post := func(body map[string]any) model.Issue {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue: %d %s", response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	public := post(map[string]any{"project": "OPEN", "title": "Public blocker title"})
+	child := post(map[string]any{"project": "OPEN", "title": "Public child", "parent": root.Key,
+		"blocked_by": []string{private.Key, public.Key}})
+	seedExec(t, database, "make blocker project private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	privateRow := readTestIssue(t, handler, private.Key)
+	visible := model.IssueBlocker{Key: public.Key, Title: "Public blocker title", Status: public.Status}
+	hidden := model.IssueBlocker{Key: private.Key, Title: "Private blocker title", Status: privateRow.Status}
+	cut := databaseCut(t, database)
+	v1 := "/api/v1/issues/" + root.Key
+	v2 := "/api/v2/issues/" + root.Key + "?include=children"
+	for _, path := range []string{v1, withAsOf(t, v1, cut), v2} {
+		for _, viewer := range []struct {
+			login string
+			want  []model.IssueBlocker
+		}{
+			{"alice", []model.IssueBlocker{visible, hidden}},
+			{"bob", []model.IssueBlocker{visible}},
+		} {
+			t.Run(path+"/"+viewer.login, func(t *testing.T) {
+				response := dispatchRequest(t, handler, http.MethodGet, path, nil, viewer.login)
+				if response.Code != http.StatusOK {
+					t.Fatalf("read issue: %d %s", response.Code, response.Body.String())
+				}
+				got := decodeBody[struct {
+					Children []model.IssueChild `json:"children"`
+				}](t, response).Children
+				if len(got) != 1 || got[0].Key != child.Key {
+					t.Fatalf("children = %+v, want only %s", got, child.Key)
+				}
+				if want := []string{public.Key, private.Key}; !slices.Equal(got[0].Needs, want) {
+					t.Errorf("child needs = %v, want %v", got[0].Needs, want)
+				}
+				if !slices.Equal(got[0].Blockers, viewer.want) {
+					t.Errorf("child blocker details = %+v, want %+v", got[0].Blockers, viewer.want)
+				}
+			})
+		}
+	}
+	// V2 detail has no historical contract; the historical child statement is exercised via V1.
+	for _, login := range []string{"alice", "bob"} {
+		response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, v2, cut), nil, login)
+		if response.Code != http.StatusBadRequest || strings.Contains(response.Body.String(), hidden.Title) {
+			t.Errorf("v2 historical read as %s: %d %s, want a refusal without blocker details", login, response.Code, response.Body.String())
+		}
+	}
+}
+
 // readIssueChildren is the children of key's issue read.
 func readIssueChildren(t *testing.T, handler http.Handler, key string) []model.IssueChild {
 	t.Helper()
