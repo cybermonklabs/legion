@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// obsoleteHoldsVersion is the version of 20261221162813_obsolete_holds, whose header carries the
+// obsoleteHoldsVersion is the version of 20261222065143_obsolete_holds, whose header carries the
 // way back to the release before a step's return to itself became a move (phase.SameStepPhases).
-const obsoleteHoldsVersion = 20261221162813
+const obsoleteHoldsVersion = 20261222065143
 
 // movePairBeforeSameStep is the preceding release's phase.IsMovePair, which its
 // validateOutboxPayload holds a hook prompt's move to: two different phases of its line or step,
@@ -30,7 +30,7 @@ func movePairBeforeSameStep(from, to phase.Phase) bool {
 	return onLine(from) && onLine(to) && (from != to || from == phase.Step)
 }
 
-// The way back of 20261221162813_obsolete_holds deletes each queued hook prompt of a step's return
+// The way back of 20261222065143_obsolete_holds deletes each queued hook prompt of a step's return
 // to itself, which this release queues and the preceding release refuses at every attempt
 // (movePairBeforeSameStep): implementing-implementing, testing-testing and reviewing-reviewing,
 // one that a stopped daemon still leased among them. Every other row stays as it was: a hook

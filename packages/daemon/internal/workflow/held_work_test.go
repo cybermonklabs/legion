@@ -17,7 +17,7 @@ import (
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
 // from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
 // open issue beneath it in place of its retro as a release before this one held it
-// (record.HoldForChildren, which store migration 20261221162813_obsolete_holds turns into a wait on
+// (record.HoldForChildren, which store migration 20261222065143_obsolete_holds turns into a wait on
 // the children), and the twin of each, an issue on today's plan (seedAt) standing in the phase that
 // hold is from, which each path resumes as today. The twins are the control: a path that gave no
 // issue work would pass the held ones too.

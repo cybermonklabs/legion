@@ -115,7 +115,7 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // LEGION-198, root_merge_read; verifying's close_waits is LEGION-307's, below). Beside them stands
 // a parent an earlier release held before its retro for the child at work beneath it (LEGION-195
 // over LEGION-196, hold reason children), which no word of the ladder names now: store migration
-// 20261221162813_obsolete_holds releases such a hold, and the ladder reads what is left as any
+// 20261222065143_obsolete_holds releases such a hold, and the ladder reads what is left as any
 // other hold (record.HeldReasonOf). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a

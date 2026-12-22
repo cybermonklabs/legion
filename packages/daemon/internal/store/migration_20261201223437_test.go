@@ -210,7 +210,7 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 		t.Fatalf("writing verifying before the migration = %v, want issues_phase_check to refuse it", err)
 	}
 
-	// The rows are read before 20261221162813_obsolete_holds, which releases LEGION-314's hold from
+	// The rows are read before 20261222065143_obsolete_holds, which releases LEGION-314's hold from
 	// implementing as it releases every hold no writer of this release takes; every migration
 	// between, which adds the columns read below, runs.
 	migrateThrough(t, store, obsoleteHoldsVersion-1)
