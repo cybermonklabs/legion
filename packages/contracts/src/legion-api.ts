@@ -3987,7 +3987,10 @@ export const LegionOperatorPodReleaseConfirmationRequest = z.strictObject({
  * all (`BASIS_INCOMPLETE`), and the daemon checks the basis against what Dispatch shows before it
  * records anything, refusing one it cannot take with a code that names what Dispatch shows
  * (`BASIS_*`, `ROOT_VERSION_NOT_LATEST`, `ROOT_CHANGES_REQUESTED`, `VIEW_*`, `REASON_INVALID`,
- * `REASON_HOLDS_DECISION_BLOCK`). */
+ * `REASON_HOLDS_DECISION_BLOCK`). Since entry 20261221072851 (gate-blocks-from-dispatch), it reads
+ * each version's requirements and checks from Dispatch's read of it with its blocks, and refuses a
+ * version Dispatch gives without them (`BLOCKS_UNREADABLE`) or serves as a stored file's bytes
+ * (`VERSION_STORED_FILE`). */
 export const LegionGateRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
@@ -4502,6 +4505,12 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
+    // The summary names each claim of an issue by its `role`, which it reads off the issue's
+    // `claims{}`. The project release's `result` has `claims` too, and the census matches a read
+    // by the field's name under its parent's, so that read is read as one of the release claim's
+    // `role` as well, which is why this set names it; no plugin code reads the release, and the
+    // release claim keeps the field optional all the same.
+    "projectRelease.result.claims[].role",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
   LegionHealthResponse: ["project"],

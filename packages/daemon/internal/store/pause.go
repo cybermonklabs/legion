@@ -10,9 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The records of a project's pause (dispatch://INFRA-3759, decision 2 of its plan): each pause
@@ -147,7 +146,7 @@ type PauseRequest struct {
 }
 
 // Pause is the pause's one transaction (decision 3 of dispatch://INFRA-3759). It takes the
-// daemon's fact serializer first (treelifecycle.Serialize), as ReleaseIdleIssue does, so a pause
+// project barrier exclusive first (TransactScoped), as ReleaseIdleIssue does, so a pause
 // and a fact's writes never interleave. It refuses a second open pause with an
 // *AlreadyPausedError naming the pause that stands, and a pause while a project release of the
 // project runs with a *ProjectReleasingError naming that release (runningProjectReleaseTx; the
@@ -173,11 +172,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	}
 	var pause Pause
 	var stops []PauseStopClaim
-	err = Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, s.pool, "pause", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pause, stops = Pause{}, nil
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
 		standing, open, err := readOpenPause(ctx, tx, req.Project, "")
 		if err != nil {
 			return err
@@ -359,7 +355,7 @@ type Resumed struct {
 }
 
 // Resume is the resume's one transaction (decision 22 of dispatch://INFRA-3759). It takes no
-// treelifecycle.Serialize (decision 13). It locks the project's open pause row for update, which
+// project barrier (decision 13). It locks the project's open pause row for update, which
 // waits for every stop transaction that holds that row for share (LockPauseTx), and refuses with
 // a *NotPausedError when no pause is open. It marks each outbox row the pause holds with the pause
 // (req.MarkHeld), ends the pause with who ended it, deletes the pause's `pause_stop` outbox rows
