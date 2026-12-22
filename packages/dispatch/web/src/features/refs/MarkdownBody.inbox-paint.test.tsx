@@ -291,6 +291,48 @@ test("a preserving body selected again keeps the blocks it swapped in, and its r
   }
 });
 
+test("after a reselection, a preserving body's edit that unticks its task shows it unticked and keeps its snippet's figure", async () => {
+  const route = spyOn(api, "getGitHubSnippet").mockResolvedValue(notes());
+  // A nested list larger than a batch, so the reselection fills the task item's own shell in place.
+  // Drawn from its Markdown, whose parses mint block ids the reconciler leaves out of its
+  // comparison, so a block the edit leaves alone compares equal.
+  const nested = "  - x\n".repeat(300);
+  const source = (box: " " | "x") => `- [${box}] Done\n\n${nested}\n[notes.txt](${LINK})`;
+  const draw = (generation: string, box: " " | "x") => (
+    <Selected generation={generation}>
+      <MarkdownBody markdown={source(box)} preservePaintedNodes taskComments={WHOLE_TEXT} />
+    </Selected>
+  );
+  const prefix = inboxOpenPrefix("2", "thread-1");
+  const view = render(draw("1", " "));
+  try {
+    const body = bodyOf(view.container);
+    const item = () => body.querySelector('li[data-item-type="task"]');
+    const box = () => item()?.querySelector<HTMLInputElement>("input[data-markdown-task-checkbox]");
+    const figure = () => body.querySelector("figure[data-github-snippet]");
+    await waitFor(() => expect(figure()).not.toBeNull());
+    view.rerender(draw("2", "x"));
+    // The item's own shell keeps its tag (`takeAttributes`); its paragraph is built anew.
+    await waitFor(() =>
+      expect(item()?.querySelector("p")?.getAttribute("elementtiming")).toStartWith(prefix)
+    );
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    await waitFor(() => expect(figure()).not.toBeNull());
+    expect(box()?.checked).toBe(true);
+    const drawn = figure();
+    view.rerender(draw("2", " "));
+    await waitFor(() => expect(body).not.toHaveAttribute("data-markdown-pending"));
+    expect({
+      box: box()?.checked,
+      figure: figure() === drawn,
+      item: item()?.getAttribute("data-checked"),
+    }).toEqual({ box: false, figure: true, item: "false" });
+  } finally {
+    view.unmount();
+    route.mockRestore();
+  }
+});
+
 test("a held body selected again builds its picture without its source until the hold ends", async () => {
   const src = "https://example.test/held-picture.png";
   const markdown = `![Held picture](${src})`;

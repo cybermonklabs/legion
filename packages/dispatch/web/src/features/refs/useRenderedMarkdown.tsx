@@ -58,6 +58,8 @@ import {
   type PaintOutlet,
   type PaintOutlets,
   reconcileMarkdown,
+  rememberAs,
+  rememberSubtree,
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
@@ -596,16 +598,18 @@ function takeAttributes(shell: Element, built: Element): () => void {
  * batch a task: each new block goes in where its counterpart stands, which comes out in the same
  * task, so no frame shows fewer blocks than before or a block twice. A block container larger
  * than a batch is filled the same way (`opensForAttach`), in its counterpart's shell, as
- * `element` itself is, which takes its attributes but its own tag (`takeAttributes`): so a list
- * shows as one list at every task end, each item at its own number, and a list item holding a
- * nested list stays the one item it was. A table goes in as a shell of its own beside its
- * counterpart, whose sideways offset it takes at the end of each task that fills it, and so does
- * a container of another kind than its counterpart; such a shell goes in with its first block, so
- * no frame shows it empty. A text holder goes in whole, with the new paint's tag, in a task of its
- * own where it holds more than a batch, with the shells it leads (`leadsWithWholeHolder`), and so
- * does a portal's outlet (`outlets`), whose children React mounted and removes from it itself.
- * Each new block takes the sideways offsets of the one it replaces. A swap a newer paint
- * interrupts undoes every step, so the element shows what it showed before.
+ * `element` itself is, which takes its attributes but its own tag (`takeAttributes`), and what the
+ * reconciler remembers of them (`rememberAs`): so a list shows as one list at every task end, each
+ * item at its own number, a list item holding a nested list stays the one item it was, and a
+ * preserving body's next paint reads the shell as the paint that built it. A table goes in as a
+ * shell of its own beside its counterpart, whose sideways offset it takes at the end of each task
+ * that fills it, and so does a container of another kind than its counterpart; such a shell goes
+ * in with its first block, so no frame shows it empty. A text holder goes in whole, with the new
+ * paint's tag, in a task of its own where it holds more than a batch, with the shells it leads
+ * (`leadsWithWholeHolder`), and so does a portal's outlet (`outlets`), whose children React
+ * mounted and removes from it itself. Each new block takes the sideways offsets of the one it
+ * replaces. A swap a newer paint interrupts undoes every step, so the element shows what it showed
+ * before.
  */
 function* swapInBlocks(
   element: HTMLElement,
@@ -644,6 +648,7 @@ function* swapInBlocks(
           !next.matches(PAINTED_SCROLLERS);
         if (inPlace) {
           undo.push(takeAttributes(prior, next));
+          undo.push(rememberAs(prior, next));
           yield* swap(prior, [...prior.childNodes], [...next.childNodes], beforePage);
           filled = true;
         } else if (opens) {
@@ -1251,7 +1256,11 @@ export function useRenderedMarkdown(
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
       // A paint for a new identifier draws the same diagrams again, a reselection's once its
       // blocks are on the page: each source the blocks shown wait on is held until then.
-      if (painted.current !== undefined && shownTiming.current !== inboxOpenTiming) {
+      if (
+        inboxOpenTiming !== undefined &&
+        painted.current !== undefined &&
+        shownTiming.current !== inboxOpenTiming
+      ) {
         heldDiagrams.current ??= holdMermaidDrawings(element);
       }
       drawing.current?.();
@@ -1384,6 +1393,7 @@ export function useRenderedMarkdown(
       // tagged anew, and swaps it in. A preserving body does too, since its reconciler would keep
       // the holders tagged with the identifier before.
       if (
+        inboxOpenTiming !== undefined &&
         buildInSlices !== undefined &&
         painted.current !== undefined &&
         shownTiming.current !== inboxOpenTiming
@@ -1402,7 +1412,12 @@ export function useRenderedMarkdown(
           try {
             const built = yield* buildInSlices(parsed, paintEngine, taskComments, inboxOpenTiming);
             beforeAttach?.(built);
-            rebuilt = prepare(built);
+            rebuilt = readyPortals(built);
+            // A preserving body's next paint reconciles with these nodes, so their authored
+            // attributes are remembered as an attach remembers them, before portals and add-ons
+            // write into them.
+            if (retained !== undefined) rememberSubtree(built);
+            stage(rebuilt);
             // Its portals are on the new blocks by the next task: React renders them at the end
             // of the commit that set them, or `stage` rendered them already.
             yield "page";
