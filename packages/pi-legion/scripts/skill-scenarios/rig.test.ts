@@ -19,7 +19,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -85,6 +85,8 @@ function systemMountSources() {
   }
   return sources;
 }
+
+const realJq = hostTool("jq");
 
 // The file's work directory, the operator's home its probes must not reach, and the environment
 // and cwd its children run with (rig-test-fixtures.ts says why each is as it is).
@@ -2268,10 +2270,10 @@ describe("launch_request", () => {
   // machine reads it: launch_request once handed it to jq as `--arg nats`. A stand-in jq first on
   // PATH records every argument and runs the real one.
   test("the batch's NATS URL reaches the launch request through jq's environment, never an argument", () => {
+    if (realJq === null) throw new Error("launch_request needs jq");
     const R = freshDir("launch-request");
     const bin = freshDir("launch-request-bin");
     const argvLog = path.join(R, "argv.log");
-    const realJq = Bun.which("jq", { PATH: callerPath });
     writeFileSync(
       path.join(bin, "jq"),
       `#!/bin/sh\nprintf '%s\n' "$@" >>${JSON.stringify(argvLog)}\nexec ${JSON.stringify(realJq)} "$@"\n`,
@@ -4252,6 +4254,7 @@ notice() {
   { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
   jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
   if jq -e .notice "$plan" >/dev/null; then notice; fi) &
+turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
   case $(jq -r .type <<<"$line") in
@@ -4259,8 +4262,13 @@ while IFS= read -r line; do
     if [ -e "$run/fake-omp.streaming" ]; then
       jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: false}'
     else
-      jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
-      turn &
+      if [ "$turn_before_prompt_reply" = true ]; then
+        turn
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+      else
+        jq -cn --arg id "$id" '{type: "response", id: $id, command: "prompt", success: true}'
+        turn &
+      fi
     fi
     ;;
   get_state)
@@ -4281,6 +4289,8 @@ interface FakeOmpPlan {
    * the claim has armed (`next`, its nextReminderAt), where it has one. */
   reports?: { running: boolean; next?: string }[];
   turnSeconds?: number;
+  /** A diagnosis test can require the activity report to be recorded before prompt returns. */
+  turnBeforePromptReply?: boolean;
   /** How many reminders of Legion's the session's transcript holds. */
   reminders?: number;
   /** A turn a notice starts once the claim is ready: the tenth of a second it makes the case's
@@ -4638,7 +4648,7 @@ describe("launch_rpc", () => {
     ] as const) {
       const ran = rpcRun(
         name,
-        { reports: [{ running: false, next }], reminders: 2 },
+        { reports: [{ running: false, next }], reminders: 2, turnBeforePromptReply: true },
         ["The question.\n"],
         {},
         { bound: 2, sessions }

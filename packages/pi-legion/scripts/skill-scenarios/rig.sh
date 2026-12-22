@@ -4274,8 +4274,19 @@ label_tree_apply() {
   revert) git -C "$tree" -c rerere.enabled=false revert --no-commit -- "$commit" ;;
   patch) git -C "$tree" apply "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
   unpatch) git -C "$tree" apply -R "$rig_files/$(jq -r .patchFile <<<"$2")" ;;
-  drop) label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" "" ;;
-  replace) label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")" ;;
+  drop | replace)
+    # A file the tree does not hold fails here by name: label_tree_text's reader would fail with a
+    # stack trace, whose last line, the one cmd_label_tree reports, names no file.
+    [ -f "$tree/$path" ] || {
+      echo "the label tree holds no file $path" >&2
+      return 1
+    }
+    if [ "$kind" = drop ]; then
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .textFile <<<"$2")" ""
+    else
+      label_tree_text "$tree/$path" "$rig_files/$(jq -r .oldFile <<<"$2")" "$rig_files/$(jq -r .newFile <<<"$2")"
+    fi
+    ;;
   *)
     echo "no verb $kind" >&2
     return 1

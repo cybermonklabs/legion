@@ -8,12 +8,11 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies two complete controls:
+This checkout supplies one complete control:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
-| `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
@@ -28,12 +27,10 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-take-back.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` uses bytes that occur once in its target in this checkout, so that manifest builds here.
 `forward-accept-tool-move.txt` holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
 The acceptance control removes the architect's shortfall instruction and the return in its operations part. The design-news task carries the return for a changed version. There is no separate return in the goal-check text.
-The targets of `forward-take-back.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`.
-So that manifest builds at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses it at this checkout, naming the first cut that does not apply.
+A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -50,8 +47,10 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
-| `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
 
+### Dropped controls
+
+`ctl-take-back` and `ctl-lane` have no manifest. The current instructions tell neither the architect to take an ancestor back before a child can start nor the implementer to add a label to select a test lane. There is no such instruction for a control to remove.
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
 The plan guidance change's whole change of
