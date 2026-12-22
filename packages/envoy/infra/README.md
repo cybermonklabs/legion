@@ -8357,10 +8357,9 @@ into `ScriptTests` in `gcp/export_test.go`.
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter
 that `gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables
-name each program), so under Bazel they fetch and build nothing and run in the sandbox. Two of
-them, which call the listener over the machine's own non-loopback address, run as
-`gcp_natslive_pod_address_test` instead, with the machine's network: the sandbox's holds loopback
-alone, and Bazel reuses no result of that target. Run by hand with `go test`, the `gcp` tests put
+name each program), so under Bazel they fetch and build nothing and run in the sandbox.
+The pod listener tests dial `127.0.0.2`, which a wildcard bind serves and a bind to `127.0.0.1`
+does not. They need no non-loopback interface. Run by hand with `go test`, the `gcp` tests put
 the same releases in place first: helm and the exporter fetched with the repository's
 `.github/scripts/fetch-ci-tool.sh` (the releases `.github/ci-tools.yaml` pins), nats-server built
 from `packages/envoy`'s module and the config reloader from
@@ -8375,8 +8374,7 @@ binary Bazel builds for them,
 their runfiles, and fail without it.
 
 CI runs the unit tests as each package's `go_test` target and the `natslive` tests as
-`core_natslive_test`, `seed_natslive_test`, `gcp_natslive_test` and
-`gcp_natslive_pod_address_test`, in the test legs of
+`core_natslive_test`, `seed_natslive_test` and `gcp_natslive_test`, in the test legs of
 `.github/workflows/ci.yaml` at the repository root, and the `pulumilive` tests as
 `//packages/envoy/infra/host:host_pulumilive_test`, in its `test-x86_64` legs.
 
