@@ -1297,8 +1297,9 @@ delete from components c
 where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
 ```
 
-The server serves `/api/v2` beside `/api/v1`: `/api/v2` is the API to call, and `/api/v1` stays
-while clients still call it ([HTTP API reference](/legion/dispatch/reference/api/)). The web app
+The server serves `/api/v2` beside `/api/v1`: `/api/v2` is the API to call, and `/api/v1` serves
+until the instant `DISPATCH_API_V1_END` names, with no end while that is unset
+([The HTTP API](#the-http-api), [HTTP API reference](/legion/dispatch/reference/api/)). The web app
 and the `dispatch` command call `/api/v1` for most routes and `/api/v2` for some, such as
 `GET /api/v2/comments/{id}/body` and `GET /api/v2/merge-bot/shadow`. The two versions share one
 route table and need no migration step of their own.
@@ -1379,8 +1380,7 @@ cutover again.
 
 ## The HTTP API
 
-Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
-release that carries pull request #4274, is the one to call: every list answers
+Dispatch serves two versions of its API side by side. `/api/v2` is the one to call: every list answers
 `{items, total, limit, offset}`, a query key a route does not
 declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `DELETE` routes support keyed writes with an optional `Idempotency-Key`, unless declared with `NoRequestKey`.
 `GET /api/v2/delivery/measures`,
@@ -1399,11 +1399,10 @@ description, with no credential, and the [HTTP API reference](/legion/dispatch/r
 the same list.
 
 `/api/v1` is deprecated. `GET /api/v1` and the
-[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
-answers they had but for a few fixes of this release (the `unsettled` member a document's text
-read adds among them), and from that release on an answer
-carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
-naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
+[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep their v1
+answers, and each `/api/v1` answer carries a `Deprecation` header and a `Link` header
+(`rel="successor-version"`) naming the `/api/v2` route that answers for it, or `GET /api/v2`.
+The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log does not name it.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such

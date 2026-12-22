@@ -5,7 +5,8 @@ title: Search
 
 Migration 0010 added stored generated `search` columns.
 Migrations `0057`–`0061` made them plain columns that a `BEFORE INSERT OR UPDATE` trigger per table fills (`issues_search`, `artifact_versions_search`, `comments_search`, `asks_search`, `messages_search`), so no application code computes those columns; the `search_items` worker and fill copy each vector into `search_items` as it stands (below).
-Every indexed text, headline, and duplicate-title comparison passes through `search_text` (0056), which puts a space after every sixteenth underscore-joined segment.
+Every search vector, every `search_items` text, every headline and every duplicate-title comparison passes through `search_text` (0056), which puts a space after every sixteenth underscore-joined segment.
+A `search_items` name passes through `store.SearchNameWords` instead, which reads each `-`, `_` and `.` as a space.
 A document's markdown, and so an issue's spec, passes through `search_document_text` (`20261121060636`), which removes the ask blocks and then applies `search_text`:
 removed after it, a block between two runs joined them into one run that nothing broke, which the text-search parser read again from each letter, so 41,000 bytes of `a_` runs between ask blocks took 5 s per vector.
 The document and issue triggers, the related-item check and the duplicate check each call it, so the text each compares with a stored vector is built as every vector written since that migration was.
@@ -320,10 +321,11 @@ No kind is ranked ahead of another, in the legs or in the page: a kind leads onl
 At the present, an issue that is a hit stands above the best of its own documents that are hits, by at least a hair (`searchIssueAboveItsDocument`): its text holds its spec's, so the two match the same words, and BM25 can weigh the longer issue text below its document.
 Hits that score alike are ordered by recency and id, so the order is total and consecutive `offset`s walk it once while the corpus holds still.
 An issue the query names by key leads the page, the named issues in the order of their keys, with a score above any sum the lists or legs can reach (`searchOwnKeyLead`).
-A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, and the number alone.
+A query that is one issue key is read in each form a person writes it (`searchKeyForms`): `INFRA-1042`, `infra-1042`, `INFRA 1042` with a space where the hyphen is, `INFRA1042` with no hyphen at all, and the number alone.
 Only the first two match an issue's own vector, which holds its key as one hyphenated lexeme (`'infra' <-> '-1042'`), so the statement is given the keys themselves (`q.own_keys`) and its issue arm matches an issue named by key as well as one its tsquery finds.
 The number alone names the issue of that number in the project the request reads it in, or in every project at once, and then every one of them heads the list, in project order, before any other row.
 That project is `project` when the request narrows by one, since an issue the filter leaves out cannot be on the page whatever else a request says, and otherwise `number_project`, the project of the page the search was made from.
+A request that names several projects reads the number in every project, and its legs keep only the issues of the projects it names.
 `number_project` narrows nothing: a search carrying it answers every project's rows, as a search carrying nothing does, and the answer's `filters` never echoes it.
 It is the one thing the page a person searches from decides, so the bar can search everything from an issue page and still put that issue first for its own number.
 The forms are read in Go rather than by a pattern inside the statement, because the statement then matches a list of keys against the issues primary key, which an index answers, where a pattern tested over every row of `issues` is a scan of that table on every search.
@@ -528,7 +530,7 @@ The result, under `advice.suggestions` (for an ask block, in `advice.decision_bl
 `outcome` is `found`, `none` or `not_made`;
 `search` is `meaning_and_keywords` or `keywords_only`, with `search_note` saying why keywords only, and is absent when the check was not made;
 `missing` is the reason exactly when it was not made (the text holds no word to search for, the search behind it did not answer within 5s, the request that ran it ended before the check finished, the search behind it failed, …), so a client built before `outcome` still says so;
-and `search_query` is two or three of the words it used, spelled as the title spells them, for a reader's own `dispatch search`.
+and `search_query` is at most three of the words it used, each spelled as the title spells it where one word of the title yields it and as its lexeme otherwise, for a reader's own `dispatch search`.
 `related` holds the three items most like what was filed, one per issue or document, each ask item carrying `ask`, its state alone (`open`, `answered` or `resolved`); its answer stays on the ask.
 `other_projects` rides beside `related`, never inside it, on a write that asks a person a question: an ask, a new ask block, and `POST /api/v1/projects/{key}/related`.
 It holds at most two answered question asks of projects other than the one asked for, found by meaning alone and offered with no claim that they answer the question.

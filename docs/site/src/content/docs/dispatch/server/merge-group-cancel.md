@@ -64,7 +64,10 @@ A pass that starts up to a second past the bound (`passGap`), as the pass due at
 Found by its ID, the pass reads by its ID each run recorded unfinished on a queue branch of the asking group's pull request, the only runs the decision may cancel; reads by ID each run a replacement's title names that those leave out; and hands them to `mergegroupcancel.DecideStarted`.
 Found by a listing, the pass lists the workflow's unfinished `merge_group` runs and its unfinished `workflow_dispatch` runs on queue branches instead, one listing for each of the five unfinished statuses, every page of ten runs (`runsPageSize`: a page of a hundred passes the client's 1 MiB answer limit), splitting a creation window whose first page counts more than GitHub's 1,000 results (`resultCap`).
 A `destroyed` event of reason `merged` is kept with no request.
-Any other reads the removed branch alone every 5 seconds while it still names the destroyed head, and keeps the runs once 60 seconds from receipt have passed (`refEvery`, `refBound`); the first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
+Any other `destroyed` event that names no base ref is handed off with no read.
+One that names a base ref reads the removed branch alone every 5 seconds while it still names the destroyed head (`refEvery`).
+It keeps the runs at a read that still names that head where the next read would come more than 60 seconds after the receipt (`refBound`).
+The first read whose branch no longer names that head, with the base read right after it, is the first snapshot, and the second, the branch and its base again, follows 10 seconds after it (`snapshotGap`).
 It then reads by its ID each run recorded unfinished of the destroyed head on the branch, or, where no run of that head and branch is recorded, lists them from GitHub, both events and every page; reads the named runs, compares each distinct unfinished head with the base once, and hands them to `mergegroupcancel.DecideRemoval`; a snapshot that read no base decides nothing, and the event is handed off.
 The decision judges every run as GitHub's read of it answers, so a recorded state that is stale or wrong only chooses which runs are read.
 A stale or wrong record cannot have a run cancelled that GitHub's read shows completed or on a branch the decision keeps: for a `destroyed` event, any branch but the destroyed one, and for a `checks_requested` event, any branch but a queue branch of the asking group's pull request.
@@ -127,7 +130,11 @@ The lines:
 | `dispatch: merge group cancel: another pass attempted the run since; its row stands` | WARN | `run_id`, `status` |
 | `dispatch: merge group cancel: purged the events and calls past their retention` | INFO | a whole pass's: `retention`, `events`, `calls`, `runs` |
 
-A statement that fails logs at ERROR with its `error`, but for a renewal of the claim, which logs `renew the claim` at WARN (in the table above).
+A statement that fails logs at ERROR with its `error`, with these exceptions.
+A renewal of the claim that fails logs `renew the claim` at WARN, and one refused because the pass's token no longer holds the event logs `the claim was lost` at WARN (both in the table above).
+An event's write refused because the pass's token no longer holds the event (`ErrNotOwner`) logs no ERROR, but for the persist of the snapshots of an event whose claim is left to lapse.
+A whole pass's claim, read of the next due time or purge that fails once the pass's context has ended logs nothing.
+An event's store statement that fails while the process is stopping logs the INFO line `the process is stopping; the event is released, due at once, for another process to resume` in place of its ERROR line.
 Each ERROR line's text after `dispatch: merge group cancel: ` follows.
 A whole pass's: `claim a due event`, `leave an event due again waiting` (with `event_id`) and `read when the next event falls due`, each of which sets the next pass 5 seconds on (`storeRetry`), and `purge the events and calls past their retention` (with `retention`).
 A whole worker's, as its process stops: `release the events this worker left waiting`, after which each lapses at the end of its hold.

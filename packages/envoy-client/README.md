@@ -1181,7 +1181,7 @@ that ends the wait after it ends the write with that credential's error (after a
 is unsettled with the deadline's or the stop's own); a trade still unanswered, a pod's registration
 still pending (each told only once the credential has waited out its share of the deadline) and a
 credential refused for good end the write at once.
-A write presents as one identity.
+Once an attempt of a write may have landed, the write presents as that attempt's identity alone.
 Dispatch keys
 a write per login (`requestKeyLogin`): the person or the service, not the session, except that a
 delegated token's writes are keyed by its two sessions and a results token's by its CI run. So a repeat

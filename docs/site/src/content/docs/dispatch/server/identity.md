@@ -11,7 +11,8 @@ title: Identity
 
   With no `DISPATCH_SIGNIN_*` setting at all the server boots and runs no browser sign-in:
   it issues no `dsession` cookie, and it refuses every one it has issued, answering each request that needs a person `401 NO_IDENTITY` (`requestIdentityFor`).
-  A cookie minted while sign-in was on still verifies for its thirty days, since the key signing it is the deployment's `DISPATCH_SIGNING_KEY` and outlives the configuration, and with no issuer nothing is left to confirm that the person it names may still use Dispatch.
+  It refuses them because a cookie minted while sign-in was on would otherwise still verify for its thirty days: the key signing it is the deployment's `DISPATCH_SIGNING_KEY`, which outlives the configuration.
+  With no issuer, nothing would confirm that the person such a cookie names may still use Dispatch.
   The agent-token API is served as it always is, and `GET /auth/start` answers `503 SIGNIN_UNCONFIGURED`.
   That is what a sandbox deployment runs (`envoy-infra:gcp:Dispatch` with its tailnet inputs and `publicOrigin` unset, which serves no origin an OAuth provider takes).
   A partial set is still half a sign-in and refuses the boot, naming every setting it misses (`checkSignInSettings`).

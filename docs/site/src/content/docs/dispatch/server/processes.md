@@ -133,7 +133,8 @@ What the two processes share, and what each keeps to itself:
   A release wakes no standby: another process starts to take the durable over at its next try, within one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the release, and is redelivered those messages;
   a process that dies is replaced within the [hold's lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and one [bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
   A Postgres stall can delay the take-over past that bound, since the take-over runs statements on Postgres (`delivery/held_durable.go`, `heldDurable.attempt`; `delivery/held_durable_takeover.go`, `heldDurable.takeOver`).
-  A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
+
+- A take-over moves the durable to a fresh deliver subject, which fences the old holder off:
   a subscription its client sends again after a reconnect gets nothing.
   It keeps the durable where `takeOver`, `takeOverStart` and `keptConfig` allow it (`delivery/held_durable_takeover.go`, `delivery/takeover_start.go`), and otherwise creates it again.
   A kept durable is updated to `keptConfig`'s config on that subject and keeps its acknowledgement state.
@@ -580,7 +581,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     A build of version 12, 13 or 14 refuses a write that adds any of them to a document not already holding that element.
     It accepts a write that adds one where the document already holds that element, and states none of its typed facts; the drain of `refs_decisions_forms_owed` indexes such a version with this build's pass, which states them ([migration `20261126040100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261126040100_refs_forms_decisions_relay_trigger.up.sql)).
     Version 16 creates `skills` and `docs`.
-    No release from version 16 to 18 creates `plan_role`, `ci_repo`, `branches` or `issue`, because none of them writes those elements, and none creates `size` (below).
+    No release from version 16 to 18 creates `plan_role`, `ci_repo`, `branches` or `issue`, because none of them writes those elements; each of them writes a size only as its count followed by `m`, never as the plain count (below).
 
   - The migrations, the rollback and the roll.
     Migration `20261212000635` makes `size` creatable from 19 rather than 16, because no build before this raise writes it in the integer form: a build at version 16, 17 or 18 writes a size as the release before does, its count followed by `m` (Task attributes, above).
@@ -773,7 +774,8 @@ The test ages the build's departure time, and its publish before it, past the ho
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
 The browser target `//packages/dispatch:e2e_cross_build_previous` runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
-Every healthy Dispatch-server launch records that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
+Each Dispatch server that a two-build row starts through the harness (`twoBuildExecutable.start`, then `waitTwoBuildHealthy`) records, once healthy, that instance's `/healthz` commit with the SHA-256 of its executable, read through `/proc/<pid>/exe` on Linux and checked against the launch input's file identity.
+The delivery-rank cutover row starts its stamped server with `startDispatchProcessWith` instead, and that server records none.
 An ordinary current-side server is stamped with this tree's commit (`twoBuildCurrentSource`); a control server runs unstamped on purpose, and its records name the control it is (each caller of `unstampedTwoBuildExecutable` names one).
 When the earlier build carries this tree's commit, as in `dispatch_twobuild_same_test`, this tree's server runs unstamped as the same-source control, and its records name that control (`twoBuildCurrentBeside` in `twobuild_harness_test.go`): stamped, both servers would register one commit, each would count the other as its own build, and the pair would run none of the paths only a roll reaches.
 Its binary keeps its current-build receipt, as the stamped server's does.
@@ -783,7 +785,9 @@ These small JSON files go under `TEST_UNDECLARED_OUTPUTS_DIR`, or the existing `
 A skipped row retains no consumption records.
 The records bind consumed bytes to a process stamp or CLI invocation; matching hashes alone do not prove a commit.
 An earlier build's link is its native build spawn and receipt, paired through that original build-directory input.
-This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped`, or `cmdtest.Build` for the same-source control, and `build-dispatch-cli.sh`), so that spawn writes a `twobuild-current-build-<uuid>.json` receipt for each built file (`twoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records.
+This checkout's `envoy-dispatch` and `dispatch.js` are built inside the test spawn (`cmdtest.BuildStamped`, or `cmdtest.Build` for an unstamped control, and `build-dispatch-cli.sh`).
+That spawn writes a `twobuild-current-build-<uuid>.json` receipt (`keepTwoBuildCurrentBuild` in `twobuild_consumption_test.go`), by the same convention as the records, for the stamped server, the same-source control and the CLI bundle.
+The delivery-rank cutover row's stamped server and the unstamped migration-order and forward-repair controls get none.
 A receipt (the fields of `twoBuildCurrentBuild`) identifies the built file by its hash, and the checkout it was built in by its commit and by the hash of its `git status --porcelain=v1 -z`.
 It is written once per built file in a test process and stays when the row that first asked for the build skips, since later rows consume the same build; a failure to write it fails that row and every later row that asks for the same build.
 A reader joins each ordinary current record to the receipt with the same run id, component, path and SHA-256, and compares the receipt's commit with the `GITHUB_SHA` in the test spawn's environment, which Bazel's execution log records.
@@ -826,13 +830,14 @@ Until every process of such a build is gone, leave such a document to a process 
 Version 4 adds one element, the `check` block's `ci_check` attribute (main's #3972), and it ships the same way: from `legion-envoy-v30.12.0`, the first release carrying it, every release reads and creates it at manifest version 4.
 A release before it, such as `legion-envoy-v30.11.0` at version 3, does not declare it and has no newer-content answer either, so it reads a check carrying `ci_check` as outside the schema, and a repair or a rebuild asked of it would drop the attribute.
 Until every process of such a build is gone, leave such a document to a process of a build at version 4.
-This release's own document change is the page admission over the fleet (Stored documents, above), and it binds the same way.
-A server of any build before this one knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
-A process of such a build registers no schema numbers either, so while one is live this build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
-So during the first rollout onto this release every page is read-only on this build's processes, and a page is writable on a process of the older build only where its version is that build's own.
+The page admission over the fleet (Stored documents, above) binds the same way: a build before the fleet columns (migration `20261101030537_server_processes_schema`) takes no part in it.
+A server of such a build knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
+A process of such a build registers no schema numbers either, so while one is live a build that carries the fleet columns reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
+So during a rollout from such a build, every page is read-only on the processes of the build that carries the fleet columns, and a page is writable on a process of the older build only where its version is that build's own.
 That lasts until every process of the older build is gone: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to the [registry's live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) after its last heartbeat.
 Each page is writable again on the socket it opens after that, which is the socket a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
-In that first overlap, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
+Beside a previous release that registers its schema numbers, a page is admitted by those numbers instead (`TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives` in `twobuild_transition_test.go`).
+While a build before holds still serves, a take-over that creates the durable (`delivery/held_durable_takeover.go`, `heldDurable.finishTakeOver`) first deletes any durable it found, all under the durable's consumer lease, and tries a failed create again within its own bounds (`heldDurable.retryHeld`); one that keeps the durable never leaves it absent.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
 A process of the build before holds that takes the lease next creates the durable with its own config:

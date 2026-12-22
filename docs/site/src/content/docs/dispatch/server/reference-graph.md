@@ -42,8 +42,9 @@ A comment and a message each hold blocks, as a document does (migrations `0142`-
 The server splits a body into its top-level blocks as the document parser reads them, each block the text as its author wrote it (a body the parser refuses, such as one holding block HTML, splits at blank lines into blocks of type `text`;
 a body of only whitespace has none), and names them `b1`, `b2`, …, never minting a number twice in one item.
 A block's reference is its item's with `#b-` and the id:
-`dispatch://KEY/comment/<id>#b-<id>`, `dispatch://PROJECT/artifact/<slug>/comment/<id>#b-<id>` or `dispatch://KEY/message/<id>#b-<id>`, and a comment's or message's dashboard page with a `#b-` fragment names it too.
-Its graph node is kind `block`, id `comment/<uuid>#<id>` or `message/<uuid>#<id>`, whose `parent` is the comment or message;
+`dispatch://KEY/comment/<id>#b-<id>`, `dispatch://PROJECT/artifact/<slug>/comment/<id>#b-<id>` or `dispatch://KEY/message/<id>#b-<id>`, and an issue comment's or message's dashboard page with a `#b-` fragment names it too.
+On a document's page, `?comment=` names the comment whatever the fragment, since the dashboard's fragment there names a block of the document, never of the comment.
+The graph node of a comment's or message's block is kind `block`, id `comment/<uuid>#<id>` or `message/<uuid>#<id>`, whose `parent` is the comment or message;
 `graph_edges` stores it under the kinds `comment_block` and `message_block`, which a build without item blocks skips as unknown kinds.
 A mention in a comment or issue message starts at the block holding it, so `?to=` a cited node names that block and counts each citing block once;
 a comment's or message's own read lists the links at its blocks, each naming its block as `block`.

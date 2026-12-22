@@ -173,7 +173,8 @@ It reads those messages once within the results read, however many of that read'
 [`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
-It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
+For a check CI proves that is due, every read reads the check runs at each open pull request head in scope, or, where none is open, at the final head of the pull request in scope that merged last.
+It follows each next page GitHub names, up to 100 pages of 100 runs.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
 Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
@@ -184,8 +185,10 @@ A read at the present time that names a commit with `?at=` makes only the reads 
 its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for (`fillMergeTimes`), which orders the merged heads.
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
-A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
-an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
+A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
+An issue with two uncovered result commits where the first learns the pull request heading the second (row 2 of `TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`) makes four: two pulls reads, one read of that pull request's commit messages, and the default-branch read.
+So a poll of it every 10 seconds spends 1,440 an hour.
+A read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 A writer that finds no pull request headed at the commit holds the answer until Dispatch stores that head or the 12-to-24-hour deadline expires.
 This long hold requires an applied pull request delivery in the last day, a repository that is not a fork and kept its name, and no pull request from a different repository in the answer.
 Otherwise a nonempty answer holds for an hour and an empty answer holds for five minutes.
@@ -244,7 +247,7 @@ The delivery rank across projects reads only the issues of the projects the subj
 The write restriction does not narrow those reads to the delegated project: they read as the subject's token scoped to that project would, which reaches no other private project.
 State-writing GETs remain closed, because each writes a row a read may not: the going-request stream (`GET /api/v1/going/requests/{id}/stream`, `GET /api/v2/going-requests/{id}/stream`) and `GET /api/v1/delivery/{timeline,measures,pipeline}` with their `/api/v2` twins.
 The live socket and document-editing sockets remain closed too.
-It may make only these text answer writes:
+It may make only the writes below: the text answer writes and the resolve of a comment thread.
 
 | Operation | API v1 | API v2 |
 | --- | --- | --- |
@@ -391,7 +394,7 @@ A project or a session that a request's body names is checked further in, by the
 
 The project check resolves, by one read, the project of the object that the request's path names (`resolverOf` holds the resolver of each kind of object), and lets through a target of every project that `access.CredentialCovers` covers, except an ask that the path names by its id, or the issue of a comment's create, where its caller does not see it (`withinSeenTarget`).
 It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
-A `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
+The project check's `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
 An object of a private project that the credential does not name gets the same refusal, with the same message.
 A write whose path names a document by its id is held to the caller's own projects too: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential that names one project and reaches the check (`callerProject`), a delegated token's included.
 Every such credential but a delegated token gets that same answer for an id no document has.
@@ -461,7 +464,8 @@ This exception admits both kinds of [job token](#job-tokens), the `named` exchan
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
 The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It never refuses a read-only token, whatever its project scope (`signInRequired`): the limited-token gate refuses such a token's writes before this check (below).
-It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
+It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which session the write it tried belongs to.
+Such a caller's token is held to no one project, so the project check has nothing to tell it.
 Its `GET` reads are untouched: the machine reads through every `GET` route its session may read.
 A read sent as a `POST`, such as the delivery rank across projects (`POST /api/v2/delivery-rank`), is refused as a write is, since the check stands in front of every route that is not a `GET`.
 What it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
