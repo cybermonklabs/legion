@@ -1724,6 +1724,11 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 	rig.settled()
 	reads := readRecords(t, rig.database, "INFRA")
 	requireWholeRead(t, reads[len(reads)-1], ReadReasonGap, true)
+	var phaseChangedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select changed_at from legion_current where project='INFRA' and issue_key='INFRA-1' and field='phase'`).Scan(&phaseChangedAt); err != nil { t.Fatal(err) }
+	if !phaseChangedAt.Equal(reads[len(reads)-1].readAt) {
+		t.Errorf("whole-read phase changed_at %s, want read's own moment %s; synthetic ordering must not become phase age", phaseChangedAt.Format(time.RFC3339Nano), reads[len(reads)-1].readAt.Format(time.RFC3339Nano))
+	}
 	if readAt := reads[len(reads)-1].readAt; !readAt.Before(ahead) {
 		t.Fatalf("the gap's read is recorded at %s, want its own time on Dispatch's clock, before the events' %s",
 			readAt.Format(time.RFC3339Nano), ahead.Format(time.RFC3339Nano))

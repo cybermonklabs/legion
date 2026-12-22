@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"slices"
+"sync"
 	"strings"
 	"testing"
 	"time"
@@ -193,4 +194,52 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 	rig.clock.Advance(viewQuiet)
 	conn.refusal(t, "vault", "PROJECT_NOT_FOUND")
 	conn.empty(t, "the refusal of a subscriber who lost VAULT")
+}
+
+func TestReview11929ASubscriberJoiningDuringRecomputeIsRechecked(t *testing.T) {
+    reading, release := make(chan struct{}), make(chan struct{})
+    releaseOnce := sync.OnceFunc(func(){ close(release) })
+    var hold sync.Once
+    rig := newStillHubRig(t, func(hub *deliveryHub) {
+        observe := hub.observe
+        hub.observe = func(note deliveryHubNote) {
+            observe(note)
+            if note.what == "recompute begin" && strings.HasPrefix(note.view, legionBoardView+"|") {
+                hold.Do(func(){ close(reading); select {case <-release: case <-hub.lifetime.Done():} })
+            }
+        }
+    })
+    t.Cleanup(releaseOnce)
+    seedLegionProjects(t, rig.handler, "INFRA", "VAULT")
+    nameLegionDaemon(t, rig.handler, "VAULT", "http://legion.example.invalid:13370")
+    seedLegionBoard(t, rig.database, "VAULT", rig.clock.Now())
+    const bob = "bob@example.com"
+    seedMember(t, rig.database, rig.deps, bob, "restricted", "INFRA")
+    seedMember(t, rig.database, rig.deps, bob, "restricted", "VAULT")
+    by := model.Actor{Kind:"user", ID:"alice"}
+    accessWrite(t, rig.database, "make VAULT private", func(tx pgx.Tx) error {
+        if _, _, err := access.SetOwner(t.Context(),tx,rig.deps.Events,"VAULT",by.ID,by); err != nil { return err }
+        _, _, err := access.SetVisibility(t.Context(),tx,rig.deps.Events,"VAULT",model.ProjectPrivate,by)
+        return err
+    })
+    alice, err := rig.hub.server.viewerOf(t.Context(),model.BrowserActor("alice"))
+    if err != nil { t.Fatal(err) }
+    warm := newFakeLiveConn()
+    rig.hub.Subscribe(warm,deliverySubscription{Sub:"a",View:legionView("VAULT"),Visible:alice.Sees,Caller:model.BrowserActor("alice")})
+    select {case <-reading: case <-t.Context().Done(): t.Fatal("recompute never began")}
+    caller:=model.BrowserActor(bob)
+    viewer,err:=rig.hub.server.viewerOf(t.Context(),caller)
+    if err != nil {t.Fatal(err)}
+    if !slices.Equal(viewer.Sees,alice.Sees) {t.Fatalf("viewer sets differ: bob %v alice %v",viewer.Sees,alice.Sees)}
+    conn:=newFakeLiveConn()
+    if !rig.hub.Subscribe(conn,deliverySubscription{Sub:"b",View:legionView("VAULT"),Visible:viewer.Sees,Caller:caller}) {t.Fatal("initial subscription refused")}
+    accessWrite(t,rig.database,"revoke bob before the board and access reads",func(tx pgx.Tx) error {
+        _,_,err:=access.RemovePrincipal(t.Context(),tx,rig.deps.Events,"VAULT",access.PrincipalPerson,bob,by)
+        return err
+    })
+    viewer,err=rig.hub.server.viewerOf(t.Context(),caller)
+    if err != nil {t.Fatal(err)}
+    if slices.Contains(viewer.Sees,"VAULT") {t.Fatal("VAULT still visible")}
+    releaseOnce()
+    conn.refusal(t,"b","PROJECT_NOT_FOUND")
 }
