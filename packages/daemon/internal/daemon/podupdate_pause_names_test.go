@@ -105,7 +105,7 @@ func forgottenOwedLaunch(t *testing.T, others ...podUpdateRole) *podUpdateRig {
 
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	tester, _ := rig.sup.Machine(rig.tokens[claim.RoleTester])
-	tester.Wait()
+	testwait.Returns(t, "the tester's machine's decisions in flight to end", tester.Wait)
 	testwait.Eventually(t, "the tester to be deciding nothing", func() bool { return tester.Deciding() == nil })
 	return rig
 }

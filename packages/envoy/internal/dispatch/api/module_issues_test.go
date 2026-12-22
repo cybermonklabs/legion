@@ -53,7 +53,7 @@ var _ = moduleRoutes("dispatch-issues",
 var _ = AddReadRowDrives(map[string]rowDrive{
 	"GET /api/v1/issues/{key}/map":                     {target: "/api/v1/issues/$issue/map", statement: issueMapReadStatement},
 	"GET /api/v2/issues/{key}/map":                     {target: "/api/v2/issues/$issue/map", statement: issueMapReadStatement},
-	"GET /api/v2/design-gate-changes":                  {target: "/api/v2/design-gate-changes?day=2026-12-07", statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`)},
+	"GET /api/v2/design-gate-changes":                  {target: "/api/v2/design-gate-changes?day=" + sightDesignGateDay, statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`)},
 	"GET /api/v2/events/pages":                         {target: "/api/v2/events/pages?issue=$issue", statement: statementOf(`\bfrom\s+events\s+e\b`)},
 	"GET /api/v2/issues/{key}/handoffs":                {target: "/api/v2/issues/$issue/handoffs", statement: statementOf(`\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)},
 	"GET /api/v2/issues/{key}/role-holder-session-set": {target: "/api/v2/issues/$issue/role-holder-session-set", statement: statementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
@@ -774,4 +774,12 @@ var _ = AddDelegationComputationRows(map[string]bool{
 	"POST /api/v2/projects/{key}/delivery-rank": true,
 	"POST /api/v1/delivery-rank":                true,
 	"POST /api/v2/delivery-rank":                true,
+})
+
+var _ = AddSightKnownLeaks(map[string][]string{
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
+	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
 })

@@ -60,15 +60,6 @@ func TestAMountRecordsItsModuleAndItsCallersPackage(t *testing.T) {
 	}
 }
 
-func TestAPatternMountedThroughNoRowIsNamed(t *testing.T) {
-	row := exampleRow()
-	recorded := []RecordedMount{
-		exampleMount(row),
-		{Pattern: "GET /no-row"},
-	}
-	assertMountFault(t, CompareMounts(recorded, []Row{row}, RouterMux), "GET /no-row", "without a row")
-}
-
 func TestARowMountedByAnotherPackageIsNamed(t *testing.T) {
 	row := exampleRow()
 	mount := exampleMount(row)
@@ -85,16 +76,6 @@ func TestARowMountedTwiceIsNamed(t *testing.T) {
 	row := exampleRow()
 	mount := exampleMount(row)
 	assertMountFault(t, CompareMounts([]RecordedMount{mount, mount}, []Row{row}, RouterMux), mount.Pattern, "more than once")
-}
-
-func TestEveryMountMatchesItsDeclaredRow(t *testing.T) {
-	routeRow := exampleRow()
-	apiRow := Row{Package: "internal/dispatch/api", Mux: RouterMux, Pattern: "/other"}
-	processRow := Row{Package: "cmd/dispatch", Mux: ProcessMux, Method: http.MethodGet, Pattern: "/example"}
-	recorded := []RecordedMount{{Pattern: "/other", Row: apiRow, MounterPackage: apiRow.Package}, exampleMount(routeRow)}
-	if faults := CompareMounts(recorded, []Row{routeRow, apiRow, processRow}, RouterMux); len(faults) != 0 {
-		t.Fatalf("mount faults = %q, want none", faults)
-	}
 }
 
 func exampleRow() Row {

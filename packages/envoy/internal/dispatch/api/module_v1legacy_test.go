@@ -1454,3 +1454,24 @@ var _ = AddNoTextAtPath(map[string]map[string]string{
 		"other_projects.[].snippet": noSnippetAcrossProjects,
 	},
 })
+
+var _ = AddAgentTokenCalls(map[string]agentTokenCall{
+	"GET /api/v1/me/agent-tokens":        listBothTokens,
+	"POST /api/v1/me/agent-tokens":       mintBothTokens,
+	"PATCH /api/v1/me/agent-tokens/{id}": patchTheWritingToken,
+})
+
+var _ = AddSightKnownLeaks(map[string][]string{
+	"GET /api/v1/issues/{key}":        {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
+	"GET /api/v1/issues/{key}/events": {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
+})
+
+var _ = AddSightBlindExempt(map[string]string{
+	"GET /api/v1/credential-requests":                    "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
+})
+
+var _ = AddSightSnapshotResolves(map[string]string{
+	"GET /api/v1/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
+})

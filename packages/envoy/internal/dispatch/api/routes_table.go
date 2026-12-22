@@ -227,9 +227,14 @@ var (
 // row file route_api_v2_<path>+<method>.go holding one declareRow, never a routeDecl file (but a
 // test hook, which is one) and never a mux.HandleFunc line (routes()).
 type routeDecl struct {
-	Method      string
-	Pattern     string
-	Auth        routeAuth
+	Method  string
+	Pattern string
+	Auth    routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass): register refuses a table holding a route that states none
+	// (sightClassRefusals), so a route added later reaches no caller until someone has read its
+	// handler and classed it.
+	Sight       sightClass
 	Description string
 	// Handler is the server's method that serves the route, as a method expression:
 	// (*server).getIssue. routes() binds it to the server it builds the table for.

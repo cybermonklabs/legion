@@ -276,9 +276,10 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				proof, carried := dpopProofOf(t, sending)
 				var before map[string]string
 				var proofsBefore map[dpopProof]bool
+				var ownersBefore map[string]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before, proofsBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database)
+					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
 				refusal := decodeBody[QueryKeyUnknownBody](t, response)
@@ -289,7 +290,8 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 				if write {
 					awaitBackgroundWrites(t, tour.served)
 					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
-						proofsBefore, dpopProofRows(t, tour.database), proof, carried) {
+						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
+						tour.expectedTie(request.As.Token)) {
 						t.Errorf("%s with an undeclared key %s", step.name(), problem)
 					}
 				}

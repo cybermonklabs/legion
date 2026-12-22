@@ -10,6 +10,9 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Auth: authAny, Versions: onlyV2,
+		// A listed reader's alone, as the access answers are an access account's: every person is
+		// refused before anything is read, so the gate holds it as the other service callers' rows.
+		Sight: sightOpenOnly,
 		// Reads the project's row, the parent chains of its issues and their pull requests in one
 		// read-only snapshot, for the listed service accounts alone.
 		Read: readNoHistory,

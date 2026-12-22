@@ -77,8 +77,8 @@ func expandGhPrivateNamesAlias(args []string, configDir string, help func([]stri
 	}
 }
 
-// gh 2.98.0 replaces $1, $2, etc. in order before shlex splits the expansion.
-// Once the expansion contains no dollar sign, the remaining argv stays literal.
+// gh replaces positional arguments in order. Once no dollar sign remains,
+// it appends the remaining arguments without splitting them.
 func expandGhAliasValue(value string, args []string) ([]string, error) {
 	var tail []string
 	for i, arg := range args {
@@ -91,6 +91,7 @@ func expandGhAliasValue(value string, args []string) ([]string, error) {
 	if ghAliasPlaceholder.MatchString(value) {
 		return nil, errors.New("not enough arguments for the gh alias, so it sends no token; run the gh command it stands for directly")
 	}
+	// Use gh's own shlex splitter so the guard checks the same arguments gh would send.
 	expanded, err := shlex.Split(value)
 	if err != nil || len(expanded) == 0 {
 		return nil, errors.New("cannot parse the gh alias expansion, so it sends no token; run the gh command it stands for directly")

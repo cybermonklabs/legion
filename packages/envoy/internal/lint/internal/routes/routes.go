@@ -98,6 +98,7 @@ var Unmodelled = map[string]map[string]string{
 		"AbsentFields":        "the members its answer at a past time can leave out",
 		"Freshness":           "its freshness class",
 		"Deadline":            "its deadline class",
+		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
@@ -142,6 +143,7 @@ var Unmodelled = map[string]map[string]string{
 		"AbsentFields":            "the members its answer at a past time can leave out",
 		"Freshness":               "its freshness class",
 		"Deadline":                "its deadline class",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }

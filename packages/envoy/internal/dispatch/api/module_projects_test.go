@@ -200,3 +200,8 @@ func projectsTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddSightBlindExempt(map[string]string{
+	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
+		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+})

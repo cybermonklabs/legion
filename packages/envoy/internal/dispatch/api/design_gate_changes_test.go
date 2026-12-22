@@ -13,6 +13,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func init() {
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
+}
+
+// sightDesignGateDay is the UTC day the mounted walk reads design-gate changes of (rowQueries),
+// the day seedHiddenDesignGateChange records a change of HIDDEN's issue on.
+const sightDesignGateDay = "2026-12-07"
+
+// seedHiddenDesignGateChange records a design-gate change of HIDDEN's issue on sightDesignGateDay,
+// the row writeDesignGates leaves, so GET /api/v2/design-gate-changes answers a viewer that sees
+// HIDDEN that change, which names HIDDEN's issue, and a viewer that does not none of it.
+func seedHiddenDesignGateChange(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "record a design-gate change of HIDDEN's issue", `insert into design_gate_changes (issue, changed_at) values ($1, $2)`,
+		f.hidden.issue, time.Date(2026, time.December, 7, 12, 0, 0, 0, time.UTC))
+}
+
 // designGateChangeCount is how many changes design_gate_changes holds for issue.
 func designGateChangeCount(t *testing.T, database *store.Store, issue string) int64 {
 	t.Helper()

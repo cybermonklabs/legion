@@ -139,3 +139,10 @@ func miscChecksTourSteps() []tourStep {
 var _ = AddDelegationComputationRows(map[string]bool{
 	"POST /api/v2/issues/{key}/results/dry-run": true,
 })
+
+var _ = AddSightBlindExempt(map[string]string{
+	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+})

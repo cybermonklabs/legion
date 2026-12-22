@@ -22,6 +22,7 @@ type (
 	authorityWhere    = AuthorityWhere
 	authorityRule     = AuthorityRule
 	projectPath       = ProjectPath
+	sightClass        = SightClass
 	documentOwnerKind = DocumentOwnerKind
 	cliBinding        = CLIBinding
 	dataCheck         = DataCheck
@@ -79,14 +80,24 @@ const (
 	partBody  = PartBody
 	partQuery = PartQuery
 
-	projectPathNone     = ProjectPathNone
-	projectPathIssue    = ProjectPathIssue
-	projectPathProject  = ProjectPathProject
-	projectPathArtifact = ProjectPathArtifact
-	projectPathAsk      = ProjectPathAsk
-	projectPathComment  = ProjectPathComment
-	projectPathMessage  = ProjectPathMessage
-	projectPathResult   = ProjectPathResult
+	projectPathNone           = ProjectPathNone
+	projectPathIssue          = ProjectPathIssue
+	projectPathProject        = ProjectPathProject
+	projectPathArtifact       = ProjectPathArtifact
+	projectPathAsk            = ProjectPathAsk
+	projectPathComment        = ProjectPathComment
+	projectPathMessage        = ProjectPathMessage
+	projectPathResult         = ProjectPathResult
+	projectPathSession        = ProjectPathSession
+	projectPathMarkedDocument = ProjectPathMarkedDocument
+
+	sightUnset        = SightUnset
+	sightPath         = SightPath
+	sightFiltered     = SightFiltered
+	sightUntilPrivate = SightUntilPrivate
+	sightOpenOnly     = SightOpenOnly
+	sightOwn          = SightOwn
+	sightDeployment   = SightDeployment
 
 	documentOwnerNone    = DocumentOwnerNone
 	documentOwnerIssue   = DocumentOwnerIssue

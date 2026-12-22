@@ -452,3 +452,7 @@ var _ = AddDelegationOperationRows(map[string]bool{
 	"POST /api/v2/messages/{id}/replies":   true,
 	"PUT /api/v2/comments/{id}/state":      true,
 })
+
+var _ = AddSightSnapshotResolves(map[string]string{
+	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+})

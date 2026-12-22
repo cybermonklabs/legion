@@ -298,3 +298,13 @@ func projectsIdentityTourSteps() []tourStep {
 		},
 	}
 }
+
+var _ = AddAgentTokenCalls(map[string]agentTokenCall{
+	"GET /api/v2/me/agent-tokens":        listBothTokens,
+	"POST /api/v2/me/agent-tokens":       mintBothTokens,
+	"PATCH /api/v2/me/agent-tokens/{id}": patchTheWritingToken,
+})
+
+var _ = AddSightBlindExempt(map[string]string{
+	"GET /api/v2/credential-requests": "a credential request names a machine and the person asked, never a project's row",
+})
