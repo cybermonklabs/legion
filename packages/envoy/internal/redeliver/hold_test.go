@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/redeliver"
@@ -101,6 +102,91 @@ func TestAGatedSweepReadsTheGateAndTheHoldFromTheStreamsLeader(t *testing.T) {
 	}
 	if sent := sweepSends("the leader's gate open and no hold"); sent == 0 {
 		t.Fatal("with the gate open and no hold the sweep sent GitHub nothing: this row shows nothing of a read from the leader")
+	}
+}
+
+// stalledHoldWrites is the bucket as a client whose writes of key stall for stall before they are
+// sent: the legacy handle's writes (bus.KeyValue.Create and Update) wait out the stall, and the
+// jetstream handle's (CreateWithin and UpdateWithin) wait it out unless their context ends first,
+// when they send nothing.
+type stalledHoldWrites struct {
+	nats.KeyValue
+	key   string
+	stall time.Duration
+}
+
+func (s *stalledHoldWrites) Create(key string, value []byte) (uint64, error) {
+	if key == s.key {
+		time.Sleep(s.stall)
+	}
+	return s.KeyValue.Create(key, value)
+}
+
+func (s *stalledHoldWrites) Update(key string, value []byte, last uint64) (uint64, error) {
+	if key == s.key {
+		time.Sleep(s.stall)
+	}
+	return s.KeyValue.Update(key, value, last)
+}
+
+type stalledWatchWrites struct {
+	jetstream.KeyValue
+	key   string
+	stall time.Duration
+}
+
+func (s *stalledWatchWrites) wait(ctx context.Context, key string) error {
+	if key != s.key {
+		return nil
+	}
+	select {
+	case <-time.After(s.stall):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *stalledWatchWrites) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := s.wait(ctx, key); err != nil {
+		return 0, err
+	}
+	return s.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (s *stalledWatchWrites) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if err := s.wait(ctx, key); err != nil {
+		return 0, err
+	}
+	return s.KeyValue.Update(ctx, key, value, revision)
+}
+
+// A strike lands within three seconds of GitHub's limited answer or not at all, so a hand-back that
+// waits past that bound after the last request a gate let start carries every strike such a
+// request called for, and none lands after it read the hold. Here every write of the hold stalls 4 s
+// before it is sent; the listing meets GitHub's limit of ten minutes, and 5 s after the sweep has
+// returned the bucket still holds no hold: the strike was given up, and logged as not recorded.
+func TestAStrikeThatCannotLandWithinItsBoundIsGivenUp(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-slow-strike", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	stalled := bus.NewKeyValue(&stalledHoldWrites{KeyValue: h.state.Legacy(), key: "hold", stall: 4 * time.Second},
+		&stalledWatchWrites{KeyValue: h.state.WatchHandle(), key: "hold", stall: 4 * time.Second}, h.state.Streams())
+	s := h.sweeper()
+	s.Open = func(context.Context) (bus.KeyValue, error) { return stalled, nil }
+	if _, err := s.Sweep(t.Context()); err != nil {
+		t.Fatalf("sweep: %v", err)
+	}
+	if h.webhook.Listings() != 1 {
+		t.Fatalf("the sweep sent %d listings, want the one GitHub limited", h.webhook.Listings())
+	}
+	time.Sleep(5 * time.Second)
+	if entry, err := h.state.Get("hold"); err == nil {
+		t.Fatalf("5 s after the sweep the bucket holds the hold %s: a strike landed past its bound", entry.Value())
+	}
+	if logged := h.logs.count("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes"); logged != 1 {
+		t.Fatalf("the given-up strike was logged %d times, want once:\n%s", logged, h.logs.String())
 	}
 }
 

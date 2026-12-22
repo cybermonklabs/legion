@@ -673,13 +673,15 @@ func DispatchDurables() []string {
 // frames.
 //
 // The webhook redelivery bucket is the webhook listener's redelivery sweep's (webhookListener).
-// Dispatch of this build opens it only to carry the sweep's rate-limit hold to and from its GitHub
-// rate limits (cmd/dispatch, redelivery_hold.go): an open of the bucket as it is, its stream's
-// info, and a get, create and update of one key. This grant holds the bucket's KV calls all the
-// same because the pin mover moves the broker only to a release whose Dispatch grant contains the
-// grant of every Dispatch build that may serve (see the CI lane below), and Dispatch builds that
-// run the sweep themselves may still serve. Take them off only once no such build may, and this
-// build's carry is gone.
+// Dispatch of this build uses it twice over (cmd/dispatch): it carries the sweep's rate-limit hold
+// to and from its GitHub rate limits (redelivery_hold.go), the key hold, and it keeps the gate the
+// listener's sweep waits for before it sends GitHub anything (redelivery_gate.go), the key gate;
+// for each, an open of the bucket as it is, its stream's info, and a get, create and update of one
+// key. The listener's sweep sends nothing while no Dispatch keeps the gate open, so Dispatch's KV
+// calls on the bucket stay in this grant for as long as the gate ships, whatever the carry needs.
+// They are also kept because the pin mover moves the broker only to a release whose Dispatch grant
+// contains the grant of every Dispatch build that may serve (see the CI lane below), and Dispatch
+// builds that run the sweep themselves may still serve.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
