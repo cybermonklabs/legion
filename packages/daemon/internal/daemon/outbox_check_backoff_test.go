@@ -1,18 +1,27 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -198,5 +207,166 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	}
 	if c := r.claimOf(root.Key, claim.RoleImplementer); c.State != supervise.StateFailed {
 		t.Fatalf("the implementer after look 2's start ran again = %s, want it still failed", c.State)
+	}
+}
+
+func TestProductionLookRetryRestartsItsRetiredTester(t *testing.T) {
+	t.Parallel()
+	productionLookRetryReports(t, true)
+}
+
+func TestProductionLookRetryReachesItsLiveTester(t *testing.T) {
+	t.Parallel()
+	productionLookRetryReports(t, false)
+}
+
+func productionLookRetryReports(t *testing.T, retired bool) {
+	t.Helper()
+	r := newBuilderRig(t)
+	issue := checkRoot()
+	r.put(issue)
+	r.openTree(issue.Key)
+	tester := r.live(issue.Key, issue.Key, claim.RoleTester)
+	reviewer := r.live(issue.Key, issue.Key, claim.RoleReviewer)
+	tester.CapabilityHash = []byte("tester capability")
+	reviewer.CapabilityHash = []byte("reviewer capability")
+	if retired {
+		tester.State, tester.Locator = supervise.StateRetired, nil
+	}
+	r.admitClaims(tester, reviewer)
+	r.restoreClaims()
+
+	check := openCheck(issue, "a1b2c3d4")
+	wake := check.OpenedAt.Add(time.Minute)
+	check.LookOpen, check.FailedLooks, check.WakeAt = false, 1, &wake
+	check.Role, check.Generation = claim.RoleTester, issue.Generation
+	worked := tester.Token
+	if retired {
+		// An ended step can record a different role from the claim that worked it.
+		worked = reviewer.Token
+	}
+	const task = "a"
+	check.Task = task
+	at := check.OpenedAt.Add(-time.Minute)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		plan := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1,
+			ArtifactID: "production-check-plan", Source: record.PlanSourceOwner, GivenAt: at}
+		if err := r.records.PutPlan(ctx, tx, plan,
+			[]record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: task, PlanVersion: 1, State: record.TaskRunning}},
+			[]record.PlanStep{{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: 1, Role: "tester", Type: "testing"}}); err != nil {
+			return err
+		}
+		place := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+		run, err := r.records.StartRun(ctx, tx, storedTaskID(t, tx, r.records, issue.Key, issue.Generation, task), place,
+			record.RunStart{Claim: worked, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+					Task: task, Kind: place.Kind, Step: 1, Role: "tester", Agent: string(worked), Generation: issue.Generation, StartedAt: &at}
+			}})
+		if err != nil {
+			return err
+		}
+		_, _, err = r.records.EndRun(ctx, tx, run.Ref, "")
+		return err
+	}); err != nil {
+		t.Fatalf("record the ended tester step: %v", err)
+	}
+	putProductionCheck(t, r.pool, r.records, check)
+
+	runProductionLookWake(t, r, check)
+	r.run()
+
+	recipient := r.machine(issue.Key, claim.RoleReviewer)
+	if recipient.Claim().Pending == nil {
+		recipient = r.machine(issue.Key, claim.RoleTester)
+		if retired {
+			bringUp(r.ctx, t, recipient, tester.Token)
+		}
+	}
+	held := recipient.Claim()
+	if held.Pending == nil || len(r.delivered(issue.Key, held.Role)) != 1 ||
+		held.Pending.CheckLook.Look != 2 || !held.Pending.CheckLook.OpenedAt.Equal(check.OpenedAt) {
+		t.Fatalf("%s did not receive look 2 of the check", held.Role)
+	}
+
+	grants := credential.New(nil)
+	handler := api.NewServer("127.0.0.1", 0, api.Options{
+		Supervisor: r.sup, Project: "legion", DispatchProject: builderProject, Pool: r.pool,
+		Handlers: r.runner.handlers, Record: r.records, Grants: grants, Log: quietLogger(),
+	}).Handler
+	grant, err := grants.Mint(held)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "production carries the merge", Verdict: "pass",
+		CheckOpenedAt: &held.Pending.CheckLook.OpenedAt, LookID: held.Pending.LookID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/legion/v1/handoff/complete", bytes.NewReader(body)))
+	if response.Code != http.StatusOK || held.Role != claim.RoleTester {
+		t.Fatalf("look 2 reached %s; its handoff_complete returned %d %s; want tester reporting successfully",
+			held.Role, response.Code, response.Body)
+	}
+	r.wantNothingSent(issue.Key, claim.RoleReviewer)
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); got.Open() || got.Outcome != record.CheckRecorded {
+		t.Fatalf("the reported check is open=%t with outcome %q; want recorded", got.Open(), got.Outcome)
+	}
+}
+
+func runProductionLookWake(t *testing.T, r *builderRig, check record.ProductionCheck) {
+	t.Helper()
+	row := mustOutboxRow(t, check.Issue, record.CheckWakeDue{Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt,
+		Reason: "the retry of a look nobody reported: look bound"}, *check.WakeAt)
+	row.ID = 101
+	if err := r.runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("execute the due look retry: %v", err)
+	}
+}
+
+func TestProductionLookRetryHoldsAfterTreeCleanup(t *testing.T) {
+	t.Parallel()
+	r := newBuilderRig(t)
+	issue := checkRoot()
+	issue.LingerUntil = nil
+	r.put(issue)
+	r.openTree(issue.Key)
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		life, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", issue.Key, treelifecycle.AuthorityWorkflow)
+		if err != nil {
+			return err
+		}
+		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", issue.Key, life.Epoch)
+	}); err != nil {
+		t.Fatalf("confirm tree cleanup: %v", err)
+	}
+	check := openCheck(issue, "a1b2c3d4")
+	wake := check.OpenedAt.Add(time.Minute)
+	check.Role, check.LookOpen, check.WakeAt = claim.RoleTester, false, &wake
+	check.BoundAt = wake.Add(time.Minute)
+	putProductionCheck(t, r.pool, r.records, check)
+	runProductionLookWake(t, r, check)
+	r.run()
+
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); !got.Open() || got.LookOpen || got.WakeAt != nil {
+		t.Fatalf("the unavailable tester left check open=%t, look open=%t, wake=%v; want the check held at its bound",
+			got.Open(), got.LookOpen, got.WakeAt)
+	}
+	bound := mustOutboxRow(t, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt)
+	bound.ID = 102
+	if err := r.runner.execute(r.ctx, bound); err != nil {
+		t.Fatalf("execute the check's bound: %v", err)
+	}
+	r.run()
+	if got := readCheckOpenedAt(t, r.pool, r.records, check); got.Open() || got.Outcome != record.CheckNotRun {
+		t.Fatalf("at its bound the check is open=%t with outcome %q; want not run", got.Open(), got.Outcome)
+	}
+	if got := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the closed tree got %d launches; want none", got)
+	}
+	var notices int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'`,
+		issue.Key).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("the held check queued %d controller notices (%v); want one", notices, err)
 	}
 }

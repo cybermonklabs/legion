@@ -4706,6 +4706,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if check, err = r.checkLookHolds(ctx, row, payload, issue, token); err != nil || check == nil {
 			return err
 		}
+		if payload.Role != check.Role || found && machine.Published().Role != check.Role {
+			// A queued look from before the role check can still name another role's claim.
+			if payload.Claim != "" || payload.Role != check.Role {
+				payload.Role, payload.Claim = check.Role, ""
+				return r.supervise(ctx, row, payload)
+			}
+			return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
+				check.Looks, issue.Key, token, check.Role)
+		}
 	case checkWaitStart(payload):
 		var waiting *record.ProductionCheck
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -5079,7 +5088,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				Token: token, Project: r.project, Tree: issue.Tree, Issue: issue.Key, Role: payload.Role, State: supervise.StateQueued,
 			}, "")
 			if err != nil {
-				return fmt.Errorf("create claim %s: %w", token, err)
+				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
 			defer releaseCreated()
 			// The create may race a leave or a linger, so the issue is read again now
@@ -5096,6 +5105,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 						"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token)
 					return r.owedRowDropped(ctx, issue.Key, payload)
 				}
+			}
+			if check != nil && machine.Published().Role != check.Role {
+				return fmt.Errorf("start look %d of %s's production check: claim %s cannot report as %s",
+					check.Looks, issue.Key, token, check.Role)
 			}
 		}
 		// The task this start gives the claim, nil for a start that carries none. It is built here,
@@ -5378,7 +5391,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return nil
 		}
 		if brought != nil {
-			return brought
+			return r.checkLookStartError(ctx, row, issue, check, brought)
 		}
 		// A claim that, once brought back above, still holds a task of this row's phase and run that
 		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps
@@ -8114,9 +8127,21 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
 		"why", fmt.Sprintf("the %s suspended the check's role; the look ends", holds))
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), payload.CheckLook),
-		intake.CheckLookEnded{Issue: row.Issue, Look: payload.CheckLook, Cause: string(holds) + " hold", OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
-		return fmt.Errorf("end look %d of %s's production check on the %s's hold: %w", payload.CheckLook, row.Issue, holds, err)
+	return r.endUnreportedCheckLook(ctx, row, check, string(holds)+" hold")
+}
+
+func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, issue record.Issue, check *record.ProductionCheck, err error) error {
+	if check == nil || record.InWorkflow(issue) ||
+		!errors.Is(err, treelifecycle.ErrLifecycleAbsent) && !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		return err
+	}
+	return r.endUnreportedCheckLook(ctx, row, *check, intake.CheckLookTreeClosed)
+}
+
+func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string) error {
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), check.Looks),
+		intake.CheckLookEnded{Issue: row.Issue, Look: check.Looks, Cause: cause, OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
+		return fmt.Errorf("end look %d of %s's production check (%s): %w", check.Looks, row.Issue, cause, err)
 	}
 	return nil
 }

@@ -224,6 +224,9 @@ const (
 	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
+// ProductionCheckHeldNotice tells the controller why a closed tree cannot run its check.
+const ProductionCheckHeldNotice NoticeKind = "production-check-held"
+
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
 // mark that keeps one wake to one root, one run and one arm (ArchitectStall,
 // Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that

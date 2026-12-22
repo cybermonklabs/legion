@@ -1200,6 +1200,25 @@ func (e *Engine) checkLookEnded(ctx context.Context, tx pgx.Tx, fact intake.Chec
 	if err != nil || check == nil || !check.Open() || !check.LookOpen || check.Looks != fact.Look {
 		return intake.Result{}, err
 	}
+	if fact.Cause == intake.CheckLookTreeClosed {
+		first, err := e.store.MarkProcessed(ctx, tx, string(record.ProductionCheckHeldNotice), check.Issue+":"+check.ID())
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if first {
+			next := "The check stays open until its bound."
+			if check.Last {
+				next = "The check closes as not run."
+			}
+			notice := record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Role: check.Role,
+				Reason: fmt.Sprintf("Legion cannot start %s for the production check of %s#%d on %s because %s. %s",
+					check.Role, check.Repo, check.Number, check.Issue, fact.Cause, next)}
+			if err := e.enqueue(ctx, tx, check.Issue, notice); err != nil {
+				return intake.Result{}, err
+			}
+		}
+		return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, check.BoundAt)
+	}
 	return intake.Result{}, e.endLook(ctx, tx, check, fact.Cause, e.lookRetry())
 }
 

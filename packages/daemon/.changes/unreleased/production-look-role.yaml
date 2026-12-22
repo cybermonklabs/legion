@@ -1,0 +1,6 @@
+kind: Fixed
+custom:
+  Issue: INFRA-8484
+body: |-
+  A production check sends each look to the role recorded on the check, including when that role must be started again.
+  If the issue is done and its tree cannot start the role, Legion sends one notice to the controller and holds the check until its deadline.

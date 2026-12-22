@@ -21,9 +21,10 @@ func CheckGeneration(check ProductionCheck) uint64 {
 
 // CheckWorker is the claim of check's checking worker on issue, an issue of the Dispatch project
 // project: the claim of the role's open or last run on check.Task at CheckGeneration, even after
-// that run ended or a newer generation started at the same place. A taskless check refuses
-// ambiguous discovery. A missing run or another project's claim falls back to the role's own token
-// (RunWorker). A key that records no steps (claim.IsIssueKey) has none (""). A legacy check with
+// that run ended or a newer generation started at the same place. A step may have run on a claim
+// whose own role cannot report this check. The role's own token is used instead of such a claim,
+// a missing run or another project's claim. A taskless check refuses ambiguous discovery.
+// A key that records no steps (claim.IsIssueKey) has no worker (""). A legacy check with
 // neither generation keeps the open-run/own-token rule, but still respects a recorded task and
 // refuses several matching open runs. The boot normally gives an open check its generation before
 // reissuing its look (workflow's RepairOpenChecks). It is the one rule of which claim works a
@@ -61,5 +62,22 @@ func CheckWorker(ctx context.Context, store Store, tx pgx.Tx, issue, project str
 	if err != nil {
 		return "", err
 	}
-	return RunWorker(projectToken, issue, check.Role, run, found)
+	own, err := claim.NewToken(projectToken, issue, check.Role)
+	if err != nil || !found {
+		return own, err
+	}
+	worker, ours := run.ClaimOf(projectToken)
+	if !ours || worker == own {
+		return own, nil
+	}
+	claims, err := store.RoleClaims(ctx, tx, []claim.Token{worker})
+	if err != nil {
+		return "", err
+	}
+	// An absent claim can be created with the check's role. An existing claim issues
+	// report grants for its own role, not the role of the step it ran.
+	if held := claims[worker]; held == nil || held.Role == check.Role {
+		return worker, nil
+	}
+	return own, nil
 }
