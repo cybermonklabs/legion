@@ -145,11 +145,11 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 					case "GET /user":
 						fmt.Fprint(w, `{"id":42,"login":"octocat"}`)
 					case "GET " + moved:
-						http.Redirect(w, r, pull, http.StatusMovedPermanently)
+						http.Redirect(w, r, githubtest.URL(r, pull), http.StatusMovedPermanently)
 					case "POST /graphql":
 						fmt.Fprint(w, `{"data":{"viewer":{"login":"octocat"}}}`)
 					case "GET /repos/acme/widgets/actions/artifacts/9/zip":
-						http.Redirect(w, r, "/storage/artifact-9", http.StatusFound)
+						http.Redirect(w, r, githubtest.URL(r, "/storage/artifact-9"), http.StatusFound)
 					case "GET /storage/artifact-9":
 						fmt.Fprint(w, "zip")
 					default:

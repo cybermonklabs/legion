@@ -399,7 +399,8 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// boot's start of a phase owner the project release stopped (startStoppedClaim), the cutover's
+// repair of a merger, the catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
@@ -412,7 +413,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
+// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
 // StartOrOwe is for the rows they queue, so that what those cases expect is the text production
 // composes. Production code outside this package adds no caller. It reads the issue's phases rows
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact

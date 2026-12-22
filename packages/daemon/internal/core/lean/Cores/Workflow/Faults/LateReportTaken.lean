@@ -39,7 +39,7 @@ def attestCodeOld (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
   else if attestedInputs s t t.«at» = [] ∧ (stepAt t t.«at»).1.implements = false ∨ late = true then ""
   else if t.wait ≠ "" then "ATTESTATION_WAITING"
   else if (completionInputs s t t.«at»).2 = false then "ATTESTATION_INPUT_RUNNING"
-  else if StaleRead t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
+  else if StaleRead s.runs t entry r (completionInputs s t t.«at»).1 then "ATTESTATION_STALE_READ"
   else if ∃ i ∈ (completionInputs s t t.«at»).1, OldAt t r i then "ATTESTATION_OLD_HEAD"
   else ""
 
