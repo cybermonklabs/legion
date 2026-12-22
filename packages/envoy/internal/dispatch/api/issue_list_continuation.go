@@ -145,7 +145,7 @@ func (s *server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 		token := continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires}
 		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), token.Encode()))
 	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, page.total, read.page))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, page.total, read.page))
 }
 
 // keyStatementSettings are the transaction-local settings a first page's key statement runs under
@@ -831,7 +831,7 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		nextToken := continuation.Token{ID: token.ID, Place: uint32(next), Expires: *header.expiresAt}
 		w.Header().Add("Link", continuation.NextLink(r.URL.EscapedPath(), v2QueryValues(r), nextToken.Encode()))
 	}
-	WriteJSON(w, http.StatusOK, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}))
+	s.writeIssueListPageV2(w, r, newIssueListPageV2(items, total, pageQuery{Limit: filters.Limit, Offset: place}))
 }
 
 // errKeptKeysGone is readKeptKeys' answer where the key rows do not hold the places a page reads:

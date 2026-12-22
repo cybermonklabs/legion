@@ -4018,3 +4018,27 @@ func TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex(t *testing.T
 		}
 	})
 }
+
+// Every page of a continued list, and a changed_after page that links its next cursor, answers
+// each item's display tree under `Dispatch-Trees: 1` as a plain page does (writeIssueListPageV2):
+// the first page with continuation=true, the later page its Link names, and the changed_after
+// page each carry an issue's reason for touching no component with its tree beside it under the
+// header and without it otherwise.
+func TestEveryContinuedPageCarriesItsItemsTreesUnderTheHeader(t *testing.T) {
+	t.Parallel()
+	handler, _ := newComponentTreeServer(t)
+	for _, reason := range []string{"Hiring, **not** code.", "Process *alone*: see dispatch://CORE-1.", "A **third** reason."} {
+		createComponentIssue(t, handler, "Process work", nil, map[string]any{"mode": "none", "reason": reason})
+	}
+	first := "/api/v2/issues?continuation=true&limit=1"
+	later, _ := nextTargetOf(t, treesRequest(t, handler, first, false))
+	for _, test := range []struct{ name, target string }{
+		{"the first page with continuation=true", first},
+		{"the later page its Link names", later},
+		{"a changed_after page", "/api/v2/issues?changed_after=0&limit=1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requireDisplayTree(t, handler, test.target, "items.0.components.reason", "items.0.components_reason_tree")
+		})
+	}
+}
