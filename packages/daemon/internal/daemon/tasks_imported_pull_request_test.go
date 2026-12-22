@@ -1,3 +1,7 @@
+// The whole-daemon tests of a task whose work is an existing pull request (spec R30): pull request
+// P is open on the branch deps/x, which a bot pushed and no Legion run made, and Dispatch opened the
+// walk's issue for P. Each test boots the daemon on the tasks rig (tasks_rig_test.go): the fake
+// runtime's pod, a real git repository behind the fake GitHub and a real Dispatch of this checkout.
 package daemon
 
 import (
@@ -20,14 +24,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// importedBranch is the head branch of the bot's pull request, which no Legion run makes.
 const importedBranch = "deps/x"
 
+// importedRig is the tasks rig of an issue whose task names pull request number, open on
+// importedBranch at head, which the bot pushed before the daemon booted.
 type importedRig struct {
 	*tasksRig
 	number int
 	head   string
 }
 
+// importedRigOptions: project sets the project's default steps; envoyURL and dispatch point the
+// daemon and the scratch Dispatch at a live proof's listener, broker and build (the zero values
+// keep the package's pool broker and a Dispatch of this checkout); imported holds the walk's issue
+// as one Dispatch opened for P.
 type importedRigOptions struct {
 	project  config.Project
 	envoyURL string
@@ -35,6 +46,12 @@ type importedRigOptions struct {
 	imported bool
 }
 
+// newImportedRig readies the tasks rig as newTasksRig does, but before the boot the bot pushes
+// importedBranch and opens its pull request. With options.imported, Dispatch holds the walk's issue
+// as one it opened for that pull request: its creator is Dispatch's actor of such issues and its
+// one link is the pull request's import URL (pullrequestissue), as INFRA-4843's open writes them.
+// The scratch Dispatch creates plan_task.pull_request, so the architect's plan names P through
+// Dispatch's own write.
 func newImportedRig(t *testing.T, options importedRigOptions) *importedRig {
 	t.Helper()
 	natsURL := options.dispatch.natsURL
@@ -75,7 +92,9 @@ func newImportedRig(t *testing.T, options importedRigOptions) *importedRig {
 	return r
 }
 
-// Dispatch's import actor is not an identity the scratch server's public API lets the rig assume.
+// dispatchSQL runs statement with args on the scratch Dispatch's database, as a migration of the
+// release that writes it would leave the rows: Dispatch's import actor is not an identity the
+// scratch server's public API lets the rig assume.
 func (r *importedRig) dispatchSQL(statement string, args ...any) {
 	r.t.Helper()
 	conn, err := pgx.Connect(context.Background(), r.dispatch.database)
@@ -88,6 +107,8 @@ func (r *importedRig) dispatchSQL(statement string, args ...any) {
 	}
 }
 
+// openedFor is the pull request the daemon's record holds as the one Dispatch opened the walk's
+// issue for.
 func (r *importedRig) openedFor() (string, int) {
 	r.t.Helper()
 	var repo string
@@ -98,14 +119,21 @@ func (r *importedRig) openedFor() (string, int) {
 	return repo, number
 }
 
+// pullRequest is P as a task's pull_request names it.
 func (r *importedRig) pullRequest() string {
 	return liveRepo + "#" + strconv.Itoa(r.number)
 }
 
+// reviewPullRequestPlan is the plan whose one task t has P as its work, with a reviewer and the
+// owner's acceptance.
 func (r *importedRig) reviewPullRequestPlan() string {
 	return fmt.Sprintf(":::plan_task{#t pull_request=%q steps=\"reviewer acceptance:owner\"}\nReview and merge the bot's update.\n:::\n", r.pullRequest())
 }
 
+// walkImported works every step the daemon gives an agent of the issue until the issue is done:
+// the owner signs off the task that merges where it stands in accepting, and every other step is
+// the tasks rig's (workStep). A step of the implementation phase fails the test: no agent of the
+// task makes its work.
 func (r *importedRig) walkImported(task string) {
 	r.t.Helper()
 	for !r.done {
@@ -122,6 +150,9 @@ func (r *importedRig) walkImported(task string) {
 	}
 }
 
+// nothingWritten fails the test unless importedBranch stands at the bot's head, the repository holds
+// no branch but importedBranch and main, and GitHub holds no pull request but P: no write of the
+// daemon or of an agent created, moved or reset a branch, or opened a pull request.
 func (r *importedRig) nothingWritten() {
 	r.t.Helper()
 	if head := r.repo.Head(r.t, importedBranch); head != r.head {
@@ -139,6 +170,7 @@ func (r *importedRig) nothingWritten() {
 	}
 }
 
+// noImplementer fails the test unless the daemon launched no implementer of the issue.
 func (r *importedRig) noImplementer() {
 	r.t.Helper()
 	for _, call := range r.rt.Calls() {
@@ -148,6 +180,8 @@ func (r *importedRig) noImplementer() {
 	}
 }
 
+// recordsName fails the test unless Dispatch's step records of the walk's issue name P on each
+// record of a step of task, of its merge among them.
 func (r *importedRig) recordsName(task string, kinds ...string) {
 	r.t.Helper()
 	r.waitStepsOf(r.key, "the step records of "+task+" naming "+r.pullRequest(), func(read stepRecordsRead) error {
@@ -170,6 +204,11 @@ func (r *importedRig) recordsName(task string, kinds ...string) {
 	})
 }
 
+// Check v-existing-pr (first part). The architect gives task t P as its work with the steps reviewer
+// and acceptance:owner; Legion takes the plan and starts no implementer. The reviewer of t reads P's
+// head on deps/x and its pass attests t; the owner accepts that head and the merger merges P. The
+// branch is never written or reset, and Legion opens no pull request; Dispatch's step records of t
+// name P.
 func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
 	r := newImportedRig(t, importedRigOptions{imported: true})
 	artifact := r.document("plan.md", r.reviewPullRequestPlan())
@@ -194,6 +233,10 @@ func TestAnArchitectRunsTheImportedPullRequestAsItsTask(t *testing.T) {
 	r.recordsName("t", "step", "merge")
 }
 
+// Check v-refusal, case 14 as amended: a task whose work is P and that no step attests runs as
+// written. The architect gives t P with the owner's acceptance alone; Legion takes the plan, starts
+// no implementer and no step of its own, and the owner's acceptance moves t to its merge, which
+// merges P.
 func TestAPullRequestTaskThatNoStepAttestsRunsAsWritten(t *testing.T) {
 	r := newImportedRig(t, importedRigOptions{imported: true})
 	artifact := r.document("plan.md", fmt.Sprintf(":::plan_task{#t pull_request=%q steps=\"acceptance:owner\"}\nAccept and merge the bot's update.\n:::\n", r.pullRequest()))
@@ -215,6 +258,9 @@ func TestAPullRequestTaskThatNoStepAttestsRunsAsWritten(t *testing.T) {
 	}
 }
 
+// Check v-existing-pr (first part, its second run). The issue's owner gives no plan: the default
+// task has P as its work and runs the project's default steps less the implementer, so no
+// implementer starts beside P, and the tester, the reviewer and the owner's acceptance read P.
 func TestAnImportedPullRequestRunsTheDefaultWithoutAnImplementer(t *testing.T) {
 	defaults, err := planmodel.ParseSteps("implementer tester reviewer acceptance:owner")
 	if err != nil {
