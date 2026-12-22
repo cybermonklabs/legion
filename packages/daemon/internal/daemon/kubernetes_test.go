@@ -3,7 +3,9 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +24,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -33,12 +38,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -103,6 +108,45 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 }
 
+func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	const targetKey = "LEGION_RETIRE_PROJECT_RULES_CONFIGMAP"
+	const applyKey = "LEGION_RETIRE_PROJECT_RULES_APPLY"
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		target string
+		apply  bool
+		bad    bool
+	}{
+		{name: "off"},
+		{name: "preview by default", env: map[string]string{targetKey: "example-config"}, target: "example-config"},
+		{name: "explicit preview", env: map[string]string{targetKey: "example-config", applyKey: "false"}, target: "example-config"},
+		{name: "apply", env: map[string]string{targetKey: "example-config", applyKey: "true"}, target: "example-config", apply: true},
+		{name: "apply without target", env: map[string]string{applyKey: "true"}, apply: true},
+		{name: "invalid", env: map[string]string{targetKey: "example-config", applyKey: "maybe"}, bad: true},
+		{name: "empty", env: map[string]string{applyKey: ""}, bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(tc.env), quietLogger())
+			if tc.bad {
+				if err == nil || !strings.Contains(err.Error(), applyKey) {
+					t.Fatalf("sandboxOptions error = %v, want an invalid %s error", err, applyKey)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.RetireProjectRulesConfigMap != tc.target || opts.RetireProjectRulesApply != tc.apply {
+				t.Errorf("retirement options = (%q, %v), want (%q, %v)",
+					opts.RetireProjectRulesConfigMap, opts.RetireProjectRulesApply, tc.target, tc.apply)
+			}
+		})
+	}
+}
+
 // noRepositories is a cache set that names none, for a test whose runtime makes no cache.
 func noRepositories() []ghrepo.Repository { return nil }
 
@@ -122,6 +166,90 @@ func writeKubeconfig(t *testing.T, server, current string) string {
 		t.Fatalf("write the kubeconfig: %v", err)
 	}
 	return path
+}
+
+// A daemon reaches a cluster it does not run in through a kubeconfig whose user holds no token and
+// is an exec credential instead: a command, which prints a token of the daemon's own cloud
+// identity. kubeClient, which the boot calls for runtime.kubernetes.kubeconfig, keeps that command
+// on the config it returns, so the first request a client of that config sends runs the command,
+// and the token the command printed is the request's bearer. The API server speaks TLS, as a
+// cluster's does: clientcmd reads a kubeconfig's user only for a server it reaches over TLS
+// (rest.IsConfigTransportTLS), so a plain-HTTP server would be sent no credential of any kind.
+func TestKubeClientCallsTheExecCommandOfItsUser(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var bearers []string
+	apiServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		bearers = append(bearers, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"kind": "APIVersions", "versions": []string{"v1"}})
+	}))
+	defer apiServer.Close()
+	authority := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: apiServer.Certificate().Raw})
+
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	command := filepath.Join(dir, "credential")
+	if strings.Contains(calls, "'") {
+		t.Fatalf("%s cannot be quoted in the credential command", calls)
+	}
+	const token = "token-the-exec-command-printed"
+	credential, err := json.Marshal(map[string]any{
+		"apiVersion": "client.authentication.k8s.io/v1", "kind": "ExecCredential",
+		"status": map[string]string{"token": token},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf 'called\\n' >>'" + calls + "'\ncat <<'CREDENTIAL'\n" + string(credential) + "\nCREDENTIAL\n"
+	if err := testexec.WriteFile(command, []byte(script), 0o700); err != nil {
+		t.Fatalf("write the credential command: %v", err)
+	}
+	kubeconfig := filepath.Join(dir, "kubeconfig")
+	body := "apiVersion: v1\nkind: Config\n" +
+		"clusters:\n- name: test\n  cluster:\n    server: " + strconv.Quote(apiServer.URL) + "\n" +
+		"    certificate-authority-data: " + base64.StdEncoding.EncodeToString(authority) + "\n" +
+		"users:\n- name: test\n  user:\n    exec:\n" +
+		"      apiVersion: client.authentication.k8s.io/v1\n" +
+		"      command: " + strconv.Quote(command) + "\n" +
+		"      interactiveMode: Never\n" +
+		"contexts:\n- name: test\n  context:\n    cluster: test\n    user: test\n" +
+		"current-context: test\n"
+	if err := os.WriteFile(kubeconfig, []byte(body), 0o600); err != nil {
+		t.Fatalf("write the kubeconfig: %v", err)
+	}
+
+	rc, err := kubeClient(config.Kubernetes{Kubeconfig: kubeconfig})
+	if err != nil {
+		t.Fatalf("kubeClient: %v", err)
+	}
+	client, err := rest.HTTPClientFor(rc)
+	if err != nil {
+		t.Fatalf("a client of kubeClient's config: %v", err)
+	}
+	response, err := client.Get(apiServer.URL + "/api")
+	if err != nil {
+		t.Fatalf("the request to the API server: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("the API server answered %s", response.Status)
+	}
+
+	recorded, err := os.ReadFile(calls)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(recorded), "called\n"); got != 1 {
+		t.Errorf("the kubeconfig's exec command ran %d times for one request, want once", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"Bearer " + token}; !slices.Equal(bearers, want) {
+		t.Errorf("the API server got the bearers %q, want %q: the token the exec command printed", bearers, want)
+	}
 }
 
 // A cluster without Agent Sandbox is refused by name (LEGION-206 Requirement 10) before the boot
@@ -268,7 +396,7 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	newest := all[len(all)-1].Version
-	reader, err := store.Open(context.Background(), database)
+	reader, err := testpg.OpenStore(context.Background(), database)
 	if err != nil {
 		t.Fatalf("open the fresh database to read its schema version: %v", err)
 	}
@@ -703,15 +831,15 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-// A pod made at the task-branch entry already runs an Oh My Pi that takes --resume-in-cwd.
+// A pod made at the task-branch-adoption entry already runs an Oh My Pi that takes --resume-in-cwd.
 // The resume threshold must not move to this release's entry, nor to the floor, and discard those
-// live sessions: a pod made between the task-branch entry and the floor resumes with the flag
-// until the update round its floor drift opens replaces it.
+// live sessions: a pod made between that entry and the floor resumes with the flag until the
+// update round its floor drift opens replaces it.
 func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
 	t.Parallel()
 	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want || contracts.TaskBranch != want {
-		t.Fatalf("resume threshold %d and task-branch threshold %d, want both %d", contracts.ResumeInCWD, contracts.TaskBranch, want)
+	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
+		t.Fatalf("resume threshold %d, want %d", contracts.ResumeInCWD, want)
 	}
 	if contracts.ResumeInCWD >= contracts.Floor {
 		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
@@ -1186,10 +1314,9 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 }
 
 // awaitHealthz returns once the daemon answers /healthz, and fails at once if it exits first. The
-// wait sets no span of its own: it asks until the test binary's deadline less testwait's margin
-// (testwait.Remaining), so a daemon a loaded machine boots slowly is waited for (one beside six
-// busy loops on a two-CPU pod took 14 s to reach its intake stage), and one that never answers
-// fails naming the last error its poll read.
+// wait asks until testwait.Remaining's bound ends, so a daemon a loaded machine boots slowly is
+// waited for (one beside six busy loops on a two-CPU pod took 14 s to reach its intake stage), and
+// one that never answers fails naming the last error its poll read.
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
@@ -1238,7 +1365,6 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
-		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)

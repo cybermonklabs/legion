@@ -135,7 +135,7 @@ var goingToolRoutes = map[string][]goingtools.Route{
 	"dispatch_issue_update": {
 		// A call that sets an option of the status change sends that route, which takes the
 		// status and the option: the PATCH takes no option and would drop it. One row per option,
-		// each guarded by its own argument, and all three tried before the PATCH row, which takes
+		// each guarded by its own argument, and both tried before the PATCH row, which takes
 		// every call that sets none.
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change",
@@ -145,11 +145,6 @@ var goingToolRoutes = map[string][]goingtools.Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change",
 			Path: map[string]string{"key": "issue"}, WhenArgument: optionUnlinkChildren, WhenValue: true,
-			Relations: []string{"child_of"},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/status-change",
-			Path: map[string]string{"key": "issue"}, WhenArgument: optionIncludeParent, WhenValue: true,
 			Relations: []string{"child_of"},
 		},
 		{

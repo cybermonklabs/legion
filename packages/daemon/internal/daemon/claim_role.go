@@ -140,9 +140,8 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 // role the deployment defines (deploymentApps), and read, the reader of a role of a plan, read for
 // the role's type (planRoleReader.of, so a nil read reads none), so a role of an issue's plan acts
 // as the App of its type. The boot builds it once, over the store it opened (run's claimApps), and
-// hands it to the workflow (workflowRuntime.roleApps, set once openWorkflow returns), whose
-// identities read it, and to the runtime it builds (openSupervision), whose gh credential and each
-// walk's memo of bundles read it; a launch builds it from the same parts for its role identities
+// hands it to the runtime it builds (openSupervision), whose gh credential and each walk's memo of
+// bundles read it; a launch builds it from the same parts for its role identities
 // (specs.roleIdentities).
 func roleApps(deployed appauth.DeploymentApps, read planRoleReader) appauth.RoleApps {
 	return appauth.RoleApps{Deployed: deployed, Plan: func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
