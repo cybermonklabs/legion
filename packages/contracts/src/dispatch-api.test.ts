@@ -17,6 +17,7 @@ import {
   BlockInvalidEventPayloadSchema,
   CHECK_STATES_UNSETTLED,
   type ChangedReference,
+  ChildRemovedEventPayloadSchema,
   type Comment,
   CommentEventPayloadSchema,
   CommentSchema,
@@ -726,6 +727,20 @@ test("keeps the ancestors of a claim and a release, [] for a root, and accepts a
   expect(IssueReleasedEventPayloadSchema.parse(released)).toEqual(released);
   const { ancestors: _, ...older } = released;
   expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
+});
+
+test("a child removal reads its former parent's ancestors and accepts an older payload", () => {
+  const legacy = { child_key: "CORE-4" };
+  for (const payload of [
+    { ...legacy, ancestors: ["CORE-2", "CORE-1"] },
+    { ...legacy, ancestors: [] },
+    legacy,
+  ]) {
+    expect(ChildRemovedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  expect(ChildRemovedEventPayloadSchema.safeParse({ ...legacy, ancestors: "CORE-1" }).success).toBe(
+    false
+  );
 });
 
 // An issue carries its due date, a day or null, on every read and every issue.* event of a

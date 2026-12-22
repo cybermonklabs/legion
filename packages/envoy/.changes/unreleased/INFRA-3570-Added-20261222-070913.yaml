@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A `child.removed` event on the former parent of a moved issue carries `ancestors`, the former
+  parent's ancestor keys, parent first, read in the same transaction as the move; a root former
+  parent gives `[]`. An event written by the release before carries no such field.
+time: 2026-12-22T07:09:13Z
+custom:
+  Issue: INFRA-3570

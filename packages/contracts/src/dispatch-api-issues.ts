@@ -420,6 +420,13 @@ export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() })
 
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
+/** Ancestors of the former parent, starting with its parent. An older stored event can omit them. */
+export const ChildRemovedEventPayloadSchema = z
+  .strictObject({ child_key: z.string(), ancestors: z.array(z.string()).optional() })
+  .readonly();
+
+export type ChildRemovedEventPayload = z.output<typeof ChildRemovedEventPayloadSchema>;
+
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
  *  naming in `issue` the issue it was recorded on. */
 export const CheckResultEventPayloadSchema = z

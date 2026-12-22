@@ -23,14 +23,12 @@ import (
 // after the status (Dispatch takes a message on a closed issue), and lingers the tree as any
 // close does; the admission slot is released in the same fact.
 //
-// It is refused, as the sign-off is and with the same code, while any issue beneath the root is
-// still in the workflow (OpenBeneath), a child that waits in verifying included: the close lingers
-// the whole tree, which would suspend those issues mid-turn and lose their work, and a child in
-// verifying has its checks and any next change still to happen in that tree (D10). This is wider
-// than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
-// sign-off accepts work and this ends the tree. A root at admitted with children running is
-// exactly the shape children-first creates, so this is the common case rather than a corner of
-// it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
+// It is refused while any issue beneath the root is still in the workflow or in verifying
+// (OpenBeneath), regardless of the status a verifying issue shows. The close lingers the
+// whole tree, which would suspend work mid-turn or interrupt a child's verification.
+// The sign-off only accepts work, so a child in verifying does not hold it (WorkBeneath).
+// Children-first can leave a root at admitted with children already running.
+// Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
 // dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
 // workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
 // (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only

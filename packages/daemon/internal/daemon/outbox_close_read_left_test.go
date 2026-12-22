@@ -331,8 +331,8 @@ func TestAFailingCloseReadBacksOffToAnHour(t *testing.T) {
 // An event that changes what a close waits for makes its read at once, though the read has failed
 // for an hour and its row waits an hour: the hour is the row's due time, which the event moves to
 // now. The events are a result recorded on the issue, a person's first version of the issue's
-// Verification document, whose lack failed each read or whose read a failed comparison of a passed
-// head ended, and a person's approval of that document after reads that failed on Dispatch's
+// Verification document, whose lack failed each read or whose read failed at its check of a passed
+// head, and a person's approval of that document after reads that failed on Dispatch's
 // results route. A failed read stores no answer, so a version or an approval is taken as one of the
 // Verification document by the document the failed read learned from Dispatch's results, or by
 // the one the answered read it replaced named.
@@ -390,7 +390,7 @@ func TestAnEventMakesAReadBackedOffForAnHourRunNow(t *testing.T) {
 				Mark: record.EventMark{Seq: 3}},
 		},
 		{
-			name: "a first version of the Verification document after a passed-head comparison failed",
+			name: "a first version of the Verification document after the read failed at its check of a passed head",
 			fail: func(r *closeReadLeftRig) {
 				r.board.results.VerificationArtifactID = verification
 				// Dispatch can serve the first version before its event reaches the daemon.

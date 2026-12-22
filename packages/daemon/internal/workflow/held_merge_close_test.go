@@ -33,9 +33,14 @@ func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 // branch its start gave it, or, where a never ran, on the child's own branch, which a takes at its
 // first start where it needs no other task (record.StoredPlan.TaskOfBranch).
 func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
+	rig.seedRoot(phase.Implementing, "in_progress")
+	seedHeldChild(rig, tasks...)
+	return rig
+}
+
+func seedHeldChild(rig *waitRig, tasks ...planTask) {
 	t := rig.t
 	t.Helper()
-	rig.seedRoot(phase.Implementing, "in_progress")
 	parent := waitRoot
 	seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
@@ -59,7 +64,6 @@ func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	return rig
 }
 
 // heldMergedChild is heldChild once #43 merged. The merge comes while the child stands held, which
@@ -153,9 +157,10 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
-	if got := statusWrites(t, rig.pool, waitChild); len(got) != 0 {
-		t.Fatalf("%s's status rows at verification entry = %+v, want none", waitChild, got)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "testing")
+	want := []record.StatusWrite{record.ReassertStatusWrite("testing", "done", 2)}
+	if got := statusWrites(t, rig.pool, waitChild); !slices.Equal(got, want) {
+		t.Fatalf("%s's status rows at verification entry = %+v, want %+v", waitChild, got, want)
 	}
 	if hold := rig.issue(waitChild).Hold; hold != nil {
 		t.Fatalf("%s stands in verifying with the hold %+v, want none", waitChild, hold)
@@ -163,6 +168,52 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskDone, record.TaskPlace{Kind: record.PlaceMerge})
 	if notice := setBack(rig, waitRoot); !strings.Contains(notice.Reason, "so its checks or a person close it") {
 		t.Fatalf("the set-back = %q, want it to say that the child's checks or a person close it", notice.Reason)
+	}
+}
+
+func TestAMergedParentWaitsForAHeldMergedChildItsArchitectMarkedDone(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	seedHeldChild(rig, stoppedBeforeItsFirstStep)
+	rig.mergeChild()
+	architectsDone(rig)
+	if child := rig.issue(waitChild); child.Phase != phase.Verifying || child.DispatchStatus != "done" {
+		t.Fatalf("child after the architect's status write: phase %s, shown status %s; want verifying with the done write observed", child.Phase, child.DispatchStatus)
+	}
+
+	children := []dispatch.IssueChild{{Key: waitChild, Status: "done", SubtreeDone: 1, SubtreeTotal: 1}}
+	rig.read(waitRoot, answerOf(waitRoot, children, passing("c-after", waitRootMerge)))
+	assertPhase(t, rig.pool, phase.Verifying)
+	if beneath := rig.stored(waitRoot).Beneath; len(beneath) != 1 || beneath[0].Key != waitChild {
+		t.Fatalf("the parent's stored wait names %+v beneath it, want %s", beneath, waitChild)
+	}
+
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
+	rig.stands(waitChild, phase.Done, "done")
+	rig.read(waitRoot, answerOf(waitRoot, children, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+}
+
+func TestTheSetBackOfAHeldMergedChildsDoneDoesNotRestartIt(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	architectsDone(rig)
+	if shown := echoStatusWrites(rig, "done", 2); shown != "testing" {
+		t.Fatalf("Dispatch shows %s after the set-back, want testing before any counted read", shown)
+	}
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "testing")
+
+	const grandchild = "LEGION-210"
+	rig.read(waitChild, answerOf(waitChild, []dispatch.IssueChild{{Key: grandchild, Status: "backlog"}}, passing("c-child", waitChildMerge)))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if wait := rig.stored(waitChild); !wait.GraphKnown || len(wait.OpenChildren) != 1 || wait.OpenChildren[0].Key != grandchild {
+		t.Fatalf("counted read has known graph %t and open children %+v, want %s", wait.GraphKnown, wait.OpenChildren, grandchild)
+	}
+	want := []record.StatusWrite{record.ReassertStatusWrite("testing", "done", 2)}
+	if writes := statusWrites(t, rig.pool, waitChild); !slices.Equal(writes, want) {
+		t.Fatalf("status writes after a counted read listing a backlog child = %+v, want only the original set-back", writes)
 	}
 }
 
@@ -195,7 +246,7 @@ func TestAnArchitectsDoneStandsAHeldMergedChildOnItsNextChangeInVerifying(t *tes
 	})
 	rig.mergeChild()
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "testing")
 	if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
 		t.Fatalf("%s stands at generation %d with change %d open, want %d with none: its merge ended the change", waitChild, got.Generation,
 			got.NextChange, waitGeneration)
@@ -253,13 +304,16 @@ func TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingClosesOnItsChecks(t *t
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
+	if shown := echoStatusWrites(rig, "done", 2); shown != "testing" {
+		t.Fatalf("Dispatch shows %s before the checks pass, want testing", shown)
+	}
 	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
 	rig.stands(waitChild, phase.Done, "done")
 	if got := rig.issue(waitChild).ClosedOnChecksAt; got == nil {
 		t.Fatal("the child was not marked closed on its checks")
 	}
-	if got := rig.statusWrites(waitChild, "done"); got != 0 {
-		t.Fatalf("%s's done status writes = %d, want none: Dispatch already showed done", waitChild, got)
+	if shown := echoStatusWrites(rig, "testing", 3); shown != "done" {
+		t.Fatalf("Dispatch shows %s after the checks pass, want done", shown)
 	}
 }
 
@@ -287,18 +341,8 @@ func TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPa
 	}
 }
 
-// The owning architect's done that stands a held merged child in verifying is still the child's
-// state once Dispatch has run the status writes the daemon queued for it. Each write, oldest first,
-// lands as the outbox runs it, while Dispatch still shows the status the write observed, and comes
-// back as an issue event of the daemon's own session, which the daemon applies. After every echo
-// the child still stands in verifying at its generation with the status testing, Dispatch shows
-// testing, and the architect above it is told of no re-entry.
-//
-// The fault it catches is a set-back of the done queued at the status the held child had before
-// the move (todo): Dispatch shows the daemon's own todo, and its echo re-enters the child at a new
-// generation (ReenterChild), so the move is undone and the child's work starts again (its control:
-// sessionStatusWrite's set-back queued at the held child's todo before stoppedMergeVerifies moves
-// it, under which the child stands in admitted at generation 4).
+// A counted read can run before the set-back's echo. Restoring todo instead of testing
+// would make that late echo look like a request to run the child again.
 func TestTheEchoOfTheDaemonsStatusWritesLeavesAHeldMergedChildItsDoneStoodInVerifyingThere(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -494,7 +538,7 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
 	rig.mergeChild()
 	architectsDone(rig)
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "done")
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo, "testing")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 

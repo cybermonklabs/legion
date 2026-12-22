@@ -44,6 +44,7 @@ import type {
   CheckResultRetractedEventPayload,
   CheckStateChangedEventPayload,
   ChildEventPayload,
+  ChildRemovedEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
@@ -452,7 +453,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "child.removed";
-      readonly payload: ChildEventPayload;
+      readonly payload: ChildRemovedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "subscription.remove_requested";

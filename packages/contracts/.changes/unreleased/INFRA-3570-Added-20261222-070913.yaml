@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The `child.removed` event's payload has an optional `ancestors` list: the former parent's ancestor
+  keys, parent first. A payload without it still parses, as the release before writes it.
+time: 2026-12-22T07:09:13Z
+custom:
+  Issue: INFRA-3570

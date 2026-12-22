@@ -357,18 +357,20 @@ func TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying(t *testing.T) {
 		}
 		assertPhase(t, pool, phase.Admitted)
 	})
-	t.Run("a child beneath in verifying holds the close", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
-		seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Verifying, "testing")
-		if result := closeNow(t, pool, "close-verifying"); result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" ||
-			!strings.Contains(result.Refusal.Message, "LEGION-209") {
-			t.Fatalf("close_root with a child beneath in verifying = %+v, want 409 SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-209", result.Refusal)
-		}
-		assertPhase(t, pool, phase.Admitted)
-	})
+	for _, status := range []string{"testing", "done"} {
+		t.Run("a child in verifying holds the close at "+status, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"})
+			seedBeneath(t, pool, "LEGION-209", "LEGION-208", "LEGION-208", phase.Verifying, status)
+			if result := closeNow(t, pool, "close-verifying"); result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" ||
+				!strings.Contains(result.Refusal.Message, "LEGION-209") {
+				t.Fatalf("close_root with a child in verifying at %s = %+v, want 409 SIGNOFF_CHILD_IN_WORKFLOW naming LEGION-209", status, result.Refusal)
+			}
+			assertPhase(t, pool, phase.Admitted)
+		})
+	}
 }
 
 // Notices and refusals over children include the rule for ending a child (record.EndChildRule);
