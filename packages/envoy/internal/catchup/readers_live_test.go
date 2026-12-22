@@ -690,7 +690,7 @@ func TestATailCheckOverARetirementOfAnExpiredUnconfirmedRegistrationAnswersUnkno
 // any path and no put of h.sync. Once the source resumes and the value lands, both reads are served.
 func TestAMergedOrStoredReadOfAnUnlandedHeadAnswersUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=250ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=250ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	pauseHeadSource(t, r, 1)

@@ -13,9 +13,11 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -109,6 +111,60 @@ func TestASecondRequestOfAContextIsRefusedWhileOneIsOutstanding(t *testing.T) {
 	if ran := runs.startedBy(second); len(ran) != 0 {
 		t.Errorf("the refused second request ran on %v", ran)
 	}
+}
+
+// testQueueAge is the queue's MaxAge in TestARequestNoReplicaTakesLeavesItsSubjectWithinTheQueueAge,
+// in place of the declared hour.
+const testQueueAge = 2 * time.Second
+
+// queueExpiryTick is the longest a server takes to remove a request once its age has passed: a
+// stream's file store checks its oldest message's age when that message is due, and at least every
+// MaxAge or 2 seconds, the lesser, while it holds a message (nats-server's filestore.go,
+// resetAgeChk), so a check that ran a moment before the request was due is followed by one within
+// that span.
+const queueExpiryTick = 2 * time.Second
+
+// A request that no replica takes leaves its context's subject of the queue within the queue's
+// age, so the context's next attempt is stored. With the declared age shortened to testQueueAge
+// and no replica running, one request of a context empties the context's subject by its stored
+// time, testQueueAge and queueExpiryTick; a replica started then stores the context's next
+// attempt, runs it and answers it.
+func TestARequestNoReplicaTakesLeavesItsSubjectWithinTheQueueAge(t *testing.T) {
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		// The test shortens the age the declaration sets: a declaration that sets none keeps none.
+		// nats-server refuses a duplicate window longer than the age, so the window shortens with it.
+		if store.Name() == topology.CatchupRequestsStream && store.Stream.MaxAge > 0 {
+			store.Stream.MaxAge, store.Stream.Duplicates = testQueueAge, testQueueAge
+		}
+	}})
+	ctx := newContext()
+	first := newRequestID()
+	r.queue(rigSession, ctx, own(first, 0))
+	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.CatchupRequestsStream, err)
+	}
+	stored, err := stream.GetLastMsgForSubject(testnats.Context(t), queueSubjectOf(ctx))
+	if err != nil {
+		t.Fatalf("read the stored request %s: %v", first, err)
+	}
+	due := stored.Time.Add(testQueueAge + queueExpiryTick)
+	if held := testwait.Until(t, "the context's subject of the queue to empty, or a reading after "+due.Format(time.RFC3339Nano), func() (bool, bool) {
+		readAt := time.Now()
+		_, err := stream.GetLastMsgForSubject(testnats.Context(t), queueSubjectOf(ctx))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return false, true
+		}
+		return true, err == nil && readAt.After(due)
+	}); held {
+		t.Fatalf("the context's subject of the queue still held the request %s stored at %s past %s, its age %s and one expiry tick %s later", first, stored.Time.Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), testQueueAge, queueExpiryTick)
+	}
+	r.start("a", 0, replicaConfig{})
+	next := newRequestID()
+	c := r.client(1, ctx)
+	c.send(own(next, 0))
+	answer, _ := c.answerOf(next)
+	resultOf(t, "the context's next attempt once its first request left the queue", next, answer)
 }
 
 // A retry of a stored request under its request id is a duplicate: the endpoint answers it
@@ -1088,7 +1144,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 		t.Errorf("the start under a durable whose AckWait is 11s returned %v, want a refusal naming the durable %s and its AckWait", err, topology.CatchupRequestsDurable)
 	}
 
-	atSum := (5*time.Minute + 2*5*time.Minute + 5*time.Minute + time.Minute).String()
+	atSum := (5*time.Minute + 2*contracts.ClockSkewBound + 5*time.Minute + time.Minute).String()
 	_, err = catchup.ReadSettings(catchuptest.Environ(t, cluster, catchup.ResponseThresholdSetting+"="+atSum))
 	if err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("reading R %s, the default Q + 2S + D + 1 minute, returned %v, want a refusal naming %s", atSum, err, catchup.ResponseThresholdSetting)
@@ -1097,7 +1153,7 @@ func TestStartRefusesAnAckWaitOf11SecondsAndAThresholdAtTheQueueBoundsSum(t *tes
 	if err != nil {
 		t.Fatalf("read the default settings: %v", err)
 	}
-	values.ResponseThreshold = values.MaxQueueAge + 2*values.ClockSkew + values.ReadBound + time.Minute
+	values.ResponseThreshold = values.MaxQueueAge + 2*contracts.ClockSkewBound + values.ReadBound + time.Minute
 	if _, err := catchup.New(catchup.Config{Settings: values}); err == nil || !strings.Contains(err.Error(), catchup.ResponseThresholdSetting) {
 		t.Errorf("making the service with R at Q + 2S + D + 1 minute returned %v, want a refusal naming %s", err, catchup.ResponseThresholdSetting)
 	}

@@ -14,11 +14,18 @@ body: |-
   `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
   MaxDeliver (-1); its startup checks never create or change the durable. The program binds no
   reader of a session's verified transition history, so it answers every registration of a native
-  session unavailable with a retry and admits none.
+  session unavailable with a retry and admits none. S, the bound on the skew between a replica's
+  clock and the NATS servers', is `contracts.ClockSkewBound`, 5 minutes, which fan-out reads too;
+  no setting moves it, and the start refuses a response threshold that is not above Q + 2S + D +
+  1 minute.
 
-  Each replica connects under an answering and a storage identity, and keeps a third connection
-  under its storage identity, made with `bus.WithoutReconnect`: nats.go does not reconnect it in
-  place and the bus dials no replacement on a call. Every attempt that writes
+  Each replica connects with the projected ServiceAccount token `ENVOY_CATCHUP_NATS_TOKEN_FILE`
+  names, read afresh at each CONNECT, as the CONNECT user of each kind: `catchup-answer` for its
+  answering connection and `catchup-store` for its storage connection and a third connection, made
+  with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
+  replacement on a call and runs no token keeper on it (`bus.WithCredential`), and the replica
+  ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
+  closes it, and then dials its replacement. Every attempt that writes
   `envoy_context_records` makes all its calls on the storage streams on that pinned connection as
   it stands at the attempt's start; once that connection ends, each call answers
   `bus.ErrConnectionEnded` and sends nothing, the attempt answers `unavailable` with its retry, and

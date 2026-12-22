@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -291,8 +292,8 @@ func TestDispatchsRemovalUnfollowsTheNamedTopicInEachContextThatFollowsIt(t *tes
 			if armed.CompareAndSwap(true, false) {
 				landing <- subject
 			}
-		}}
-		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=5s", catchup.ClockSkewSetting + "=0s"}})
+		}, ClockSkew: new(time.Duration)}
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=5s"}})
 		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 		c1.registered(alphaTopic)
 		c2.registered(betaTopic)
@@ -377,7 +378,7 @@ func bucketWritesBeforeHead(t *testing.T, d *dispatchCase, c *contextClient, seq
 // the current epoch places it.
 func TestDispatchsLookupThatCannotPlaceAHeadAnswersUnavailableAndWritesNothing(t *testing.T) {
 	t.Run("the source held behind a fresh head write", func(t *testing.T) {
-		d := newDispatchCase(t, rigConfig{}, replicaConfig{env: []string{catchup.LandingWaitSetting + "=500ms", catchup.ClockSkewSetting + "=0s"}})
+		d := newDispatchCase(t, rigConfig{}, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=500ms"}})
 		c1, c2 := d.r.contextOf(1, rigSession, 0), d.r.contextOf(1, rigSession, 1)
 		c1.registered(alphaTopic)
 		c2.registered(betaTopic)

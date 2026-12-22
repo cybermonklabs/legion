@@ -10,8 +10,6 @@ package catchuptest
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -223,28 +221,20 @@ func EndpointSubjects() []string {
 	)
 }
 
-// Environ is the catch-up program's environment for cluster: the URL of each of its members, a
-// file holding each of the answering and the storage users' seeds, the context cap ContextCap, and
-// an admission of ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each
-// name=value of extra, whose entry for a name wins over one before it (catchup.ReadSettings).
+// Environ is the catch-up program's environment for cluster: the URL of each of its members, the
+// file holding the cluster's token, which its callout admits as either catch-up kind
+// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and an admission of
+// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each name=value of extra,
+// whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
 	for i, server := range cluster.Servers {
 		urls[i] = server.URL()
 	}
-	dir := t.TempDir()
-	seedFile := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
-			t.Fatalf("write the %s seed file: %v", name, err)
-		}
-		return path
-	}
 	environ := []string{
 		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
-		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
-		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
+		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
 		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 		catchup.ReadingAgeSetting + "=" + time.Hour.String(),

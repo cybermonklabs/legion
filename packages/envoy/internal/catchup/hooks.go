@@ -101,6 +101,27 @@ type hooks struct {
 	// before its check's answer to its end, recorded or not, so a test reads the gauge once each
 	// has ended; nil counts none.
 	owedObserving *atomic.Int64
+	// clockSkew takes the place of S, contracts.ClockSkewBound, in the retention rule and the
+	// fallback sync's skip window, so a test sets the bound its clocks keep, 0 among them; nil keeps
+	// the constant.
+	clockSkew *time.Duration
+	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
+	// token's expiry at which the replica ends its pinned connection, so a test with a token of
+	// minutes sees the end; zero keeps ServiceRenewBefore.
+	pinnedRenewBefore time.Duration
+	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
+	// runs a lease of seconds; zero keeps L.
+	sendingLife time.Duration
+	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
+	// keeps M.
+	confirmMargin time.Duration
+	// socketClosed is told, with the test host's clock, when the replica itself closes the socket
+	// of each sending connection, named connection.
+	socketClosed func(connection string, at time.Time)
+	// sendHeld holds a send between its check and its hand-over to its sending connection.
+	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
+	// flushHeld holds a sending connection's flush, named connection.
+	flushHeld func(ctx context.Context, connection string)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {

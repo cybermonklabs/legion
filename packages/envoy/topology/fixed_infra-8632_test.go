@@ -73,9 +73,10 @@ func TestCatchupFixedSettingsStayOutsideTheProvisionedTable(t *testing.T) {
 
 // ENVOY_CATCHUP_REQUESTS is a three-copy work queue on file storage on the per-context queue
 // subjects, discarding new, each subject holding one request and refusing a new one, with a
-// duplicate window of 25 minutes. Its one durable is an explicit-acknowledgement pull durable over
-// every queue subject from the first, holding 32 unacknowledged requests for each replica of the
-// service, with an acknowledgement wait of 10 seconds and unlimited delivery.
+// duplicate window of 25 minutes and an age of one hour. Its one durable is an explicit-
+// acknowledgement pull durable over every queue subject from the first, holding 32 unacknowledged
+// requests for each replica of the service, with an acknowledgement wait of 10 seconds and
+// unlimited delivery.
 func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	if topology.CatchupRequestsStream != "ENVOY_CATCHUP_REQUESTS" || topology.CatchupRequestsSubjects != topology.CatchupRequestsSubjectPrefix+"*.*" {
@@ -96,6 +97,7 @@ func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 				MaxMsgsPerSubject:    1,
 				DiscardNewPerSubject: true,
 				Duplicates:           25 * time.Minute,
+				MaxAge:               time.Hour,
 			}
 			if store.Stream == nil || !reflect.DeepEqual(*store.Stream, want) {
 				t.Fatalf("the queue's fixed settings are %+v, want %+v", store.Stream, want)
@@ -120,6 +122,20 @@ func TestCatchupRequestsFixedSettingsContract(t *testing.T) {
 				t.Fatalf("the queue's durable has owner %q and source %q, want owner dispatch://INFRA-8632 and a dispatch:// source", consumer.Owner, consumer.Source)
 			}
 		})
+	}
+}
+
+// The queue keeps a request at most one hour, above its duplicate window, so a request that no
+// replica takes leaves its context's one-message subject within the hour, and a store of the same
+// request id inside the window is still answered as a duplicate.
+func TestTheRequestsStreamKeepsARequestAtMostOneHourAboveItsDuplicateWindow(t *testing.T) {
+	t.Parallel()
+	stream := topology.CatchupRequestsFixedSettings(2).Stream
+	if stream.MaxAge != time.Hour {
+		t.Errorf("the queue keeps a request %s, want at most one hour", stream.MaxAge)
+	}
+	if stream.MaxAge <= stream.Duplicates {
+		t.Errorf("the queue keeps a request %s, which is not above its duplicate window %s", stream.MaxAge, stream.Duplicates)
 	}
 }
 

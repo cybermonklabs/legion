@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -88,6 +89,9 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	withoutReconnect            bool
+	// credential and keeper are WithCredential's, nil for the credential the environment names.
+	credential nats.Option
+	keeper     natscred.Keeper
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -1280,7 +1284,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 			return nil, err
 		}
 	}
-	credential, err := credential(opts.environment)
+	credential, err := opts.presentedCredential()
 	if err != nil {
 		return nil, err
 	}

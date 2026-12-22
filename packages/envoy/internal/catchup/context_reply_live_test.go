@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -310,22 +311,28 @@ func TestNoStoreAccountUserMayPublishASessionRequest(t *testing.T) {
 	}
 	subject := c.subject(listenerwire.CatchupVerbUnfollow)
 	body := encode(t, listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}})
+	static := func(user testnats.CatchupUser) func(*testing.T) *nats.Conn {
+		return func(t *testing.T) *nats.Conn { return r.cluster.Connect(t, 1, user) }
+	}
+	kind := func(user string) func(*testing.T) *nats.Conn {
+		return func(t *testing.T) *nats.Conn { return r.cluster.ConnectCatchup(t, 1, user) }
+	}
 	for _, user := range []struct {
-		name string
-		user testnats.CatchupUser
+		name    string
+		connect func(*testing.T) *nats.Conn
 	}{
-		{"answering", r.cluster.Answerer},
-		{"storage", r.cluster.Storage},
-		{"writer", r.cluster.Writer},
-		{"operator", r.cluster.Operator},
-		{"daemon", r.cluster.Daemon(t, token)},
-		{"dispatch", r.cluster.Dispatch(t, identity)},
+		{"answering", kind(natscred.CatchupAnswerUser)},
+		{"storage", kind(natscred.CatchupStoreUser)},
+		{"writer", static(r.cluster.Writer)},
+		{"operator", static(r.cluster.Operator)},
+		{"daemon", static(r.cluster.Daemon(t, token))},
+		{"dispatch", static(r.cluster.Dispatch(t, identity))},
 	} {
 		t.Run(user.name, func(t *testing.T) {
 			// A connection's last error keeps a refusal after a later publish the server takes, so
 			// each publish has a connection of its own.
-			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body)
-			requirePublishRefused(t, r.cluster.Connect(t, 1, user.user), subject, body, listenerwire.CatchupImportReplyPrefix+"forged."+user.name)
+			requirePublishRefused(t, user.connect(t), subject, body)
+			requirePublishRefused(t, user.connect(t), subject, body, listenerwire.CatchupImportReplyPrefix+"forged."+user.name)
 		})
 	}
 	testwait.Quiet(t, "a write of the bucket "+native.ContextRecordsBucket, written, 2*time.Second,

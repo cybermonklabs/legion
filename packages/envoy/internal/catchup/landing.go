@@ -21,7 +21,7 @@ const (
 	// landingGrace is how long a landing wait reads the head subject alone before it syncs, since
 	// the source stores a value a moment after its write, and a sync costs an ordinary write.
 	landingGrace = 200 * time.Millisecond
-	// fallbackSkipWindow is how long after h.sync was last stored, with Settings.ClockSkew added, a
+	// fallbackSkipWindow is how long after h.sync was last stored, with S added, a
 	// collection pass's fallback puts no sync of its own and waits for that one: an hour, never the
 	// pass interval, so across every replica the collector stores at most one fallback sync in each
 	// hour, whatever the replica count and the pass interval.
@@ -251,7 +251,7 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.settings.ClockSkew {
+	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.clockSkew {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}

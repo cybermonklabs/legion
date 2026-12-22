@@ -2382,7 +2382,9 @@ func fillToTheSoftLimit(t *testing.T, r *rig) {
 func TestAPassWaitsAtMostTwiceAndGoesOnAfterAWaitTimesOut(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.waits.orphan")
@@ -2496,7 +2498,9 @@ func TestTheNextPassDeletesAHeadLeftWithItsCollectionRecordPastTheScanCutoff(t *
 func TestProvedContextsLoseTheirKeysOnTimeThroughASourceOutageAndTheirHeadsAfterIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	proved := r.contextOf(1, rigSession, 0)
 	proved.registered(alphaTopic)
 	orphan := orphanText(t, r, proved.ctx, "notifications.test.collect.outage.orphan")
@@ -2573,7 +2577,9 @@ func TestAContextWrittenEveryFewMinutesStillLosesItsDueText(t *testing.T) {
 func TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+	config := recoveryReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 0, config)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	landedHead(t, r, c)
@@ -2768,7 +2774,9 @@ func TestAKeyStoredYoungAtAReusedRevisionIsNotDeleted(t *testing.T) {
 		t.Run(fmt.Sprintf("restored-%t", restored), func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now, env: recoveryReplicaConfig().env})
+			config := recoveryReplicaConfig()
+			config.now = clock.now
+			a := r.start("a", 0, config)
 			c := r.contextOf(1, rigSession, 0)
 			c.registered(alphaTopic)
 			landedHead(t, r, c)
@@ -2998,8 +3006,9 @@ func fallbackRound(t *testing.T, replicas []*replica, collectors []*catchup.Coll
 func TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
-	env := collectionSoftLimitEnv(catchup.LandingWaitSetting+"=250ms", catchup.ClockSkewSetting+"=0s")
-	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, env: env}), r.start("b", 2, replicaConfig{now: clock.now, env: env})}
+	env := collectionSoftLimitEnv(catchup.LandingWaitSetting + "=250ms")
+	hooks := catchup.Hooks{ClockSkew: new(time.Duration)}
+	replicas := []*replica{r.start("a", 0, replicaConfig{now: clock.now, hooks: hooks, env: env}), r.start("b", 2, replicaConfig{now: clock.now, hooks: hooks, env: env})}
 	collectors := []*catchup.CollectorForTest{passCollector(replicas[0]), passCollector(replicas[1])}
 	pauseHeadSource(t, r, 1)
 	defer resumeHeadSource(t, r, 1)
@@ -3098,7 +3107,9 @@ func TestAPassCreatesTheCurrentGenerationsKeyOnceAndNeverWritesOrCollectsIt(t *t
 func TestACollectionRecordOnALostHeadDoesNotLandUntilTheNewEpochsRecord(t *testing.T) {
 	r, c := restoredHeadHistory(t, true)
 	clock := &collectionClock{}
-	a := r.start("a", 2, replicaConfig{now: clock.now, env: unlandedReplicaConfig().env})
+	config := unlandedReplicaConfig()
+	config.now = clock.now
+	a := r.start("a", 2, config)
 	first := orphanText(t, r, c.ctx, "notifications.test.collect.lost.first")
 	clock.advance(73 * time.Hour)
 	collector := passCollector(a)
@@ -3210,7 +3221,9 @@ func startScaledCollection(t *testing.T, r *rig, name string, member int) *scale
 	s := &scaledCollection{t: t, clock: &passClock{}}
 	ages := catchup.CollectionAgesForTest{Refresh: 48 * scaledHour, Delete: 72 * scaledHour, MarkerTTL: (72 * scaledHour).String()}
 	for i, called := range []string{name, name + "-second"} {
-		a := r.start(called, (member+i)%len(r.cluster.Servers), replicaConfig{now: s.clock.now, env: recoveryReplicaConfig().env})
+		config := recoveryReplicaConfig()
+		config.now = s.clock.now
+		a := r.start(called, (member+i)%len(r.cluster.Servers), config)
 		s.replicas = append(s.replicas, a)
 		s.collectors = append(s.collectors, catchup.NewCollectorForTest(a.service, ages))
 	}
@@ -3401,7 +3414,7 @@ func stopReplica(t *testing.T, a *replica) {
 // more than 72 hours old, until 72 hours after the retirement.
 func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	text := collectionTopic(t, c.ctx, alphaTopic)
@@ -3433,7 +3446,7 @@ func TestARetirementAfterANotificationsRestoreIsNotCollectedEarly(t *testing.T) 
 // earlier, and goes in the first pass after that.
 func TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()
@@ -3466,7 +3479,7 @@ func TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours(t *te
 // old, and goes within 74 hours of the part's write.
 func TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: recoveryReplicaConfig().env})
+	a := r.start("a", 0, recoveryReplicaConfig())
 	c := r.contextOf(1, rigSession, 0)
 	archive := registeredAfterAnArchive(t, r, c)
 	c.retired()

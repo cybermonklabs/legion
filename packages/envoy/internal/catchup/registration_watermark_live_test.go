@@ -208,11 +208,8 @@ func TestTheRegistrationWatermarkDecidesEachCase(t *testing.T) {
 	}
 	r := newRig(t, rigConfig{sessions: sessions})
 	r.start("a", 0, replicaConfig{
-		hooks: catchup.Hooks{RetentionTTL: retentionTTL},
-		env: []string{
-			catchup.ClockSkewSetting + "=" + retentionSkew.String(),
-			catchup.ReadBoundSetting + "=" + retentionBound.String(),
-		},
+		hooks: catchup.Hooks{RetentionTTL: retentionTTL, ClockSkew: new(retentionSkew)},
+		env:   []string{catchup.ReadBoundSetting + "=" + retentionBound.String()},
 	})
 	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -329,7 +326,7 @@ func TestARetriedRegistrationAnswersItsSavedPairAndCapturedTriple(t *testing.T) 
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
-			r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=5m"}})
+			r.start("a", 0, replicaConfig{})
 			c := r.contextOf(1, rigSession, 0)
 			answer, request := c.admit(c.registerRequest(alphaTopic))
 			first := admitted(t, "the registration", answer)

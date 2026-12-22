@@ -69,6 +69,21 @@ type Hooks struct {
 	// seconds.
 	VisibilityFreshness time.Duration
 	PinnedURLs          []string
+	// ClockSkew is S, the bound the retention rule and the fallback sync's skip window take for the
+	// skew between the replica's clock and the servers', nil for contracts.ClockSkewBound.
+	ClockSkew *time.Duration
+	// PinnedRenewBefore is the lead before its token's expiry at which the replica ends its pinned
+	// connection, zero for natscred.ServiceRenewBefore.
+	PinnedRenewBefore time.Duration
+	// SendingLife is L and ConfirmMargin M of R9's sending lease, zero for the program's own.
+	SendingLife   time.Duration
+	ConfirmMargin time.Duration
+	// SocketClosed is told when the replica closes each sending connection's socket, SendHeld holds
+	// a send between its check and its hand-over, and FlushHeld holds a sending connection's
+	// flush.
+	SocketClosed func(connection string, at time.Time)
+	SendHeld     func(ctx context.Context, msg bus.SubjectWrite)
+	FlushHeld    func(ctx context.Context, connection string)
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -94,8 +109,23 @@ func SetHooks(cfg *Config, h Hooks) {
 		passTimer:           h.PassTimer,
 		retentionTTL:        h.RetentionTTL,
 		visibilityFreshness: h.VisibilityFreshness,
+		clockSkew:           h.ClockSkew,
+		pinnedRenewBefore:   h.PinnedRenewBefore,
+		sendingLife:         h.SendingLife,
+		confirmMargin:       h.ConfirmMargin,
+		socketClosed:        h.SocketClosed,
+		sendHeld:            h.SendHeld,
+		flushHeld:           h.FlushHeld,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 		owedObserving:       new(atomic.Int64),
+	}
+}
+
+// LeaseHooksForTest is the sending lease's hooks that cfg holds, as SetHooks gave them.
+func LeaseHooksForTest(cfg Config) Hooks {
+	return Hooks{
+		SendingLife: cfg.hooks.sendingLife, ConfirmMargin: cfg.hooks.confirmMargin,
+		SocketClosed: cfg.hooks.socketClosed, SendHeld: cfg.hooks.sendHeld, FlushHeld: cfg.hooks.flushHeld,
 	}
 }
 

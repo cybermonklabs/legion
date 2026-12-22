@@ -1325,7 +1325,7 @@ func TestABucketRestoreGivesANewGenerationKeyThatLaterPassesLeaveAlone(t *testin
 // nothing either, and answers the registration in force under that registration's change id.
 func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c := r.contextOf(1, rigSession, 0)
 	answer, request := c.admit(c.registerRequest(alphaTopic))
 	first := admitted(t, "the registration", answer)
@@ -1398,7 +1398,7 @@ func TestARetryAfterAnUnfollowOnAnotherReplicaAnswersItsFirstCommitAndWritesNoth
 // registration whose record lands after the restore names the new identity's.
 func TestARetryAnswersTheIdentityItsRegistrationLandedUnder(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c := r.contextOf(1, rigSession, 0)
 	answer, request := c.admit(c.registerRequest(alphaTopic))
 	first := admitted(t, "the registration", answer)

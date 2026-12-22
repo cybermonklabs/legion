@@ -34,12 +34,12 @@ const unlandedLandingWait = 500 * time.Millisecond
 // recoveryReplicaConfig starts a replica on the service's default landing_wait, so a test whose
 // answer needs a head value to land does not depend on how soon a loaded machine copies the record.
 func recoveryReplicaConfig() replicaConfig {
-	return replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}}
+	return replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}}
 }
 
 // unlandedReplicaConfig starts a replica whose landing waits end after unlandedLandingWait.
 func unlandedReplicaConfig() replicaConfig {
-	return replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String(), catchup.ClockSkewSetting + "=0s"}}
+	return replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + unlandedLandingWait.String()}}
 }
 
 func pauseHeadSource(t *testing.T, r *rig, epoch uint64) {
@@ -111,8 +111,8 @@ func TestAnOrdinaryWriteStaysUnreflectedUntilAReadingAfterItsRecordLanded(t *tes
 			case <-ctx.Done():
 			}
 		}
-	}}
-	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	}, ClockSkew: new(time.Duration)}
+	a := r.start("a", 0, replicaConfig{hooks: hooks, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -170,15 +170,16 @@ func admissionRead(t *testing.T, s *catchup.Service) uint64 {
 // that room, writes its creation record.
 func TestWritesWhoseLandingWaitEndedLeaveTheCountByTheReplicasReadings(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	env := []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}
-	a := r.start("a", 0, replicaConfig{env: env})
+	env := []string{catchup.LandingWaitSetting + "=180ms"}
+	noSkew := catchup.Hooks{ClockSkew: new(time.Duration)}
+	a := r.start("a", 0, replicaConfig{hooks: noSkew, env: env})
 	pauseHeadSource(t, r, 1)
 	stagedHeld(t, r, r.contextOf(1, rigSession, 0))
 	charge := admissionRead(t, a.service)
 	resumeHeadSource(t, r, 1)
 	a.proxy.Cut()
 
-	b := r.start("b", 0, replicaConfig{env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge, 10))})
+	b := r.start("b", 0, replicaConfig{hooks: noSkew, env: append(env, catchup.WriterBytesSetting+"="+strconv.FormatUint(3*charge, 10))})
 	pauseHeadSource(t, r, 1)
 	held := make([]*contextClient, 3)
 	creations := make([]uint64, 3)
@@ -279,7 +280,7 @@ func followHeldBack(t *testing.T, proxy *testnats.Proxy, c *contextClient) *test
 // leaves no byte counted.
 func TestAnUnansweredWriteTheBucketStoredLeavesTheCountOnceTheSourceStoresIt(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
@@ -310,7 +311,7 @@ var noMessage = fmt.Errorf("%w: answered by the test as a leader that lost its q
 // source, and the first reading after the source stores it leaves no byte counted.
 func TestAReadBackThatFindsNothingKeepsTheWriteCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	before := r.writer.Head(c.sid, c.ctx).Revision
@@ -357,7 +358,7 @@ func TestAReadBackThatFindsNothingKeepsTheWriteCounted(t *testing.T) {
 // later record leaves no byte counted.
 func TestAReadBackOfADifferentRecordKeepsTheWriteCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	h := r.writer.Head(c.sid, c.ctx)
@@ -385,7 +386,7 @@ func TestAReadBackOfADifferentRecordKeepsTheWriteCounted(t *testing.T) {
 func TestARefusalOfAConditionalWriteKeepsItCounted(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	held := &heldWrite{}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook}, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{RecordWriting: held.hook, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -465,7 +466,7 @@ func (g *lostSyncs) reading(_ context.Context, subject string, revision uint64) 
 func TestTwoLostSyncPutsLeaveTheCountAtTheReadingThatCoversALaterLandedPut(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	syncs := &lostSyncs{reached: make(chan lostAt, 1)}
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{LandingReading: syncs.reading}, env: []string{catchup.LandingWaitSetting + "=8s", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{LandingReading: syncs.reading, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=8s"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -526,7 +527,7 @@ func TestAWriteWhoseConnectionEndedBeforeItsSendLeavesTheCountAtOnce(t *testing.
 	r := newRig(t, rigConfig{})
 	hold := newBucketHold()
 	t.Cleanup(hold.end)
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, env: []string{catchup.LandingWaitSetting + "=180ms", catchup.ClockSkewSetting + "=0s"}})
+	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing, ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=180ms"}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
 	if unreflected := admissionRead(t, a.service); unreflected != 0 {
@@ -685,7 +686,7 @@ func TestEachLandingWaitCountsUnderThePathThatWaits(t *testing.T) {
 		t.Run(row.path, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}
-			a := r.start("a", 0, replicaConfig{now: clock.now, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String(), catchup.ClockSkewSetting + "=0s"}})
+			a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 			c := r.contextOf(1, rigSession, 0)
 			c.registered(alphaTopic)
 			if row.prepare != nil {

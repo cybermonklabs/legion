@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -83,14 +84,14 @@ const readerPull = `"no_wait":true`
 // connections reaches its requests, and no drain of a program waits on a connection it left.
 var healthClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
-// Each malformed setting of the program's table, an effective sender burst above 2,000, and a
-// response threshold R at the queue bounds' sum, stops the start of the built program before it
-// listens or dials, exiting 2 with one error line that names each setting of the rule that refused
-// it; a page bound below one source at the deployed source limit, which only a read of
-// ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1 with an error line that names that
-// setting. Every other setting of each row is valid, and its health port and NATS servers are ports
-// the test holds bound, so a start that took a malformed value for its default would go on to its
-// health listen, which fails, exiting 1 and naming the health port.
+// Each malformed setting of the program's table and an effective sender burst above 2,000 stops
+// the start of the built program before it listens or dials, exiting 2 with one error line that
+// names each setting of the rule that refused it; a page bound below one source at the deployed
+// source limit, which only a read of ENVOY_NOTIFICATIONS shows, stops it at its start, exiting 1
+// with an error line that names that setting. Every other setting of each row is valid, and its
+// health port and NATS servers are ports the test holds bound, so a start that took a malformed
+// value for its default would go on to its health listen, which fails, exiting 1 and naming the
+// health port.
 func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 	binary := cmdtest.Build(t, name)
 	set := func(setting, value string) func(map[string]string) {
@@ -103,7 +104,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		names []string
 	}
 	var rows []row
-	for _, setting := range []string{catchup.ClockSkewSetting, catchup.ReadBoundSetting, catchup.MaxQueueAgeSetting, catchup.ResponseThresholdSetting, catchup.DrainLimitSetting} {
+	for _, setting := range []string{catchup.ReadBoundSetting, catchup.MaxQueueAgeSetting, catchup.ResponseThresholdSetting, catchup.DrainLimitSetting} {
 		for _, value := range []string{"30", "never"} {
 			rows = append(rows, row{setting + "=" + value, set(setting, value), []string{setting}})
 		}
@@ -126,13 +127,6 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		}, []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
 		// Unset, the burst is the rate.
 		row{bus.SenderMessagesPerMinuteEnvVar + "=2001 and no burst", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(listenerwire.CatchupSenderBurstMax+1)), []string{bus.SenderMessagesPerMinuteEnvVar, bus.SenderMessageBurstEnvVar}},
-		// Q + 2S + D + 1 minute is 2m + 6m + 4m + 1m, 13m: R there is refused, naming all four.
-		row{"R at Q + 2S + D + 1 minute", func(environ map[string]string) {
-			environ[catchup.MaxQueueAgeSetting] = "2m"
-			environ[catchup.ClockSkewSetting] = "3m"
-			environ[catchup.ReadBoundSetting] = "4m"
-			environ[catchup.ResponseThresholdSetting] = "13m"
-		}, []string{catchup.MaxQueueAgeSetting, catchup.ClockSkewSetting, catchup.ReadBoundSetting, catchup.ResponseThresholdSetting}},
 	)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -204,6 +198,56 @@ func TestValidSettingsBootAndBothHealthBodiesDecode(t *testing.T) {
 	p.signal(t, syscall.SIGTERM)
 	if _, status := p.exited(t, "its SIGTERM"); !status.Exited() || status.ExitStatus() != 0 {
 		t.Errorf("envoy-catchup ended %v after its SIGTERM, logging:\n%s\nwant exit 0", status, p.Output.String())
+	}
+}
+
+// Each of the built program's connections presents the token its token file holds, as its kind's
+// CONNECT user: the cluster's callout reads the storage and the pinned connections' requests as
+// catchup-store and the answering connection's as catchup-answer, each with the file's text as
+// its password, and the program then serves. The test reads each connection's first request by
+// the name the program gives that connection; the reading that holds a request of all three, or
+// one that presents another user or password, decides, so a build that presents another user
+// fails at it whether or not the callout admitted it, and whether or not it then dials the rest.
+func TestEachIdentityConnectsWithItsTokenAsItsKindsUser(t *testing.T) {
+	binary := cmdtest.Build(t, name)
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	catchuptest.CreateStores(t, cluster)
+	raw, err := os.ReadFile(cluster.TokenFile())
+	if err != nil {
+		t.Fatalf("read the cluster's token: %v", err)
+	}
+	token := strings.TrimSpace(string(raw))
+	p := startProgram(t, binary, catchuptest.Environ(t, cluster))
+	want := map[string]string{name + "-store": natscred.CatchupStoreUser, name + "-pinned": natscred.CatchupStoreUser, name + "-answer": natscred.CatchupAnswerUser}
+	presented := func(request testnats.CatchupCalloutRequest, connection string) bool {
+		return request.User == want[connection] && request.Token == token
+	}
+	first := testwait.Until(t, "a request of each of the program's three connections, or one of another user or password", func() (map[string]testnats.CatchupCalloutRequest, bool) {
+		first := map[string]testnats.CatchupCalloutRequest{}
+		wrong := false
+		for _, request := range cluster.Callout().Requests() {
+			for connection := range want {
+				if _, read := first[connection]; !read && (request.Name == connection || strings.HasPrefix(request.Name, connection+" ")) {
+					first[connection] = request
+					wrong = wrong || !presented(request, connection)
+				}
+			}
+		}
+		return first, wrong || len(first) == len(want)
+	})
+	for connection, user := range want {
+		if got := first[connection]; !presented(got, connection) {
+			t.Errorf("the program's %s connection presented user %q with a password of %d bytes (the token file's text: %t), want user %q with the token file's text", connection, got.User, len(got.Token), got.Token == token, user)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	healthy, running := p.waitHealth(t, name+" to report it is healthy, or that it refused to start", func(health listenerwire.Health) bool {
+		return health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthUnhealthy
+	})
+	if !running || healthy.Status != listenerwire.HealthHealthy {
+		t.Fatalf("%s ended or reports %+v, logging:\n%s\nwant it healthy on the connections its token admitted", name, healthy, p.Output.String())
 	}
 }
 

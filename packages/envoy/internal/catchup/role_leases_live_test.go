@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // The role service's bucket of role leases, which the rig makes and catch-up holds no grant on:
@@ -94,7 +95,7 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 			}
 		}
 	}
-	requirePublishRefused(t, r.cluster.Connect(t, 0, r.cluster.Storage), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("taken"))
+	requirePublishRefused(t, r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser), "$KV."+catchuptest.RoleLeasesBucket+".role.lease", []byte("taken"))
 }
 
 // The storage identity's grant refuses a purge of the role leases' stream: a purge leaves the
@@ -102,7 +103,7 @@ func TestCatchupNeitherWritesNorNamesTheRoleLeasesBucket(t *testing.T) {
 func TestTheStorageIdentityCannotPurgeTheRoleLeasesStream(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	purge := fmt.Sprintf(natsserver.JSApiStreamPurgeT, "KV_"+catchuptest.RoleLeasesBucket)
-	requirePublishRefused(t, r.cluster.Connect(t, 0, r.cluster.Storage), purge, nil, natsgo.NewInbox())
+	requirePublishRefused(t, r.cluster.ConnectCatchup(t, 0, natscred.CatchupStoreUser), purge, nil, natsgo.NewInbox())
 }
 
 // roleLeasesField is what a field of a JetStream API subject template holds.

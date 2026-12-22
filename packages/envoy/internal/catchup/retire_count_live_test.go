@@ -174,7 +174,7 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 func TestARetirementWhoseRecordIsHeldAnswersNoSuccessBeforeItLands(t *testing.T) {
 	const landingWait = 250 * time.Millisecond
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.LandingWaitSetting + "=" + landingWait.String(), catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}, env: []string{catchup.LandingWaitSetting + "=" + landingWait.String()}})
 	topics := make([]string, listenerwire.CatchupTopicsMax)
 	for i := range topics {
 		topics[i] = fmt.Sprintf("notifications.team.topic%03d", i)
