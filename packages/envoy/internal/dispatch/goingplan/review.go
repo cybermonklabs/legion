@@ -13,7 +13,7 @@ import (
 
 type Tick struct {
 	Row    int                        `json:"row" required:"true"`
-	Tick   *bool                      `json:"tick" required:"true"`
+	Tick   *bool                      `json:"tick" required:"true" nullable:"false"`
 	Values map[string]json.RawMessage `json:"values,omitempty"`
 }
 
