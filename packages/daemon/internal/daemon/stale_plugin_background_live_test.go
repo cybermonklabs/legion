@@ -313,8 +313,9 @@ type staleBackgroundLive struct {
 // TestStalePluginBackgroundLive is the main run: the Oh My Pi and tmux part's twelve checks, from
 // boot-hold to initial-registration, the host part's eight, from host-register to no-refusal,
 // and the limit case's five, from limit-child-alive to limit-marker.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestStalePluginBackgroundLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newStaleBackgroundLive(t, staleMainWorkers, false)
 	r.underTheOldDaemon()
@@ -359,8 +360,9 @@ func TestStalePluginBackgroundLive(t *testing.T) {
 // TestStalePluginActivityReadFaultLive is the failed-read run: one worker F, child F1, and a fixed
 // daemon whose machine's activity read fails while the run's fault file exists, the sweep's own
 // claim read and every store write untouched.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestStalePluginActivityReadFaultLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newStaleBackgroundLive(t, staleFaultWorkers, true)
 	r.underTheOldDaemon()

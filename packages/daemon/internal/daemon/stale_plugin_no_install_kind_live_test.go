@@ -211,8 +211,9 @@ type noInstallKind struct {
 
 // TestStalePluginNoInstallKindLive launches the worker with its older daemon, then requires HEAD
 // to serve it and deliver work without replacing its pod.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestStalePluginNoInstallKindLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newNoInstallKind(t)
 	r.bootOlder()

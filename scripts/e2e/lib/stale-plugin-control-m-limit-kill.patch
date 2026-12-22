@@ -1,5 +1,32 @@
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index e7225faace..fcf8bdf6fd 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -465,6 +465,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger,
+ 	// callbacks whose receiver is supervision itself, set here before any machine exists, as every
+ 	// answer the workflow lends supervision is on the plan built before it.
+ 	sup.deps.StallBackstopped, sup.deps.RefreshHeld = supervisionOf.stallBackstopped, supervisionOf.refreshHeld
++	// Control arm m-limit-kill: the limit past which a held replacement goes through.
++	sup.deps.RefreshHeldLimit = cfg.WorkerBackground
+ 	supervisionOf.holdReviewDeliveries(sup)
+ 	return supervisionOf, nil
+ }
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index eebc28c90b..44fc6b34ce 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1661,6 +1661,9 @@ type Deps struct {
+ 	// and it logs its own failures. It runs inside the decision, under the bound of a store call
+ 	// (bounded), so it must not wait on this machine. nil tells nothing.
+ 	RefreshHeld func(ctx context.Context, c Claim, held RefreshHeld)
++	// Control arm m-limit-kill: RefreshHeldLimit is `worker_background_hours`, past which a held
++	// replacement goes through.
++	RefreshHeldLimit time.Duration
+ 	// StepStands says whether d, a delivery queued for c, is still the work of c's issue: the step
+ 	// the workflow queued it for still stands, c's claim running an open run of the issue at d's
+ 	// phase and run whose task is not held (internal/daemon's workflowRuntime.stepStands, over
 diff --git a/packages/daemon/internal/supervise/plugin.go b/packages/daemon/internal/supervise/plugin.go
-index 04a4c15..94a2259 100644
+index e9f54f675e..e5616d5327 100644
 --- a/packages/daemon/internal/supervise/plugin.go
 +++ b/packages/daemon/internal/supervise/plugin.go
 @@ -3,6 +3,8 @@ package supervise
@@ -11,21 +38,21 @@ index 04a4c15..94a2259 100644
  
  	"github.com/sjawhar/legion/daemon/internal/claim"
  	"github.com/sjawhar/legion/daemon/internal/runtime"
-@@ -832,6 +834,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -831,6 +833,13 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
  		return false
  	}
 +	// Control arm m-limit-kill: a hold that has stood past the limit since its launch was first
 +	// held lets the replacement through, in place of the telling.
 +	since, _ := limitHeldSince.LoadOrStore(fmt.Sprintf("%s:%d", m.claim.Token, m.claim.Generation), m.deps.Clock.Now())
-+	if m.deps.Clock.Now().Sub(since.(time.Time)) > m.deps.AdoptionBackgroundLimit {
++	if m.deps.Clock.Now().Sub(since.(time.Time)) > m.deps.RefreshHeldLimit {
 +		m.loggedHold, m.refreshHold = loggedHold{}, loggedHold{}
 +		return false
 +	}
  	m.refreshHold = loggedHold{hold: hold, generation: m.claim.Generation}
  	if tell := m.deps.RefreshHeld; tell != nil {
  		telling, cancel := m.bounded(ctx)
-@@ -856,6 +865,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
+@@ -855,6 +864,10 @@ func (m *Machine) holdsReplacement(ctx context.Context, trigger string) bool {
  	return true
  }
  
