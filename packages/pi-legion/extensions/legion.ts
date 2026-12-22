@@ -1013,7 +1013,7 @@ export default function legionExtension(pi: PiApi): void {
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
   });
-  const rereadGoalContext = createGoalContextHook();
+  const goalContext = createGoalContextHook();
 
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
   // context, so once it is sent again every later request of this process would carry it twice:
@@ -1086,7 +1086,7 @@ export default function legionExtension(pi: PiApi): void {
     const claim = claimSession.capability(sessionID);
     if (claim?.role !== "architect" || claim.issue !== claim.tree) return undefined;
     const branch = context.sessionManager.getBranch?.() ?? [];
-    const result = await rereadGoalContext({
+    const result = await goalContext.read({
       sessionID,
       messages,
       branch,
@@ -1112,6 +1112,9 @@ export default function legionExtension(pi: PiApi): void {
   // while the run that produced it still runs on its route: a refused reply keeps that route for
   // the end that settles its turn, which records it.
   pi.on("assistant_message", async (event, context) => {
+    if (!subagentEvent(context)) {
+      goalContext.replyCompleted(context.sessionManager.getSessionId(), event.message.stopReason);
+    }
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });
