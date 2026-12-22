@@ -188,3 +188,6 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# PROOF HARNESS ONLY (not for landing): no module source for a test go, as CI's network-blocked linux-sandbox gives an uncached module.
+test:ci --test_env=GOPROXY=off
