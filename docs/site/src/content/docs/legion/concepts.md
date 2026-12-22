@@ -1327,6 +1327,7 @@ Nothing waits for the deploy, and the agent names its own next look. A `pending`
 the check's last carries `wake_at`, an RFC 3339 time: when the agent wants to look again. The
 look ends, and the checking session stays live and reachable between looks.
 The daemon keeps the pod while the issue verifies.
+A verifying member of a lingering tree is the exception: the close of its last open check suspends its Sandbox, unless a retro after the close still uses it.
 After the issue closes, the ordinary idle-release rules can free the pod of a checking session that has no work due.
 The conversation stays in the session database. A role-topic message, direct Envoy message or
 Dispatch-routed human comment or answer reaches the live session, or resumes that same session

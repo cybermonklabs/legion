@@ -287,6 +287,32 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		t.Fatal("the project controller never registered")
 	}
 	points := outboxWrites(t, pool, m, record.OutboxKindCorePoint)
+	// writtenKinds counts each kind of row written under M's key. Over the days only the wait's own
+	// rows may grow: the daily read of its checks, the publication of its stored wait and its
+	// Dispatch status, the kinds a green run writes. Any other kind is the daemon acting on the wait.
+	writtenKinds := func() map[string]int {
+		rows, err := pool.Query(ctx, `select kind, count(*) from outbox_written where issue = $1 group by kind`, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		kinds := map[string]int{}
+		for rows.Next() {
+			var kind string
+			var count int
+			if err := rows.Scan(&kind, &count); err != nil {
+				t.Fatal(err)
+			}
+			kinds[kind] = count
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return kinds
+	}
+	waitKinds := map[string]bool{string(record.OutboxKindCloseRead): true, string(record.OutboxKindCloseWaitPublish): true,
+		string(record.OutboxKindDispatchStatus): true}
+	kindsMark := writtenKinds()
 	// silent fails the test on anything the daemon did for M's wait after its owner's exit: an
 	// obligation point, a notice, a queued start or message, an Envoy message to a session, a
 	// Dispatch message, or a session start or resume.
@@ -301,6 +327,11 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if starts, controller, role, dispatch := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark || dispatch != dispatchMark {
 			t.Errorf("%s: after its owner's exit the daemon queued for %s %d session starts, %d controller notices, %d role messages and %d Dispatch messages",
 				when, m, starts-startsMark, controller-controllerMark, role-roleMark, dispatch-dispatchMark)
+		}
+		for kind, count := range writtenKinds() {
+			if count > kindsMark[kind] && !waitKinds[kind] {
+				t.Errorf("%s: the daemon wrote %d %s rows under %s's key while it waited", when, count-kindsMark[kind], kind, m)
+			}
 		}
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])
@@ -420,6 +451,16 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 			t.Logf("%s closed after Dispatch recorded its pass: %s", n, result)
 		}
 	}
-	// The last idle pass and the day's own rows can land after day 3's reads.
+	// Day 3's own rows run on the outbox's wall clock once due. Let every row due now finish, so
+	// that what they write is in the last reading.
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		var due int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and next_at <= now()`, m).Scan(&due); err != nil {
+			t.Fatal(err)
+		}
+		return due == 0
+	}) {
+		t.Fatalf("after day 3: %s's due outbox rows did not finish within %s", m, stepRecordsWait)
+	}
 	silent("after day 3")
 }
