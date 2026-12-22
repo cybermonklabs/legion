@@ -95,7 +95,7 @@ export function resolveWindow(since: string, until: string): { since: number; un
     since: parseBound("--since", since, "00:00:00"),
     until: parseBound("--until", until, "00:00:00"),
   };
-  if (window.since > window.until) {
+  if (!since && window.since > window.until) {
     throw new UsageError(`--since ${since} is after --until ${until}`);
   }
   return window;
