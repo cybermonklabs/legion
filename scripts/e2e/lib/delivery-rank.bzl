@@ -14,7 +14,7 @@ work=$out.work
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 mkdir -p "$work/src" "$work/home" "$work/tmp" "$out"
 export GOROOT=${go%/bin/go} GOPROXY=file://$source/goproxy GOSUMDB=off GOENV=off GOTOOLCHAIN=local
-export GOPATH=$work/go GOCACHE=$work/cache TMPDIR=$work/tmp HOME=$work/home GOFLAGS='-modcacherw -trimpath' CGO_ENABLED=0
+export GOPATH=$work/go GOCACHE=$work/cache TMPDIR=$work/tmp HOME=$work/home GOFLAGS='-modcacherw -trimpath -p=2' CGO_ENABLED=0 GOMAXPROCS=2
 tar -xf "$source/source.tar" -C "$work/src"
 if [[ $kind == held ]]; then
   python3 "$6" "$work/src/packages/envoy/internal/dispatch/mergewindow/evaluator.go" "$7"
@@ -31,6 +31,10 @@ elif [[ $kind == old ]]; then
 fi
 """
 
+def _resources(_os, _inputs):
+    # Four archive actions can be ready together. Each runs its own Go compiler.
+    return {"cpu": 2, "memory": 4200}
+
 def _impl(ctx):
     source = ctx.attr.source[DispatchReleaseSourceInfo]
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
@@ -45,6 +49,7 @@ def _impl(ctx):
         ),
         outputs = [out],
         env = {"PATH": "/usr/bin:/bin"},
+        resource_set = _resources,
         progress_message = "Building the delivery-rank %s fixture at %s" % (ctx.attr.kind, source.commit),
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
