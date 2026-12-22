@@ -7,6 +7,13 @@ body: |-
   expansion of 1,000 pending rows took up to 1.04 s and a count of ten asks up to 1.59 s, and a unit
   held on a lock or by a stalled client had no end. A unit a bound ends rolls back, is logged as a
   failed unit, and its work is left for a later unit 5 s on.
+
+  Both bounds are set in the transaction's `BEGIN` message, by statements that take no snapshot, so
+  the transaction takes its REPEATABLE READ snapshot only once they are in force. They were set by a
+  statement with arguments after `BEGIN`, whose parse took the snapshot: a client that stalled
+  there held, with no bound, a snapshot that a migration's concurrent index build waits for. The
+  worker's read of the reader keys of one ask now reads `graph_tuples` by `graph_tuples_as_of_in`,
+  the index on the target; it scanned the whole table, and in production took 150 s a call.
 time: 2026-12-22T13:45:00Z
 custom:
   Issue: LINUX-2878

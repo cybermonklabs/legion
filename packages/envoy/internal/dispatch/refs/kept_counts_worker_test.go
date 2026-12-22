@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -481,6 +484,83 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 				mode, read, linked, keptKeysUnrelatedTuples+keptKeysCommentTuples+linked, plans[mode])
 		}
 	}
+}
+
+// The first statement of a unit's transaction that pgx prepares, in a round trip of its own before
+// the one that runs it, takes the transaction's REPEATABLE READ snapshot at its parse, and a
+// migration's concurrent index build waits for that snapshot. The unit's bounds are in force
+// before then (keptCountBegin), so while the unit's client stalls right after that prepare,
+// PostgreSQL ends the transaction's backend at its transaction_timeout, and the unit answers an
+// error once its client resumes. Control: with the bounds set by a statement with arguments after
+// BEGIN, that statement is the one prepared, its parse takes the snapshot before any bound is in
+// force, and the backend holds it for as long as the client stalls.
+func TestAUnitsTransactionEndsAtItsBoundWhileItsClientStallsAfterItsFirstPrepare(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	stall := &keptPrepareStall{stalled: make(chan uint32, 1), release: make(chan struct{})}
+	single := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.Tracer = stall
+	})
+	worker := &KeptCounts{Pool: single.Pool}
+	unit := make(chan error, 1)
+	go func() {
+		_, err := worker.Pass(w.ctx)
+		unit <- err
+	}()
+	released := false
+	defer func() {
+		if !released {
+			close(stall.release)
+		}
+	}()
+	backend := testwait.Receive(t, "the first statement of the unit's transaction to be prepared", stall.stalled)
+	testwait.Until(t, "PostgreSQL to end the stalled unit's transaction", func() (string, bool) {
+		var state, xmin string
+		err := w.pools[1].QueryRow(w.ctx, `select coalesce(state, 'none'), coalesce(backend_xmin::text, 'none') from pg_stat_activity
+			where pid = $1 and datname = current_database()`, int64(backend)).Scan(&state, &xmin)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "ended", true
+		}
+		if err != nil {
+			return "unread: " + err.Error(), false
+		}
+		return fmt.Sprintf("backend %d %s, holding a snapshot of xmin %s", backend, state, xmin), false
+	})
+	released = true
+	close(stall.release)
+	err := testwait.Receive(t, "the unit to answer once its client resumes", unit)
+	if err == nil {
+		t.Fatal("the unit answered no error once its client resumed past its transaction's end")
+	}
+	t.Logf("the unit answered %v once its client resumed", err)
+}
+
+// keptPrepareStall is a tracer that stalls its connection's client right after pgx has prepared
+// the first statement it prepares, before the round trip that runs it, until release closes, and
+// sends the connection's backend on stalled as it stalls.
+type keptPrepareStall struct {
+	stalled  chan uint32
+	release  chan struct{}
+	prepared atomic.Bool
+}
+
+func (*keptPrepareStall) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*keptPrepareStall) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*keptPrepareStall) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+
+func (s *keptPrepareStall) TracePrepareEnd(_ context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if data.Err != nil || s.prepared.Swap(true) {
+		return
+	}
+	s.stalled <- conn.PgConn().PID()
+	<-s.release
 }
 
 // passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
