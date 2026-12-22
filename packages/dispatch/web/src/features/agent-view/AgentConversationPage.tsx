@@ -7,9 +7,11 @@ import { Link } from "react-router-dom";
 
 import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
-import { pressOfWrite } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -31,6 +33,7 @@ import {
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { useMarkRepliesRead } from "../agents/unread";
 import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/delivery";
+import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { useHoldUntilDrawn } from "../delivery/useHoldUntilDrawn";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
@@ -467,8 +470,29 @@ export function AgentConversationPage({
   // this view, so every attempt carries its key and a refusal stays for Retry or Discard. The
   // session's Agents row shows and acts on the same writes.
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
+  // A Send again stays held, with the press it was made with live, through the conversation read
+  // its landing starts (`useReadBound`): that read draws the new attempt, which takes Not run and
+  // Send again away. The press is read at the press (`pressOfWrite`), by the turn it sends again.
+  const messagesKey = agentMessagesQuery(sessionId).queryKey;
+  const [, holdThroughRead] = useReadBound(messagesKey);
+  const againPresses = useRef(new Map<string, WritePress>());
+  const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
+  useSessionSendLandings(sessionId, ({ mutationKey }) => {
+    const [scope, , action, turn] = mutationKey;
+    if (scope !== "agent-live" || action !== "send-again" || turn === undefined) return;
+    const press = againPresses.current.get(turn) ?? null;
+    againPresses.current.delete(turn);
+    setAgainReads((turns) => new Set(turns).add(turn));
+    void holdThroughRead(invalidateWaitingForPaused(queryClient, messagesKey), press).then(() =>
+      setAgainReads((turns) => {
+        const rest = new Set(turns);
+        rest.delete(turn);
+        return rest;
+      })
+    );
+  });
   const sendingAgain = useMemo(() => {
-    const turns = new Set<string>();
+    const turns = new Set(againReads);
     for (const { mutationKey, status } of sends.pending) {
       const [scope, , action, turn] = mutationKey;
       if (
@@ -481,7 +505,7 @@ export function AgentConversationPage({
       }
     }
     return turns;
-  }, [sends.pending]);
+  }, [againReads, sends.pending]);
   // Each press names its send beneath the live view's own name, not the Agents row's, so a message
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
@@ -495,6 +519,7 @@ export function AgentConversationPage({
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
         });
       } else {
+        againPresses.current.set(again, pressOfWrite());
         sends.send(["agent-live", sessionId, "send-again", again], body, mode, press, {
           messageSource: DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
           singleFlight: true,

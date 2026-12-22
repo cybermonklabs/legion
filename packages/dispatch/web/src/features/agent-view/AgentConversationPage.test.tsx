@@ -870,6 +870,53 @@ describe("Stop", () => {
     }
   });
 
+  // Send again's send lands with Not run still drawn, and the conversation read its landing starts
+  // answers only a frame and tasks later, with the new attempt, which takes Not run away.
+  test("Send again hands the focus on once the read its send's landing starts draws the new attempt", async () => {
+    const withdrawn = withdrawnRead("m1", "Queued for the session");
+    const [first] = withdrawn.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
+    const answer = Promise.withResolvers<Message>();
+    const send = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
+    spies.push(send);
+    const user = userEvent.setup();
+    openStopView({ inMain: true, messages: [withdrawn] });
+    const fixup = emulateChromiumFocusFixup();
+    try {
+      const again = await screen.findByRole("button", { name: "Send again" });
+      act(() => again.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const reread = Promise.withResolvers<AgentConversationRead[]>();
+      (api.listAgentMessages as Mock<typeof api.listAgentMessages>).mockReturnValue(reread.promise);
+      await act(async () => answer.resolve(message("sent-again", "Queued for the session")));
+      await afterFrameAndTasks();
+      expect(again).toHaveFocus();
+      const { withdrawn_at: _withdrawnAt, ...prior } = first;
+      const second = {
+        ...prior,
+        accepted_at: "2026-09-27T21:16:19Z",
+        attempt: 2,
+        created_at: "2026-09-27T21:16:18Z",
+        envelope_id: "envelope-m1-retry",
+      };
+      await act(async () =>
+        reread.resolve([
+          { ...withdrawn, message: { ...withdrawn.message, deliveries: [first, second] } },
+        ])
+      );
+      await afterFrameAndTasks();
+      expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+      expect(
+        within(screen.getByTestId("agent-view-header")).getByRole("button", { name: "Pin Planner" })
+      ).toHaveFocus();
+    } finally {
+      disarm();
+      fixup();
+    }
+  });
+
   test("15: nothing to stop is shown", async () => {
     mockInterrupt().mockResolvedValue({ outcome: "nothing_to_stop", turn_id: "turn-1" });
     openStopView({ replay: [RUNNING_TURN] });
