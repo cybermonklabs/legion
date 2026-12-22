@@ -23,6 +23,7 @@ type OpenRun struct {
 	Claim      string
 	Entry      int64
 	RetroOpen  bool
+	Auxiliary  bool `json:",omitempty"`
 }
 
 // settle is the settle pass over the issue's own state once a fact of the engine decided it
@@ -233,7 +234,7 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
 		}
 		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
-			Result: ResultStopped, Generation: r.Generation}})
+			Result: ResultStopped, Generation: r.Generation, Auxiliary: r.Auxiliary}})
 	}
 	if len(open) != len(st.s.OpenRuns) {
 		st.s.OpenRuns = open
@@ -268,6 +269,10 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 		return true
 	}
 	t := s.Tasks[ti]
+	if r.Auxiliary {
+		step, ok := stepAt(t, r.Place)
+		return s.Lingers || s.OutOfWorkflow || !ok || !step.Attests || step.Role != r.Role
+	}
 	place, stands := stepStanding(t)
 	if !stands || place != r.Place {
 		return true
@@ -294,7 +299,8 @@ func stepStanding(t Task) (int64, bool) {
 // which a move writes only for a run of the issue's own generation.
 func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects[:settled], func(e Effect) bool {
-		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place
+		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place &&
+			e.Step.Auxiliary == r.Auxiliary && (!r.Auxiliary || e.Step.Entry == r.Entry)
 	})
 }
 

@@ -4757,7 +4757,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if entry, roleRun, err = r.startEntry(ctx, issue, payload.Role, token); err != nil {
 				return err
 			}
-			if !entryHolds(payload.Entry, entry) {
+			if !entryHolds(payload.Entry, entry) || payload.Auxiliary &&
+				(roleRun.AuxiliaryRead == nil || roleRun.Mark != record.RunOpen || roleRun.Role != payload.Role ||
+					roleRun.Ref.Task().String() != payload.PlanTask || entry != payload.Entry) {
 				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				return r.owedRowDropped(ctx, issue.Key, payload)

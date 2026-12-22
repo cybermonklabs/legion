@@ -53,7 +53,8 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 		if subject := fmt.Sprintf("%s/%s/%d/%s/%d", issue, o.Task, o.Place, o.Role, o.Entry); subject != entry.ID.Subject {
 			return nil, fmt.Errorf("owed-task detail %d names %s, but its open obligation is %s", effect, subject, entry.ID.Subject)
 		}
-		owed = append(owed, workflow.Owed{Effect: effect, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})
+		owed = append(owed, workflow.Owed{Effect: effect, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry,
+			Auxiliary: o.AuxiliaryRead != nil})
 	}
 	slices.SortFunc(owed, func(a, b workflow.Owed) int { return cmp.Compare(a.Effect, b.Effect) })
 	return owed, nil

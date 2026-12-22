@@ -1,0 +1,16 @@
+-- The earlier release reads extra runs as ordinary runs. Finish the affected
+-- issue generations and drain extra starts before rolling back. Run the guard
+-- with the daemon stopped. Keep the nullable column and recorded runs.
+--
+-- do $$
+-- begin
+--   if exists (select 1 from step_starts s join issues i on i.key = s.issue
+--       where s.auxiliary_read is not null and (s.run = 'open' or
+--         (i.generation = s.generation and i.phase <> 'done')))
+--     or exists (select 1 from outbox where kind = 'supervise' and payload->>'auxiliary' = 'true')
+--     or exists (select 1 from core_effects
+--       where effect #> '{Workflow,Owe,AuxiliaryRead}' is not null) then
+--     raise exception 'finish the affected issue generations and drain extra attestation starts before rolling back';
+--   end if;
+-- end $$;
+alter table step_starts add column auxiliary_read jsonb;

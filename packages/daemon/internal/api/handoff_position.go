@@ -143,6 +143,9 @@ func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
 // loader sets no wait off a plan, load.go's task); and at a retro or a merge the place's own role
 // alone works there, a merge reserving no agent. p holds an issue.
 func (p completionPosition) stands(role claim.Role, entry int64) bool {
+	if p.run.AuxiliaryRead != nil {
+		return p.run.Mark == record.RunOpen && p.run.Role == role && p.run.Entry.Entry == entry
+	}
 	place, ok := p.runPlace(role)
 	at := place.TaskPlace()
 	var superseding int64
@@ -175,6 +178,9 @@ func (p completionPosition) roleEntry(role claim.Role) record.Run {
 	if role == claim.RoleArchitect {
 		architect := record.ArchitectRow(p.rows)
 		return record.Run{Role: role, Entry: record.RunEntry{Entry: architect.Entry, Task: architect.EntryTask}}
+	}
+	if p.run.AuxiliaryRead != nil && p.run.Role == role {
+		return p.run
 	}
 	place, placed := p.runPlace(role)
 	return record.EntryRunAt(p.entries, p.issue.Key, p.issue.Generation, role, place, placed)
@@ -290,7 +296,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			}
 		}
 		role = pos.stepRole(role)
-		if pos.roleRow(role).StepTask != "" {
+		if pos.run.AuxiliaryRead != nil || pos.roleRow(role).StepTask != "" {
 			if pos.stepClaim, err = pos.stepWorker(s.project, role); err != nil {
 				return err
 			}

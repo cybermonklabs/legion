@@ -42,6 +42,8 @@ type Engine interface {
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 		fresh bool) (bool, error)
+	StartAuxiliaryStep(context.Context, pgx.Tx, record.Issue, record.StepPlace, claim.Role, claim.Token, int64,
+		record.AuxiliaryRead, record.ObligationRef, uint64) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
@@ -147,6 +149,7 @@ type Engine interface {
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
+	EndAuxiliaryStep(context.Context, pgx.Tx, record.Run, string, string, string) error
 	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
 	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
 	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
@@ -274,18 +277,20 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		view.Keep = true
 	case workflow.EffectClose:
 		view.Keep = true
-		if f.Close.Kind == workflow.ObligationStep {
+		if f.Close.Kind == workflow.ObligationStep || f.Close.Kind == "start" {
 			view.Ends = core.EffectID(f.Close.Episode)
 		}
 	case workflow.EffectMoot:
 		view.Keep = true
-		if f.Moot.Kind == workflow.ObligationStep {
+		if f.Moot.Kind == workflow.ObligationStep || f.Moot.Kind == "start" {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
 	case workflow.EffectRefuse:
 	case workflow.EffectRound:
 		// Main's engine tells nobody of a review round that moved nothing, and no obligation
 		// is opened on one, so the round sends nothing.
+	case workflow.EffectAwaitAgent:
+		view.Keep, view.Carry = f.Owe.AuxiliaryRead != nil, f.Owe.AuxiliaryRead == nil
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
 	default:

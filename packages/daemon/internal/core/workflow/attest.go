@@ -901,6 +901,9 @@ func (st *stepping) mergeAttested(ti int) bool {
 			return false
 		}
 	}
+	if auxiliaryPending(st.s, t.ID, 0) {
+		return false
+	}
 	if onMain(t) {
 		return true
 	}
@@ -926,7 +929,7 @@ func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
 		st.mootOwed(func(o Owed) bool {
 			s, _ := stepAt(t, t.At)
-			return o.Task == t.ID && o.Place == t.At && o.Role == s.Role
+			return !o.Auxiliary && o.Task == t.ID && o.Place == t.At && o.Role == s.Role
 		}, core.EntrySuperseded)
 		st.forgetRunningAgent(t.ID)
 		t.Wait = WaitAttestation
@@ -1067,7 +1070,7 @@ func latestRunAt(runs []Run, task string, place int64) (Run, bool) {
 	var found Run
 	ran := false
 	for _, run := range runs {
-		if run.Task == task && run.Place == place && (!ran || run.Entry > found.Entry) {
+		if run.AuxiliaryRead == nil && run.Task == task && run.Place == place && (!ran || run.Entry > found.Entry) {
 			found, ran = run, true
 		}
 	}
