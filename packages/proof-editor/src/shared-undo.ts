@@ -104,6 +104,10 @@ function buildPart(
  * host's filter, such as the issue page's row hold, refused a part. */
 export type PartsRefusal = "target gone" | "filtered";
 
+/** Why an edit's parts were not dispatched: the view takes no edit, as where it is destroyed or
+ * read-only, or a `PartsRefusal`. */
+export type EditRefusal = "not editable" | PartsRefusal;
+
 /** Why one of `parts` does not apply, each built and applied on a probe state after the ones
  * before it; undefined where every one applies. Any error but `PartTargetGone` that a part throws
  * reaches the caller. */
@@ -644,12 +648,16 @@ export function dispatchAsOwnUndoStep(view: EditorView, tr: Transaction): void {
 
 /** `dispatchAsOwnUndoStep` for an edit whose parts must reach Yjs one at a time: each of `parts`
  * a transaction of its own, and all of them one step of both histories, the shared one however long
- * they run. Answers whether it dispatched them: where the view takes no edit, or where what a part
- * writes into is gone (`PartTargetGone`) or a host's filter refuses a part, it dispatches none. */
-export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly EditPart[]): boolean {
-  if (view.isDestroyed || !view.editable || partsRefusal(view.state, parts) !== undefined) {
-    return false;
-  }
+ * they run. Answers why it dispatched none, where the view takes no edit, or where what a part
+ * writes into is gone (`PartTargetGone`) or a host's filter refuses a part; undefined where it
+ * dispatched them. */
+export function dispatchPartsAsOwnUndoStep(
+  view: EditorView,
+  parts: readonly EditPart[]
+): EditRefusal | undefined {
+  if (view.isDestroyed || !view.editable) return "not editable";
+  const refusal = partsRefusal(view.state, parts);
+  if (refusal !== undefined) return refusal;
   const manager = sharedManagerOf(view);
   const timeout = manager?.captureTimeout;
   if (manager !== undefined) manager.captureTimeout = Number.POSITIVE_INFINITY;
@@ -659,7 +667,7 @@ export function dispatchPartsAsOwnUndoStep(view: EditorView, parts: readonly Edi
     if (manager !== undefined && timeout !== undefined) manager.captureTimeout = timeout;
     separateUndoStep(view);
   }
-  return true;
+  return undefined;
 }
 
 /**

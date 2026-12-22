@@ -5,7 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import type { DocumentJSON } from "./document-json";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
-import { STRUCTURAL_CARRY_TR_META } from "./structural-carry-plugin";
+import { STRUCTURAL_CARRY_TR_META } from "./structural-carry-parts";
 
 /**
  * Holds every edit the editor `view` makes of its own to the block `heldBlock` names, while its

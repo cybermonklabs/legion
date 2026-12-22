@@ -54,11 +54,8 @@ import * as absentReading from "../src/structural-carry-absent";
 import * as alignment from "../src/structural-carry-alignment";
 import * as explanation from "../src/structural-carry-explain";
 import { DeliberateDeleteLog } from "../src/structural-carry-log";
-import {
-  STRUCTURAL_CARRY_META,
-  STRUCTURAL_CARRY_TR_META,
-  structuralCarryOf,
-} from "../src/structural-carry-plugin";
+import { STRUCTURAL_CARRY_TR_META } from "../src/structural-carry-parts";
+import { STRUCTURAL_CARRY_META, structuralCarryOf } from "../src/structural-carry-plugin";
 import * as carryRead from "../src/structural-carry-read";
 import {
   type CarryPlan,
