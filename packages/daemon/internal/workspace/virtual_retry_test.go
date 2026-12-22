@@ -275,3 +275,71 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 		})
 	}
 }
+
+// Pruning can reparent a later import onto the initial workspace operation.
+// Origin holding a local commit only at that later import is not initial-fetch provenance.
+// Both release reads must retain the local file and description without evolution history.
+func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"retain-initial-drop-local-creation", "drop-only-initial-import", "drop-all-provenance", "reparent-later-import"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, nil, req.Log)
+			deleted := pushRemoteBranch(t, run.remote, Bookmark(req.Issue), "deleted.txt")
+			ws, err := Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialTemplate := `if(description == "import git refs" && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`
+			initial := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--ignore-working-copy", "--no-graph", "-T", initialTemplate))
+			if !operationID.MatchString(initial) {
+				t.Fatalf("no unique initial import: %q", initial)
+			}
+			runSetup(t, ws.Dir, "jj", "new", "main@origin")
+			if err := os.WriteFile(filepath.Join(ws.Dir, "unpublished.txt"), []byte("real local side-head work\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, ws.Dir, "jj", "describe", "-m", "local unpublished work")
+			own := commitOf(t, ws.Dir, "@")
+			made := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--limit", "1", "--no-graph", "-T", "id"))
+			runSetup(t, ws.Dir, "jj", "new", "main@origin")
+			switch mode {
+			case "retain-initial-drop-local-creation":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial+".."+made)
+			case "drop-only-initial-import":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial)
+			case "drop-all-provenance":
+				runSetup(t, ws.Dir, "jj", "op", "abandon", "..@-")
+			case "reparent-later-import":
+				runSetup(t, ws.Clone, "git", "update-ref", "refs/remotes/origin/later-import", own)
+				before := strings.TrimSpace(runSetup(t, ws.Dir, "jj", "op", "log", "--limit", "1", "--no-graph", "-T", "id", "--ignore-working-copy"))
+				runSetup(t, ws.Dir, "jj", "git", "import", "--ignore-working-copy")
+				runSetup(t, ws.Dir, "jj", "op", "abandon", initial+"-.."+before)
+				runSetup(t, ws.Clone, "git", "update-ref", "-d", "refs/remotes/origin/later-import")
+				runSetup(t, ws.Dir, "jj", "git", "import", "--ignore-working-copy")
+			}
+			runSetup(t, run.remote, "git", "update-ref", "-d", "refs/heads/"+ws.Bookmark)
+			ws, err = Provision(t.Context(), run, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, scope := range []struct {
+				name string
+				read func(func(...string) (string, error), string, string, string, []string, ...string) (string, bool, []string, error)
+			}{{"ordinary", ReadWork}, {"paused", ReadAllWork}} {
+				_, changed, work, err := scope.read(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed || !slices.Contains(work, own) {
+					t.Errorf("%s release lost local side-head work %s: work=%v changed=%t", scope.name, own, work, changed)
+				}
+				if scope.name == "paused" && !slices.Contains(work, deleted) {
+					t.Errorf("paused release lost deleted fetched history %s: %v", deleted, work)
+				}
+			}
+		})
+	}
+}
