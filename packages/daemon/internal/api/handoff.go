@@ -571,17 +571,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// A late completion by a role other than the architect, of a run whose step a plan version took
-	// off its task's line (runLeftLine), of a phase other than the one the task stands in, where the
-	// entry the claim serves and the entry position.roleEntry returns (completing) are both nonzero
-	// and differ (record.EntriesDiffer) and the role runs no step at the phase the task stands in
-	// (record.Issue.RunsAt), is refused HANDOFF_NOT_CURRENT_PHASE in the released daemon's words
-	// (legion-v30.25.4's intake.EntryFence). The architect's completion instead reaches the core's
-	// ACCEPTANCE_IS_SIGN_OFF refusal. This check follows the completion's key and the finished-task
-	// refusal and precedes GitHub, the Dispatch record and the fact, so it writes nothing and leaves
-	// the key unspent. Every other such completion goes on to the workflow core, which owns the
-	// worker check (HANDOFF_NOT_THE_STEPS_WORKER) and, where the task gives the role no place, reads
-	// the completion on its own run of that task where that run is found.
+	// A completion of a phase its role no longer works is refused here, not left to the workflow
+	// core, because the route reads the role's runs of every task, a deleted task's among them, and
+	// the core does not load those. It follows the key, so a retry of an accepted completion is still
+	// answered as received, and the finished-task refusal, which names the truer reason. It precedes
+	// GitHub, the Dispatch record and the fact, so the refusal writes nothing and leaves the key for
+	// the task's own turn. A run that starts after this read is the core's to judge when it applies
+	// the fact. The architect is left to the core, which refuses each architect completion as a
+	// sign-off.
 	if works && role != claim.RoleArchitect && position.runLeftLine(role) && position.completion != stands {
 		if record.EntriesDiffer(entry, completing.Entry.Entry) && !issue.RunsAt(stands, role) {
 			s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE", notRunningPhaseCompletion(role, stands, grant.Issue))
@@ -1583,10 +1580,9 @@ func finishedTaskCompletion(role claim.Role, issue, task string, state record.Ta
 		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
 }
 
-// notRunningPhaseCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's late completion
-// of a phase p of issue the role no longer works, in the words the released daemon gives it
-// (legion-v30.25.4's intake.NotCurrentPhase, which its EntryFence answers a completion whose entry
-// differs from the role's newest and whose phase no running step of the role works).
+// notRunningPhaseCompletion is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of role's completion of a
+// phase p of issue the role no longer works, in the workflow core's words for the same refusal, so
+// the answer reads the same whichever of the two refuses.
 func notRunningPhaseCompletion(role claim.Role, p phase.Phase, issue string) string {
 	return fmt.Sprintf("the %s does not run phase %s of %s; this completion changed nothing", role, p, issue)
 }

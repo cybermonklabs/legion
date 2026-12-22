@@ -26,8 +26,7 @@ import (
 // linter step 2 (entry 1, ended), and a plan version then took that step off t's line. linter-2,
 // still in its turn of t's step, sends a late pass through the completion route: a report of phase
 // step, the phase t stands in, so the route's late-run fence leaves it to the workflow core. The core
-// reads it on linter-2's own run of t (ownRunOn), and its worker check reads the linter's newest run,
-// as main's does (#11248):
+// reads it on linter-2's own run of t, and its worker check reads the linter's newest run:
 //   - Where m runs its own linter step (the role's own claim, entry 2, open), that run is the
 //     linter's newest, under another claim, and the core refuses the report 409
 //     HANDOFF_NOT_THE_STEPS_WORKER, its key unspent, t's own row untouched.
@@ -35,9 +34,9 @@ import (
 //     worker check passes it, and rule 9a refuses it, unspent: 409 HANDOFF_NOT_CURRENT_STEP, t at its
 //     checker step.
 //
-// legion-v30.25.4's route answers HANDOFF_STALE_ENTRY. A deployment role's completion carries no
-// report, so the route writes no handoff record to Dispatch. The case where t's linter step still
-// stands after its checker step is rule 9a's own (report_place_route_test.go).
+// A deployment role's completion carries no report, so the route writes no handoff record to
+// Dispatch. The case where t's linter step still stands after its checker step is rule 9a's own
+// (report_place_route_test.go).
 //
 // The controls: t's own checker reports t's step, and m's own linter reports m's step; each is taken
 // and moves its task.
@@ -108,14 +107,8 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 				if !okT || !okM {
 					return fmt.Errorf("the plan holds t %t, m %t", okT, okM)
 				}
-				open, err := records.OpenRuns(ctx, tx, []string{key})
-				if err != nil {
+				if err := endSeededRuns(ctx, tx, key); err != nil {
 					return err
-				}
-				for _, run := range open {
-					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
-						return err
-					}
 				}
 				started := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
 				start := func(task record.TaskID, id string, place int, role claim.Role, token claim.Token, entry int64, open bool) error {
@@ -169,8 +162,8 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 			}
 			before := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			from := map[string]liveClaim{"linter-2": reporter, "checker": checker, "linter": mWorker}[tc.from]
-			written := lrWritten(t, h)
-			beforeRow, beforeRowHeld := lrRow(t, h, key, "linter", "t", 0)
+			written := handoffRecordsWritten(t, h)
+			beforeRow, beforeRowHeld := phasesRow(t, h, key, "linter", "t", 0)
 			resp := h.complete(HandoffCompleteRequest{GrantID: from.grant(t), Summary: "clean", Verdict: "pass", Commit: headSHA})
 			after := map[string]string{"t": taskOf("t"), "m": taskOf("m")}
 			if resp.Code != tc.wantCode {
@@ -184,7 +177,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 					t.Errorf("%s moved from %q to %q: no report of its step was taken", id, before[id], after[id])
 				}
 			}
-			if got := lrWritten(t, h) - written; got != 0 {
+			if got := handoffRecordsWritten(t, h) - written; got != 0 {
 				t.Errorf("the report wrote %d handoff records to Dispatch, want none: a deployment role's completion carries no report", got)
 			}
 			if tc.refusal == "" {
@@ -204,7 +197,7 @@ func TestADeploymentRolesLateReportOfARemovedStep(t *testing.T) {
 			if keys := completionKeys(t, h, key); len(keys) != 0 {
 				t.Errorf("completion keys = %q, want none: the core's refusal leaves the key unspent", keys)
 			}
-			if row, held := lrRow(t, h, key, "linter", "t", 0); held != beforeRowHeld || !reflect.DeepEqual(row, beforeRow) {
+			if row, held := phasesRow(t, h, key, "linter", "t", 0); held != beforeRowHeld || !reflect.DeepEqual(row, beforeRow) {
 				t.Errorf("t's own (t, 0, linter) row changed from %+v (held %t) to %+v (held %t); want it untouched",
 					beforeRow, beforeRowHeld, row, held)
 			}
