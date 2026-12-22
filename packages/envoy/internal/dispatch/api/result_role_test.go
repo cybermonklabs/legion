@@ -413,8 +413,14 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	if staleAnswer.Result.Role != "" || staleAnswer.Result.Session != brokerTestSession {
 		t.Errorf("the tester's proven session with an unproven holder = %+v, want no role as %s", staleAnswer.Result, brokerTestSession)
 	}
-	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish") {
-		t.Errorf("role notice %q does not tell the daemon to republish", staleAnswer.RoleNotice)
+	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish "+issue) {
+		t.Errorf("role notice %q does not tell the daemon to republish %s", staleAnswer.RoleNotice, issue)
+	}
+	namedStale := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, named("k1", "pass", headCommit, "tester")))
+	requireTaken(t, "the tester names the role from an unproven publication", namedStale, http.StatusCreated)
+	if answer := decodeBody[roleAnswer](t, namedStale); answer.Result.Role != "" || answer.RoleNotTaken != "tester" ||
+		!strings.Contains(answer.RoleNotice, "daemon must republish "+issue) || strings.Contains(answer.RoleNotice, "the session holds") {
+		t.Errorf("the named result = %+v, want no stored role and a notice to republish %s without denying the held role", answer, issue)
 	}
 	rig.publishRoles(t, issue, issueRoleHolder{Role: "tester", Session: brokerTestSession})
 

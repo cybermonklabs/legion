@@ -16,9 +16,12 @@ var _ = declareRoute(routeDecl{
 		"otherwise). Where the child-status rule applies, setting a child to todo as architect requires both the " +
 		"architect's own credential and a holder published with the daemon's proof. The same proof is needed for " +
 		"the architect exception when a child inherits priority zero, and to record a result with a role. " +
-		"Turn it on during the project's rollout after the daemon " +
-		"and pods use their own tokens. Upgrade all Dispatch servers first and have the daemon republish its active " +
-		"holders with its own credential. Existing holders without proof stay listed but grant no authority. " +
+		"Turn it on during the project's rollout after the daemon and pods use their own tokens. " +
+		"While it is on, Dispatch refuses shared-token role-holder publications without changing the holders. " +
+		"Results recorded with the shared token have no role until a person turns the setting off. " +
+		"After every Dispatch replica runs this release, restart the project's Legion daemon with its own broker " +
+		"token. Wait for its boot publications to record proof for each issue with a live role claim before " +
+		"enabling the setting. Existing holders without proof stay listed but grant no authority. " +
 		"Any credential that may write the project's issues can turn the setting on; PUT needs no OAuth scope. " +
 		"A bearer names its session in actor. A credential scoped to one project gets 403 PROJECT_SCOPE for an " +
 		"unknown project or a private project it does not name. Other callers get 404 PROJECT_NOT_FOUND for an " +

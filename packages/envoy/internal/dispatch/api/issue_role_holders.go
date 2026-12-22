@@ -301,10 +301,12 @@ func provesIssueDaemon(credential *model.Credential, key string) bool {
 	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == legionDaemonSessionOf(key)
 }
 
-const unprovenRoleHolderNotice = "Dispatch has no proof that the daemon published this role holder; the daemon must republish it with its own credential."
+func unprovenRoleHolderNotice(issue, role, session string) string {
+	return fmt.Sprintf("Dispatch has no proof that the daemon published session %s as %s of %s. The daemon must republish %s's role holders with its own credential.", session, role, issue, issue)
+}
 
 // roleHolderEligibleSQL tests publication proof. Its project and holder aliases are p and h.
-const roleHolderEligibleSQL = `not p.proven_sessions or h.daemon_proven`
+const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
 
 // issueActorRole is the role an actor can use on an issue. unproven reports that the caller's
 // credential does not prove its session; unprovenRole names a held role that lacks publisher proof.

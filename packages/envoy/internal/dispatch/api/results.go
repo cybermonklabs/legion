@@ -210,9 +210,9 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 //   - a role named and stored: that Dispatch records the role that the session holds;
 //   - a role named and not stored: that Dispatch did not take it, as notTaken, and the role it
 //     stored;
-//   - a session's result stored with no role, named or not: why, which is the project's
-//     proven-sessions setting where the credential does not prove the session, and else a role
-//     the Legion daemon has not published yet.
+//   - a session's result stored with no role, named or not: why the role was not taken. The
+//     credential did not prove the session, the daemon did not prove its publication in a
+//     project that requires proof, or the daemon has not published the session's role.
 //
 // A person's result that names no role, and a result stored under the role the session holds
 // that names none, answer nothing.
@@ -233,7 +233,7 @@ func (s *server) answerRole(issueKey, named string, stored issueActorRole, sessi
 		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
 			stored.project, session, issueKey)
 	case stored.unprovenRole != "":
-		reason = unprovenRoleHolderNotice
+		reason = unprovenRoleHolderNotice(issueKey, stored.unprovenRole, session)
 	default:
 		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
 			session, issueKey)
@@ -242,7 +242,7 @@ func (s *server) answerRole(issueKey, named string, stored issueActorRole, sessi
 		return reason, ""
 	}
 	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
-	if !stored.unproven {
+	if !stored.unproven && stored.unprovenRole == "" {
 		held := stored.role
 		if held == "" {
 			held = "no role"

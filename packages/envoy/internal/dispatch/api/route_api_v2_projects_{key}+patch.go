@@ -29,8 +29,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"setting a child to todo as architect requires both the architect's own credential and a holder published " +
 			"with the daemon's proof. The same proof is needed for the architect exception when a child inherits " +
 			"priority zero, and to record a result with a role. " +
-			"Before enabling the setting, upgrade all Dispatch servers and have the daemon republish its active " +
-			"holders with its own credential. Turning it on makes a check stronger, so any credential that may write " +
+			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
+			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
+			"before enabling the setting. Turning it on makes a check stronger, so any credential that may write " +
 			"the project's issues turns it on and it needs no scope, a token scoped to another project included; a " +
 			"token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private " +
 			"project that it does not name. Turning it off weakens " +

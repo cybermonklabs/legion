@@ -426,7 +426,7 @@ func refuseNewChildP0WithoutScope(ctx context.Context, q queryer, writer issueWr
 	}
 	reason := p0NewChildRefusal(parent)
 	if held.unprovenRole == specWriterArchitectRole {
-		reason += " " + unprovenRoleHolderNotice
+		reason += " " + unprovenRoleHolderNotice(parent, held.unprovenRole, sessionOf(writer.actor))
 	}
 	return "", missingScopeError(model.ScopeP0, reason)
 }

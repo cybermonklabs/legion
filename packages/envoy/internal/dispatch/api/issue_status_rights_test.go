@@ -149,7 +149,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	t.Run("shared-token row no longer grants authority", func(t *testing.T) {
 		child := rig.issue(t, nil, legacyRoot, "triage")
 		before := childStatusSnapshotOf(t, rig, child)
-		requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish")
+		requireChildStatusRefusal(t, patch.write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(legacyRoot))
 		requireChildStatusUnchanged(t, rig, before, child)
 	})
 	t.Run("identical daemon republication grants authority", func(t *testing.T) {
@@ -181,7 +181,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	}
 	child := rig.issue(t, nil, root, "triage")
 	architect := rig.provenSession(t, childStatusArchitect)
-	requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish")
+	requireChildStatusRefusal(t, childStatusRoutes[1].write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
 func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild(t *testing.T) {

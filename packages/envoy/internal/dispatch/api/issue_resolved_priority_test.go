@@ -1099,8 +1099,8 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 		t.Run("a proven session named as architect only by the shared token", func(t *testing.T) {
 			title, response := proven.fileChild(t, proven.provenSession(t, architectOfM0).send, brokerTestProject, legacy, "", nil)
 			requireP0Refusal(t, response)
-			if _, reason := refusalOf(t, response); !strings.Contains(reason, "daemon must republish") {
-				t.Errorf("refusal %q does not tell the daemon to republish the parent's holders", reason)
+			if _, reason := refusalOf(t, response); !strings.Contains(reason, "daemon must republish "+legacy) {
+				t.Errorf("refusal %q does not tell the daemon to republish %s", reason, legacy)
 			}
 			requireNoIssueTitled(t, proven.brokerTokenRig, title)
 		})

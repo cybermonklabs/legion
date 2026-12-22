@@ -76,23 +76,25 @@ var childStatusScopeSQL = `with recursive ` + issueChainSQL(`
 `) + `, root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 )
-select root.depth is not null, coalesce(holder.eligible, false), holder.eligible is false
+select root.depth is not null, coalesce(holder.eligible, false), holder.unproven_issue
 from root
 cross join lateral (
-	select bool_or(` + roleHolderEligibleSQL + `) as eligible
+	select bool_or(` + roleHolderEligibleSQL + `) as eligible,
+		(array_agg(c.key order by c.depth) filter (where not ` + roleHolderEligibleSQL + `))[1] as unproven_issue
 	from chain c join issue_role_session_holders h on h.issue_key = c.key
 	join projects p on p.key = c.project_key
 	where c.depth between 1 and root.depth and h.session = $4 and h.role = $5
 ) holder`
 
 type childStatusScope struct {
-	managed, architect, unprovenArchitect bool
+	managed, architect     bool
+	unprovenArchitectIssue *string
 }
 
 func readChildStatusScope(ctx context.Context, q queryer, key string, parent *string, labels *[]string, session string) (childStatusScope, error) {
 	var scope childStatusScope
 	if err := q.QueryRow(ctx, childStatusScopeSQL, key, parent, labels, session, specWriterArchitectRole).
-		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitect); err != nil {
+		Scan(&scope.managed, &scope.architect, &scope.unprovenArchitectIssue); err != nil {
 		return childStatusScope{}, fmt.Errorf("read the Legion status authority on %s: %w", key, err)
 	}
 	return scope, nil
@@ -111,9 +113,9 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		parent = step.parentAfter
 	}
 	var before, after childStatusScope
+	var session string
 	var err error
 	if step.parentBefore != nil || parent != nil || status == "backlog" {
-		var session string
 		if writer.credential != nil && (writer.callerProject == "" || writer.callerProject == step.project) {
 			session = writer.credential.Session
 		}
@@ -167,8 +169,13 @@ func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer iss
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.key, step.statusBefore, status))
 	}
 	if !before.architect || !after.architect {
-		if (before.architect || before.unprovenArchitect) && (after.architect || after.unprovenArchitect) {
-			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore, unprovenRoleHolderNotice))
+		if (before.architect || before.unprovenArchitectIssue != nil) && (after.architect || after.unprovenArchitectIssue != nil) {
+			issue := before.unprovenArchitectIssue
+			if before.architect {
+				issue = after.unprovenArchitectIssue
+			}
+			return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: %s", step.key, step.statusBefore,
+				unprovenRoleHolderNotice(*issue, specWriterArchitectRole, session)))
 		}
 		return statusAuthorization{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.key, step.statusBefore))
 	}
