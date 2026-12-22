@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
@@ -1346,7 +1346,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	for _, value := range values {
 		label := strings.TrimSpace(value)
 		units, _ := limit(strings.ToLower(label))
-		if length := itemblocks.Units16(label); length == 0 || (units > 0 && length > units) {
+		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
 			return nil, errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
 		key := labelKey(label)
