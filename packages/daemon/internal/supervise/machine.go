@@ -1703,6 +1703,18 @@ type Deps struct {
 	// controller's claim (claim.IsController) reads it in place of Paused, for the same gate and
 	// send. nil holds the controller never.
 	PausedController func() (int64, bool)
+	// TurnOver is told the claim as a decision leaves it, once that decision has taken the claim
+	// out of its turn (Machine.inTurn): the claim was working, or out of a turn whose prompt's
+	// result it still awaited (resultPending), and is now neither, however the turn ended — its
+	// end, its prompt's result, a death, a compaction's end. A daemon's end of a claim in its turn
+	// answers ErrInTurn and changes nothing (endSession), so the asker that keeps the end durably
+	// waits; this is the word that what it waits on is over: the daemon makes a project pause's
+	// stop of the claim due at once (internal/daemon's projectPause.turnOver), so the pause stops
+	// the role at the end of its turn, and each turn the agent starts after the pause delays the
+	// stop no more than to that turn's end. It is called once the machine's lock is let go, on the
+	// goroutine that made the decision, so the claim's next decision waits for it. nil tells no
+	// one.
+	TurnOver func(c Claim)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
@@ -2550,6 +2562,10 @@ type Machine struct {
 	// not this one, and settle leaves it. A build from the store derives it (endRetiresOf), so a
 	// retirement that failed before a restart is made after it.
 	endRetires string
+	// inTurn is whether the claim was in its turn when the last decision ended: working, or out of a
+	// turn whose prompt's result it still awaited (turnRuns). build reads it off the claim it
+	// builds, and unlock tells Deps.TurnOver when a decision takes it from true to false.
+	inTurn bool
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
@@ -2801,6 +2817,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.inTurn = m.turnRuns()
 	m.publish()
 }
 
@@ -4109,7 +4126,8 @@ func (m *Machine) stoppingProcess() func() {
 // (endLoggedWake), publishes the claim, says the machine decides nothing and that no
 // section holds mu, then releases mu. While a read of the claim's row is owed after a refused
 // claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
-// the view stays the one published before it.
+// the view stays the one published before it. Once mu is released it tells Deps.TurnOver of the
+// claim where the decision took it out of its turn (turnOverLocked).
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the credit, the intent or the claim's process, or write
@@ -4144,10 +4162,34 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
+	over, turnOver := m.turnOverLocked()
 	m.mu.Unlock()
 	if callback != nil {
 		callback(m)
 	}
+	if turnOver != nil {
+		turnOver(over)
+	}
+}
+
+// turnRuns is whether the claim is in its turn as the daemon's end of it reads one: working (its
+// agent's turn or a compaction, where endSession answers ErrInTurn), or out of a turn whose
+// prompt's result is still to come (resultPending), whose task is still in the worker's hands and
+// whose end waits for that answer (afterTurn). The caller holds mu.
+func (m *Machine) turnRuns() bool {
+	return m.claim.State == StateWorking || m.resultPending()
+}
+
+// turnOverLocked records whether the claim is in its turn as the decision ending now leaves it
+// (inTurn), and answers the claim and Deps.TurnOver where the decision took it out of its turn,
+// nil otherwise. The caller holds mu, and calls what it answers once mu is released.
+func (m *Machine) turnOverLocked() (Claim, func(Claim)) {
+	was := m.inTurn
+	m.inTurn = m.turnRuns()
+	if !was || m.inTurn || m.deps.TurnOver == nil {
+		return Claim{}, nil
+	}
+	return m.current(), m.deps.TurnOver
 }
 
 // ClaimOver is whether c is over, so that its machine may leave the supervisor (evictableLocked,

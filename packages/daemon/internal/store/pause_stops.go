@@ -209,3 +209,40 @@ func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Tim
 	}
 	return moved, nil
 }
+
+// ExpeditePauseStopOf makes due at at pause's `pause_stop` row of stop's claim where it waits for a
+// later moment, and answers whether it moved one. The row is the one stopRow, the builder the
+// pause's own transaction takes (PauseRequest.StopRow), makes for the claim: the same key and the
+// same role, claim and issue in its payload. It locks the pause's row for share first
+// (LockPauseTx), as the stops' asks do, so a resume, which deletes the rows its pause has not run,
+// waits for it. It is the daemon's word that the claim's turn is over (supervise.Deps.TurnOver): a
+// stop the claim answered in its turn waits on the row's bounded retry (the outbox's pauseStop),
+// and the turn's end is when it can stop the claim, so the row runs now rather than up to that
+// retry's wait later.
+func (s *Store) ExpeditePauseStopOf(ctx context.Context, pause int64, stop PauseStopClaim, at time.Time,
+	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) (bool, error) {
+	var moved bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil {
+			return err
+		}
+		row, err := stopRow(held, stop)
+		if err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `update outbox set next_at = $4
+			where `+pauseStopRowsOfPause+` and issue = $2
+				and payload->'role' = $3::jsonb->'role'
+				and payload->'claim' is not distinct from $3::jsonb->'claim'
+				and payload->'issue' is not distinct from $3::jsonb->'issue'
+				and next_at > $4`,
+			pause, row.Issue, string(row.Payload), at)
+		moved = tag.RowsAffected() > 0
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("make pause %d's stop of %s due: %w", pause, stop.Claim, err)
+	}
+	return moved, nil
+}

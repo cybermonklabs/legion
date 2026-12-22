@@ -465,6 +465,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
+		// The end of a claim's turn asks the pause's stop of it again at once (projectPause.turnOver).
+		sup.deps.TurnOver = pauses.turnOver
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)
