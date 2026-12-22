@@ -343,7 +343,7 @@ func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
-	if i := slices.IndexFunc(s.Tasks, workflow.ReplacedAtMerge); i >= 0 {
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.ReplacedAtMerge(s, t) }); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
 	return "", false

@@ -142,11 +142,15 @@ func pickOwnRow(rows []pullRequestRow, match func(pullRequestRow) bool) int {
 // of PR #11469): the row the merge is bound to (boundMerge: plan_tasks.merge_pull, which the
 // workflow core binds where the task enters its merge and moves to a replacement, core/workflow's
 // bindMergePull and resetForReplacement), while that row stands open or merged as the issue's own
-// (IssueMerged). It is -1 where no row that matches is bound so, and the ranking decides
-// (rankOwnRows): a task bound to none, as one that stood at its merge before the upgrade, and a merge
-// whose bound row closed unmerged, merged into another issue's branch (MergedIntoIssueBase, no merge
-// of this issue, whose work a later pull request of the branch carries, as followsMerge reads it) or
-// is gone, where a replacement opened on the branch ranks first and the core binds the merge to it.
+// (IssueMerged). It is -1 where no row that matches is bound so, and pickOwnRow decides: a task bound
+// to none, as one that stood at its merge before the upgrade, and a merge whose bound row closed
+// unmerged, merged into another issue's branch (MergedIntoIssueBase) or is gone. A root's merge into
+// another issue's branch is no merge of the root's own, whose work a later pull request of the branch
+// carries (followsMerge), and there, as where the bound row closed or is gone, a replacement opened on
+// the branch ranks first and the core binds the merge to it. A child's merge into another issue's
+// branch is the child's own merge that takes (workflow's ownMergeTakes), recorded merged as its task's
+// own (PullRequest.MergedAsOwn), so pickOwnRow keeps it the task's own against any later pull request
+// of the branch.
 // A run of a bound merge decides nothing (boundMergeRun), so every reader that reads a task's run
 // first reads this row at the merge, the latest run of the merge naming a pull request the binding
 // left included.

@@ -317,7 +317,11 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 }
 
 // TakeMergeInPlace carries the core's take after the last stale step passed again. Entering the
-// merge a second time would create another merge entry and redo its opening work.
+// merge a second time would create another merge entry and redo its opening work. It takes only the
+// issue's own pull request whose merge takes (ownMergeTakes), as closeMerged does: a merge to the
+// issue's base, or a child's merge into another issue's branch, whose close then waits for a carrier
+// (record.PullRequestHoldUncarried). A root's merge into another issue's branch, and a pull request
+// of another issue, are refused.
 func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, merge coreworkflow.PullRequestKey) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -330,8 +334,8 @@ func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	if !record.IssueMerged(pr) || pr.Issue != issue.Key {
-		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue", task, issue.Key, merge.Repo, merge.Number)
+	if pr == nil || pr.Issue != issue.Key || !ownMergeTakes(issue, pr) {
+		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue that takes", task, issue.Key, merge.Repo, merge.Number)
 	}
 	_, err = e.takeMerge(ctx, tx, s, pr, nil)
 	return err

@@ -65,7 +65,7 @@ func settle(s State, at core.Time) (State, []Effect) {
 // first rerun's run, and a start owed again would raise it anew at each fact.
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
-		if ReplacedAtMerge(t) && st.resetForReplacement(ti) {
+		if ReplacedAtMerge(st.s, t) && st.resetForReplacement(ti) {
 			continue
 		}
 		if st.s.Lingers || standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {

@@ -70,6 +70,13 @@ func rpMerger(effects []Effect) []string {
 // request tells the merger to hold; #7 still open is the task's own, as the record gives the bound
 // pull request whatever ranks first, so there is no replacement; and a state that holds #7, not the
 // replacement, changes nothing, binding included, so the rule applies again once #8's row is loaded.
+//
+// The fixture's issue is a child (LEG-7 of the tree LEG-1). Its replacement merged into another
+// issue's branch before any event loaded it open is its own merge that takes (ownMergeTakes), so it
+// is reset as one merged to main is (review r5 of #11857 at 3a928e75, M1): before the fix
+// ReplacedAtMerge read only a merge to main, so nothing was owed and the merge was taken with no
+// review round. The controls keep a root's answers: its replacement merged to main is reset, and
+// its replacement merged into another issue's branch, no merge of the root's own, replaces nothing.
 func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 	t.Parallel()
 	another := []int64{3, 4}
@@ -94,6 +101,22 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 			change: func(s *State) { s.Tasks[0].MergePullHead = "" }},
 		{name: "a replacement GitHub merged before any event loaded it open", why: rpWhy, reruns: []int64{4}, mergePull: 8,
 			change: func(s *State) { s.Tasks[0].PullState, s.PullRequest.State = PullRequestMerged, PullRequestMerged }},
+		{name: "a child's replacement GitHub merged into another issue's branch before any event loaded it open", why: rpWhy,
+			reruns: []int64{4}, mergePull: 8, change: func(s *State) {
+				s.Tasks[0].PullState, s.Tasks[0].PullMergedIntoIssueBase = PullRequestMerged, true
+				s.PullRequest.State, s.PullRequest.MergedIntoIssueBase = PullRequestMerged, true
+			}},
+		{name: "control: a root's replacement GitHub merged to main before any event loaded it open", why: rpWhy, reruns: []int64{4},
+			mergePull: 8, change: func(s *State) {
+				s.Tree = s.Issue
+				s.Tasks[0].PullState, s.PullRequest.State = PullRequestMerged, PullRequestMerged
+			}},
+		{name: "control: a root's replacement merged into another issue's branch replaces nothing", mergePull: 7,
+			change: func(s *State) {
+				s.Tree = s.Issue
+				s.Tasks[0].PullState, s.Tasks[0].PullMergedIntoIssueBase = PullRequestMerged, true
+				s.PullRequest.State, s.PullRequest.MergedIntoIssueBase = PullRequestMerged, true
+			}},
 		{name: "control: the same pull request, bound to it, with no reset reason", mergePull: 8,
 			change: func(s *State) { s.Tasks[0].MergePull = 8 }},
 		{name: "control: the same pull request, bound to none as before the upgrade",
@@ -119,6 +142,10 @@ func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 			}
 			if len(c.reruns) == 0 {
 				return
+			}
+			if a.State == TaskVerifying || slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge }) {
+				t.Fatalf("the reset task stands %s with effects %v, want it running at its merge with its reruns owed and no merge taken",
+					a.State, effectKinds(effects))
 			}
 			first := c.reruns[0]
 			step := Reviewer
