@@ -1,0 +1,37 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# The NATS image the clustered hub is to run: the stock nats:2.15.4-alpine, which MODULE.bazel pulls
+# by digest as ci_nats_2_15_4_alpine.
+oci_image(
+    name = "nats-hub",
+    base = "@ci_nats_2_15_4_alpine",
+)
+
+# nats_hub_image_test.py: the image's server announces the release the Go modules replace
+# nats-server with, and the image runs as the stock image runs. It reads the two OCI layouts and
+# runs the server on loopback, with no Docker.
+harness_test(
+    name = "nats_hub_image_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/images/nats-hub",
+        "nats_hub_image_test",
+    ],
+    data = [
+        "nats_hub_image_test.py",
+        ":nats-hub",
+        "//:go_work",
+        "@ci_nats_2_15_4_alpine",
+    ],
+    env = {
+        "NATS_HUB_BASE": "$(rlocationpath @ci_nats_2_15_4_alpine)",
+        "NATS_HUB_IMAGE": "$(rlocationpath :nats-hub)",
+    },
+    tags = ["block-network"],
+)
+
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
