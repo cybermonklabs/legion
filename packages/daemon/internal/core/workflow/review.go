@@ -463,7 +463,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 				return false
 			}
 		}
-		return !onMainFailure(st.s, failed)
+		return !onMainFailure(st.s, t.ID, failed)
 	}
 	if len(inputs) != 1 || !decided {
 		return false
@@ -473,7 +473,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if input.PassedHead == "" || !(head == input.PassedHead || t.JoinedHead == head && headOf(t.JoinedInputs, input.ID) == input.PassedHead) {
 		return false
 	}
-	if onMainFailure(st.s, []string{input.ID}) {
+	if onMainFailure(st.s, t.ID, []string{input.ID}) {
 		return false
 	}
 	st.s.Evidence = putAttestation(st.s.Evidence, Attestation{Task: input.ID, Attester: t.ID, Position: t.At, Entry: entry.Entry,
@@ -500,13 +500,13 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 	failed := failedInputs(s, t, t.At, entry.Entry)
 	switch {
 	case len(failed) > 0 && decided:
-		if onMainFailure(s, failed) {
+		if onMainFailure(s, t.ID, failed) {
 			return ToldFailureOnMain, failed, true
 		}
 		return "", nil, false
 	case !decided && other > 0:
 		return ToldLinkedUndecided, nil, true
-	case len(inputs) == 1 && decided && onMainFailure(s, inputs):
+	case len(inputs) == 1 && decided && onMainFailure(s, t.ID, inputs):
 		return ToldFailureOnMain, inputs, true
 	}
 	return "", nil, false

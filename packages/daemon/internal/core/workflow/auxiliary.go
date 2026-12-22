@@ -137,7 +137,7 @@ func (st *stepping) completeAuxiliary(run Run, r Report) (State, []Effect) {
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
-	if onMainFailure(st.s, failed) {
+	if onMainFailure(st.s, t.ID, failed) {
 		return st.refuse(409, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed))
 	}
 	st.spend(r)

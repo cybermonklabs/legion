@@ -315,14 +315,15 @@ func passedAt(t Task, head string) Task {
 // neverReturns says whether no return takes t's work back (R7): its work is on main (onMain), or
 // was before a fact that showed it fell (WasOnMain). The return rule reads it where the rule would
 // send back the work that was on main: a move back of t is refused (backwardGuard), and so is a
-// current failure that would send it back (ownOnMainFailure) or that names only such tasks
-// (onMainFailure); a failure that names t among others leaves it (revocable). So do the tells that
-// would name a return of t: the tell of its failed head to the tasks that need it (returnAttested)
-// and the late review's (tellLateReview). A rule that sends back only t's current head, which is
-// not the head that was on main, reads onMain alone (CHECK 2026-12-22 16:48Z): the settle's return
-// of a task whose read lacks an input (returnsLacking) and a rejection of its review
-// (rejectedAttestation, rejectionTell); so does every other rule of merged work, the settle's
-// rejoin of a task that implements nothing (rejoinsUnread) among them.
+// current failure of another task's report that names only such tasks (onMainFailure); a failure
+// that names t among others leaves it (revocable). So do the tells that would name a return of t:
+// the tell of its failed head to the tasks that need it (returnAttested) and the late review's
+// (tellLateReview). A rule that sends back only t's current head, which is not the head that was on
+// main, reads onMain alone (CHECK 2026-12-22 16:48Z and 17:10Z): the settle's return of a task
+// whose read lacks an input (returnsLacking), a rejection of its review (rejectedAttestation,
+// rejectionTell) and its own failing report (ownOnMainFailure, and onMainFailure for t itself); so
+// does every other rule of merged work, the settle's rejoin of a task that implements nothing
+// (rejoinsUnread) among them.
 func neverReturns(t Task) bool {
 	return onMain(t) || t.WasOnMain
 }
@@ -349,17 +350,23 @@ func inputDone(need Task) bool {
 	return isDone(need) || standsOnMain(need)
 }
 
-// onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
-// settles on: the tasks the report names, or the one input of a failure that names none) and no
-// return takes back the work of any task it names (neverReturns), an implementing task failed by its
-// own tester or reviewer included. Such a failure is main's: no return can take that work back, so a
-// current report of it is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of
-// 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any current failure that names only merged work is
-// refused. A late report (attestationOf's late) is not refused: it is taken as main takes it,
-// keeping no evidence (LEGION 2026-12-18 17:14Z; main 689380f4 workflow/attestation.go:43-45).
-func onMainFailure(s State, failed []string) bool {
+// onMainFailure says whether a failure that own's report makes names at least one task (failed, the
+// tasks attestationReport settles on: the tasks the report names, or the one input of a failure that
+// names none) and no return takes back the work of any task it names, an implementing task failed by
+// its own tester or reviewer included. Such a failure is main's: no return can take that work back,
+// so a current report of it is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision
+// of 2026-12-17 22:48Z (INFRA-3570, (i)(a)): any current failure that names only merged work is
+// refused. Another task's work is read by neverReturns; own's work by onMain alone, since its own
+// failing report at its current head concerns new work, not the head that was on main (CHECK
+// 2026-12-22 17:10Z, as ownOnMainFailure). A late report (attestationOf's late) is not refused: it
+// is taken as main takes it, keeping no evidence (LEGION 2026-12-18 17:14Z; main 689380f4
+// workflow/attestation.go:43-45).
+func onMainFailure(s State, own string, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
+		if id == own {
+			return !onMain(input)
+		}
 		return !neverReturns(input)
 	})
 }
@@ -373,15 +380,18 @@ func returnsTask(t Task, row Row, r Report) bool {
 		at == Reviewing && row.Decision.State == DecisionChangesRequested
 }
 
-// ownOnMainFailure says whether no return takes t's work back (neverReturns: its own pull request
-// merged to main, among the ways) and the current report r would send it back (returnsTask). LEGION's
-// rule of 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to
-// main, except to close it; a failure that would send it back is refused, whether or not the plan
-// attests and whatever inputs the failure names. LEGION confirmed on 2026-12-18 00:00Z that this
-// holds for an integration task whose failure names inputs not merged: their work is on main through
-// the merged task's head, so R7's refusal applies as written.
+// ownOnMainFailure says whether t's work is on main (onMain: its own pull request merged to main,
+// among the ways) and the current report r would send it back (returnsTask). LEGION's rule of
+// 2026-12-17 22:52Z (INFRA-3570): no step changes a task whose own pull request merged to main,
+// except to close it; a failure that would send it back is refused, whether or not the plan attests
+// and whatever inputs the failure names. LEGION confirmed on 2026-12-18 00:00Z that this holds for
+// an integration task whose failure names inputs not merged: their work is on main through the
+// merged task's head, so R7's refusal applies as written. It reads onMain, not neverReturns: a
+// task's own failing report at its current head concerns new work, not work on main, so a task
+// whose work was on main by a fact that has since fallen (WasOnMain) returns (CHECK 2026-12-22
+// 17:10Z).
 func ownOnMainFailure(t Task, row Row, r Report) bool {
-	return neverReturns(t) && returnsTask(t, row, r)
+	return onMain(t) && returnsTask(t, row, r)
 }
 
 // A closed pull request cannot reach the completion's commit. A merged one applies
@@ -810,7 +820,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case !late && onMainFailure(s, failed):
+	case !late && onMainFailure(s, t.ID, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
 		return nil, "", ""
