@@ -898,6 +898,18 @@
               "updateState": "none"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -1317,6 +1329,19 @@
               "lastTurnStart": "2026-11-18T16:03:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": true,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -1737,6 +1762,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -2157,6 +2196,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -2582,6 +2635,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -3022,6 +3089,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -3462,6 +3543,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -3892,6 +3987,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -3987,7 +4096,19 @@
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],
@@ -4337,6 +4458,20 @@
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "gatedSteps": [
               {
                 "step": "spec",
@@ -4432,7 +4567,19 @@
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],
@@ -4774,13 +4921,28 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "designGate": {
               "artifactId": "artifact-legion-1-spec",
               "currentVersion": 1,
@@ -4878,11 +5040,24 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],
@@ -5224,13 +5399,28 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
               "lastTurnEnd": "2026-11-18T16:04:00Z"
             },
             "workers": {},
+            "claims": {
+              "legion-legion-legion-1-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "ses_legion_1_architect",
+                  "state": "running",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none",
+                  "lastTurnStart": "2026-11-18T16:03:00Z",
+                  "lastTurnEnd": "2026-11-18T16:04:00Z"
+                }
+              }
+            },
             "designGate": {
               "artifactId": "artifact-legion-1-spec",
               "currentVersion": 1,
@@ -5328,11 +5518,24 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
-            "workers": {}
+            "workers": {},
+            "claims": {
+              "legion-legion-legion-7-architect": {
+                "role": "architect",
+                "claim": {
+                  "session": "",
+                  "state": "starting",
+                  "inTurn": false,
+                  "pluginContract": 0,
+                  "updateState": "none"
+                }
+              }
+            }
           }
         },
         "pendingStatusWrites": [],

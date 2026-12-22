@@ -381,7 +381,8 @@ func (r *outbox) endUndelivered(ctx context.Context, row record.OutboxRow, end f
 }
 
 // mergingAt reads, in one transaction, what a merge-queue row reads of its issue before it acts:
-// the issue, the pull request the record holds for it, and why the workflow no longer works the
+// the issue (the merge-queue removal's held message names it, heldMessage.issue), the pull request
+// the record holds for it, and why the workflow no longer works the
 // issue's merging phase at head of pull request number of the repository repoOf names, "" while it
 // does (workflow.MergingAt), repoOf being the row's RepoOf (record.MergeQueueRead.RepoOf,
 // MergeQueueRemoval.RepoOf), which names the issue's own repository for a row of the release

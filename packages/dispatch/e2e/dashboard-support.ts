@@ -16,7 +16,7 @@ import {
   type WaitingItem,
 } from "./dashboard-seed";
 import { expect, type Locator, test } from "./test";
-import { type ApiRequest, type ApiRequests, expectLoadSettled } from "./traffic";
+import { type ApiRequest, type ApiRequests, expectNothingLater } from "./traffic";
 
 /** The eight steps of the track, in order (R3). */
 export const STEPS = [
@@ -359,7 +359,8 @@ async function expectPhaseLinks(
 
 /** The phase track of `view`, Dashboard's own view, once a row that presses it has read what it
  *  reads before the press, in this order: the track drawn with the seed's rounds
- *  (`roundsTrack`), the load settled (`expectLoadSettled`), each read of issue `key` sent once
+ *  (`roundsTrack`), the load settled with what its timers start (`expectNothingLater`, so the
+ *  row watches its load with `watchLoad`), each read of issue `key` sent once
  *  (`expectIssueReadsOnce`), the handoffs of `rounds` shown only as the track's counts and links
  *  (`expectNoHandoffList`), and each link the address of its phase's newest handoff with `search`
  *  after it (`expectPhaseLinks`). */
@@ -371,7 +372,7 @@ export async function trackBeforePress(
   search = ""
 ): Promise<Locator> {
   const track = await roundsTrack(view);
-  await expectLoadSettled(reads);
+  await expectNothingLater(view.page(), reads, () => expect(track).toBeVisible());
   expectIssueReadsOnce(reads, key);
   await expectNoHandoffList(view, track, key, rounds);
   await expectPhaseLinks(track, key, rounds, search);

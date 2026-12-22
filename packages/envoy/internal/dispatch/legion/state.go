@@ -93,6 +93,9 @@ type Admission struct {
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Rank is the last delivery rank read and whether the daemon can use it now.
 	Rank *AdmissionRank `json:"rank,omitempty"`
+	// Held is each issue the daemon keeps out of its waiting line, with its reason. The admission
+	// observation records it, and the public block leaves it out.
+	Held []HeldIssue `json:"-"`
 }
 
 // AdmissionRank records the daemon's delivery rank for the waiting line.
@@ -123,6 +126,30 @@ type RankUnread struct {
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy,omitempty"`
+}
+
+// HeldIssue is one entry of `admission.held`: the issue, and the daemon's word for why it is held.
+type HeldIssue struct {
+	Issue  string `json:"issue"`
+	Reason string `json:"reason"`
+}
+
+const HoldDesignGate = "design_gate"
+
+type admissionFields Admission
+
+type admissionObservation struct {
+	*admissionFields
+	Held []HeldIssue `json:"held,omitempty"`
+}
+
+func (admission *Admission) UnmarshalJSON(value []byte) error {
+	wire := admissionObservation{admissionFields: (*admissionFields)(admission)}
+	if err := json.Unmarshal(value, &wire); err != nil {
+		return err
+	}
+	admission.Held = wire.Held
+	return nil
 }
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
@@ -223,6 +250,7 @@ const (
 	PhaseVerifying        = "verifying"
 	PhaseDone             = "done"
 	PhaseHeld             = "held"
+	PhaseUnrecorded       = "unrecorded"
 )
 
 // JSONString is a JSON text's string value, or "" for a null, a number, or anything else: an
@@ -360,7 +388,12 @@ func inTurnValue(inTurn *bool) json.RawMessage { return encodeValue(inTurn) }
 
 // admissionValue is the admission block in the members Dispatch records (Admission), `null` for
 // none.
-func admissionValue(admission *Admission) json.RawMessage { return encodeValue(admission) }
+func admissionValue(admission *Admission) json.RawMessage {
+	if admission == nil {
+		return encodeValue(nil)
+	}
+	return encodeValue(admissionObservation{admissionFields: (*admissionFields)(admission), Held: admission.Held})
+}
 
 // settingsValue is the settings the daemon reports, `null` for none.
 func settingsValue(settings map[string]json.RawMessage) json.RawMessage {

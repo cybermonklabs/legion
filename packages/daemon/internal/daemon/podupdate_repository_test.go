@@ -602,11 +602,12 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			notice := wantToldTaken(t, rig, "planner (queued)")
+			planner := holdName(t, claim.RolePlanner) + " (queued)"
+			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
 				"The round was over a drift that breaks the pod, so no role could keep working in the pod. " + tc.gone + " " +
-				toldTakenRoles + "planner (queued). " +
+				toldTakenRoles + planner + ". " +
 				read + " " + tc.work + " " + tc.pushed + " You are told this once for this replacement."
 			if notice != want {
 				t.Fatalf("the architect's notice =\n%s\nwant\n%s", notice, want)
@@ -704,11 +705,12 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	notice := wantToldTaken(t, rig, "planner (queued)")
+	planner := holdName(t, claim.RolePlanner) + " (queued)"
+	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +
 		"The round was over a drift that breaks the pod, so no role could keep working in the pod. The pod and its disk are gone. " +
-		toldTakenRoles + "planner (queued). " +
+		toldTakenRoles + planner + ". " +
 		"Before the replacement, the daemon read the issue workspace. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +

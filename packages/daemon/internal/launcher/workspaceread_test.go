@@ -76,8 +76,9 @@ func useContainedWorkspaceRead(t *testing.T) string {
 // launcher clones it into namespaces of its own, and it reads what it would have been given on the
 // command line from its environment. It exits rather than returning, so nothing of the test
 // framework is written on the standard output its answer goes down.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestWorkspaceReadHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	body := os.Getenv(workspaceReadEnv)
 	if body == "" {
 		return
@@ -151,8 +152,9 @@ func TestTheWorkspaceReadStagesRevsetsInItsOwnHome(t *testing.T) {
 // no head, it answers H. A launcher whose read's command line drops the heads, the hook the
 // read's process is started through, answers H though the daemon named it: the pod would be kept
 // for ever.
+//
+//nolint:paralleltest // it writes the package variable workspaceReadLaunch.
 func TestTheContainedWorkspaceReadLeavesOutTheMergedHeads(t *testing.T) {
-	// Not parallel: it writes the package variable workspaceReadLaunch.
 	requireRoleNamespaces(t)
 	tmp := useContainedWorkspaceRead(t)
 	root := namespaceScratch(t, "")

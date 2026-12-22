@@ -565,11 +565,11 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 	}
 }
 
-// A reviewer an operator stopped is retired, and stays so: the route retries a failed reviewer and
+// A reviewer an operator stopped is queued, and stays so: the route retries a failed reviewer and
 // no other, even one that failed on the moved head before the operator stopped it and so still
 // carries that failure (supervise.Claim.FailureCause's doc). The assignment is recorded and nothing
-// is launched. The control is the route whose guard took a retired claim too
-// (supervise.FailedOrRetired), as the machine's retry row does: it relaunches the stopped reviewer.
+// is launched. The control is the route whose guard took a queued claim too
+// (supervise.RunsNothingState), as the machine's retry row does: it relaunches the stopped reviewer.
 func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

@@ -78,7 +78,29 @@
         "updateState": "none",
         "launchProfile": "legacy"
       },
-      "workers": {}
+      "workers": {},
+      "claims": {
+        "legion-ac91849371-ac91849371-900-architect": {
+          "role": "architect",
+          "claim": {
+            "session": "01a0d71d-aace-7448-a0d4-e401d736438f",
+            "state": "running",
+            "inTurn": false,
+            "locator": {
+              "runtime": "tmux",
+              "claim": "legion-ac91849371-ac91849371-900-architect",
+              "incarnation": "1618075:268131172",
+              "tmux": {
+                "window": "@1",
+                "pane": "%1"
+              }
+            },
+            "pluginContract": 0,
+            "updateState": "none",
+            "launchProfile": "legacy"
+          }
+        }
+      }
     }
   },
   "pendingStatusWrites": [],

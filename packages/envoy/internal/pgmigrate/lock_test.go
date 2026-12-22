@@ -2348,8 +2348,7 @@ func TestHolderDiagnosisSaysAQueryItMayNotSeeIsNotVisible(t *testing.T) {
 // migration's statements, which never reads the wait on b, and the error names no lock and
 // carries no diagnosis.
 //
-// Not parallel: the 1.3 s bounds are read on the wall clock, and the package's parallel tests
-// would load Postgres and this process beside it.
+//nolint:paralleltest // the 1.3 s bounds are read on the wall clock, and the package's parallel tests would load Postgres and this process beside it.
 func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 	const (
 		lockWait            = 1 * time.Second
