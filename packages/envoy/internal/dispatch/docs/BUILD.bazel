@@ -319,6 +319,7 @@ go_test(
         "edit_notices_test.go",
         "edit_rebuild_plain_test.go",
         "edit_rebuild_refusal_test.go",
+        "edit_source_rule_test.go",
         "edit_stored_text_test.go",
         "editor_frames_replay_test.go",
         "edits_test.go",

@@ -17,11 +17,14 @@ body: |-
   the same rule, where it named an earlier editor or someone whose edit changed nothing. A closed
   issue's second settlement that stores a browser update credited to no one, or nothing but its
   own block-id stamp, now keeps the editor the first one kept, so the reopen moves the approval
-  request in that editor's name, where it moved it in the settlement's. A settlement whose read
-  lacked block ids now names the editor of an edit made after that read on the `ask.edited` and
-  `block.invalid` events the edit causes, as its version does, where it named the first read's
-  editor; where another writer had stamped the ids first, the settlement now also stores that edit
-  and names its editor on the version that holds it.
+  request in that editor's name, where it moved it in the settlement's. So does one that stores
+  itself a browser edit made while no browser was connected, whose credit names no one; on an open
+  issue, the settlement of such an edit names the editor before it on its version and events,
+  where it named the settlement. A settlement whose read lacked block ids now names the editor of
+  an edit made after that read on the `ask.edited` and `block.invalid` events the edit causes, as
+  its version does, where it named the first read's editor; where another writer had stamped the
+  ids first, the settlement now also stores that edit and names its editor on the version that
+  holds it.
 time: 2026-12-21T23:52:59Z
 custom:
   Issue: INFRA-8087

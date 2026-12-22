@@ -290,13 +290,8 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
 		updateAuthors, updateActor, include := appended.Credit.take()
-		// An edit credited to authors names its latest edit source, none included when no one
-		// peer made it, and does to the latest person sender what latestPersonOf says; an update
-		// no one is credited with keeps the row's.
-		if include && (len(updateAuthors) > 0 || updateActor != nil) {
-			owed.credit(updateActor, anyPerson(updateAuthors))
-		}
 		if include {
+			owed.fold(updateActor, updateAuthors)
 			authors = append(authors, pendingAuthorsAt(updateAuthors, persistence.Version(version))...)
 		}
 		// The ask block authors of the whole run go in one statement, earliest update first:

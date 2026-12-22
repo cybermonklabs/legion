@@ -431,8 +431,9 @@ type commitHooks struct {
 	// afterForkPointPosition runs inside forkPoint's live-document read, after it has read the
 	// commit position and before it copies the document.
 	afterForkPointPosition atomic.Pointer[func(room string)]
-	// beforeReadPointDrain runs in atPoint after its live-document read has returned and before
-	// its drain under deliver.
+	// beforeReadPointDrain runs in drainReadPoint, once a read of the room at an exact commit
+	// position has returned (atPoint, a settlement's stamp read) and before its drain under
+	// deliver.
 	beforeReadPointDrain atomic.Pointer[func(room string)]
 	// beforeResidentBuildPublish runs in residentRead on the build's leader after live.View has
 	// returned (with the snapshot taken) and before it installs its entry.

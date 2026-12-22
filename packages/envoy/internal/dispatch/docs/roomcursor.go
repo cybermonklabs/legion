@@ -502,7 +502,7 @@ func (cursor *roomCursor) takeReplaced() bool {
 }
 
 func transactionCursor(ctx context.Context, room string, cursor *roomCursor) documentCursor {
-	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == cursor {
+	if flush := ledgerFrom(ctx).flushOf(room, cursor); flush != nil {
 		return flush
 	}
 	return cursor

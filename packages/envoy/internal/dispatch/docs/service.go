@@ -359,12 +359,14 @@ type Service struct {
 	// the room. Nil outside tests; tests use it to edit the room in that window.
 	afterForkAuthorsTake func(room string)
 	// beforeCaptureMeasure runs in every read of a credit bound (readCreditBound) that finds
-	// updates the reader's transaction stores itself - a version's capture, a write's read of the
-	// room's pending authors for its removals (pendingRoomAuthors), and each credit a settlement
-	// takes, up to three - once it has copied those updates and the room's shadow window under the
-	// state's lock and released that lock, and before it measures them on the shadow
-	// (measureUnstored), as beforeFlushMeasure does for a flush. Nil outside tests; tests use it to
-	// commit an update to the room in that window.
+	// updates the reader's transaction stores itself past what its flush of the room has appended
+	// already - a version's capture, a write's read of the room's pending authors for its removals
+	// (pendingRoomAuthors), and each credit a settlement takes, up to three - once it has copied
+	// those updates and the room's shadow window under the state's lock and released that lock,
+	// and before it measures them on the shadow (measureUnstored), as beforeFlushMeasure does for a
+	// flush. A read whose every update the flush has appended takes them from the flush and
+	// measures none, so it runs no hook. Nil outside tests; tests use it to commit an update to the
+	// room in that window.
 	beforeCaptureMeasure func(room string)
 	// afterCaptureFork runs once a version's capture of the calling transaction's own write
 	// (captureWrite) has taken its authors and checked the write against what the room committed
@@ -2262,33 +2264,35 @@ func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomSt
 // on the row they insert (readSettlementEditSource). Only an edit whose append has not landed is
 // newer than every stored row - the settlement holds that lock, so the append is still to come, or
 // is queued in the settlement's own transaction for an update it stores, whose row it did not read
-// - and among the in-flight credits the capture took, the one whose update the room stores last
-// names its edit source in recorded's place, nil for an edit no one peer can be credited with, as
-// recorded would once that append had landed. durableLatest, the latest person sender the row
-// names, is what the capture names as the person who edited last for the version's edit notice
-// (captureAuthors, latestEditSource).
+// - and the in-flight credits the capture took fold over recorded, in the order the room stores
+// their updates, by the rule that append follows (owedUpdates.fold): a credit that holds an author
+// or a sender names its edit source in recorded's place, nil for an edit no one peer can be
+// credited with, and a credit that holds neither, a content change the room took with no peer
+// connected, keeps the recorded editor, as recorded would once that append had landed.
+// durableLatest, the latest person sender the row names, is what the capture names as the person
+// who edited last for the version's edit notice (captureAuthors, latestEditSource).
 //
 // recordedKept says recorded is the editor a settlement on the document's closed issue kept
 // (doc_closed_edit_sources): the value a write that named no edit source of its own put on the row
 // it inserted (settlementPendingStatement), or that a missing row reads as. Where no in-flight
-// credit names a newer source and the version lists no one, that editor is the actor only because
-// of such a write: their text is in the version the closed issue's settlement wrote, and this
-// version adds none of it. The credit is then kept (settlementVersionCredit.kept): on an open issue
-// its derived events still name that editor, since what they reconcile is the text that editor
-// wrote, and so does the move of an approval request from a version before the closed issue's
-// versions (versionWrite.keptEditor); on a closed issue every derived event names SettlementActor
-// (planRepairs); the version itself names SettlementActor.
+// credit the capture took names a source and the version lists no one, that editor is the actor
+// only because of such a write: their text is in the version the closed issue's settlement wrote,
+// and this version adds none of it. The credit is then kept (settlementVersionCredit.kept): on an
+// open issue its derived events still name that editor, since what they reconcile is the text that
+// editor wrote, and so does the move of an approval request from a version before the closed
+// issue's versions (versionWrite.keptEditor); on a closed issue every derived event names
+// SettlementActor (planRepairs); the version itself names SettlementActor.
 func settlementAuthors(state *roomState, owed map[string]model.Actor, recorded *model.Actor, recordedKept bool, durableLatest *model.Actor, bound creditBound) settlementVersionCredit {
 	capture := captureAuthors(state, owed, durableLatest, nil, nil, bound)
 	credit := settlementVersionCredit{capture: capture, state: state, authors: actorSlice(capture.authors)}
-	latest := recorded
-	if last := len(capture.inflight) - 1; last >= 0 {
-		latest = capture.inflight[last].lastActor
+	latest := owedUpdates{lastActor: recorded}
+	for _, record := range capture.inflight {
+		latest.fold(record.lastActor, record.authors)
 	}
-	if latest != nil {
-		if _, found := capture.authors[actorKey(*latest)]; found || len(credit.authors) == 0 {
-			credit.actor = *latest
-			credit.kept = !found && len(capture.inflight) == 0 && recordedKept
+	if latest.lastActor != nil {
+		if _, found := capture.authors[actorKey(*latest.lastActor)]; found || len(credit.authors) == 0 {
+			credit.actor = *latest.lastActor
+			credit.kept = !found && !latest.credited && recordedKept
 			return credit
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -678,6 +679,56 @@ func TestAClosedIssuesSettlementThatSavesNothingKeepsTheKeptEditor(t *testing.T)
 		t.Fatalf("owe the document's settlement naming no editor: %v", err)
 	}
 	savesNothing("a settlement of a pending row that names no editor")
+}
+
+// A closed issue's settlement that finds no pending row and stores nothing of the room but a
+// block-id stamp of its own keeps the editor the settlement before it kept: the stamp's append,
+// queued in the settlement's transaction, inserts the row naming the document's closed edit
+// source, as any append credited to no one does (settlementPendingStatement), and the settlement
+// reads that row before its write phase has written it. alice's edit inside the close margin was
+// settled already, which kept her; a paragraph without a block id, typed by a browser while no one
+// was connected, so credited to no one, is then stored by the room's own append, and the pending
+// row that append wrote is taken out by hand, so the settlement finds no row and stores only its
+// stamp. The reopen then moves the document's approval request, opened over the version before
+// the closed issue's, in alice's name (FollowClosedIssueVersions).
+func TestAClosedIssuesSettlementThatStoresOnlyItsStampKeepsTheKeptEditor(t *testing.T) {
+	t.Parallel()
+	service, artifactID, alice := settleEditWhileClosed(t)
+	ctx := context.Background()
+	version, _, _ := latestDocumentVersion(t, service.store, artifactID)
+	approval := openStoredApprovalAsk(t, service.store, artifactID, version-1)
+	editAsPeer(t, service, artifactID, appendUnidentifiedBlocks(t, "Typed while no one was connected.\n"))
+	waitForLandedAppends(t, service, artifactID)
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("take out the document's pending row: %v", err)
+	}
+	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
+	if err != nil {
+		t.Fatalf("read the room's tree: %v", err)
+	}
+	if repairs := pmdoc.BlockIDRepairCount(tree); repairs == 0 {
+		t.Fatal("the room has no block to stamp, so nothing here is tested")
+	}
+	head := storedHead(t, service.store, artifactID)
+	settleNow(service, artifactID)
+	if now := storedHead(t, service.store, artifactID); now != head+1 {
+		t.Fatalf("the settlement left the stored head at %d, want %d: this test is for a settlement that stores its stamp alone", now, head+1)
+	}
+	if now, markdown, _ := latestDocumentVersion(t, service.store, artifactID); now != version+1 || !strings.Contains(markdown, "Typed while no one was connected.") {
+		t.Fatalf("the settlement left version %d reading:\n%s\nwant version %d holding the typed paragraph", now, markdown, version+1)
+	}
+	if owed, err := settlementPending(ctx, service.store.Pool, artifactID); err != nil || owed {
+		t.Fatalf("after the settlement the document owes a settlement = %t (%v), want none", owed, err)
+	}
+	if kept := keptClosedEditSource(t, service, artifactID); kept == nil || !kept.SameAs(alice) {
+		t.Errorf("the settlement kept %+v as the document's closed edit source, want alice: it stored nothing but its own stamp", kept)
+	}
+	lastEvent := latestEventID(t, service.store)
+	reopenTestIssue(t, service)
+	moves := askEventsOf(t, eventsAfter(t, service.store, lastEvent), "ask.edited", approval)
+	if len(moves) != 1 || !moves[0].actor.SameAs(alice) {
+		t.Errorf("the reopen moved the approval request with the ask.edited events %+v, want one in alice's name, whose text the closed issue's versions hold", moves)
+	}
 }
 
 // A settlement on an open issue forgets the editor a closed issue's settlement kept for its

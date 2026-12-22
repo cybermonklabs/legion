@@ -231,10 +231,10 @@ type uploadHold struct {
 
 // creditBound is how far a version's read of a room reaches into the room's credits
 // (captureAuthors): through, the credit sequence (inflightCredit.seq) loaded before the read, and
-// the updates of the read that the version's transaction stores itself - stored, the credit each
-// is stored with (storedClasses), in commit order, nil for one stored with none, and storedHere,
-// the in-flight credit of each, which that stored credit stands in for. readCreditBound makes one
-// from the read; everyCredit is the one bound made without a read.
+// the updates of the read that the version's transaction stores itself - stored, in commit order,
+// the credit of each one stored with a credit (storedClasses), and storedHere, the in-flight credit
+// of each, which that stored credit stands in for. readCreditBound makes one from the read;
+// everyCredit is the one bound made without a read.
 type creditBound struct {
 	through    uint64
 	stored     []*UpdateCredit
@@ -246,29 +246,21 @@ type creditBound struct {
 // point.seq that no writer has stored, which the version's transaction stores through the read
 // (Ledger.flushThrough), each with the credit the room's own append would store it with. The
 // updates the transaction's flush of that instance has appended already are taken as that flush
-// took them (RoomFlush.classes, credits): a store call of the room's own that fails takes such an
-// update's class out of the room's queue (finishUpdateClass) while this transaction still stores
-// it, so the queue alone can lose it. The rest, past the flush, are read and measured as a flush
-// reads and measures its run (measureUnstored). Letting the state lock go between the two loses
-// none of them and adds none: every update through point.seq was drained once the read was made
-// (drainReadPoint), every store of an update commits under the document's advisory lock, which
-// the caller holds, and an update the room commits after the read is past point.seq. ctx carries
-// the transaction's ledger; the caller holds no state lock. A point of no room instance has
-// nothing unstored.
+// took them (Ledger.flushOf, RoomFlush.storedThrough): a store call of the room's own that fails
+// takes such an update's class out of the room's queue (finishUpdateClass) while this transaction
+// still stores it, so the queue alone can lose it. The rest, past the flush, are read and measured
+// as a flush reads and measures its run (measureUnstored). Letting the state lock go between the
+// two loses none of them and adds none: every update through point.seq was drained once the read
+// was made (drainReadPoint), every store of an update commits under the document's advisory lock,
+// which the caller holds, and an update the room commits after the read is past point.seq. ctx
+// carries the transaction's ledger; the caller holds no state lock. A point of no room instance
+// has nothing unstored.
 func (s *Service) readCreditBound(ctx context.Context, room string, through uint64, point roomPoint) creditBound {
 	bound := creditBound{through: through}
 	if point.cursor == nil {
 		return bound
 	}
-	var after uint64
-	if flush := ledgerFrom(ctx).flushFor(room); flush != nil && flush.cursor == point.cursor {
-		for index, class := range flush.classes {
-			if class.seq <= point.seq {
-				bound.add(class, flush.credits[index])
-			}
-		}
-		after = flush.through
-	}
+	after := ledgerFrom(ctx).flushOf(room, point.cursor).storedThrough(point.seq, bound.add)
 	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
 	for index, class := range classes {
 		bound.add(class, stored[index].credit)
@@ -276,9 +268,12 @@ func (s *Service) readCreditBound(ctx context.Context, room string, through uint
 	return bound
 }
 
-// add records class as an update the version's transaction stores itself, with credit.
+// add records class as an update the version's transaction stores itself, with credit, nil for
+// one stored with none, which names no editor and so is not kept.
 func (bound *creditBound) add(class *queuedClass, credit *UpdateCredit) {
-	bound.stored = append(bound.stored, credit)
+	if credit != nil {
+		bound.stored = append(bound.stored, credit)
+	}
 	if class.credit == nil {
 		return
 	}
@@ -546,7 +541,7 @@ func (state *roomState) takenCreditsLocked(bound creditBound) []*inflightCredit 
 	}
 	slices.SortFunc(taken, func(a, b *inflightCredit) int { return cmp.Compare(a.seq, b.seq) })
 	for _, credit := range bound.stored {
-		if credit != nil && !credit.record.consumed {
+		if !credit.record.consumed {
 			taken = append(taken, credit.record)
 		}
 	}
@@ -586,7 +581,7 @@ func recordLatestEditSource(ctx context.Context, tx pgx.Tx, room string, lastAct
 }
 
 // owedUpdates is what the updates of one append transaction leave on the document's
-// pending-settlement row, folded update by update in the order they are stored (credit). The zero
+// pending-settlement row, folded update by update in the order they are stored (fold). The zero
 // value is a transaction none of whose updates is credited to an edit.
 type owedUpdates struct {
 	credited  bool
@@ -595,11 +590,25 @@ type owedUpdates struct {
 	setPerson bool
 }
 
+// fold folds in the next update, credited with authors and with lastActor as its latest edit
+// source, by the one rule that decides whether an update names an edit source: one whose credit
+// holds an author or a sender names lastActor (credit), nil for an edit no one peer can be
+// credited with, and any other - a content change taken with no peer connected, whose credit holds
+// neither, or an update with no credit at all - leaves the edit source as it stands.
+func (o *owedUpdates) fold(lastActor *model.Actor, authors map[string]model.Actor) {
+	if len(authors) > 0 || lastActor != nil {
+		o.credit(lastActor, anyPerson(authors))
+	}
+}
+
 // credit folds in the next update of the transaction that is credited to an edit, with authors or
 // a latest edit source: lastActor is its latest edit source, nil for an edit no one peer can be
 // credited with, and creditsPerson says whether its authors hold a person (anyPerson). The update
 // names lastActor, replacing any earlier update's, and does to the latest person sender what
-// latestPersonOf says, which an update that leaves it as it is does not touch.
+// latestPersonOf says, which an update that leaves it as it is does not touch. The room's append
+// (appendWrites) and a settlement's capture of the in-flight credits (settlementAuthors) both reach
+// it only through fold, so the edit source a settlement takes for the updates it stores itself is
+// the one the room's append of the same updates would have left.
 func (o *owedUpdates) credit(lastActor *model.Actor, creditsPerson bool) {
 	o.credited, o.lastActor = true, lastActor
 	if person, set := latestPersonOf(lastActor, creditsPerson); set {

@@ -376,10 +376,10 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 // with the room's shadow window, and measures them holding no state lock, measure running between
 // the two: each class with the content class and credit its append takes (storedClasses). That is
 // what a flush through `through` stores, `after` being how far its transaction has stored already
-// (flushRun), and, after 0, every update a transaction that reads the room at `through` stores
-// through that read (readCreditBound): a durable class takes a position from 1 on
-// (roomRendering.note), so 0 leaves none out. It answers the record the classes were read from,
-// nil where room has none.
+// (flushRun), and every update a transaction that reads the room at `through` stores through that
+// read past what its flush of the instance has appended already (readCreditBound), `after` being
+// that flush's cutoff, 0 for none: a durable class takes a position from 1 on (roomRendering.note),
+// so 0 leaves none out. It answers the record the classes were read from, nil where room has none.
 func (s *Service) measureUnstored(room string, cursor *roomCursor, after, through uint64, measure func(room string)) (*roomState, []*queuedClass, []storedClass) {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -479,6 +479,31 @@ func (l *Ledger) flushFor(room string) *RoomFlush {
 		}
 	}
 	return nil
+}
+
+// flushOf is the flush l keeps of room's instance cursor, nil where l keeps none of room or keeps
+// one of another instance, from which a reader of cursor takes nothing: one transaction flushes one
+// instance of a document (flushThrough).
+func (l *Ledger) flushOf(room string, cursor *roomCursor) *RoomFlush {
+	if flush := l.flushFor(room); flush != nil && flush.cursor == cursor {
+		return flush
+	}
+	return nil
+}
+
+// storedThrough hands stored each class f appended at a commit position through seq, in commit
+// order, with the credit its append took, and answers how far f has read the room's queue
+// (through), past which the classes are still queued. A nil flush appended nothing and read none.
+func (f *RoomFlush) storedThrough(seq uint64, stored func(class *queuedClass, credit *UpdateCredit)) (through uint64) {
+	if f == nil {
+		return 0
+	}
+	for index, class := range f.classes {
+		if class.seq <= seq {
+			stored(class, f.credits[index])
+		}
+	}
+	return f.through
 }
 
 var errUnclassifiedRepair = errors.New("the room recorded no class for a repair written into it")

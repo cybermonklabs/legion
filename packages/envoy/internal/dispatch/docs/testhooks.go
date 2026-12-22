@@ -746,8 +746,9 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	s.commitHooks.afterForkPointPosition.Store(&hook)
 }
 
-// OnReadPointDrainForTest sets the hook atPoint runs after its live-document read has returned and
-// before its drain under deliver. nil clears it.
+// OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
+// commit position (atPoint, a settlement's stamp read) has returned and before its drain under
+// deliver. nil clears it.
 func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.beforeReadPointDrain.Store(nil)
