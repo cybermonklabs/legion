@@ -1,11 +1,16 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { connect, Events, type NatsConnection } from "nats";
+import { startAuthHub } from "./__tests__/fake-nats-server";
 import { brokerCredential, brokerRouteConfigured } from "./broker-credential";
 import { unhostedDispatch } from "./dispatch-commands/host-session";
-import { brokerNatsCredential } from "./nats-credential";
+import { readEnvoyConfig } from "./envoy-config";
+import { envoySettings } from "./envoy-settings";
+import { brokerRedialDelays, natsConnectionOptions } from "./nats-connection";
+import { keepNatsCredential, sessionNatsCredential } from "./nats-credential";
 import { createEnvoyClient } from "./transport";
 
 async function withTokenFile(
@@ -53,6 +58,46 @@ test("HTTP selects the token-file route without a broker URL and rereads on the 
     expect((await credential.headers("GET", url)).Authorization).toBe("DPoP new-token");
     await expect(brokerCredential(env, "session-one", {}).headers("GET", url)).rejects.toThrow(
       "read.json"
+    );
+  }));
+
+test("token-file mode selects the runtime token over HTTP bearer settings", () =>
+  withTokenFile(async (env, replace) => {
+    const url = "https://service.example/";
+    const settings = {
+      ...env,
+      DISPATCH_URL: url,
+      DISPATCH_TOKEN: "unrelated-dispatch-bearer",
+      ENVOY_URL: url,
+      ENVOY_TOKEN: "unrelated-envoy-bearer",
+    };
+    await replace("file-token");
+    const dispatch = await unhostedDispatch(settings, "whoami");
+    if ("problem" in dispatch) throw new Error(dispatch.problem);
+    expect((await dispatch.config.credential.headers("GET", url)).Authorization).toBe(
+      "DPoP file-token"
+    );
+    const dir = env.AGENT_SECRETS_KEY_DIR ?? "";
+    const config = await readEnvoyConfig(join(dir, "envoy.json"), settings, { cwd: dir });
+    const envoy = await envoySettings(settings, config, { nats: false, session: "session-one" });
+    if (!envoy.enabled) throw new Error(envoy.error ?? envoy.notice);
+    expect((await envoy.credential?.headers("GET", url))?.Authorization).toBe("DPoP file-token");
+  }));
+
+test("the Dispatch command refuses a separately configured broker file pair in token-file mode", () =>
+  withTokenFile(async (env) => {
+    const conflict = await unhostedDispatch(
+      {
+        ...env,
+        DISPATCH_URL: "https://service.example/",
+        DISPATCH_BROKER_TOKEN_FILE: "/example/old-token",
+        DISPATCH_BROKER_DPOP_KEY_FILE: "/example/old-key",
+      },
+      "whoami"
+    );
+    expect(conflict).toHaveProperty(
+      "problem",
+      expect.stringContaining("AGENT_SECRETS_MACHINE_IDENTITY")
     );
   }));
 
@@ -124,15 +169,160 @@ test("listener transport sends nothing on a token-file failure but keeps legacy 
     }
   }));
 
+test("token-file NATS readiness waits for a replacement while its lifetime remains open", () =>
+  withTokenFile(async (env, replace) => {
+    const credential = sessionNatsCredential(env, "session-one");
+    await replace("initial-token");
+    await credential.ready();
+    await unlink(env.CIPHER_TOKEN_FILE ?? "");
+    const life = AbortSignal.timeout(3000);
+    const waiting = credential.ready({ life }).then(
+      () => "ready",
+      (error: unknown) => error
+    );
+    await expect(credential.ready()).rejects.toThrow("CIPHER_TOKEN_FILE");
+    await replace("new-token");
+    expect(await waiting).toBe("ready");
+    expect(credential.authenticator("nonce")).toMatchObject({ auth_token: "new-token" });
+  }));
+
+test("token-file NATS readiness throws the lifetime's reason rather than an early file error", () =>
+  withTokenFile(async (env, replace) => {
+    const credential = sessionNatsCredential(env, "session-one");
+    const life = AbortSignal.timeout(100);
+    const result = await credential.ready({ life }).catch((error: unknown) => error);
+    expect(life.aborted).toBe(true);
+    expect(result).toBe(life.reason);
+    await replace("new-token");
+    expect(credential.authenticator("nonce")).toMatchObject({ auth_token: "new-token" });
+  }));
+
 test("each NATS reconnect rereads the file, including a newly mismatched session", () =>
   withTokenFile(async (env, replace) => {
-    const credential = brokerNatsCredential(env, "session-one");
+    const credential = sessionNatsCredential(env, "session-one");
     await replace("first-token");
     await credential.ready();
     expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: "first-token" });
     credential.admitted();
     await replace("foreign-token", "session-two");
-    expect(credential.authenticator("nonce-2") === undefined).toBe(true);
+    expect(() => credential.authenticator("nonce-2")).toThrow(/session/);
     await replace("new-token");
     expect(credential.authenticator("nonce-3")).toMatchObject({ auth_token: "new-token" });
+  }));
+
+test("a token file invalidated after readiness sends no NATS CONNECT; a fresh file allows a new dial", () =>
+  withTokenFile(async (env, replace) => {
+    const credential = sessionNatsCredential(env, "session-one");
+    const hub = startAuthHub();
+    let connection: NatsConnection | undefined;
+    const options = natsConnectionOptions({
+      servers: [hub.url],
+      name: "token-file",
+      credential: { kind: "broker", broker: credential },
+    });
+    try {
+      await replace("ready-token");
+      await credential.ready();
+      await replace("foreign-token", "session-two");
+      const invalid = connect(options).then((result) => {
+        connection = result;
+      });
+      await expect(invalid).rejects.toThrow(/session/);
+      expect(hub.connects()).toBe(0);
+      expect(hub.answered).toEqual([]);
+
+      await replace("fresh-token");
+      connection = await connect(options);
+      expect(hub.answered).toEqual([expect.objectContaining({ admitted: true, token: 1 })]);
+    } finally {
+      await connection?.close();
+      hub.stop();
+    }
+  }));
+
+test(
+  "an admitted NATS connection retries local file refusals without sending CONNECT",
+  () =>
+    withTokenFile(async (env, replace) => {
+      const credential = sessionNatsCredential(env, "session-one");
+      const hub = startAuthHub();
+      let connection: NatsConnection | undefined;
+      let stopKeeping: (() => void) | undefined;
+      try {
+        await replace("first-token");
+        await credential.ready();
+        connection = await connect({
+          ...natsConnectionOptions({
+            servers: [hub.url],
+            name: "token-file-redial",
+            credential: { kind: "broker", broker: credential },
+          }),
+          reconnectDelayHandler: brokerRedialDelays(credential, () => 0),
+        });
+        const warnings: string[] = [];
+        stopKeeping = keepNatsCredential(connection, credential, (warning) =>
+          warnings.push(warning)
+        );
+        const statuses = connection.status();
+        let failures = 0;
+        let recovered = false;
+        const resumed = (async () => {
+          for await (const status of statuses) {
+            if (
+              status.type === Events.Error &&
+              String(status.data).includes("NATS_TOKEN_FILE_UNAVAILABLE")
+            ) {
+              failures += 1;
+              expect(hub.connects()).toBe(1);
+              if (failures === 2) await replace("fresh-token");
+            }
+            if (status.type === Events.Reconnect) {
+              recovered = true;
+              break;
+            }
+          }
+        })();
+        await replace("foreign-token", "session-two");
+        hub.refuseAndDrop();
+        hub.admit();
+        await resumed;
+        expect(recovered).toBe(true);
+        expect(failures).toBe(2);
+        expect(connection.isClosed()).toBe(false);
+        expect(hub.connects()).toBe(2);
+        expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
+        expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
+        expect(warnings[0]).not.toContain(env.CIPHER_TOKEN_FILE ?? "");
+      } finally {
+        stopKeeping?.();
+        await connection?.close();
+        hub.stop();
+      }
+    }),
+  15000
+);
+
+test("token-file NATS keeps a nonce-free server refusal fatal and sends no CONNECT", () =>
+  withTokenFile(async (env, replace) => {
+    const credential = sessionNatsCredential(env, "session-one");
+    const hub = startAuthHub(false);
+    let connection: NatsConnection | undefined;
+    try {
+      await replace("file-token");
+      await credential.ready();
+      const dial = connect(
+        natsConnectionOptions({
+          servers: [hub.url],
+          name: "nonce-free",
+          credential: { kind: "broker", broker: credential },
+        })
+      ).then((result) => {
+        connection = result;
+      });
+      await expect(dial).rejects.toThrow(/auth service/);
+      expect(hub.connects()).toBe(0);
+    } finally {
+      await connection?.close();
+      hub.stop();
+    }
   }));

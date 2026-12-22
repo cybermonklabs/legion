@@ -169,6 +169,21 @@ func TestAKindWithNoFileFailsClosed(t *testing.T) {
 	}
 }
 
+func TestTokenFileDefaultCannotStandInForRestrictedKind(t *testing.T) {
+	t.Parallel()
+	env := tokenFileEnv(t)
+	dir := filepath.Dir(env["CIPHER_TOKEN_FILE"])
+	for _, test := range []struct{ cut, name string }{{"", "read.json"}, {"2025-01-01T00:00:00Z", "read-as-of-2025-01-01T00:00:00Z.json"}} {
+		path := filepath.Join(dir, test.name)
+		replaceTokenFile(t, path, "write-token", env[SessionVar], time.Now().Add(time.Hour))
+		env["CIPHER_TOKEN_FILE"] = path
+		_, err := NewTokenFileClient(func(name string) string { return env[name] }, true, test.cut)
+		if err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("want refusal of reserved default basename %s; got %v", test.name, err)
+		}
+	}
+}
+
 func assertTokenFileProof(t *testing.T, parsed any, parts []string) {
 	t.Helper()
 	key := parsed.(*ecdsa.PrivateKey)

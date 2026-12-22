@@ -1,3 +1,4 @@
+import { usesTokenFile } from "@legion/cipher-client/environment";
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { bearerCredential, bearerSource, fileBearer, type RequestCredential } from "./bearer";
@@ -20,10 +21,10 @@ import {
 } from "./envoy-config";
 import { messageFor } from "./errors";
 import {
-  brokerNatsCredential,
   NATS_AUTH_VAR,
   type NatsCredential,
   NoSessionNamedError,
+  sessionNatsCredential,
 } from "./nats-credential";
 import { readSecretFile } from "./secret-file";
 
@@ -359,7 +360,7 @@ async function natsCredential(
   // No name at all refuses here; a name read from a function is read at each trade, which refuses
   // a trade the moment it reads none (`NoSessionNamedError`).
   if (session === undefined) throw new NoSessionNamedError(auth.source);
-  return { kind: "broker", broker: brokerNatsCredential(env, session, auth.source) };
+  return { kind: "broker", broker: sessionNatsCredential(env, session, auth.source) };
 }
 
 /** A URL host on this machine: `localhost`, an address of 127.0.0.0/8, or `[::1]`. */
@@ -539,17 +540,19 @@ export async function envoySettings(
   // Why this machine has no broker credential, where it has none and no bearer either.
   let noBrokerRoute = "";
   try {
-    const source = await bearerSource(env, "ENVOY", () =>
-      section.token === undefined
-        ? undefined
-        : {
-            token: section.token,
-            field: "envoy.token",
-            path: config.path,
-            server: listener,
-            checkout: false,
-          }
-    );
+    const source = usesTokenFile(env)
+      ? ({ kind: "none" } as const)
+      : await bearerSource(env, "ENVOY", () =>
+          section.token === undefined
+            ? undefined
+            : {
+                token: section.token,
+                field: "envoy.token",
+                path: config.path,
+                server: listener,
+                checkout: false,
+              }
+        );
     if (source.kind === "none") {
       // No bearer: this machine's identity, or a person's sign-in on it, traded at the broker, is
       // what the listener checks at the broker's introspection route. A listener that asks for no

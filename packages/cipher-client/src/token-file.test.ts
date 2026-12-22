@@ -137,3 +137,16 @@ test.each([
     expect((await client.token()).accessToken).toBe("read-token");
   })
 );
+
+test.each([
+  [{}, "read.json"],
+  [{ asOf: "2025-01-01T00:00:00Z" }, "read-as-of-2025-01-01T00:00:00Z.json"],
+] as const)("the default path cannot masquerade as the %j kind", (read, name) =>
+  fixture(async (f) => {
+    const path = join(f.dir, name);
+    await f.replace("write-token", "session-one", 3600000, path);
+    await expect(clientOf({ ...f.env, CIPHER_TOKEN_FILE: path }, read)).rejects.toThrow(
+      /CIPHER_TOKEN_FILE.*reserved/
+    );
+  })
+);

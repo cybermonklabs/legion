@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import type { DpopKey } from "./dpop";
 import { readErrorCode } from "./error-text";
@@ -24,6 +24,13 @@ export class TokenFileClient {
     readonly session: string,
     read?: { readonly asOf?: string | undefined }
   ) {
+    const defaultName = basename(path);
+    if (
+      defaultName === "read.json" ||
+      (defaultName.startsWith("read-as-of-") && defaultName.endsWith(".json"))
+    ) {
+      throw new Error(`${TOKEN_FILE_VAR} uses a basename reserved for restricted credentials`);
+    }
     const cut = read?.asOf;
     if (cut !== undefined && (!READ_CUT.test(cut) || !Number.isFinite(Date.parse(cut)))) {
       throw new Error(

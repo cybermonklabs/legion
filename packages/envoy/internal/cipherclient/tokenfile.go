@@ -30,6 +30,10 @@ func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Cl
 	if err != nil {
 		return nil, err
 	}
+	defaultName := filepath.Base(path)
+	if defaultName == "read.json" || strings.HasPrefix(defaultName, "read-as-of-") && strings.HasSuffix(defaultName, ".json") {
+		return nil, fmt.Errorf("%s uses a basename reserved for restricted credentials", TokenFileVar)
+	}
 	session, err := required(getenv, SessionVar, IdentityTokenFile)
 	if err != nil {
 		return nil, err
