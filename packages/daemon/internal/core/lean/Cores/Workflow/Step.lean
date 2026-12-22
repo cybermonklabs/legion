@@ -678,18 +678,17 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
+  -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
+  -- `record.PhaseAt`, and never raised the event for it).
+  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  -- A passed task whose own pull request merged to main stands as on main: its own pull request's event moves nothing
-  -- (LEGION 2026-12-17 22:52Z, INFRA-3570: no step changes such a task except to close it).
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   -- The row of the step t stands at, as the settle reads it, and that step's run: another step's completion moves no
   -- step.
   let row := stepRow s t
@@ -698,12 +697,9 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   let pr := p.pullRequest
   -- LEGION 2026-12-18 16:29Z and 17:48Z: a pull request that can change no more holds no completion; one closed without
   -- merging, or merged at another head, ends the hold as the refusal the completion would have had then. LEGION
-  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main. A task whose steps
-  -- passed holds no completion to end (`standing` reads a passed task at its implementation step as implementing), so
-  -- its settled pull request changes nothing more: ending its hold would owe its step's start again and leave
-  -- it passed (Guarantee 1's Occupants and Carried, G1On10082's witness).
+  -- 20:12Z: where the task's work is on main, it ends by applying the task's step as work on main.
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
