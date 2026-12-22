@@ -87,9 +87,9 @@ def attestationOfS2 (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || read.entry != r.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || entryStale s.runs entry r ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
-    return ([], "ATTESTATION_STALE_READ", staleReadWords)
+    return ([], "ATTESTATION_STALE_READ", staleReadWords s.runs t entry r expected)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
@@ -276,10 +276,6 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -363,7 +359,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1024-1035`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1503-1518`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -377,6 +373,9 @@ def stepRep (rep : State → Core.Time → Report → State × List Effect) (s :
   else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 theorem stepRep_copy : stepRep report = step := by

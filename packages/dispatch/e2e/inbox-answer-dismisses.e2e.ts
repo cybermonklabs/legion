@@ -541,6 +541,10 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
     const ship = pane.getByRole("radio", { name: "Ship" });
+    // `l` focuses the column at once, and the column draws the row from a read of that row alone,
+    // which can answer after the focus moved: a Tab before it passes a column that holds no form
+    // yet, and walks the whole page round before it comes back.
+    await expect(ship).toBeVisible();
     await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
     await page.keyboard.press("Space");
     await expect(ship).toBeChecked();
@@ -583,6 +587,8 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
     const box = pane.getByRole("textbox", { name: "Reply" });
+    // The Tab waits for the thread's Reply box, as for the ask's options above.
+    await expect(box).toBeVisible();
     await tabWalk(page, 40)(box, "Tab reaches the reply box");
     await page.keyboard.type("Then I take it from six.");
     // The reply box's own Send, which reads "Sending…" while its write is out.

@@ -186,8 +186,7 @@
         "!packages/envoy-client/src/__tests__/nats-credential.test.ts",
         "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
         "!packages/pi-envoy/extensions/envoy.test.ts",
-        "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
-        "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts"
+        "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     },
