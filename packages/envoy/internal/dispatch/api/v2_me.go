@@ -816,21 +816,15 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
 // the session or a snooze already past by the database's clock - leaves every mark as it was. A
-// document hidden from the caller is held as one that does not exist (hiddenMarkedDocuments, by the
-// rule withinSeenDocument states).
+// document or an ask hidden from the caller is held as one that does not exist
+// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
-	hidden, err := s.hiddenMarkedDocuments(r, writes)
+	r, err := s.markHiddenMarkTargets(r, writes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return 0, false
 	}
 	for _, write := range writes {
-		if write.kind == "document" && len(hidden) != 0 {
-			if canonical, ok := postgresUUID(write.id); ok && hidden[canonical] {
-				s.writeHandlerError(w, r, artifactNotFound())
-				return 0, false
-			}
-		}
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
 			return 0, false
 		}
@@ -863,32 +857,30 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// hiddenMarkedDocuments is the documents writes mark whose project the request's credential does
-// not read now (documentsHiddenFrom), for PATCH /api/v2/me/marks, whose body names each mark's
-// target. A route whose path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held
-// to the rule by the document check in front of it (withinSeenDocument), so this reads nothing for
-// it, nor for writes that mark no document whose id is a whole uuid.
-func (s *server) hiddenMarkedDocuments(r *http.Request, writes []markWrite) (map[string]bool, error) {
+// markHiddenMarkTargets is r with the targets writes mark that its credential does not see marked
+// (markHiddenTargets), for PATCH /api/v2/me/marks, whose body names each mark's target: a document
+// of a project it does not read (documentProjectsByID), and an ask the access package's rule of an
+// ask refuses it, marked as an ask or as its thread (unseenAsks). requireMarkTarget's read of each
+// such target then answers it as one that does not exist, before anything is written. A route whose
+// path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held to the rule by the
+// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
+// for writes that mark no document and no ask whose id is a whole uuid.
+func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
-		return nil, nil
+		return r, nil
 	}
-	var documents []string
+	var documents, asks []string
 	for _, write := range writes {
-		if write.kind != "document" {
-			continue
-		}
-		if canonical, ok := postgresUUID(write.id); ok {
+		canonical, ok := postgresUUID(write.id)
+		switch {
+		case !ok:
+		case write.kind == "document":
 			documents = append(documents, canonical)
+		case write.kind == "ask", write.kind == "thread":
+			asks = append(asks, canonical)
 		}
 	}
-	if len(documents) == 0 {
-		return nil, nil
-	}
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		return nil, err
-	}
-	return s.documentsHiddenFrom(withRequestViewer(r.Context(), caller), documentProjectsByID, documents)
+	return s.markHiddenTargets(r, documents, asks)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events
@@ -1336,12 +1328,12 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		if !checked("read_through", set.ReadThrough) {
 			return 0, false
 		}
-		changed, events, err = s.markInboxReadThreads(r.Context(), actor, *set.ReadThrough, scope)
+		changed, events, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
 			return 0, false
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
@@ -1351,7 +1343,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
 		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+

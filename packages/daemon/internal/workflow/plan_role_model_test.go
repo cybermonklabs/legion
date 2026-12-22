@@ -155,13 +155,13 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 // The move into a step of a role the plan in force defines on a model the deployment no longer
 // lists starts no role and stops the task, as a move into the step of a role the deployment lost
 // does (lostAt): the root stands in admitted before its first step, so opening its gate into
-// `prober implementer` starts no prober on m-b. The task stops naming step 1, the role and the
-// model, and the owner is told once.
+// `prober implementer tester` starts no prober on m-b. The task stops naming step 1, the role and
+// the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Admitted)
-	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer")
+	planProbedOnModel(t, pool, listingModels("m-a", "m-b"), root, "m-b", "prober", "implementer", "tester")
 	after := listingModels("m-a")
 
 	move(t, pool, after, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
