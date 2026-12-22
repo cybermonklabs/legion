@@ -76,5 +76,5 @@ func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable
 // build writes on it is what production holds when this tree's first process starts.
 func previousOnlyDatabase(t *testing.T, build previousBuild) *store.Store {
 	t.Helper()
-	return soloDatabase(t, "the previous build alone after "+build.dir, build.executable())
+	return soloDatabase(t, build.executable())
 }
