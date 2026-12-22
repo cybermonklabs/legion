@@ -10,6 +10,7 @@ go_library(
         "identity.go",
         "observer.go",
         "owner_rows.go",
+        "repository_projects.go",
         "reset.go",
         "stream.go",
         "thread_logins.go",

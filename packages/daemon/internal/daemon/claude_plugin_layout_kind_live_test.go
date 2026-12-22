@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -173,7 +174,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		t.Fatal(err)
 	}
 	r.storeDSN = testDSN(t)
-	if r.st, err = store.Open(r.ctx, r.storeDSN); err != nil {
+	if r.st, err = testpg.OpenStore(r.ctx, r.storeDSN); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(r.st.Close)
