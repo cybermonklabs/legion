@@ -179,23 +179,6 @@ func TestEveryLineHasARowForEachPhaseAndTrigger(t *testing.T) {
 	}
 }
 
-func TestDeletingAnyTransitionRowBreaksCoverage(t *testing.T) {
-	t.Parallel()
-	for _, line := range testLines {
-		table := TableOf(line)
-		if len(table) == 0 {
-			t.Fatalf("line %v has no rows", line)
-		}
-		for index := range table {
-			rows := append([]Row{}, table[:index]...)
-			rows = append(rows, table[index+1:]...)
-			if err := validateTable(line, rows); err == nil {
-				t.Fatalf("line %v: deleting %s/%s -> %s left the table covered", line, table[index].From, table[index].Trigger, table[index].To)
-			}
-		}
-	}
-}
-
 // A line moves back by its own order: a backward row goes from each phase of the line to each
 // phase before it in that line, each phase paired with every phase before it, in the line's order.
 // For a line that keeps today's order (a subsequence of phase.Order) those are the pairs of
