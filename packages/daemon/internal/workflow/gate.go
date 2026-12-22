@@ -1925,19 +1925,9 @@ func basisStepsOf(steps []record.DesignStep, gates map[record.DesignStep]record.
 	return onBasis
 }
 
-// settleChildArchitectOpenings settles the gate's opening as owed on the record of the accepting
-// step's agent of each member of owedByNews that an architect other than the environment root's
-// holds (acceptingStepAgent). owedByNews is the members of root's tree (as tellGateMoved read them
-// in tx) that stand in accepting below the root and are owed news (openingDelivery). The owner
-// walk from the member itself in its managing tree (record.OwningIssue) finds that architect,
-// whether it is a child's architect or another tree's root. The reviewer's approval notice uses
-// the same rule, and the architect the walk finds may sign off.
-// That architect holds the member's phase as the root's architect holds a member it owns, so the
-// task that carries the member's news to it leads with the opening, as a phase worker's does, and
-// it is sent no opened message (tellGateMoved). A member the tree root's architect holds is
-// passed over, since that architect is told the opening once, on its own row. It answers how many
-// records it settled, and reads architect claims as the store records them once per managing
-// tree that has a member in owedByNews (record.ReadOwnerWalkOfTree).
+// settleChildArchitectOpenings folds the opening into the task that takes the news to an
+// architect outside the environment root's own claim. The root instead hears the opening once,
+// on its own row.
 func (e *Engine) settleChildArchitectOpenings(ctx context.Context, tx pgx.Tx, root record.Issue, owedByNews []record.Issue) (int, error) {
 	if len(owedByNews) == 0 {
 		return 0, nil

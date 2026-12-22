@@ -1,9 +1,14 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -51,9 +56,35 @@ func TestTakeoverAnswerGolden(t *testing.T) {
 }
 
 func TestAcknowledgeTakeoverAnswerGolden(t *testing.T) {
-	golden(t, "acknowledge-takeover.json", AcknowledgeTakeoverResponse{
-		Operation: takeInFixtureOperation,
-		State:     record.TakeInAcknowledged,
-		Message:   takeoverFixtureMessage,
+	t.Parallel()
+	const root, issue, destination = "LEGION-208", "LEGION-209", "LEGION-210"
+	const path = "/legion/v1/children/acknowledge-takeover"
+	h, _, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+		opts.Handlers, _ = statusHandlers(opts.Record)
 	})
+	seedTree(t, h, root, issue)
+	seedTree(t, h, destination)
+	statuses.issues[issue] = dispatch.Issue{Key: issue, Parent: new(root), LastSeq: 8}
+
+	ancestor := newLiveClaim(t, h, root, claim.RoleArchitect)
+	architect := newLiveClaimIn(t, h, root, issue, claim.RoleArchitect)
+	req := AcknowledgeTakeoverRequest{
+		GrantID: ancestor.grant(t), Issue: issue, Tree: destination, Operation: takeInFixtureOperation,
+	}
+	missingRevision := h.requestUnsettled(http.MethodPost, path, req, nil)
+	assertFailureText(t, missingRevision, http.StatusBadRequest, "MISSING_FIELD", "revision is required")
+
+	req.Revision = new(uint64(0))
+	acknowledged := h.requestUnsettled(http.MethodPost, path, req, nil)
+	want := `{"operation":"` + takeInFixtureOperation + `","state":"acknowledged"}`
+	if got := strings.TrimSpace(acknowledged.Body.String()); acknowledged.Code != http.StatusOK || got != want {
+		t.Fatalf("ancestor's acknowledgement = %d %s, want 200 %s", acknowledged.Code, got, want)
+	}
+
+	req.GrantID = architect.grant(t)
+	acknowledged = h.requestUnsettled(http.MethodPost, path, req, nil)
+	if acknowledged.Code != http.StatusOK {
+		t.Fatalf("issue architect's acknowledgement = %d %s, want 200", acknowledged.Code, acknowledged.Body)
+	}
+	golden(t, "acknowledge-takeover.json", json.RawMessage(acknowledged.Body.Bytes()))
 }

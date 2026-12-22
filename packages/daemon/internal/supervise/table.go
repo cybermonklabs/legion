@@ -931,28 +931,16 @@ type RequestAskedRetry struct {
 	By           SuspendSource
 }
 
-// RequestForgetSession drops the named recorded session of a claim that runs nothing — queued,
-// suspended, failed, or retired — so that whatever launches it next spawns a fresh agent instead
-// of resuming those turns: the operator's own `legion claims forget-session`, and `legion claims
-// retry --fresh-session` of a phase worker that failed or that an operator stopped, whose session
-// is the operator's to leave behind (api's forgetSession and retryClaim). Session is the session
-// the asker means, and a claim recording another is refused, so a decision that changed the claim
-// since it was read cannot clear a session nobody asked about.
+// RequestForgetSession leaves a stopped claim ready to spawn a fresh agent rather than resume
+// the recorded session. Naming the session protects a replacement that registered after the
+// caller read the claim.
 //
-// By is who asks, and every forget names it: SuspendedByOperator for the operator's own forget
-// and its fresh session's, SuspendedByController for the fresh session of the controller
-// (api's claimFreshSession), and SuspendedByDaemon only for an architect after a workflow
-// handover, so its next start does not resume the former manager. The fresh session forgets the
-// session in order to start the agent in a new one, and between the controller's own suspension
-// and this forget the operator's suspension can take the agent over (suspendedAgain). So the
-// forget is refused, with the session kept, for an agent whose resume its caller may not run
-// (Claim.HeldAgainst): dropped, the session would be gone from the claim of an agent that caller
-// could then not start again, under a hold it cannot lift.
+// The caller must be allowed to lift any hold: an operator can suspend the claim between the
+// controller's suspension and this request, and the controller must not discard a session it
+// could no longer resume. The daemon may ask only for an architect after a workflow handover.
 //
-// It launches nothing, which is what makes it its own event rather than another retry: a phase
-// worker is relaunched by the workflow's start of its phase, so the two halves of that retry have
-// different owners — which session the claim starts on is the operator's to say, and when it
-// starts is the workflow's.
+// The request launches nothing: the caller can choose which session to leave behind, while the
+// workflow still decides when to start a phase worker.
 type RequestForgetSession struct {
 	Claim   claim.Token
 	Session string
@@ -4517,15 +4505,7 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 	return m.persist(ctx)
 }
 
-// forgottenBy is why a forget left the claim's session behind, as the claim records it
-// (Claim.Abandoned), naming who asked and the route the forget came through. The operator's forget
-// comes from two commands, its `legion claims forget-session` and its
-// `legion claims retry --fresh-session`, and names the operator alone, so the sentence names both;
-// the controller's comes from its fresh session alone. The daemon's reason names the workflow
-// handover, not an operator or controller action. The sentence reaches the first prompt of the
-// agent that replaces the session (abandonedTask), where a worker whose controller asked for its
-// fresh session must not read that an operator cleared it. A source with no sentence here is an
-// error naming that source, rather than a sentence naming some other asker.
+// forgottenBy supplies the next prompt's reason so the new agent knows who cleared the session.
 func forgottenBy(by SuspendSource) (string, error) {
 	switch by {
 	case SuspendedByOperator:

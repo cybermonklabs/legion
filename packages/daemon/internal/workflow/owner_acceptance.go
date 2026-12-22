@@ -245,7 +245,6 @@ func (e *Engine) tellOwedStep(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// The original run and its authorship stay; only the reader of the acceptance changes.
 func (e *Engine) tellTakenOverAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	scopes, err := e.scopes(ctx, tx, issue)
 	if err != nil {

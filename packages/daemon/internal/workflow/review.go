@@ -915,12 +915,8 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	return nil
 }
 
-// owningArchitect is the key of the issue whose architect owns issue now: the end of the owner
-// walk from issue itself, as the outbox routes a notice of issue's phase, over the architect
-// claims of issue's managing tree this transaction reads (record.ReadOwnerWalk). That is issue's
-// own architect while it belongs to the managing tree and its claim holds its role, else the
-// nearest eligible one above it whose claim does, else the managing root's if it still manages
-// itself.
+// owningArchitect uses the notice's owner walk but reads the claims in this transaction's
+// snapshot, not the outbox's live supervision view.
 func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

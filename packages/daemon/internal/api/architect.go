@@ -181,12 +181,7 @@ type ChildRequest struct {
 	Issue   string `json:"issue"`
 }
 
-// architectGrant is the grant of an owner, the role claim.OwnsPlan names, which the plan routes
-// take (planOwner) and which every operation of a tree's architect takes too (architectForIssue):
-// those are one set of grants, since each owner is an architect and each architect owns the
-// plans of the issues its tree manages. A release that makes an owner of another role splits
-// them here: the plan routes keep this check, and a tree architect's operations take a check of
-// the architect role, which claim.OwnsPlan then no longer names.
+// architectGrant shares the plan owner's role check: the architect owns the plans its tree manages.
 func (s *server) architectGrant(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, ok := s.redeem(w, r, id)
 	if !ok {
@@ -234,10 +229,8 @@ func (s *server) recordedIssue(ctx context.Context, issue string) (*record.Issue
 	return recorded, err
 }
 
-// ownedIssue reads the issue record and whether architect owns it, an architect of its managing
-// tree now (record.ArchitectOfTree), in one read-only transaction: the one rule of who owns an
-// issue, which the workflow holds the giver of a stored plan to at the issue's first step.
-// owned is false where the daemon has not recorded the issue.
+// ownedIssue checks the same managing-tree authority that the workflow requires of a stored
+// plan's giver at the issue's first step.
 func (s *server) ownedIssue(ctx context.Context, issue string, architect claim.Token) (recorded *record.Issue, owned bool, err error) {
 	if s.pool == nil || s.records == nil {
 		return nil, false, errors.New("record dependencies are unavailable")
@@ -253,11 +246,8 @@ func (s *server) ownedIssue(ctx context.Context, issue string, architect claim.T
 	return recorded, owned, err
 }
 
-// ownedIssueInTree is ownedIssue that also judges whether the issue is under the architect
-// (record.OwnsUnder) and returns every record of the environment tree, in the same snapshot.
-// A rerun's authority is in the managing tree; the existing run and its holds remain in the
-// environment tree. Where they are the same tree, childOfTree can judge the rest of its request
-// without another tree read.
+// A rerun's authority is in the managing tree, but the run and its holds stay in the
+// environment tree. childOfTree must judge both from one snapshot.
 func (s *server) ownedIssueInTree(ctx context.Context, issue string, grant credential.Grant) (recorded *record.Issue, environment []record.Issue, owned, under bool, err error) {
 	if s.pool == nil || s.records == nil {
 		return nil, nil, false, false, errors.New("record dependencies are unavailable")
@@ -2735,10 +2725,7 @@ var (
 		notOwner: "close_root ends the tree root %s; its root architect closes it"}
 )
 
-// rootArchitectOf says whether grant acts on recorded as a route that only the managing
-// tree root's architect takes: recorded is the root of its environment tree, and the grant
-// belongs to the root architect of its managing tree (record.ArchitectOfManagingRoot).
-// It writes the route's 403 otherwise.
+// rootArchitectOf requires an environment root, but its managing root supplies the authority.
 func (s *server) rootArchitectOf(w http.ResponseWriter, r *http.Request, grant credential.Grant, recorded record.Issue, route rootRoute) bool {
 	if !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
 		s.writeFailure(w, r, http.StatusForbidden, route.code, fmt.Sprintf(route.forChild, grant.Tree)+route.rule)
