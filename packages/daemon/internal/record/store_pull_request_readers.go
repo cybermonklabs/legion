@@ -81,6 +81,8 @@ type pullRequestRow struct {
 // issue's generation. A clear classifies them again by the plan of the generation it leaves
 // (clearedMerge). A generation with no plan rows gives every row the task "" and the rule of
 // the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and its one task, named "", merges.
+// A row #11579 marks unowned (a retired number, or a branch still being prepared) is held by no
+// task, with or without plan rows.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan, merging []string) {
 	row.Task, row.held, row.merging = "", false, merging
 	switch {
@@ -1111,7 +1113,8 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 // task of the plan holds its branch in its issue's repository, whether it is of that repository,
 // its issue's default branch, and which tasks merge by themselves (pullRequestRow, classify).
 // An issue with no plan rows at its generation reads tasks null (pullRequestPlan), which decodes
-// to no plan at all: its rows read the task "" and the issue's own branch rule (HoldsBranch).
+// to no plan at all: its rows read the task "" and the issue's own branch rule (HoldsBranch), but
+// an unowned row (classify) is held by no task either way.
 func scanPullRequest(row scanner) (*pullRequestRow, error) {
 	var scanned pullRequestRow
 	pr := &scanned.PullRequest

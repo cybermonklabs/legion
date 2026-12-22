@@ -43,11 +43,13 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 }
 
 // taskBranch makes the GitHub branch of the row's task (record.PlanTask.BranchOf) start from the
-// joined work of the tasks it needs (record.StoredPlan.JoinOf). It starts at the default branch
-// if it needs no task to join or if a need merged by itself; otherwise it starts at the first
-// need's head (needHeads). A task that joins several needs, or joins one into the default branch,
-// uses a separate join branch (<branch>.join) to keep its own work out of the join. The first
-// preparation of a reused join branch can replace its tip only if it keeps the earlier work.
+// joined work of the tasks it needs (record.StoredPlan.JoinOf). It starts from the default branch
+// if it needs no task to join, at the task's usual start head (ghbranch.TaskStartHead), or if a
+// need merged by itself, at the default branch's current head, which holds that merge; otherwise
+// it starts at the first need's head (needHeads). A task that joins several needs, or joins one
+// into the default branch, uses a separate join branch (<branch>.join) to keep its own work out of
+// the join. The first preparation of a reused join branch can replace its tip only if it keeps the
+// earlier work.
 // Later joins in that allocation create the join branch only if GitHub does not have it.
 // The row merges each need at its recorded head in order. GitHub leaves the ref unchanged when
 // it already contains a need, and a conflict leaves the branch with the needs that joined.
@@ -279,10 +281,11 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 }
 
 // joinBranchAt makes join (record.StoredPlan.JoinOf) on the task's branch or its separate join
-// branch, then incorporates the join branch into the task's branch. The join starts at the default
-// branch if there is no need to join or a need merged by itself, and at the first need's head
-// otherwise. The first preparation of a reused ref can replace its tip only if it keeps the
-// earlier work. Retries merge the same need commits and the saved join commit (payload.Heads).
+// branch, then incorporates the join branch into the task's branch. The join starts from the
+// default branch if there is no need to join (its usual start head) or a need merged by itself
+// (the default branch's current head), and at the first need's head otherwise. The first
+// preparation of a reused ref can replace its tip only if it keeps the earlier work. Retries merge
+// the same need commits and the saved join commit (payload.Heads).
 // When immutable is true, each need's BranchOf names its recorded commit rather than a branch.
 // The first step repairs need conflicts on the join branch and an unmerged join on the task's
 // branch. A missing need is returned as *needBranchMissing. The client and repository are also
