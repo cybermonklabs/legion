@@ -494,6 +494,31 @@ identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token excha
 start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
 refuses every `BROKER_AIRLOCK_TEST_*` setting.
 
+## User data grants
+
+A `userdata` secret gives a session a Google access token for the prefix `users/<email>/` of one
+Cloud Storage bucket, where `<email>` is the address of the person the session acts for, in lower
+case. Its stored value is a JSON object: `service_account`, the Google service account the broker
+mints as, `bucket`, a bucket name with no dot, and `domain`, the domain of the people it serves.
+`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
+`google-service-account` secret. A release mints the bound account's access token at IAM's
+`generateAccessToken`, at the `cloud-platform` scope, and trades it at
+`POST https://sts.googleapis.com/v1/token` (the token-exchange grant, an access token in and out)
+for a token whose Credential Access Boundary makes `roles/storage.objectUser` available on the
+bucket under one condition: the object's name starts with the person's prefix, or a list names
+that prefix. The release hands over that token alone. Its expiry is the exchange's `expires_in`,
+counted from before the exchange, or an hour when the answer names none, and never later than
+the account's own token or an hour after the exchange began.
+
+A release for a session that acts for no person (a service's pod, a machine's own session) is
+refused `class=refused` before any call, and so is one for a person whose address is not of the
+value's domain, or whose part before the `@` holds anything but lowercase letters, digits, `.`,
+`_` and `-`: such an address could leave the condition's string or name another prefix. The secret
+names its `requesters`, people and groups alone (the broker refuses it otherwise as
+`requesters-not-owner`), at either tier, with no `max-grant` required and no `scopes`. It is
+behind no kind of its own; a deployment that wants it behind the airlock names a kind whose ways
+hold `mint`.
+
 ## Test
 
 ```sh

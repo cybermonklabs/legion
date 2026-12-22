@@ -501,7 +501,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				s := deelGrant(t, nine, false)
 				return s, func(t *testing.T) {
-					if err := s.m.RevokeGrant(t.Context(), s.grant, s.enr); err != nil {
+					if err := s.m.RevokeGrant(t.Context(), s.grant, s.enr, nil); err != nil {
 						t.Fatalf("RevokeGrant: %v", err)
 					}
 				}

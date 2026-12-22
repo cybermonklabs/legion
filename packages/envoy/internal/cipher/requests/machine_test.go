@@ -894,10 +894,10 @@ func TestOtherEnrollmentCannotUseGrant(t *testing.T) {
 	if _, err := m.Values(ctx, *granted.GrantID, enrB, ReleaseCall{}); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Values(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.Cancel(ctx, pending.ID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.Cancel(ctx, pending.ID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("Cancel(other enrollment) = %v, want ErrNotYours", err)
 	}
-	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB); !errors.Is(err, ErrNotYours) {
+	if err := m.RevokeGrant(ctx, *granted.GrantID, enrB, nil); !errors.Is(err, ErrNotYours) {
 		t.Fatalf("RevokeGrant(other enrollment) = %v, want ErrNotYours", err)
 	}
 }
@@ -910,7 +910,7 @@ func TestRevokeStopsValues(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	if _, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
@@ -1015,7 +1015,7 @@ func TestCreateDoesNotReuseAnExpiredOrRevokedGrant(t *testing.T) {
 		t.Fatalf("fresh = %+v, want a brand-new request+grant, not the expired one %+v", fresh, granted)
 	}
 
-	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *fresh.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	again, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it a third time", "AUTO_TOKEN"), "")
@@ -1276,10 +1276,10 @@ func TestRevokingARevokedGrantWritesNoSecondAuditRow(t *testing.T) {
 	if err != nil || req.GrantID == nil {
 		t.Fatalf("Create = %+v, %v", req, err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (first): %v", err)
 	}
-	if err := m.RevokeGrant(ctx, *req.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(ctx, *req.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant (again) = %v, want success", err)
 	}
 	var rows int
@@ -1643,5 +1643,32 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if err != nil || release.Values["GCP_FLEET_BIGQUERY"] != "impersonated-not-a-secret" {
 		t.Fatalf("Values = %v, %v; want GCP_FLEET_BIGQUERY's token, minted under GCP_FLEET's binding", release.Values, err)
+	}
+}
+
+func TestCreateReusesAGrantOnlyForItsRequestingSession(t *testing.T) {
+	t.Parallel()
+	m, enrollment, key, approver := newFixture(t)
+	ask := func(session string) Request {
+		t.Helper()
+		r, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "read the invoice", "DEEL_API_KEY"), session)
+		if err != nil {
+			t.Fatalf("%s: create = %v", session, err)
+		}
+		return r
+	}
+	a := ask("session-a")
+	if a.State != "pending" || a.RecordID == nil {
+		t.Fatalf("session A got %+v, want a pending request with a record", a)
+	}
+	grant, err := m.ApplyDecision(t.Context(), *a.RecordID, true, approver)
+	if err != nil || grant.GrantID == "" {
+		t.Fatalf("approve session A's request: %+v %v", grant, err)
+	}
+	if again := ask("session-a"); again.ID != a.ID || again.GrantID == nil || *again.GrantID != grant.GrantID {
+		t.Fatalf("session A got %+v, want grant %s for its first request", again, grant.GrantID)
+	}
+	if b := ask("session-b"); b.ID == a.ID || b.State != "pending" || b.GrantID != nil || b.RecordID == nil || *b.RecordID == *a.RecordID {
+		t.Fatalf("session B got request %s in state %q, want a separate pending request with its own approval card", b.ID, b.State)
 	}
 }

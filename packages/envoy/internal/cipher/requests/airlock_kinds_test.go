@@ -241,7 +241,7 @@ func TestAnApprovalRecordsTheKindItWasGivenUnder(t *testing.T) {
 	// Approved under base this time, then the kind loses uploads.example.com: Create reuses no
 	// grant whose release would end, and ends it itself.
 	rollProfiles(t, m, kindFile(baseKind, "SHARED_KEY"))
-	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr); err != nil {
+	if err := m.RevokeGrant(t.Context(), decided.GrantID, enr, nil); err != nil {
 		t.Fatalf("RevokeGrant: %v", err)
 	}
 	again, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the shared key again", "SHARED_KEY"), "")
