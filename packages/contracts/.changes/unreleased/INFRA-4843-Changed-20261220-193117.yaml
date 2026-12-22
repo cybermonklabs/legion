@@ -1,0 +1,5 @@
+kind: Changed
+body: The `dispatch results` help states which checks apply to a pull request.
+time: 2026-12-20T19:31:17Z
+custom:
+  Issue: INFRA-4843
