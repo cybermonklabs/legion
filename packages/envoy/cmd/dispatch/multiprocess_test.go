@@ -5398,41 +5398,46 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 
 	a = replace(a, "A", c2)
 	waitForAnnouncements(t, announced, fleetBuildC1, fleetBuildC2)
-	requireAnnouncedTupleKinds(t, pair.database, fleetBuildC1, fleetBuildC2)
+	requireAnnouncedBuildLists(t, pair.database, fleetBuildC1, fleetBuildC2)
 	waitForFleetCommit(t, fleetBuildC2, a, b)
 	time.Sleep(fleetQuiet)
 	requireAnnouncements(t, announced(), fleetBuildC1, fleetBuildC2)
 }
 
-// requireAnnouncedTupleKinds reads server_build_announcements in seq order and requires one row
-// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds. The rows
-// are the ones the server's own main wrote through the announcer it wires, so a main that passes
-// the announcer another list, or none, fails here where a test that builds its own announcer
-// cannot.
-func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...string) {
+// requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
+// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
+// and plan events as its emits, and an empty emits_fields, not null. The rows are the ones the
+// server's own main wrote through the announcer it wires, so a main that passes the announcer
+// another list, or none, fails here where a test that builds its own announcer cannot. The emits
+// are held to the two kinds by name, not to model.RecordEventTypes, so a build whose list loses
+// one fails too.
+func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...string) {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds from server_build_announcements order by seq`)
+	rows, err := database.Pool.Query(context.Background(), `select commit, tuple_kinds, emits, emits_fields from server_build_announcements order by seq`)
 	if err != nil {
 		t.Fatalf("read the announcements: %v", err)
 	}
 	type announcement struct {
 		commit string
 		kinds  []string
+		emits  []string
+		fields []string
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (announcement, error) {
 		var a announcement
-		err := row.Scan(&a.commit, &a.kinds)
+		err := row.Scan(&a.commit, &a.kinds, &a.emits, &a.fields)
 		return a, err
 	})
 	if err != nil {
 		t.Fatalf("scan the announcements: %v", err)
 	}
 	// The rows are held to the commits the stream announced, so a table that holds no row
-	// cannot pass the check of the kinds by having nothing to check.
+	// cannot pass the check of the lists by having nothing to check.
 	if len(read) != len(commits) {
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
+	emits := []string{"step.recorded", "plan.recorded"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5440,6 +5445,14 @@ func requireAnnouncedTupleKinds(t *testing.T, database *store.Store, commits ...
 		if !slices.Equal(row.kinds, want) {
 			t.Errorf("announcement %d, of %s, lists the tuple kinds %v; want %v, refs.TupleKinds, the list main wires into its announcer",
 				i, row.commit, row.kinds, want)
+		}
+		if !slices.Equal(row.emits, emits) {
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+				i, row.commit, row.emits, emits)
+		}
+		if row.fields == nil || len(row.fields) != 0 {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
+				i, row.commit, row.fields)
 		}
 	}
 }
