@@ -1,4 +1,4 @@
--- 20261221132117_delivery_intents.up.sql
+-- 20261222041725_delivery_intents.up.sql
 --
 -- delivery_intents holds one row per delivery of a post to an addressee, committed in the write's
 -- own transaction beside its event and attempt row, and relayed by the outbox after the commit
