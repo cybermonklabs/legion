@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -32,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -101,7 +101,7 @@ func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "seed the issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
@@ -232,14 +232,15 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
-	// The design gate of the started root, opened: its architect has handed the work on, so its
-	// own first phase is what the open child holds.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.RecordWorkStart(ctx, tx, startedChild, 1, record.WorkStart{At: waitNow, Generation: 1}); err != nil {
+			return err
+		}
 		approved := 1
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
 			LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true})
 	}); err != nil {
-		t.Fatalf("seed the gate of %s: %v", startedChild, err)
+		t.Fatalf("seed the work start and gate of %s: %v", startedChild, err)
 	}
 	seedWaitMirror(t, st, records, startedLink, "in_progress", "", linkBlocker)
 	seedWaitMirror(t, st, records, startedChild, "in_progress", "")

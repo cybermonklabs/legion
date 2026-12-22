@@ -321,10 +321,9 @@ func stepRecordsPullRequest(issue string, number int) record.PullRequest {
 		Branch: "legion/" + issue, HeadSHA: stepRecordsHead, MergeState: record.MergeStateClean, Failing: []string{}}
 }
 
-// seed records the issue as the daemon holds it the moment its architect's spec is approved: a
-// root handed to Legion at admitted, its gate opened on spec, its primary document, which the
-// person approved at version 1, its lifecycle under the workflow and its architect's claim a
-// launch a previous daemon began and never recorded, which the boot relaunches.
+// seed records a root whose gate already opened on a real approval. The work-start receipt has
+// no author or report because the fixture represents work authorized before design reports.
+// The boot relaunches the architect's interrupted claim.
 // Its pull request is recorded open at stepRecordsHead, which GitHub reports clean, so a review
 // that approves that head ends its round and the implementer's completions find it.
 func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
@@ -343,6 +342,9 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{
 			Issue: r.key, ArtifactID: spec, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
 		}); err != nil {
+			return err
+		}
+		if err := r.records.RecordWorkStart(ctx, tx, r.key, 1, record.WorkStart{At: time.Now().UTC()}); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, stepRecordsPullRequest(r.key, r.number))

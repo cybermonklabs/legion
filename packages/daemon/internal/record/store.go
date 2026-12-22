@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -121,6 +122,36 @@ func (s *Postgres) MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID
 	return tag.RowsAffected() == 1, nil
 }
 
+// MarkDesignReportNotice keeps only the current ask for a root. Admission serializes this
+// with queueing the notice, and delivery never clears the mark for a failed send.
+func (s *Postgres) MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
+	var waking bool
+	if err := tx.QueryRow(ctx, `select exists (
+		select 1 from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2
+			and payload->>'design_report_generation' = $3 and payload->>'design_report_session' = $4
+			and payload->>'design_report_waking' = 'true')`,
+		issue, DesignReportNeededNotice, strconv.FormatUint(generation, 10), session).Scan(&waking); err != nil {
+		return false, fmt.Errorf("read the design report request waking %s's architect: %w", issue, err)
+	}
+	if waking {
+		return false, nil
+	}
+	return s.markDesignReportLaunch(ctx, tx, issue, generation, launch, session)
+}
+
+func (s *Postgres) markDesignReportLaunch(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error) {
+	source := string(DesignReportNeededNotice) + ":" + issue
+	key := fmt.Sprintf("%d:%d:%s", generation, launch, session)
+	fresh, err := s.MarkProcessed(ctx, tx, source, key)
+	if err != nil || !fresh {
+		return fresh, err
+	}
+	if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and event_id <> $2`, source, key); err != nil {
+		return false, fmt.Errorf("forget earlier design report requests for %s: %w", issue, err)
+	}
+	return true, nil
+}
+
 // ForgetProcessed removes the processed-events row of one fact, so the same fact id applies again
 // when it is sent anew. ApplyFact uses it for a refused production check report — the report of
 // a look is one fact id, and a refusal of it must not stand as the answer to the implementer's
@@ -190,7 +221,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), ` +
+	`case when work_start is not null then jsonb_build_object('at', work_start->'at', 'generation', work_start->'generation', 'claim', work_start->'claim') end`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -502,7 +534,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits, &issue.WorkStart); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

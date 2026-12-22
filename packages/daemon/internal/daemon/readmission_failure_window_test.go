@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,46 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-// A person's re-admission of an issue, a
-// move of it back to todo, is a person's retry: it resets the count of the hour of its claims'
-// failed launches, and the start runs without waiting out the hour. Each test here walks the real
-// path from Dispatch's todo to the claim — the facts admission and the workflow apply, the start
-// rows they queue, and the outbox's run of those rows — against a claim whose launches failed
-// launch_failure_limit times within the hour (newOutboxSupervisor's limit is 2), and reads the
-// runtime's spawns:
-//
-//   - the start the re-admission queued, attempted three times by the outbox as it attempts a row
-//     its launch's refusal failed, launches the claim once and not once an attempt, and a later
-//     re-admission launches it again;
-//   - the start reaches a claim the workflow's retry already holds out of the pacing, its launch
-//     waiting out the hour, and releases it;
-//   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
-//   - a child moved back to todo under its live tree launches its claims at once;
-//   - a held root moved back to todo, which goes back to its held phase in its own generation,
-//     launches that phase's worker at once, and a second such move launches it at once again;
-//   - so does a held root moved back to todo whose open Dispatch children hold the release, once
-//     the return out of awaiting_children starts that worker on a later fact, and one whose child
-//     opens before the outbox runs the release's start, which admission's pass then holds;
-//   - and one whose task was stopped before its first step, once admission starts that step;
-//   - a claim that took a child's re-admission and then its root's does not take the child's again;
-//   - a running child moved back to todo: its architect, running when the re-admission's start
-//     reached it, takes the re-admission there, and the workflow's own revive of it later in the
-//     generation, which names the same re-admission, leaves the hour it filled after the move.
-//
-// Each builds the rows through the daemon's own code and names no field of a start row, so each
-// runs against the release before this one as well, where each fails.
 
 // todoMoveRig is one tree on its own database: its records, the supervisor with
 // newOutboxSupervisor's limit of two failed launches, the workflow and admission that apply the
@@ -96,6 +69,56 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "in_progress"}}, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &todoMoveRig{t: t, ctx: ctx, pool: pool, records: records, sup: sup, rt: rt, engine: engine, admission: admission,
 		runner: runner, root: root, seq: root.LastDispatchSeq}
+}
+
+func designReport(t *testing.T, key string, generation uint64) intake.DesignCompleted {
+	t.Helper()
+	return designReportFrom(key, generation, mustClaimToken(t, key, claim.RoleArchitect))
+}
+
+func designReportFrom(key string, generation uint64, owner claim.Token) intake.DesignCompleted {
+	const summary = "Use the issue plan."
+	return intake.DesignCompleted{Issue: key, Generation: generation, Start: record.WorkStart{
+		At: time.Now().UTC(), Generation: generation, Claim: owner,
+		Session: "ses-" + key + "-architect", Summary: summary, Report: `{"summary":"` + summary + `"}`,
+	}}
+}
+
+func seedDesignReport(t *testing.T, pool *store.Pool, key string, generation uint64) {
+	t.Helper()
+	fact := designReport(t, key, generation)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().RecordWorkStart(ctx, tx, key, generation, fact.Start)
+	}); err != nil {
+		t.Fatalf("record the earlier design report of %s: %v", key, err)
+	}
+}
+
+func reportDesign(t *testing.T, pool *store.Pool, key string, handlers ...intake.Handler) {
+	t.Helper()
+	issue := readIssue(t, pool, key)
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact := designReportFrom(key, issue.Generation, owner)
+	applyFact(t, pool, "api", fmt.Sprintf("design-%s-%d", key, issue.Generation), fact, handlers...)
+	if got := readIssue(t, pool, key).WorkStart; got == nil || got.Claim != fact.Start.Claim || got.Generation != fact.Generation {
+		t.Fatalf("%s after its architect reported has receipt %+v, want the report from claim %s at generation %d",
+			key, got, fact.Start.Claim, fact.Generation)
+	}
+}
+
+func registerApprovedDesign(t *testing.T, pool *store.Pool, key string, handlers ...intake.Handler) {
+	t.Helper()
+	applyFact(t, pool, "api", "register-design-"+key, intake.GateRegistered{
+		Issue: key, ArtifactID: "approved-design-" + key, Version: 1, ApprovedVersion: 1,
+		ApprovedMark: record.EventMark{Seq: 1, At: time.Now().UTC()}, ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"},
+	}, handlers...)
 }
 
 // failedWithinTheHour creates role's claim on issue and has its two launches refused, which fails
@@ -145,7 +168,7 @@ func (r *todoMoveRig) readmitRoot() {
 // is made.
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	r.t.Helper()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store: %v", err)
 	}
@@ -250,14 +273,14 @@ func (r *todoMoveRig) heldAsAnEarlierReleaseLeft(key string) {
 }
 
 // startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the fact lock.
+// (workflow.Engine.StartFirstPhase), under the project barrier held exclusive.
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
 	if issue == nil || issue.Phase != phase.Admitted {
 		r.t.Fatalf("%s stands %+v, want it admitted for its first phase", key, issue)
 	}
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(r.ctx, pg.ClassFacts)), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.engine.StartFirstPhase(ctx, tx, *issue, nil); err != nil {
 			return err
 		}
@@ -383,13 +406,16 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 func TestAReadmissionResetsTheRootsFirstPhaseWorker(t *testing.T) {
 	t.Parallel()
 	r := newTodoMoveRig(t, heldRoot())
+	seedDesignReport(t, r.pool, r.root.Key, r.root.Generation)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 
 	r.readmitRoot()
-	if reopened := readIssue(t, r.pool, r.root.Key); reopened.Generation != 2 || reopened.Phase != phase.Admitted {
-		t.Fatalf("the re-admitted root stands %s at generation %d, want admitted at generation 2", reopened.Phase, reopened.Generation)
+	if reopened := readIssue(t, r.pool, r.root.Key); reopened.Generation != 2 || reopened.Phase != phase.Admitted || reopened.WorkStart != nil {
+		t.Fatalf("the re-admitted root stands %s at generation %d with receipt %+v, want admitted at generation 2 without a receipt",
+			reopened.Phase, reopened.Generation, reopened.WorkStart)
 	}
-	r.startFirstPhase(r.root.Key)
+	registerApprovedDesign(t, r.pool, r.root.Key, r.engine, r.admission)
+	reportDesign(t, r.pool, r.root.Key, r.engine, r.admission)
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
@@ -398,10 +424,8 @@ func TestAReadmissionResetsTheRootsFirstPhaseWorker(t *testing.T) {
 	wantLaunchedAfresh(t, machine)
 }
 
-// A child moved back to todo under its live tree is re-entered at its next generation
-// (workflow.Engine.ReenterChild): that is the child's re-admission. Its first phase starts its own
-// architect and its first step's worker, and each launches at once, its hour of the old
-// generation's failed launches started over.
+// The architect restarts to collect the new generation's design report; the planner restarts
+// after the report. Neither launch waits out the failure budget of the previous generation.
 //
 // The child closed with no merge in its record, so its todo would wait for its merge read (D17 of
 // the done-by-checks plan) and stand closed: a person's confirmation that its work never merged is
@@ -415,22 +439,31 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key,
 		Parent: &parent, Title: "Workflow", Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 5}
 	r := newTodoMoveRig(t, root, done)
+	seedDesignReport(t, r.pool, root.Key, root.Generation)
+	putOutboxGate(t, r.pool, r.records, record.DesignGate{
+		Issue: root.Key, ArtifactID: "root-design", LatestVersion: 1, ApprovedVersion: new(1),
+	})
+	seedDesignReport(t, r.pool, child, done.Generation)
 	_, architect := r.failedWithinTheHour(child, claim.RoleArchitect)
 	_, planner := r.failedWithinTheHour(child, claim.RolePlanner)
 
 	confirmOutboxNeverMerged(t, r.pool, child)
 	r.moved(child, root.Key, "todo")
-	if reentered := readIssue(t, r.pool, child); reentered.Generation != 2 || reentered.Phase != phase.Admitted {
-		t.Fatalf("the child moved back to todo stands %s at generation %d, want admitted at generation 2", reentered.Phase, reentered.Generation)
+	if reentered := readIssue(t, r.pool, child); reentered.Generation != 2 || reentered.Phase != phase.Admitted || reentered.WorkStart != nil {
+		t.Fatalf("the child moved back to todo stands %s at generation %d with receipt %+v, want admitted at generation 2 without a receipt",
+			reentered.Phase, reentered.Generation, reentered.WorkStart)
 	}
-	r.startFirstPhase(child)
 	r.run(r.startRow(child, claim.RoleArchitect), 0, architect)
+	wantLaunchedAfresh(t, architect)
+	reportDesign(t, r.pool, child, r.engine, r.admission)
+	if got := readIssue(t, r.pool, child); got.Phase != phase.Planning {
+		t.Fatalf("the child after its new design report stands %s, want planning", got.Phase)
+	}
 	r.run(r.startRow(child, claim.RolePlanner), 0, planner)
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 6 {
 		t.Fatalf("the child's architect and planner were launched %d times in all, want 6: 2 each that filled their hours and 1 each the re-admission made", got)
 	}
-	wantLaunchedAfresh(t, architect)
 	wantLaunchedAfresh(t, planner)
 }
 
@@ -558,6 +591,8 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	root := heldRoot()
 	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Admitted, nil, true, "in_progress"
 	r := newTodoMoveRig(t, root)
+	seedDesignReport(t, r.pool, r.root.Key, r.root.Generation)
+	before := readIssue(t, r.pool, r.root.Key).WorkStart
 	r.plannedAndStopped()
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RoleImplementer)
 
@@ -565,6 +600,9 @@ func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *tes
 	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.Admitted || waiting.Hold != nil || waiting.Generation != 1 {
 		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want admitted with no hold at generation 1",
 			waiting.Phase, waiting.Hold, waiting.Generation)
+	}
+	if after := readIssue(t, r.pool, r.root.Key).WorkStart; after == nil || *after != *before {
+		t.Fatalf("the root after todo holds receipt %+v, want its original design receipt %+v", after, before)
 	}
 	r.startFirstPhase(r.root.Key)
 	r.run(r.startRow(r.root.Key, claim.RoleImplementer), 0, machine)
@@ -625,22 +663,40 @@ func TestAReadmissionAClaimTookIsNotTakenAgainAfterAnother(t *testing.T) {
 	wantHeld(t, architect)
 }
 
-// A person moves a running child back to todo, which re-enters it at its next generation, and the
-// start of its architect that the re-admission's first phase queues finds that architect running:
-// the architect takes the re-admission there, though the start brings nothing back. Its process
-// then dies and its relaunch is refused, which fills its hour of failed launches after the move.
-// The planner's completion then moves the child to implementing, whose phase start revives the
-// failed architect (workflow's reviveArchitect), and that start names the same re-admission, which
-// opened the generation. It is the workflow's retry and resets nothing: the architect waits out the
-// hour, its launch held, and is launched no more.
+// Readmission resets the architect's launch window once. If the architect fails after that
+// reset, the later revive on the move into implementing must keep the failures in the window.
 func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
-	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
-	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-"+doorChild+"-architect")
+	startWorkTurn := func(machine *supervise.Machine, generation uint64) {
+		t.Helper()
+		current := machine.Claim()
+		if current.Pending == nil || current.Pending.Generation != generation {
+			t.Fatalf("%s holds task %+v, want a task for generation %d", current.Token, current.Pending, generation)
+		}
+		handleAll(t, machine, supervise.StreamTurnStart{Claim: current.Token, DeliveryID: current.Pending.ID})
+	}
+	reportFromTurn := func(generation uint64) {
+		t.Helper()
+		startWorkTurn(architect, generation)
+		reportDesign(t, rig.pool, doorChild, rig.handlers...)
+		endTurn(rig.ctx, t, architect, token)
+		architect.Wait()
+		if held := architect.Claim().Pending; held != nil {
+			t.Fatalf("the design turn ended but the architect still holds task %+v", held)
+		}
+	}
+	reportFromTurn(1)
+	rig.drain()
+	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
+	plannerToken := planner.Claim().Token
+	startWorkTurn(planner, 1)
+	endTurn(rig.ctx, t, planner, plannerToken)
+	planner.Wait()
 	rig.drain()
 
 	// The daemon's own in_progress reaches Dispatch, and a person then moves the child back to todo.
@@ -650,15 +706,26 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true})
 	child := readIssue(t, rig.pool, doorChild)
 	readmitted := child.Readmitted()
-	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Planning {
-		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v, want planning at generation 2 under its re-admission",
-			child.Phase, child.Generation, readmitted)
+	if child.Generation != 2 || readmitted == nil || child.Phase != phase.Admitted || child.WorkStart != nil {
+		t.Fatalf("the child moved back to todo stands %s at generation %d re-admitted by %+v with receipt %+v, want admitted at generation 2 without a receipt",
+			child.Phase, child.Generation, readmitted, child.WorkStart)
 	}
 	rig.drain()
 	running := architect.Claim()
 	if !supervise.SaidReady(running.State) || running.Locator == nil {
 		t.Fatalf("the child's architect after the re-admission's start is %s over %+v, want it still running its process", running.State, running.Locator)
 	}
+	retry := supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}
+	if starts := rig.architectStarts(doorChild); starts != 0 || !running.Readmissions.Took(retry) {
+		t.Fatalf("after readmission the architect has %d queued starts and took %+v, want its start finished and %+v taken",
+			starts, running.Readmissions, retry)
+	}
+	reportFromTurn(child.Generation)
+	child = readIssue(t, rig.pool, doorChild)
+	if child.Phase != phase.Planning {
+		t.Fatalf("the child after its new design report stands %s, want planning", child.Phase)
+	}
+	rig.drain()
 
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
@@ -669,9 +736,12 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	}
 	rig.drain()
 
+	startWorkTurn(planner, child.Generation)
 	called := len(rig.rt.Calls())
-	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: mustClaimToken(t, doorChild, claim.RolePlanner),
+	rig.complete("planned", intake.HandoffComplete{Issue: doorChild, Role: claim.RolePlanner, Claim: plannerToken,
 		Generation: child.Generation, Summary: "the plan", HandoffRecord: "plan-1", HandoffVersion: 1})
+	endTurn(rig.ctx, t, planner, plannerToken)
+	planner.Wait()
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Implementing || got.Generation != child.Generation {
 		t.Fatalf("the child after its planner's completion stands %s at generation %d, want implementing at generation %d", got.Phase, got.Generation, child.Generation)
 	}
@@ -684,8 +754,8 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 		t.Fatalf("the revive launched the child's architect %+v, want nothing: the re-admission it names reset the hour once, before the failures that fill it", launches)
 	}
 	wantHeld(t, architect)
-	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(supervise.Readmission{Issue: readmitted.Issue, Seq: readmitted.Seq}) {
-		t.Fatalf("the child's architect counts the failed launches %v and took the re-admissions %v, want the 2 since the move and %+v taken",
-			c.LaunchFailureTimes, c.Readmissions, *readmitted)
+	if c := architect.Claim(); len(c.LaunchFailureTimes) != 2 || !c.Readmissions.Took(retry) || c.LastStartRow <= running.LastStartRow {
+		t.Fatalf("the architect counts failures %v, took readmissions %+v, and last started at row %d; want two failures, %+v taken, and a revive after row %d",
+			c.LaunchFailureTimes, c.Readmissions, c.LastStartRow, retry, running.LastStartRow)
 	}
 }

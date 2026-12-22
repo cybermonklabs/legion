@@ -1050,6 +1050,17 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
       if ("refusal" in parsed) return { response: parsed.refusal };
       const refused = resolveGrant(parsed.data.grantId);
       if (refused) return { response: refused };
+      if (parsed.data.designComplete === true) {
+        const response =
+          role !== "architect"
+            ? failure(
+                403,
+                "DESIGN_OWNER_REQUIRED",
+                "only this issue's architect can complete its design"
+              )
+            : json(200, {});
+        return { response, logged: parsed.data };
+      }
       if (parsed.data.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
         return {
           response: failure(

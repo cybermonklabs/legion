@@ -11,12 +11,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // laneReport is the listener's report of a failed role-lane forward, as
@@ -623,6 +629,333 @@ func TestANoticeTheListenerIsDeniedToForwardFinishesUndelivered(t *testing.T) {
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("%d rows left after the listener answered 403 publish_denied, want the row finished undelivered: the denial repeats until an operator changes the grant", rows)
 	}
+}
+
+func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
+	t.Parallel()
+	const root, session = "LEGION-1", "ses-idle-architect"
+	for _, tc := range []struct {
+		name                string
+		state               supervise.ClaimState
+		suspendedBy         supervise.SuspendSource
+		suspendedAfterQueue bool
+		missing             bool
+		refusal             string
+	}{
+		{name: "deliver to an idle architect", state: supervise.StateIdle},
+		{name: "report accepted while held", state: supervise.StateIdle, missing: true},
+		{name: "root generation changes while held", state: supervise.StateIdle, missing: true},
+		{name: "failed architect returns", state: supervise.StateFailed, missing: true},
+		{name: "delivery mode stays refused", state: supervise.StateIdle, refusal: "capability"},
+		{name: "listener grant stays denied", state: supervise.StateIdle, refusal: "publish_denied"},
+		{name: "wake its released architect", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased},
+		{name: "wake its exit-suspended architect", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByExit},
+		{name: "wake its architect released after queueing", state: supervise.StateSuspended,
+			suspendedBy: supervise.SuspendedByReleased, suspendedAfterQueue: true},
+		{name: "a different wake gets the new launch's request first", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased},
+		{name: "do not ask its retired architect", state: supervise.StateRetired},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, pool, records := t.Context(), isolatedOutboxPool(t), record.NewStore()
+			log, clock := quietLogger(), time.Now().UTC()
+			steps := config.DesignGateRootIssues.Steps()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: steps, Clock: func() time.Time { return clock }}, log, workflowtest.Core)
+			admission := admit.New(records, engine, 1, "LEGION", log)
+			admission.UseClock(func() time.Time { return clock })
+			issue := record.Issue{Key: root, Tree: root, Project: "LEGION", Title: root, Phase: phase.Admitted,
+				Status: "in_progress", HandedOver: true, Generation: 1, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+			putOutboxIssue(t, pool, records, issue)
+			token := mustClaimToken(t, root, claim.RoleArchitect)
+			holdSlot(t, pool, root)
+			openTree(t, pool, "LEGION", root)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				// The architect has already received its entry; the slot repair owes it no start.
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: root, Role: claim.RoleArchitect, Claim: token,
+					Entry: 1, EntryTask: "Design the change.", EntryRaisedAt: clock}); err != nil {
+					return err
+				}
+				return records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "spec-1", LatestVersion: 1, ApprovedVersion: new(1)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var missing atomic.Bool
+			var attempts, delivered atomic.Int64
+			missing.Store(tc.missing)
+			topic := architectTopic(t, root)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var body struct {
+					Topic, Message, Payload string
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Topic != topic ||
+					body.Message != "design-report-needed on "+root || !strings.Contains(body.Payload, "design_complete: true") {
+					t.Errorf("listener got %+v (%v), want the design request addressed to %s", body, err, topic)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				switch tc.refusal {
+				case "capability":
+					w.WriteHeader(http.StatusForbidden)
+					_ = json.NewEncoder(w).Encode(map[string]string{"reason": "capability", "holder": session})
+					return
+				case "publish_denied":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"error":"envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish"}`)
+					return
+				}
+				if missing.Load() {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = io.WriteString(w, `{"reason":"unclaimed"}`)
+					return
+				}
+				delivered.Add(1)
+				_, _ = io.WriteString(w, `{"holder":"`+session+`"}`)
+			}))
+			t.Cleanup(listener.Close)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			durable := outboxTreeStore(t, pool)
+			sup.store, sup.deps.Store = durable, durable
+			initial := supervise.Claim{Token: token, Project: "legion", Tree: root, Issue: root,
+				Role: claim.RoleArchitect, State: tc.state, SuspendedBy: tc.suspendedBy, Session: session, SessionFile: "/tmp/architect.jsonl",
+				Generation: 1, ServingGeneration: 1, GivenEntry: 1, ServedEntry: 1}
+			machine, _, err := createPinnedForTest(t, sup, ctx, initial, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := machine.Claim(); got.State != tc.state || got.ServingRun() != 1 {
+				t.Fatalf("architect = %s serving generation %d, want %s serving generation 1", got.State, got.ServingRun(), tc.state)
+			}
+			initial = machine.Claim()
+			if tc.state == supervise.StateFailed || tc.suspendedAfterQueue {
+				wasIdle := initial
+				wasIdle.SuspendedBy = ""
+				wasIdle.State = supervise.StateIdle
+				if err := durable.PutClaim(ctx, wasIdle); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", project: "legion", records: records,
+				supervisor: sup, trees: durable, notices: notify.New(listener.URL, ""), now: func() time.Time { return clock },
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
+			tick := func(event string) {
+				t.Helper()
+				applyFact(t, pool, "controller", event, intake.ControllerTick{}, admission)
+			}
+			run := func() {
+				t.Helper()
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			queued := func() int { return len(noticesOfKind(t, pool, root, "design-report-needed")) }
+			readyAgain := func() {
+				t.Helper()
+				machine.Wait()
+				launched := machine.Claim()
+				if launched.Generation != initial.Generation+1 || launched.Session != session {
+					t.Fatalf("architect launched at %d with session %q; want the next launch of %q",
+						launched.Generation, launched.Session, session)
+				}
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: launched.Generation},
+					supervise.RequestRegister{Claim: token, Generation: launched.Generation, Session: session,
+						SessionFile: initial.SessionFile, PluginContract: sup.deps.PluginContract},
+					supervise.RequestReady{Claim: token, Generation: launched.Generation, Session: session},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T from the resumed architect: %v", ev, err)
+					}
+				}
+			}
+			if tc.state == supervise.StateRetired {
+				for i := range 3 {
+					tick(fmt.Sprintf("retired-pass-%d", i))
+					if got := queued(); got != 0 {
+						t.Fatalf("queued %d design requests for a retired architect, want none", got)
+					}
+					run()
+				}
+				if attempts.Load() != 0 || len(rt.Calls()) != 0 {
+					t.Fatalf("retired architect: attempted=%d runtime calls=%v, want neither publish nor wake", attempts.Load(), rt.Calls())
+				}
+				return
+			}
+			tick("first-pass")
+			if got := queued(); got != 1 {
+				t.Fatalf("after the first pass %d design requests are queued, want one", got)
+			}
+			var original int64
+			if tc.state == supervise.StateSuspended {
+				if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = 'design-report-needed'`, root).Scan(&original); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.state == supervise.StateFailed || tc.suspendedAfterQueue {
+				if err := durable.PutClaim(ctx, initial); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "a different wake gets the new launch's request first" {
+				runner.records = &afterNoticeRoute{
+					Store: records,
+					after: func() {
+						// claimWakeOf has read the released launch, but this row has not
+						// yet recorded that it will wake it. Let a competing wake win.
+						if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "another delivery"}); err != nil {
+							t.Fatalf("resume the architect for the competing delivery: %v", err)
+						}
+						readyAgain()
+						tick("ready-for-the-other-delivery")
+						notices := noticesOfKind(t, pool, root, "design-report-needed")
+						if len(notices) != 2 || notices[1].DesignReportLaunch != initial.Generation+1 {
+							t.Fatalf("the competing launch has notices %+v, want the old request and an ask for the new launch", notices)
+						}
+					},
+				}
+			}
+			run()
+			switch tc.name {
+			case "a different wake gets the new launch's request first":
+				for range 3 {
+					clock = clock.Add(time.Minute)
+					run()
+				}
+				tick("after-competing-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 {
+					t.Fatalf("competing wake: queued=%d attempted=%d delivered=%d, want exactly one ask for the resumed launch",
+						got, attempts.Load(), delivered.Load())
+				}
+			case "wake its released architect", "wake its exit-suspended architect", "wake its architect released after queueing":
+				if got := queued(); got != 1 || attempts.Load() != 0 {
+					t.Fatalf("first attempt: queued=%d attempted=%d, want the original request still pending while the architect wakes",
+						got, attempts.Load())
+				}
+				readyAgain()
+				clock = clock.Add(time.Minute)
+				tick("ready-again")
+				var same int64
+				if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'notice'
+					and payload->>'kind' = 'design-report-needed'`, root).Scan(&same); err != nil || same != original {
+					t.Fatalf("the pending request is row %d (%v), want original row %d", same, err, original)
+				}
+				if got := queued(); got != 1 {
+					t.Fatalf("after the wake %d design requests are queued, want only the original", got)
+				}
+				run()
+				tick("after-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 {
+					t.Fatalf("after the wake: queued=%d attempted=%d delivered=%d, want one delivery and no second request",
+						got, attempts.Load(), delivered.Load())
+				}
+			case "delivery mode stays refused", "listener grant stays denied":
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("first refusal: queued=%d attempted=%d delivered=%d, want one failed send and a finished row",
+						got, attempts.Load(), delivered.Load())
+				}
+				for i := range 3 {
+					tick(fmt.Sprintf("unchanged-pass-%d", i))
+					run()
+				}
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("unchanged architect: queued=%d attempted=%d delivered=%d, want no second ask for the same session",
+						got, attempts.Load(), delivered.Load())
+				}
+			case "report accepted while held", "root generation changes while held":
+				if got := queued(); got != 1 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("undelivered notice: queued=%d attempted=%d delivered=%d, want one held after one attempt",
+						got, attempts.Load(), delivered.Load())
+				}
+				if tc.name == "report accepted while held" {
+					owner := mustClaimToken(t, root, claim.RoleArchitect)
+					applyFact(t, pool, "api", "design-reported", intake.DesignCompleted{Issue: root, Generation: 1,
+						Start: record.WorkStart{At: clock, Generation: 1, Claim: owner, Session: session,
+							Summary: "Use the plan.", Report: `{"summary":"Use the plan."}`}}, engine)
+					if got := readIssue(t, pool, root); got == nil || got.WorkStart == nil || got.Phase != phase.Admitted {
+						t.Fatalf("report received while the notice was held: got %+v, want an admitted root with a receipt", got)
+					}
+				} else {
+					issue.Generation++
+					putOutboxIssue(t, pool, records, issue)
+					if got := readIssue(t, pool, root); got == nil || got.Generation != 2 || got.WorkStart != nil || got.Phase != phase.Admitted {
+						t.Fatalf("new generation while the notice was held: got %+v, want an admitted root without a receipt in generation 2", got)
+					}
+				}
+				missing.Store(false)
+				clock = clock.Add(time.Minute)
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 0 {
+					t.Fatalf("obsolete notice: queued=%d attempted=%d delivered=%d, want it dropped without a second publish",
+						got, attempts.Load(), delivered.Load())
+				}
+			case "failed architect returns":
+				for i := range 3 {
+					tick(fmt.Sprintf("failed-pass-%d", i))
+					run()
+				}
+				if got := queued(); got != 0 || attempts.Load() != 0 || delivered.Load() != 0 {
+					t.Fatalf("failed architect: queued=%d attempted=%d delivered=%d, want no publish while it cannot hold the role",
+						got, attempts.Load(), delivered.Load())
+				}
+				if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != initial.Generation {
+					t.Fatalf("during failed passes the architect changed to %s at launch %d; want it still failed at launch %d",
+						got.State, got.Generation, initial.Generation)
+				}
+				if err := machine.Handle(ctx, supervise.RequestAskedRetry{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+					t.Fatalf("retry the failed architect: %v", err)
+				}
+				readyAgain()
+				missing.Store(false)
+				tick("after-architect-retry")
+				run()
+				tick("after-recovered-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 {
+					t.Fatalf("after architect retry: queued=%d attempted=%d delivered=%d, want exactly one delivered ask to the new launch",
+						got, attempts.Load(), delivered.Load())
+				}
+				var marks int
+				if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = 'design-report-needed:LEGION-1'`).Scan(&marks); err != nil || marks != 1 {
+					t.Fatalf("the root has %d ask marks (%v), want just the current launch's mark", marks, err)
+				}
+			default:
+				tick("after-idle-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 || len(rt.Calls()) != 0 {
+					t.Fatalf("idle architect: queued=%d attempted=%d delivered=%d runtime calls=%v, want one delivered ask without relaunch",
+						got, attempts.Load(), delivered.Load(), rt.Calls())
+				}
+			}
+		})
+	}
+}
+
+// The first issue read after routing belongs to claimWakeOf, which reads the claim before the issue.
+type afterNoticeRoute struct {
+	record.Store
+	armed bool
+	after func()
+}
+
+func (s *afterNoticeRoute) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]record.OutboxRow, error) {
+	rows, err := s.Store.EarlierNotices(ctx, tx, tree, id)
+	if err == nil {
+		s.armed = true
+	}
+	return rows, err
+}
+
+func (s *afterNoticeRoute) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	if s.armed && s.after != nil {
+		after := s.after
+		s.after = nil
+		after()
+	}
+	return s.Store.Issue(ctx, tx, key)
 }
 
 // A finished tree spends no copies on its architect: the close suspended it, or its claim failed

@@ -48,9 +48,8 @@ type SlotsReading struct {
 	Person  StateCount `json:"person"`
 	Issue   StateCount `json:"issue"`
 	Idle    StateCount `json:"idle"`
-	// WaitOnlyForSlot is reading (a): the members of the line's returned part that hold no slot
-	// and stand in no row of admission.blocked, a member released for a wait whose wait has ended
-	// among them although its kind stays waiting_on_issue until its promotion.
+	// WaitOnlyForSlot counts returned members that hold no slot and wait for nothing else.
+	// A member whose wait ended can count while it still stands as waiting_on_issue.
 	WaitOnlyForSlot StateCount `json:"waitOnlyForSlot"`
 	// StartedWithoutSlot is reading (b): every started issue before its review that holds no slot,
 	// its waits on other issues included: each member of the line's returned part that holds no

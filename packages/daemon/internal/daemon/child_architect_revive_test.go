@@ -22,9 +22,8 @@ func holdsNotice(notices []record.Notice, kind record.NoticeKind, role claim.Rol
 
 // A child's own architect whose claim fails is started again at the child's next phase start,
 // with fresh budgets and the session it had, or a new one once supervise's Machine.forgetSession
-// has dropped that (this start asks for no new session). The child's architect is started by the
-// child's first
-// phase start and boots on its session; its process then dies and the runtime refuses its
+// has dropped that. The architect reports its design before the planner starts; its process
+// then dies and the runtime refuses its
 // relaunch, which spends its launch budget and fails the claim, and the machine reports the
 // failure through the daemon's terminal hook (workflowRuntime.terminal). The worker-died that
 // failure writes is about the child's architect, so it is published to the root's architect, and
@@ -40,6 +39,8 @@ func TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart(t
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	reportDesign(t, rig.pool, doorChild, rig.handlers...)
+	rig.drain()
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	booted := machine.Claim()

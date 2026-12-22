@@ -210,27 +210,38 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		const key = "LEGION-208"
+		// Seed the old release's rows without using a reader that requires a later schema.
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
+			_, err := tx.Exec(t.Context(), `
+				insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
+				values ('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'U', 1, 'sjawhar/legion', 'main', 'sjawhar/legion');
+				insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ('LEGION-208', 1, 1, 'owner', 'plan-artifact', 'legion-legion-legion-208-architect', now());
+				insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position, step_wait, step_wait_since)
+				values ('LEGION-208', 1, 'x', 1, 'Do x.', '{}', 'running', 'step', 1, '', null),
+				       ('LEGION-208', 1, 'y', 1, 'Do y.', '{}', 'running', 'step', 1, 'agent', now()),
+				       ('LEGION-208', 1, 'z', 1, 'Do z.', '{x,y}', 'waiting', '', 0, '', null);
+				insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ('LEGION-208', 1, 'x', 1, 'implementer', 'implementation', 'k', 'k'),
+				       ('LEGION-208', 1, 'y', 1, 'implementer', 'implementation', 'k', 'k'),
+				       ('LEGION-208', 1, 'z', 1, 'reviewer', 'review', '', 'reviewer')`)
+			return err
 		})
+		seedTreeLifecycle(t, pool, key)
 		var mark int64
-		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = $2 and task = 'y' and step_wait = 'agent'`,
-			root.Key, int64(root.Generation)).Scan(&mark); err != nil || mark != 0 {
+		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = 1 and task = 'y' and step_wait = 'agent'`,
+			key).Scan(&mark); err != nil || mark != 0 {
 			t.Fatalf("y's row reads mark %d (%v) before the deploy, want a wait for its agent with mark 0: the case is not seeded", mark, err)
 		}
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatalf("deploy: %v", err)
 		}
-		s := committedCoreState(t, pool, engine, root.Key)
+		s := committedCoreState(t, pool, engine, key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {
 			t.Fatalf("the loaded state's tasks that wait for their agent are %v, want y: the case is not reached", waiting)
 		}
-		if missing := missingHeldStarts(t, pool, root.Key, s); len(missing) != 0 {
+		if missing := missingHeldStarts(t, pool, key, s); len(missing) != 0 {
 			t.Fatalf("after the deploy: %s", strings.Join(missing, "; "))
 		}
 	})

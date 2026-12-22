@@ -18,8 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedOpenTree seeds root holding an admission slot with its design gate approved at its latest
-// version, so a todo child entering its tree starts planning at once.
+// seedOpenTree seeds root holding a slot under its approved legacy gate.
 func seedOpenTree(t *testing.T, pool *pgxpool.Pool, root string) {
 	t.Helper()
 	seedSlotted(t, pool, root, "A")
@@ -50,31 +49,29 @@ func joinedNotices(t *testing.T, pool *pgxpool.Pool, child string) []string {
 	return reasons
 }
 
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
-// role, so the architect it tells hears only what goes above that architect
+// childStartedOwnership is how the child-status notice of a child's first phase ends, after its
+// reason: the child's own architect starts before that phase and owns it while that architect
+// holds its role, so the architect it tells hears only what goes above that architect
 // (workflow.ChildStartedNotice).
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
+const childStartedOwnership = ". Legion queues its own architect after release, before its first phase. " +
+	"That architect owns it while it holds its role: its decomposition, its children and its acceptance. " +
+	"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
+	"and its other notices while its architect does not hold its role, which the daemon's holdsRole decides"
 
 // assertJoinedAndPlanning asserts child left admission's queue for tree's run: recorded in tree
-// at generation and, once an admission pass with a slot to spare has read it, planning there on
-// a slot of its own with one planner start queued at that generation and one start of its own
-// architect, which every child's first phase start starts (workflow.Engine.StartFirstPhase), its
-// tree's architect told that it joined and that it started, and no tree lifecycle and no
-// architect of a tree of its own.
+// at generation and, once its design is reported and an admission pass with a slot to spare
+// has read it, planning there on a slot of its own with one planner start queued at that
+// generation and one start of its own architect, its tree's architect told that it joined and
+// that it started, and no tree lifecycle and no architect of a tree of its own.
 //
-// The child waits for a slot where it used to start the moment it joined: the cap counts the
-// issues the daemon has started, so a child of a running tree takes a slot of its own for its
-// first phase and stands in the waiting line until one is free. Its tree's root frees none for
-// it by opening its gate alone: a root keeps its row where the rule lets it, subject to waits
-// that give it back (releaseSlotsForWaits). In accepting, retro and merging, the root keeps
-// a slot only with a live binding (record.SlotRule.KeepsSlotAt). A step after accepting that
-// requires a slot waits for one if the issue does not already hold one. The pass below runs
-// under a cap of 3, with a slot to spare whatever else the tree holds. The assertion is that
-// the child ends up in the tree it joined and never in a tree of its own.
+// The cap counts the issues the daemon has started, so a child of a running tree takes a slot of
+// its own for its first phase and stands in the waiting line until one is free. Its tree's root
+// frees none for it by opening its gate alone: a root keeps its row where the rule lets it,
+// subject to waits that give it back (releaseSlotsForWaits). In accepting, retro and merging,
+// the root keeps a slot only with a live binding (record.SlotRule.KeepsSlotAt). A step after
+// accepting that requires a slot waits for one if the issue does not already hold one. The pass
+// below runs under a cap of 3, with a slot to spare whatever else the tree holds. The assertion
+// is that the child ends up in the tree it joined and never in a tree of its own.
 func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree string, generation uint64) {
 	t.Helper()
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation {
@@ -82,6 +79,7 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 	}
 	spare := newAdmission(t, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	applyFact(t, pool, spare, "tick-after-"+child, intake.ControllerTick{})
+	completeDesign(t, pool, spare, child)
 	if got := issue(t, pool, child); got.Tree != tree || got.Generation != generation || got.Phase != phase.Planning {
 		t.Fatalf("%s at its slot = %#v, want it planning in the tree of %s at generation %d", child, got, tree, generation)
 	}
@@ -98,7 +96,7 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 		t.Fatalf("%s has %d planner starts queued, want one", child, planners)
 	}
 	if starts := architectStarts(t, pool, child); starts != 1 {
-		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase", child, starts)
+		t.Fatalf("%s has %d architect starts queued, want one", child, starts)
 	}
 	if want := []string{child + " joined the tree of " + tree + " from the admission queue",
 		child + " starts planning under " + tree + ": it reached the front of the waiting line and took an admission slot" + childStartedOwnership}; !reflect.DeepEqual(joinedNotices(t, pool, child), want) {
@@ -128,9 +126,9 @@ func assertJoinedAndPlanning(t *testing.T, pool *pgxpool.Pool, child, tree strin
 
 // A labelled root waiting in admission's queue that a person makes a child of a running tree
 // leaves the queue on that event: it joins the tree at its next generation and, the tree's gate
-// open, waits there for a slot of its own and starts planning at it, as any todo child of the
-// tree does. It never takes a tree of its own; its own architect starts with its first phase, in
-// the tree it joined.
+// open, waits there for its design report and a slot of its own before planning, as any todo
+// child of the tree does. It never takes a tree of its own; its own architect starts before its
+// first phase, in the tree it joined.
 func TestAQueuedRootReparentedUnderALiveTreeJoinsItAndTakesNoTreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -250,6 +248,10 @@ func TestNestedQueuedRootsJoinTheLiveTreeAtTheTop(t *testing.T) {
 
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	for _, key := range []string{middle, leaf} {
+		completeDesignBeforePass(t, pool, admission, key)
+	}
+	tick(t, pool, admission, "tick-after-design")
+	for _, key := range []string{middle, leaf} {
 		got := issue(t, pool, key)
 		if got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
@@ -297,6 +299,7 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 
 	applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "done", Title: blocker, Rank: "Z"}, admission.engine)
+	completeDesign(t, pool, admission, root)
 	if got := issue(t, pool, root); got.Tree != tree || got.Phase != phase.Planning {
 		t.Fatalf("%s = %#v once %s is done, want it planning in the tree of %s", root, got, blocker, tree)
 	}
@@ -491,6 +494,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %v", child, got, chain)
 	}
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+	completeDesign(t, pool, admission, ancestor)
 	assertWaiting(t, pool, nil)
 	// The tree's own root takes a slot for its first phase, and the ancestor it took in takes
 	// the next; the child held under that ancestor's chain takes none.
@@ -580,6 +584,10 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 
 	applyFact(t, pool, admission, "release", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{{Issue: held, Parent: parent}}})
 	for _, key := range []string{held, child} {
+		completeDesignBeforePass(t, pool, admission, key)
+	}
+	tick(t, pool, admission, "tick-after-design")
+	for _, key := range []string{held, child} {
 		if got := issue(t, pool, key); got.Tree != tree || got.Generation != 2 || got.Phase != phase.Planning {
 			t.Fatalf("%s = %#v, want it planning in the tree of %s at generation 2", key, got, tree)
 		}
@@ -590,7 +598,7 @@ func TestAChildOfAnAncestryHeldRootWaitsWithIt(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow},
 		{Issue: child, Index: 1, AdmittedAt: fixedNow}, {Issue: held, Index: 2, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 1 {
-		t.Fatalf("%s has %d architect starts queued, want one: its own architect starts with its first phase in the tree of %s", child, starts, tree)
+		t.Fatalf("%s has %d architect starts queued, want one in the tree of %s", child, starts, tree)
 	}
 }
 

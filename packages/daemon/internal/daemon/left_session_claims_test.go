@@ -992,9 +992,8 @@ func (tr *leftTree) newSession() string {
 }
 
 // leftTreeOf builds the tree a move takes issue out of, at generation 1, its architect up. A
-// child's tree is a root whose spec a person approved, so its design gate stands open: the gate
-// is what admission promotes a child set back to todo through, and the start of the child's own
-// architect comes with that promotion (workflow's gateOpened).
+// child's tree is a root whose spec a person approved, so its design gate stands open. The
+// parent gate does not hold a child's design start when the child is set back to todo.
 func leftTreeOf(r *leftRig, issue string) *leftTree {
 	r.t.Helper()
 	tr := &leftTree{rig: r, issue: issue}

@@ -30,7 +30,13 @@ import (
 // the controller while no session holds its claim, as for a kept one: its delivery asks the gates
 // as they stand when it runs (the daemon's readNoticeTree and controllerNotice).
 func (e *Engine) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time) error {
-	emptied, err := e.store.ClearGeneration(ctx, tx, issue, e.forgetSuperseded)
+	return e.clearGeneration(ctx, tx, issue, now, e.store.ClearGeneration)
+}
+
+func (e *Engine) clearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, now time.Time,
+	clear func(context.Context, pgx.Tx, record.Issue, record.KeptForget) ([]string, error),
+) error {
+	emptied, err := clear(ctx, tx, issue, e.forgetSuperseded)
 	if err != nil {
 		return err
 	}

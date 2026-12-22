@@ -235,7 +235,11 @@ func TestTakingAnInlineGroupsMergeQueuesItsViewChecks(t *testing.T) {
 			Owner: "architect", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceMerge}, Branch: claim.IssueBranch(waitRoot)}
 		step := record.PlanStep{Issue: waitRoot, Generation: waitGeneration, Task: taskID, Position: 1,
 			Role: string(claim.RoleSubOwner), Agent: claim.Agent(claim.RoleSubOwner)}
-		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step})
+		part := record.PlanTask{Issue: waitRoot, Generation: waitGeneration, Task: "part", BlockID: "part-block", PlanVersion: 2,
+			PartOf: taskID, State: record.TaskDone, Place: stepPlace(1)}
+		partStep := record.PlanStep{Issue: waitRoot, Generation: waitGeneration, Task: part.Task, Position: 1,
+			Role: string(claim.RoleImplementer), Type: plan.TypeImplementation, Agent: claim.Agent(claim.RoleImplementer)}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task, part}, []record.PlanStep{step, partStep})
 	})
 	rig.fact(intake.SubWorkflowBound{Issue: waitRoot, Generation: waitGeneration, Task: taskID, BlockID: blockID,
 		Child: waitChild, Revision: 1, View: true})

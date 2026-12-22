@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
@@ -254,8 +255,17 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 		assertWaiting(t, pool, []string{plain, deep})
 		assertHeld(t, pool, admission, record.HeldDispatchBlocker, blocked)
 		assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
-		if starts := architectStarts(t, pool, plain); starts != 0 {
-			t.Fatalf("%s has %d architect starts queued, want none: it runs in the tree of %s", plain, starts, liveTree)
+		for _, key := range []string{plain, deep} {
+			starts := roleStarts(t, pool, key, claim.RoleArchitect)
+			if len(starts) != 1 || starts[0].Tree != liveTree || starts[0].NeedsSlot {
+				t.Fatalf("architect starts of %s = %+v, want one of its own design in %s without a slot", key, starts, liveTree)
+			}
+			if workers := workerStarts(t, pool, key); len(workers) != 0 {
+				t.Fatalf("worker starts of %s = %v, want none before design completion", key, workers)
+			}
+		}
+		if starts := architectStarts(t, pool, blocked); starts != 0 {
+			t.Fatalf("%s has %d architect starts queued, want none while its blocker is open", blocked, starts)
 		}
 	})
 

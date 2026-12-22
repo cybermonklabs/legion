@@ -503,18 +503,19 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
 	// All three words of `architectStalls` arrived with the key at 146, riding its band: no strip.
 	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(entryTimesContract, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
-	// `reason` of one row of the admission's held list, the one word for why nothing of that
-	// issue runs (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
+	// `reason` of one row of the admission's held list, the one word for why that
+	// issue's work is held (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
 	// served down below that contract whole (shaping.go's withoutHeld), so no body below 98
 	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived
 	// at OwnerPlanContract, after the field, and a row of either word is served as
 	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
 	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
 	// `children_first` below that contract; `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract; and `root_merge_read` arrived at
+	// row of it is served as `at_work` below that contract; `root_merge_read` arrived at
 	// blockedCycleAndMergeReadContract, and a row of it is served as `tree_closed` below that
-	// contract. Those are the three words the strip stands another in for (shaping.go's
-	// heldReasonStandIn).
+	// contract; and `design_report` arrived at workStartContract, and a row of it is served as
+	// `design_gate` below that contract. Those are the four words the strip stands another in for
+	// (shaping.go's heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
@@ -673,9 +674,10 @@ var lineKinds = []EnumeratedValue{
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
 // own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file, and the blocked-cycle-and-merge-read entry
+// verifying (record.HeldCloseWaits), in its own file, the blocked-cycle-and-merge-read entry
 // adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
-// read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
+// read (record.HeldRootMergeRead), in its own file, and the work-start entry adds
+// `design_report` (record.HeldDesignReport). It names each constant rather than reading
 // record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.

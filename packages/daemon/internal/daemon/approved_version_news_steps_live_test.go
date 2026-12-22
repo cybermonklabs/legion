@@ -40,8 +40,7 @@ func architectTask(document, issue, find, with, tree string) string {
 }
 
 // Step A4. A root waits in admitted while its child stands in reviewing under a live reviewer and
-// a live architect of its own, which the child's first phase start started, as it starts every
-// child's (workflow.Engine.StartFirstPhase); the root's gate stands open at version 1 of its spec,
+// a live architect of its own. The root's gate stands open at version 1 of its spec,
 // and the root's architect is live above the child. The child's architect is asked to write
 // version 2 of its own issue's Verification document. A child's documents are its architect's to
 // change and no person approves them, so the daemon sends no news of the version: the reviewer
@@ -240,8 +239,7 @@ func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, memb
 }
 
 // Step off. Under gates.design off a root in retro and its child in reviewing are each held by a
-// live worker, and the child has its own live architect, which its first phase start started, as
-// it starts every child's (workflow.Engine.StartFirstPhase). The root stands in retro, a phase the
+// live worker, and the child has its own live architect. The root stands in retro, a phase the
 // wait on an open child does not hold: a root in planning through accepting with its child open
 // would be moved to awaiting_children at the first admission pass, its implementer stopped
 // (dispatch://INFRA-3320 R9). The root architect is asked to write version 2 of the root's spec,

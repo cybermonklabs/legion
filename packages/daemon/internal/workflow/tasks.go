@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -72,7 +73,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // startReady is the one place a task of a plan starts at its first step, whatever the plan's count
 // of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
 // (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
+// done, in task id order. It runs at first-phase promotion (trigger TriggerGateOpened), at
 // each move of a task to done (transition, on that move's trigger, and StartReady, after the
 // workflow core's move of a task past its last step), and after each version of the
 // plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
@@ -96,30 +97,30 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // defines starts nothing: it stops at no act, naming the step (stopLostRole), as a move into such a
 // step stops its task (transition), and the next task reads the issue that stop wrote.
 //
-// The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
-// (childrenHolding), so none is read there. Every other start is the first step of a run already
+// First-phase promotion checks the child hold in admission, so this path does not repeat that
+// read. Every other start is the first step of a run already
 // under way, a phase start as a restart's is (startAtFirstStep): where an open Dispatch child of
 // the issue holds it (childrenHoldingStart, on the pull request of the task), the task moves to its
 // first step all the same and the issue waits in awaiting_children holding that start in its place
 // (holdFirstStep), so no role of the task starts while the parent waits, and the return starts it
 // (ReturnFromChildren).
 //
-// At the gate's opening the run's plan node is written once, after the first task's status and
+// At first-phase promotion the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
-// and the architect is told the gate's opening once, after that start (noticeFor), so the rows
-// read status, node, start, notice for every plan; a gate that starts no task writes neither.
+// and the architect is told once, after that start (noticeFor), so the rows read status, node,
+// start, notice for every plan; a promotion that starts no task writes neither.
 // Each task's scope is read on stored as the writes before it left it (TaskScope.plan), so a ready
 // start reads the plan twice: where the start gives the task its branch (startTaskCopy) and where
 // it writes the issue and its status (arrive's tasksStanding).
 //
-// At the gate's opening of a next change, each task's first start names each reason the change
+// On a next change, first-phase promotion makes each task's first start name each reason the change
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
 // them on a run with no plan rows. Every first start names the reason its own task kept while
 // waiting at no act (waitAtNoAct), and the reported defects the generation carries for that task
 // from a return (carriedForTask, withCarried), read from the record: a restart that waited for
 // unfinished needs, and a later restart after a stop of the waiting task, both name them. A sibling
-// names none, and the gate's opening names none twice, since the change's carry names no task. A
-// child wait keeps that same disclosure.
+// names none, and first-phase promotion names none twice, since the change's carry names no task.
+// A child wait keeps that same disclosure.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -146,7 +147,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 	}
-	// opening holds until the first task the gate's opening starts has written the plan node and
+	// opening holds until the first task of this promotion has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
 	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
@@ -176,6 +177,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		written = *now
 		return nil
 	}
+	mark := issue.WorkStart
+	readDesign := opening && mark.ReportedByArchitect() && mark.Generation == issue.Generation
+	var report string
 	queueParts := func(group string) {
 		for _, row := range stored.Tasks {
 			if row.PartOf == group && readyToStart(stored, row, bindings) && !slices.Contains(ready, row.Task) {
@@ -261,10 +265,24 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				return err
 			}
 		}
-		// The first start of a task names no pull request, as the move out of admitted never named
-		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head. Its reason names the change and the defects carried for this task.
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
+		startsWorker := role != "" && role != claim.RoleArchitect
+		if readDesign && startsWorker {
+			readDesign = false
+			design, err := e.store.WorkStartOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if design != nil {
+				intro := fmt.Sprintf(" Design completion by %s (session %q, generation %d). Its report follows as the architect wrote it, ",
+					design.Claim, design.Session, design.Generation)
+				report = fencedStartReport(intro, "text", string(design.Claim), design.Summary, design.Report)
+			}
+		}
+		start := record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}
+		if startsWorker {
+			start.StartReport = report
+		}
+		if err := e.start(ctx, tx, s, role, start, firstStartPull); err != nil {
 			return err
 		}
 		if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {

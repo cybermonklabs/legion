@@ -39,9 +39,9 @@ import (
 // refuses. The lock statement is a select over the row, so a board row, or a row finished and gone,
 // selects nothing and locks nothing: an issue's board lane never waits on its lifecycle claim. The
 // lock is released at the claim transaction's commit, so it is held for the claim alone, never
-// across an executor. intake.ApplyFact's advisory lock (hashtext('legion.apply_fact')) is a
-// different key, and no transaction takes both — a lane claims in a transaction of its own, and no
-// fact handler claims a row — so no lock ordering arises between them.
+// across an executor. The project barrier intake.ApplyFact holds (treelock) is a different key,
+// and no transaction takes both — a lane claims in a transaction of its own, and no fact handler
+// claims a row — so no lock ordering arises between them.
 func (s *Postgres) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, leaseFor time.Duration) (OutboxRow, bool, error) {
 	if leaseFor <= 0 {
 		return OutboxRow{}, false, fmt.Errorf("claim outbox row %d: lease duration must be positive", id)
@@ -103,6 +103,30 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 		return false, fmt.Errorf("read the lease of outbox row %d: %w", id, err)
 	}
 	return leased, nil
+}
+
+// SetDesignReportWake binds the request to the resumed launch only if no request already owns
+// that launch's mark. Leave no rebound row on a loss: a restart could otherwise send it.
+func (s *Postgres) SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice, priorLaunch uint64) (bool, error) {
+	if notice.DesignReportLaunch != priorLaunch {
+		fresh, err := s.markDesignReportLaunch(ctx, tx, row.Issue, notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession)
+		if err != nil {
+			return false, err
+		}
+		if !fresh {
+			return false, s.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}
+	}
+	tag, err := tx.Exec(ctx, `update outbox
+		set payload = payload || jsonb_build_object('design_report_waking', $3::bool, 'design_report_launch', $4::bigint)
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken, notice.DesignReportWaking, notice.DesignReportLaunch)
+	if err != nil {
+		return false, fmt.Errorf("write the design report wake of row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return false, fmt.Errorf("write the design report wake of row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return true, nil
 }
 
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {

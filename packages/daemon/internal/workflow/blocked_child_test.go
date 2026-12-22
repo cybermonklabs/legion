@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -33,7 +34,7 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
 	t.Helper()
 	mirror := blockers.NewMirror(record.NewStore(), "LEGION")
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, fact, mirror, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -56,7 +57,7 @@ func seedTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, key, treelifecycle.AuthorityWorkflow)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, key, treelifecycle.AuthorityWorkflow)
 		return err
 	})
 }
@@ -79,10 +80,8 @@ func seedAdmittedChild(t *testing.T, pool *pgxpool.Pool, key string) {
 		Generation: 4, Status: "todo", Rank: "V", LastDispatchSeq: 1})
 }
 
-// A child released into a tree whose gate is open, but which waits on an issue Dispatch has not
-// finished, is recorded and left at phase.Admitted with nothing queued for it — exactly where a
-// child whose tree's gate is still closed is left. A sibling that waits on nothing is released as
-// it always was.
+// An unfinished blocker must hold only the child that names it, so the sibling can
+// start once its own architect has reported.
 func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -108,6 +107,8 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 		t.Fatalf("the unblocked child = %s at its release, want it left at admitted until it has a slot", got)
 	}
 	assertOutboxKinds(t, pool, []string{})
+	prepareChildDesign(t, pool, engine, "LEGION-210")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-210", 4)
 
 	startUnblockedChildren(t, pool, engine)
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
@@ -116,20 +117,13 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-210"); got != phase.Planning {
 		t.Fatalf("the unblocked child = %s once the line reached it, want planning", got)
 	}
-	// The first supervise row is the child's own architect's start, queued behind its branch row
-	// and before its planner's (Engine.gateOpened). The one notice is the child-status that every
-	// child the line starts tells the architect above it (ChildStartedNotice), whether a blocker
-	// held it or its tree's gate did: the child's move out of admitted tells nobody (noticeFor).
-	// The planner's start is the last row: the engine hands it to the workflow core, which decides
-	// it at the fact's settle, after the move's own rows.
+	// The child-status notice tells the parent that work started, not that the
+	// architect began designing.
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 }
 
-// The close of the last issue a held child waited on starts it: its branch row, its own
-// architect's start behind that row, the in_progress its entry into planning writes to Dispatch,
-// one child-status notice to the architect above it (here the tree's) naming the issues it waited
-// on and saying that the child's own architect owns it while that architect holds its role, and its
-// planner's start behind the branch row, which the workflow core decides at the fact's settle.
+// The parent must hear which blockers closed when its child starts work, not when
+// the child's own architect begins designing.
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -148,6 +142,8 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "blocker-done", intake.DispatchIssue{
 		Key: "LEGION-301", ResolvedRepo: "sjawhar/legion", Seq: 4, Type: "issue.updated", Status: "done", Title: "the last blocker"})
+	prepareChildDesign(t, pool, engine, "LEGION-209")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
@@ -162,13 +158,8 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	}
 }
 
-// A held child whose links a person takes off while it waits is held by nothing any longer, and
-// starts at the next look: left admitted, it would stand unstarted with nothing naming it, since
-// the state's `blocked` names only a child with an unfinished blocker and the edit, which changes
-// no status, is not one the engine's handling of the event acts on. It starts as a child its tree's
-// gate opened onto does, and the architect above it (here its tree's) is told so by the same
-// child-status notice a blocker's close sends, its reason saying it reached the front of the
-// waiting line, since no issue it waited on closed.
+// Removing a blocked-by link changes no status. The admission pass must use the
+// new links anyway, and the start notice must not say that a blocker closed.
 func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -192,11 +183,14 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	if got := blockedNow(t, pool); len(got) != 0 {
 		t.Fatalf("blocked = %#v once the child names no blocker, want nothing", got)
 	}
+	prepareChildDesign(t, pool, engine, "LEGION-209")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-209", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Planning {
 		t.Fatalf("the child = %s once it names no blocker, want planning", got)
 	}
+	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
 	assertBranchRow(t, pool, "LEGION-209", 4)
 	assertPlannerStart(t, pool, "LEGION-209")
 	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
@@ -226,13 +220,8 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool) []record.BlockedIssue {
 	return blocked
 }
 
-// The opening of a tree's design gate tells every phase worker of the tree and the root's
-// architect, and releases every admitted member it was holding, and the waiting line then starts
-// each of them at its own slot — except one that waits on an unfinished issue of its own, whose own
-// blockers hold it where the gate left it. The opening queues the reconcile of the tree's news, and
-// the root's planner, whose record knows no version it took, is owed that news and is told the
-// opening by the task that carries it, where the root's architect, whose view begins at this first
-// opening, is sent the opened message.
+// A tree's approval reaches the existing workers and architect. It cannot release
+// a child that still has an unfinished blocker of its own.
 func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,6 +234,8 @@ func TestTheGateOpeningDoesNotStartAHeldChild(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
 		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
+	prepareChildDesign(t, pool, engine, "LEGION-210")
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-210", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
@@ -310,6 +301,7 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
 				Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
+			giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 4)
 			startUnblockedChildren(t, pool, engine)
 
 			if got := phaseOf(t, pool, "LEGION-208"); got != phase.Admitted {
@@ -336,10 +328,8 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 	}
 }
 
-// R2: the notice that reports the move out of admitted carries no role. The gate's opening is
-// the one move out of that phase (Table), and admitted is the architect's own, which no step of
-// the task's line names, so a role on the notice would tell the architect that its own phase ended. noticeFor writes the
-// notice of a move out of admitted with no role.
+// The phase-finished notice for admitted carries no role: admitted is not a step of
+// a phase worker, and naming the architect would tell it that its own phase ended.
 func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -353,10 +343,11 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
 		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-208", 4)
 	startUnblockedChildren(t, pool, engine)
 
 	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
-		t.Fatalf("the admitted root = %s when its tree's gate opened, want planning", got)
+		t.Fatalf("the root = %s after approval and design completion, want planning", got)
 	}
 	// The role is written only when there is one (record.Notice's own encoding), so an absent
 	// key and an empty one both read as "no role".
@@ -392,7 +383,7 @@ func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
 	seedMirror(t, pool, "LEGION-300", "in_progress")
 	seedMirror(t, pool, "LEGION-301", "done")
 
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "timer", "linger:LEGION-208:4",
 		intake.LingerExpired{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the linger's expiry: %v", err)
 	}
@@ -453,6 +444,10 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 
 	applyMirrored(t, pool, engine, "approved", intake.DispatchArtifact{
 		Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: askPerson})
+	apply := applyFactsRaw(t, pool, engine)
+	giveDesign(t, apply, "LEGION-208", 4)
+	prepareChildDesign(t, pool, engine, "LEGION-209")
+	giveDesign(t, apply, "LEGION-209", 4)
 	startUnblockedChildren(t, pool, engine)
 	for key, want := range map[string]struct {
 		at     phase.Phase
@@ -461,7 +456,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 		"LEGION-208": {phase.Planning, true}, "LEGION-209": {phase.Planning, true}, "LEGION-210": {phase.Admitted, false},
 	} {
 		if got := phaseOf(t, pool, key); got != want.at || marked(key) != want.marked {
-			t.Fatalf("%s = %s marked %t once the gate opened, want %s marked %t", key, got, marked(key), want.at, want.marked)
+			t.Fatalf("%s = %s marked %t after the start pass, want %s marked %t", key, got, marked(key), want.at, want.marked)
 		}
 	}
 
@@ -554,22 +549,21 @@ func assertBranchRow(t *testing.T, pool *pgxpool.Pool, issue string, generation 
 
 func assertPlannerStart(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
-	var gotIssue, op, role string
-	if err := pool.QueryRow(t.Context(), "select issue, payload->>'op', payload->>'role' from outbox where kind = 'supervise' and coalesce(payload->>'task', '') <> ''").Scan(&gotIssue, &op, &role); err != nil {
-		t.Fatalf("read the supervise row: %v", err)
-	}
-	if gotIssue != issue || op != "start" || role != "planner" {
-		t.Fatalf("supervise row = %s %s %s, want a planner start for %s", gotIssue, op, role, issue)
+	var starts int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'supervise' and issue = $1
+		and payload->>'op' = 'start' and payload->>'role' = 'planner'
+		and coalesce(payload->>'task', '') <> ''`, issue).Scan(&starts); err != nil || starts != 1 {
+		t.Fatalf("planner starts with a task for %s = %d (%v), want one", issue, starts, err)
 	}
 }
 
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
+// childStartedOwnership is how every child-status notice of a child's first phase ends, after its
+// reason: the child's own architect started before it and owns it while that architect holds its
 // role, so the architect it tells hears only what goes above that architect (ChildStartedNotice).
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
+const childStartedOwnership = ". Legion queues its own architect after release, before its first phase. " +
+	"That architect owns it while it holds its role: its decomposition, its children and its acceptance. " +
+	"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
+	"and its other notices while its architect does not hold its role, which the daemon's holdsRole decides"
 
 func childStatusNotices(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()

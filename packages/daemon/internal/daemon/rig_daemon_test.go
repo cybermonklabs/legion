@@ -354,7 +354,7 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	opened := r.publishPull(r.number, "opened")
 	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
-	r.worker(claim.RoleArchitect)
+	reportOwnerDesign(t, r.d, r.worker(claim.RoleArchitect).grant())
 }
 
 // rigAppTokens gives each App a bot email, as appauth.botIdentity does for real leases.

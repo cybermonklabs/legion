@@ -1,7 +1,3 @@
-// The plan an owner gives for a child of its tree before the daemon records the child, through the
-// re-admission of the tree's root. The test boots the whole daemon over the real Dispatch of this
-// package's tests and walks the root from its owner's plan (ownerStepsRig, owner_steps_rig_test.go);
-// each fact reaches the daemon through its own routes, its own reads and the stream it consumes.
 package daemon
 
 import (
@@ -121,20 +117,9 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again. The root's
-// work merged, so that request starts the root's next change at generation 2 (D17 of the
-// done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
-// child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
-// The architect of a tree is the claim of its root's key at every generation
-// (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
-// owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// the architect's release of the child starts the child at implementing, the first step of the
-// plan given for it, carried to the child's generation from its start; no planner of the child
-// runs. The control: the same release of a child its owner gave no plan starts planning, the first
-// of the project's default steps, and runs no implementer.
+// The plan is given before the child is recorded, so it must survive at generation 0 until
+// the child's own architect completes the design. The root's intervening merge and next change
+// must not replace that plan with the default the child would otherwise run.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -210,6 +195,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			if status != http.StatusOK {
 				t.Fatalf("release_children of %s = %d %s, want 200", child, status, body)
 			}
+			reportOwnerDesign(t, r.d, r.workerOf(child, claim.RoleArchitect).grant())
 			r.waitPhaseOf(child, tc.first)
 			r.awaitLaunch(r.tokenOf(child, tc.starts))
 			if launches := r.issueLaunches(child); slices.Contains(launches, "Spawn "+string(tc.none)) || slices.Contains(launches, "Resume "+string(tc.none)) {

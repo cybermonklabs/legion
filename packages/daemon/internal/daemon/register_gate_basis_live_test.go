@@ -311,7 +311,7 @@ func (r *registerGateBasisLive) world() {
 	t.Helper()
 	labelled := map[string]any{"labels": []string{"legion"}}
 	r.root = r.create(asSession, "Ledger export rewrite", labelled)
-	r.admit(r.root.Key)
+	grant := r.admit(r.root.Key)
 	r.parent = r.create(asSession, "Quarterly billing overhaul", r.resting(map[string]any{"labels": []string{"legion"},
 		"spec": requirementsMarkdown("Billing", "p1", "p2", "p3")}))
 	r.setStatus(r.parent.Key, "in_progress")
@@ -336,6 +336,7 @@ func (r *registerGateBasisLive) world() {
 	r.note("P = %s, labelled and in progress, unrecorded; the person approved version %d of its primary document %s, which marks p1, p2 and p3",
 		r.parent.Key, r.approved, r.parent.PrimaryArtifactID)
 	r.note("%s is under %s, and the one check of its Verification document serves %s; its spec step is unregistered", r.root.Key, r.parent.Key, specBlock(r.parent.Key, "p2"))
+	r.reportGatedOwnerDesign(r.root.Key, grant)
 }
 
 // Step 2. R's architect's tool calls register_gate with step spec, R's primary document by its
@@ -418,7 +419,7 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 		"spec": requirementsMarkdown("Inventory", "q1", "q2")}))
 	ask := r.requestApproval(ancestor.PrimaryArtifactID, "The inventory audit is ready for review.")
 	root := r.create(asSession, "Tidal gauge calibration", map[string]any{"labels": []string{"legion"}})
-	r.admit(root.Key)
+	grant := r.admit(root.Key)
 	r.setUnder(root, ancestor)
 	r.writeDocument(root.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(ancestor.Key, "q1")}}))
 	r.quiet(root.Key)
@@ -440,6 +441,7 @@ func (r *registerGateBasisLive) opensAtTheTick() {
 			root.Key, gate, gate.Basis, r.gateFacts(root.Key), ancestor.Key, body)
 	}
 	r.note("GET /legion/v1/state: %s in %s, its spec step %s on %s's request %s", root.Key, waiting.Issues[root.Key].Phase, stepOf(waiting, root.Key).Status, ancestor.Key, ask)
+	r.reportGatedOwnerDesign(root.Key, grant)
 
 	r.waitPendingBasisSeeds(root.Key, "registration")
 

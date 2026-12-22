@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the event of a next change's own todo write (record.NextChangeStatusRow) with the
@@ -95,6 +96,7 @@ func (r *ncwRig) childOnChange() {
 	putIssue(r.t, r.pool, record.Issue{Key: ncwChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: ncwChild, Tree: ncwRoot, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "B1",
 		LastDispatchSeq: 1})
+	seedLegacyWorkStart(r.t, r.pool, ncwChild)
 	r.approveGate(ncwRoot)
 	r.approveGate(ncwChild)
 	rcPullRequest(r.t, r.pool, ncwChild, 31)
@@ -111,6 +113,7 @@ func (r *ncwRig) rootOnChange() {
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Merging, func(root *record.Issue) {
 		root.Status, root.DispatchStatus, root.LastDispatchSeq = "retro", "retro", 1
 	})
+	seedLegacyWorkStart(r.t, r.pool, ncwRoot)
 	r.approveGate(ncwRoot)
 	rcPullRequest(r.t, r.pool, ncwRoot, 21)
 	rcMerge(r.t, r.pool, r.admission, ncwRoot, 21)
@@ -633,7 +636,11 @@ func (r *ncwRig) handOverWaits() {
 // up, so no summary is held.
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	r.t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
 		if _, err := r.admission.Reconcile(ctx, tx, listed, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err

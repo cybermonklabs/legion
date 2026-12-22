@@ -245,6 +245,7 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				t.Fatalf("the binding did not keep Dispatch's revision for %s: %+v", child, receipts[0])
 			}
 			r.approveDesignGate()
+			reportOwnerDesign(t, r.d, owner.grant())
 			childOwner := r.tokenOf(child, claim.RoleArchitect)
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "one actual manager of the bound child", func() bool {
 				r.attach()
@@ -281,6 +282,7 @@ func TestChildBindingRefusalDoesNotSelectAnyOfTheVersion(t *testing.T) {
 				r.selectStagedWorkflow(owner, parent, first, 1)
 				queueTakeInRoot(r, child)
 				r.approveDesignGate()
+				reportOwnerDesign(t, r.d, owner.grant())
 				childClaim := r.tokenOf(child, claim.RoleArchitect)
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the bound child's architect to start", func() bool {
 					r.attach()
@@ -542,7 +544,7 @@ func TestNestedBindingReportRevisionInvalidatesTheParentAtTheSameHead(t *testing
 	g.selectParentPlan(tasksPlan{order: []string{"f", "outer"}, issues: map[string]string{"f": g.child},
 		needs: map[string][]string{"outer": {"f"}}, steps: map[string]string{"outer": "implementer tester"}})
 	w.version, w.passedPlaces = 1, map[string]int{"outer": 2}
-	g.waitChildManager()
+	g.startChild()
 	plan := nonMergingChildPlan()
 	g.runChild(plan, false, nil)
 	old := r.lasts["work"]
@@ -691,7 +693,7 @@ func (w *boundWorkflow) selectParent(contains, ownerNamed bool) {
 func (w *boundWorkflow) selectParentPlan(p tasksPlan) {
 	r := w.r
 	r.t.Helper()
-	w.parentPlan = r.document("plan.md", r.planText(p))
+	w.parentPlan = r.documentOf(w.parent, "plan.md", r.planText(p))
 	if got := r.issueLaunches(w.child); len(got) != 0 {
 		r.t.Fatalf("the unselected declaration started the child: %v", got)
 	}
@@ -713,16 +715,25 @@ func (w *boundWorkflow) selectParentPlan(p tasksPlan) {
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the daemon to take the child's todo event", func() bool {
 		return r.workflowCount(`select count(*) from processed_events where source='dispatch' and event_id=$1`, w.startEvent.factID()) == 1
 	})
-	if got := r.issueLaunches(w.child); w.parentOwner.tree == w.parent && len(got) != 0 {
-		r.t.Fatalf("child launched before f's own start: %v", got)
+	if got := r.issueLaunches(w.child); len(got) != 0 {
+		r.t.Fatalf("child launched before its declaring parent's design report: %v", got)
 	}
 }
 
 func (w *boundWorkflow) startChild() {
 	r := w.r
 	r.t.Helper()
-	// The bound reference has no parent step. Observe the child launch rather than the parent's phase.
-	r.approveDesignGate()
+	if w.parentOwner.tree == w.parent {
+		r.approveDesignGate()
+	}
+	var started bool
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select started from sub_workflows where issue=$1 and child=$2`,
+		w.parent, w.child).Scan(&started); err != nil || started {
+		r.t.Fatalf("%s's binding to %s before the parent's design report: started=%t, err=%v; want an unstarted binding",
+			w.parent, w.child, started, err)
+	}
+	// A bound reference can start without a parent step. Observe the child's architect instead.
+	reportOwnerDesign(r.t, r.d, w.parentOwner.grant())
 	w.waitChildManager()
 }
 
@@ -742,6 +753,19 @@ func (w *boundWorkflow) waitChildManager() {
 	w.generation = r.d.state().Issues[w.child].Generation
 	if w.generation == 0 {
 		r.t.Fatal("bound child launched without a generation")
+	}
+	w.assertChildAwaitingDesign()
+}
+
+func (w *boundWorkflow) assertChildAwaitingDesign() {
+	r := w.r
+	r.t.Helper()
+	if got := r.d.state().Issues[w.child].Phase; got != phase.Admitted {
+		r.t.Fatalf("%s is %s before its own design report, want admitted", w.child, got)
+	}
+	if starts := r.workflowCount(`select count(*) from step_starts where issue=$1 and generation=$2 and kind='step'`,
+		w.child, w.generation); starts != 0 {
+		r.t.Fatalf("%s has %d task starts before its own design report", w.child, starts)
 	}
 }
 
@@ -812,6 +836,8 @@ func (w *boundWorkflow) runChild(p tasksPlan, retry bool, observe func(string)) 
 	w.childPlan, w.version = r.document("plan.md", r.planText(p)), 1
 	w.owner.ownTurn()
 	r.giveComposition(w.owner, w.child, w.childPlan, w.version)
+	w.assertChildAwaitingDesign()
+	reportOwnerDesign(r.t, r.d, w.owner.grant())
 	w.owner.endTurn()
 	for _, task := range p.order {
 		c, step := r.stepWhere(task+"'s implementation on the original child", func(s taskStep) bool { return s.task == task && s.phase == string(phase.Implementing) })

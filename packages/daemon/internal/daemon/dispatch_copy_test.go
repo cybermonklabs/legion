@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
@@ -225,8 +226,6 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
@@ -239,9 +238,9 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
 	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	reportDesign(t, pool, root, w.handlers...)
 
 	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
 	if got := recordedPhase(t, w, root); got != phase.Admitted {
@@ -269,7 +268,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

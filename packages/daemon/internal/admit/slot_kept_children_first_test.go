@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // keptWorkerStart is the id of key's one start of role's phase worker — the supervise start that
@@ -182,7 +183,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	seedMirrorChild(t, pool, child, "todo", parent)
 
 	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "sign-off",
+	signOff, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "sign-off",
 		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
 	if err != nil {
 		t.Fatalf("apply the sign-off of %s: %v", parent, err)
@@ -196,6 +197,13 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	// decision that does not rank the child would start the root ranked behind it first.
 	seedFixtureRank(t, pool, admission)
 
+	admittedChild := issue(t, pool, child)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := admission.engine.PrepareChildDesign(t.Context(), tx, admittedChild); err != nil {
+			t.Fatalf("prepare %s's architect and its branch: %v", child, err)
+		}
+	})
+	completeDesignBeforePass(t, pool, admission, child)
 	spPass(t, pool, admission)
 	stopped := issue(t, pool, parent)
 	if stopped.Phase != phase.AwaitingChildren || stopped.ChildrenWait == nil || stopped.ChildrenWait.Start != phase.Accepting ||

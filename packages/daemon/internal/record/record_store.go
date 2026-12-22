@@ -47,11 +47,15 @@ type Store interface {
 	MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error
 	TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
 	TakeoverClaimsEnding(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
+	MarkDesignReportNotice(ctx context.Context, tx pgx.Tx, issue string, generation, launch uint64, session string) (bool, error)
+	SetDesignReportWake(ctx context.Context, tx pgx.Tx, row OutboxRow, notice Notice, priorLaunch uint64) (bool, error)
 	// Processed reports whether source's event eventID is already marked (MarkProcessed), for a
 	// caller that must read the mark rather than take it: a catch-up that finds itself superseded
 	// reads whether it published what it named before deciding to forget it or hand it over.
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
+	WorkStartOf(ctx context.Context, tx pgx.Tx, key string) (*WorkStart, error)
+	RecordWorkStart(ctx context.Context, tx pgx.Tx, key string, generation uint64, start WorkStart) error
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	// LiveIssues is every record of project that is not finished, by key: each not in phase done,
 	// each set back to todo, and each done one that still holds a slot. It is what admission and
@@ -436,6 +440,10 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
+	// StackedMergesOnBase reads every recorded stacked merge into base in repo, comparing the
+	// repository without case. The stacked-check GitHub comparison uses these rows to find the
+	// merge commit that carried the waiting change onto the base.
+	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request
@@ -541,6 +549,9 @@ type Store interface {
 	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
 	// each with the branch of the row that holds it.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
+	// order.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -857,6 +868,7 @@ type Store interface {
 	// passes a forget that asks what every start, catch-up and delivery asks, through
 	// workflow.Engine.ClearGeneration, the only caller, so the clear asks its one rule.
 	ClearGeneration(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
+	ClearGenerationKeepingWorkStart(ctx context.Context, tx pgx.Tx, issue Issue, forget KeptForget) ([]string, error)
 	// ClearTreeGeneration empties them for every issue of tree, and runs forget over every
 	// decision the tree keeps and every changes request the outbox holds on its issues first, as
 	// ClearGeneration does, answering the issues whose gates it emptied in the same way
@@ -1017,8 +1029,8 @@ type Store interface {
 	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
 	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
 	// that version was rendered stays. It writes the wait only where it takes something out. The
-	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
-	// write of it falls between this read and this write.
+	// caller holds the lock the workflow writes the wait under (the project barrier), so no write of
+	// it falls between this read and this write.
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
@@ -1711,6 +1723,10 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
+	// asks read itself: the same wait, merge and commits. The row found is held until tx ends, as
+	// OutboxWaiting holds its own.
+	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)

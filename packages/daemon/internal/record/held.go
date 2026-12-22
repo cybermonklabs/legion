@@ -54,6 +54,9 @@ const (
 	// still open (Issue.Phase awaiting_children): the daemon runs no phase of the parent's own
 	// work and holds the start it had while a child of it is open.
 	HeldAwaitingChildren HeldReason = "awaiting_children"
+	// HeldDesignReport names an architect's report rather than a person's approval.
+	// HeldBy identifies the issue whose architect must report.
+	HeldDesignReport HeldReason = "design_report"
 	// HeldDesignGate is an issue of a tree whose design gate stands shut at a step that holds the
 	// tree (TreeGate.Open over TreeSteps): a step the deployment gates, or a criteria step the root
 	// registered beside a deployment that gates spec and not criteria.
@@ -139,6 +142,7 @@ var HeldReasons = []HeldReason{
 	HeldAncestry,
 	HeldRootAwaitingPerson,
 	HeldAwaitingChildren,
+	HeldDesignReport,
 	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
@@ -223,22 +227,21 @@ func liveAncestry(issue Issue, live map[string]struct{}) []string {
 }
 
 // reopensAtPromotion says whether root waits in the line for the promotion that opens its tree
-// while its design gate stands open: a re-admitted root whose tree's lifecycle is not open under
-// the workflow, which the gate leaves queued (ran, dispatch://INFRA-5471), or a root another tree
-// handed over carrying an open gate. Such a tree is closed until that promotion opens it, and its
-// members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
+// while the tree's design is ready: a re-admitted root whose tree's lifecycle is not open under
+// the workflow, which design readiness leaves queued (ran, dispatch://INFRA-5471), or a root another
+// tree handed over carrying a completed design. Such a tree is closed until that promotion opens it,
+// and its members wait for it: Waiting's hold of an unopened tree's members (its unopened set, over
 // AwaitsPromotion) offers none of them a phase. It is written over QueuedRoot with no slot term,
-// and the two name the same roots wherever the gate is open: a queued root whose gate is open
-// holds no row the daemon granted it in this tree, since a promotion that granted one opened its
-// tree's lifecycle, after which an open gate makes the tree run, and the re-admission frees every
-// row of its tree from the generation before (admit's releaseTreeSlots); a root handed over
-// awaits its promotion whatever row it carries. Without this the ladder's gate word would pass
-// over them, the gate being open, and leave each at at_work or unclassified, which say that its
-// workers run or that no rule names its wait. A queued root whose gate is shut answers false, and
-// its members read design_gate as they always have.
+// and the two name the same roots wherever the design is ready: a queued root holds no row the
+// daemon granted it in this tree, since a promotion that granted one opened its tree's lifecycle,
+// and the re-admission frees every row of its tree from the generation before (admit's
+// releaseTreeSlots); a root handed over awaits its promotion whatever row it carries. Without this
+// the ladder would pass over them for design and leave each at at_work or unclassified, which say
+// that its workers run or that no rule names its wait. A queued root whose design is not ready
+// answers false, and the ladder can report design_gate or design_report instead.
 func reopensAtPromotion(root Issue, facts LineFacts) bool {
 	gate := facts.Gates[root.Key]
-	return gate.Open() && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
+	return gate.DesignDone(root) && QueuedRoot(root, facts.Lifecycles[root.Key], gate)
 }
 
 // openChildren is the keys of the open Dispatch children of one wait on them — a children-first
@@ -374,17 +377,13 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	if ancestry := liveAncestry(issue, facts.Live); len(ancestry) > 0 {
 		return HeldAncestry, ancestry
 	}
-	// Both words speak of the issue's tree root's own record, so both ask that the record is
-	// held: a root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots,
-	// and one neither map holds is a root nothing records at all. Unguarded, the gate word
-	// answered for such an issue whatever its tree says — the pass reads a gate for the roots
-	// among its own issues and for the roots it read beside them (ReadLineFacts), so a root
-	// nothing records has none, and TreeGate.Open() over no rows is false — so the issue read
-	// design_gate, held by a key no record holds, where C2 puts it under unclassified. Only
-	// these two are guarded: tree_closed and tree_parked ask the same of the record above, and
-	// every word below reads facts of the issue itself, so an issue with no recorded root that
-	// a Dispatch link holds still reads dispatch_blocker, which is C1's order (the architect's
-	// ruling of 2026-11-12T07:28Z on dispatch://INFRA-3107).
+	// The tree-level words speak of the issue's tree root's own record, so they ask that the
+	// record is held: a root the pass's issues leave out is read by ReadTreeRoots into LineFacts.Roots,
+	// and one neither map holds is a root nothing records at all. Without this check the empty
+	// gate and the missing receipt would look like a design hold, held by a key no record holds,
+	// where C2 puts it under unclassified. Tree_closed and tree_parked make the same check above;
+	// the remaining issue-level words read facts of the issue itself, so an issue with no recorded
+	// root that a Dispatch link holds still reads dispatch_blocker (C1 of dispatch://INFRA-3107).
 	switch {
 	case recorded && root.AwaitingPerson():
 		return HeldRootAwaitingPerson, []string{issue.Tree}
@@ -396,8 +395,18 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	// the pass takes it back to the step its return takes (workflow's Walk.returnPlace).
 	case issue.Phase == phase.AwaitingChildren:
 		return HeldAwaitingChildren, openChildren(facts.Facts.StartedParentWaits[issue.Key])
-	case recorded && !facts.Facts.Gates[issue.Tree].Open():
-		return HeldDesignGate, []string{issue.Tree}
+	}
+	if recorded {
+		gate := facts.Facts.Gates[issue.Tree]
+		if !gate.DesignDone(root) {
+			if len(gate.Steps) == 0 {
+				return HeldDesignReport, []string{issue.Tree}
+			}
+			return HeldDesignGate, []string{issue.Tree}
+		}
+		if rootAwaitsDesignReport(issue) {
+			return HeldDesignReport, []string{issue.Tree}
+		}
 	}
 	if blockedBy := facts.Facts.Held[issue.Key]; len(blockedBy) > 0 {
 		return HeldDispatchBlocker, blockedBy

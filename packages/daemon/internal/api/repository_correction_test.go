@@ -53,7 +53,9 @@ func TestRepositoryCorrectionFollowsRerunChild(t *testing.T) {
 	if rerun.RepoChange != nil {
 		t.Fatalf("the waiting change after the rerun = %+v, want none: Legion serves the repository, so the correction applied it", rerun.RepoChange)
 	}
-	if rerun.Generation != 2 || rerun.Phase != phase.Planning {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning on the corrected repository", rerun)
+	completeChildRerunDesign(t, h, 6)
+	rerun = recordedChild(t, h, statusChild)
+	if rerun == nil || rerun.Generation != 2 || rerun.Phase != phase.Planning || rerun.Repo != "sjawhar/legion" {
+		t.Fatalf("the child's record after design completion = %#v, want its next run (generation 2) planning on the corrected repository", rerun)
 	}
 }

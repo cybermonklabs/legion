@@ -36,7 +36,7 @@ func TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords(t *testing.T
 		gates map[record.DesignStep]record.DesignGate
 		want  string
 	}{
-		{"a spec step that waits on the ancestor's approval request", nil,
+		{"a spec step that waits on the ancestor's approval request", specAlone,
 			map[record.DesignStep]record.DesignGate{record.DesignStepSpec: pending},
 			shut + " The spec step of LEGION-100 waits on the ancestor's approval request ask-90, which asks a person to approve version 5 of the primary document of LEGION-90."},
 		{"a spec step open on the ancestor's approval beside a criteria step with its reviewer",
@@ -52,7 +52,7 @@ func TestTheDesignGateWhyGivesAStepOnAnAncestorsApprovalItsOwnWords(t *testing.T
 			map[record.DesignStep]record.DesignGate{record.DesignStepSpec: open, record.DesignStepCriteria: criteria},
 			shut + " The spec step of LEGION-100 stands open on an ancestor's approval: a person's approval of the primary document of LEGION-90 stands for its version 5." +
 				" The criteria step of LEGION-100 waits for a person's approval of its Verification document at version 3."},
-		{"a spec step with no basis", nil, shutGate("LEGION-100"),
+		{"a spec step with no basis", specAlone, shutGate("LEGION-100"),
 			"The design gate of its tree stands shut: LEGION-100 waits for a person's approval of each gated step's document at its current version, and the daemon starts no issue of that tree until it opens."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,0 +1,5 @@
+kind: Changed
+body: The issue architect reports the completed design before Legion starts work. Giving a plan does not start a worker, and a fresh design after a reopen needs a new report. The state names the wait `design_report`. The daemon keeps work that already started and raises its API floor to entry `20261221082901`.
+time: 2026-12-21T11:04:41.570746621Z
+custom:
+    Issue: pr11595

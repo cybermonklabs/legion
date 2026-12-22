@@ -746,6 +746,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 			t.Fatalf("seed the root's gate: %v", err)
 		}
 	})
+	completeDesign(t, pool, admission, root)
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
 		Key: root, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {
 		t.Fatalf("approve the root's design: %v", err)
@@ -771,7 +772,9 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
-	assertWaiting(t, pool, nil)
+	if got := waitingLine(t, pool, testProject, admission.engine.GatedSteps()); len(got) != 0 {
+		t.Fatalf("waiting = %v, want none: the reopened root's legacy gate is not registered", got)
+	}
 }
 
 // No issue is both unstarted and unreported. Every issue Legion is waiting to start that its links
@@ -820,6 +823,7 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	}
 
 	assertBlocked("before the gate opens", held)
+	completeDesign(t, pool, admission, slotted)
 
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "approved", intake.DispatchArtifact{
 		Key: slotted, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 2, Actor: alice}, admission.engine, admission); err != nil {

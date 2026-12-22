@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1729,7 +1730,7 @@ func (r *keptRun) takeSlot(key string) error {
 		if err := r.records.PutSlot(r.ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return openTreeTx(r.ctx, tx, "LEGION", key)
+		return openTreeTx(ctx, tx, "LEGION", key)
 	})
 }
 
@@ -1737,12 +1738,12 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
+	if err := store.TransactScoped(r.ctx, r.pool, "close a tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
 		}
-		return treelifecycle.ConfirmCleanup(r.ctx, tx, "legion", key, lifecycle.Epoch)
+		return treelifecycle.ConfirmCleanup(ctx, tx, "legion", key, lifecycle.Epoch)
 	}); err != nil {
 		r.fatalf("close the tree lifecycle of %s: %v", key, err)
 	}
@@ -2029,10 +2030,9 @@ func (r *keptRun) adoptionTarget() *keptTree {
 
 // adoptQueued is a person making the second root a child of a live tree: admission's sweep of its
 // queue moves it into that tree with every record of its own (adoptQueuedRoots, workflow's
-// Engine.Adopt), where it never takes a tree of its own again. Its own architect starts with its
-// first phase, as every child's does (workflow's Engine.StartFirstPhase), but that architect is
-// told no kept decision (workflow.QueueCatchUp): from then on the decisions a person made on it
-// while it waited for its slot are owed to that tree's architect.
+// Engine.Adopt), where it never takes a tree of its own again. Its own architect starts before
+// its first worker but is told no kept decision (workflow.QueueCatchUp): from then on the decisions
+// a person made on it while it waited for its slot are owed to that tree's architect.
 func (r *keptRun) adoptQueued() {
 	target := r.adoptionTarget()
 	if target == nil {

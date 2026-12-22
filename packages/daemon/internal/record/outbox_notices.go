@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // Notice is a role-facing workflow observation. A phase-finished notice carries the finishing
@@ -224,6 +225,16 @@ type Notice struct {
 	// (validateOutboxPayload). The notice is delivered only while that run is open: a notice of a
 	// run that ended is stale, and the daemon's executor finishes it undelivered.
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
+	// A queued design-report request must not reach an architect after the root or launch changes.
+	DesignReportGeneration uint64 `json:"design_report_generation,omitempty"`
+	DesignReportLaunch     uint64 `json:"design_report_launch,omitempty"`
+	DesignReportSession    string `json:"design_report_session,omitempty"`
+	// A notice that began a wake may follow that session to its resumed launch.
+	DesignReportWaking bool `json:"design_report_waking,omitempty"`
+}
+
+func CanAskForDesignReport(state supervise.ClaimState, by supervise.SuspendSource) bool {
+	return supervise.HoldsRole(state, by) || (supervise.Claim{State: state, SuspendedBy: by}).ExitSuspended()
 }
 
 func (n Notice) RequiresFixedArchitectRecipient() bool {

@@ -21,6 +21,7 @@ Other inputs, the five checks of the run and teardown follow [lib/live-rig.sh](l
 
 The driver is `TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive` (`packages/daemon/internal/daemon/missed_turn_end_live_test.go`, `-tags e2e`).
 It seeds the issue as `first-message-phase.sh` does: the issue in implementing with a plan of an implementer, a tester and a reviewer step, the implementer's claim mid-launch with its task, its predecessor delivery, and an open pull request.
+The fixture records the issue's prior work start, since the implementer's phase is already open.
 The implementer's turn calls the real `legion` tool's `handoff_complete`, and a proxy in front of the daemon holds that call until the third step.
 The panes reach a model of the driver's own in front of the completion stand-in.
 It holds the answer to two turns of the tester until the driver lets each go: the turn the tester's first message opens, and the turn testing's task opens.

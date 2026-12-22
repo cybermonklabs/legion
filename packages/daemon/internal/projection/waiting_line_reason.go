@@ -18,6 +18,15 @@ import (
 // starts nothing from it until a decision is read.
 const waitingForRank = "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
 
+const waitingForDesignReport = "Its first worker waits for its architect's design report."
+
+func designReportLineReason(entry record.LineEntry) string {
+	if entry.Band == "" || entry.Band == record.BandAll {
+		return waitingForDesignReport
+	}
+	return waitingForDesignReport + " " + priorityPlaced(entry)
+}
+
 // unrankedLineReason is the reason for a member that Dispatch's last decision does not rank, in a
 // line where that decision ranks others: admission starts those, in its order, and this member
 // waits behind them until the next decision ranks it (record.LineFacts.RankRanked).
@@ -66,7 +75,10 @@ func waitingLineReason(entry record.LineEntry, partLength, returnedLength int) s
 		case record.LineAnswered:
 			came = "A person answered it, and its work came back"
 		case record.LineFirstPhase:
-			came = "Its design gate opened"
+			came = "Its tree's design is ready"
+			if !entry.Since.IsZero() {
+				came = "Its design gate opened"
+			}
 		case record.LineWaitingOnIssue:
 			var waits []string
 			if len(entry.Waits) > 0 {

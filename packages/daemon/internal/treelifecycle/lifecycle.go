@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -64,17 +64,6 @@ func (e staleEpochError) Error() string {
 }
 
 func (staleEpochError) Unwrap() error { return ErrEpochStale }
-
-// Serialize is the same global fact serializer intake.ApplyFact uses. Facts promote other trees
-// under one transaction, so a per-tree lock would introduce a cross-tree lock order.
-// Changes and checks of a lifecycle hold this lock before locking its row.
-// The lock is re-entrant in the transaction and is released with it.
-func Serialize(ctx context.Context, tx pgx.Tx) error {
-	if err := pg.TakeLock(ctx, tx, pg.KeyApplyFact); err != nil {
-		return fmt.Errorf("serialize tree lifecycle: %w", err)
-	}
-	return nil
-}
 
 func scan(row pgx.Row) (Lifecycle, error) {
 	var lifecycle Lifecycle
@@ -159,13 +148,15 @@ func (l Lifecycle) OpenUnderWorkflow() bool {
 
 // Open starts a fresh authorized lifetime or returns its current open epoch. It is called in the
 // admission fact transaction or before an explicit operator root is created; a cleanup reservation
-// is a named wait, never an implicit zero authority.
+// is a named wait, never an implicit zero authority. Like every lifecycle operation it runs under
+// the project barrier and the tree's key (treelock.RequireTrees): a transaction that holds neither
+// takes the barrier exclusive.
 func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Authority) (Lifecycle, error) {
 	if authority != AuthorityWorkflow && authority != AuthorityOperator {
 		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: invalid authority %q", tree, authority)
 	}
-	if err := Serialize(ctx, tx); err != nil {
-		return Lifecycle{}, err
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return Lifecycle{}, fmt.Errorf("open tree lifecycle %s: %w", tree, err)
 	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -200,10 +191,12 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 	return lifecycle, nil
 }
 
-// BindWork rejects absent, reserved and confirmed lifecycles before a runnable row commits, and
-// waits while a take-in of the issue is pending. The caller must hold Serialize before choosing
-// the tree to bind.
+// BindWork rejects absent, reserved and confirmed lifecycles and starts held or superseded by a
+// take-in. The caller must hold the project barrier (treelock) before choosing the tree to bind.
 func BindWork(ctx context.Context, tx pgx.Tx, project, tree, issue string) (uint64, error) {
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return 0, fmt.Errorf("bind work of tree %s: %w", tree, err)
+	}
 	if err := CheckTakeIn(ctx, tx, issue, tree); err != nil {
 		return 0, err
 	}
@@ -230,9 +223,6 @@ func CheckWork(ctx context.Context, tx pgx.Tx, project, tree, issue string, epoc
 	if epoch == 0 {
 		return fmt.Errorf("check work of tree %s: unbound lifecycle epoch", tree)
 	}
-	if err := Serialize(ctx, tx); err != nil {
-		return err
-	}
 	bound, err := BindWork(ctx, tx, project, tree, issue)
 	if err != nil {
 		return err
@@ -246,8 +236,8 @@ func CheckWork(ctx context.Context, tx pgx.Tx, project, tree, issue string, epoc
 // ReserveCleanup is the irreversible durable reservation. A retry returns the existing
 // unconfirmed reservation; a confirmed lifecycle cannot be selected by a delayed close.
 func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, authority Authority) (Lifecycle, error) {
-	if err := Serialize(ctx, tx); err != nil {
-		return Lifecycle{}, err
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return Lifecycle{}, fmt.Errorf("reserve tree cleanup %s: %w", tree, err)
 	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -273,7 +263,8 @@ func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, author
 	return lifecycle, nil
 }
 
-// CheckReservation proves the physical cleanup caller holds the current reservation epoch.
+// CheckReservation proves the physical cleanup caller holds the current reservation epoch. It takes
+// the barrier and the tree's key before the lifecycle row, as every lifecycle operation does.
 // The authority was checked when the reservation was taken; the epoch names it. A
 // reservation whose cleanup has confirmed answers ErrLifecycleClosed, and so does one whose tree
 // has since opened a later epoch: Open opens one only after the cleanup confirmed.
@@ -281,8 +272,8 @@ func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoc
 	if epoch == 0 {
 		return fmt.Errorf("check cleanup reservation of tree %s: unbound lifecycle epoch", tree)
 	}
-	if err := Serialize(ctx, tx); err != nil {
-		return err
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return fmt.Errorf("check cleanup reservation of tree %s: %w", tree, err)
 	}
 	lifecycle, err := read(ctx, tx, project, tree)
 	if err != nil {
@@ -300,8 +291,8 @@ func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoc
 // ConfirmCleanup records complete API-confirmed release. The next explicit root admission, not a
 // delayed claim or old outbox row, opens the following epoch.
 func ConfirmCleanup(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
-	if err := Serialize(ctx, tx); err != nil {
-		return err
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return fmt.Errorf("confirm tree cleanup %s: %w", tree, err)
 	}
 	tag, err := tx.Exec(ctx, `update tree_lifecycles set cleanup_confirmed_at = now(), updated_at = now()
 		where project = $1 and tree = $2 and epoch = $3 and cleanup_started = true and cleanup_confirmed_at is null`, project, tree, int64(epoch))

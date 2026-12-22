@@ -11,7 +11,7 @@ import (
 // answer, so it fails here rather than passing silently. What `why` does with those words is
 // stated by its sentence table (the projection's heldSentences), whose own test holds the table
 // to this answer.
-func TestTheHeldWordsThatTakeTheBlockedArmAreTheOnesTheLadderReadsBeforeTheLinks(t *testing.T) {
+func TestTheHeldWordsThatTakeTheBlockedArmAreTheOnesBeforeDispatchBlocker(t *testing.T) {
 	var before []HeldReason
 	for _, word := range HeldReasons {
 		if HeldBefore(word, HeldDispatchBlocker) {
@@ -19,7 +19,7 @@ func TestTheHeldWordsThatTakeTheBlockedArmAreTheOnesTheLadderReadsBeforeTheLinks
 		}
 	}
 	want := []HeldReason{HeldTakingIn, HeldAwaitingPlan, HeldRootMergeRead, HeldTreeClosed, HeldTreeParked, HeldLabelOff,
-		HeldAncestry, HeldRootAwaitingPerson, HeldAwaitingChildren, HeldDesignGate}
+		HeldAncestry, HeldRootAwaitingPerson, HeldAwaitingChildren, HeldDesignReport, HeldDesignGate}
 	if !slices.Equal(before, want) {
 		t.Errorf("the words HeldBefore reads before dispatch_blocker = %v, want %v", before, want)
 	}

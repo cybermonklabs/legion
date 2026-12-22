@@ -122,7 +122,7 @@ type startsRig struct {
 	clock   time.Time
 }
 
-func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGate) *startsRig {
+func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGate, reported ...string) *startsRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -146,6 +146,9 @@ func newStartsRig(t *testing.T, steps []record.DesignStep, gate *record.DesignGa
 		issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project = "acme/widgets", "main", "acme/widgets", "LEGION"
 		issue.Title, issue.Phase, issue.Generation, issue.Status = issue.Key, phase.Planning, 1, "in_progress"
 		putOutboxIssue(t, pool, records, issue)
+	}
+	for _, key := range reported {
+		r.recordWorkStart(key)
 	}
 	if gate != nil {
 		putOutboxGate(t, pool, records, *gate)
@@ -204,6 +207,31 @@ func (r *startsRig) execute(key string, start record.SuperviseRequest) error {
 }
 
 func (r *startsRig) spawns() int { return len(r.rt.CallsOf("Spawn")) }
+
+func (r *startsRig) recordWorkStart(key string) {
+	r.t.Helper()
+	seedDesignReport(r.t, r.pool, key, 1)
+}
+
+func TestTheFirstWorkerNeedsNoLegacyRegistrationWhereApprovalIsOff(t *testing.T) {
+	t.Parallel()
+	r := newStartsRig(t, nil, nil)
+	start := r.firstPhase(startsChild)
+	if err := r.execute(startsChild, start); !errors.Is(err, wait.ErrWaiting) || r.spawns() != 0 {
+		t.Fatalf("launch before the child's architect reported: %v, spawns: %d", err, r.spawns())
+	}
+	r.recordWorkStart(startsChild)
+	if err := r.execute(startsChild, start); !errors.Is(err, wait.ErrWaiting) || r.spawns() != 0 {
+		t.Fatalf("launch before the root's architect reported: %v, spawns: %d", err, r.spawns())
+	}
+	r.recordWorkStart(startsRoot)
+	if err := r.execute(startsChild, start); err != nil || r.spawns() != 1 {
+		t.Fatalf("launch with approved design not required: %v, spawns: %d", err, r.spawns())
+	}
+	if r.client.reads() != 0 {
+		t.Fatalf("approval off, but the worker launch read approval %d times", r.client.reads())
+	}
+}
 
 func (r *startsRig) seeds() []record.GateSeed {
 	r.t.Helper()
@@ -286,7 +314,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	t.Parallel()
 	steps := config.DesignGateRootIssues.Steps()
 	type kind struct {
-		name string
+		name     string
+		reported []string
 		// run makes the start of the kind ready on r and runs it once.
 		run func(r *startsRig) error
 		// acted says whether the start acted once it was let through.
@@ -294,8 +323,8 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	}
 	spawned := func(r *startsRig) bool { return r.spawns() == 1 }
 	kinds := []kind{
-		{name: "the root's first phase", run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
-		{name: "a child's first phase", run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
+		{name: "the root's first phase", reported: []string{startsRoot}, run: func(r *startsRig) error { return r.execute(startsRoot, r.firstPhase(startsRoot)) }, acted: spawned},
+		{name: "a child's first phase", reported: []string{startsChild}, run: func(r *startsRig) error { return r.execute(startsChild, r.firstPhase(startsChild)) }, acted: spawned},
 		{name: "a merger's start", run: func(r *startsRig) error { return r.execute(startsRoot, r.merger()) }, acted: spawned},
 		{name: "a held message to a released merger", run: func(r *startsRig) error {
 			r.merger()
@@ -313,7 +342,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	for _, k := range kinds {
 		t.Run(k.name+" acts once Dispatch shows the approval standing", func(t *testing.T) {
 			t.Parallel()
-			r := newStartsRig(t, steps, startsGate())
+			r := newStartsRig(t, steps, startsGate(), k.reported...)
 			err := k.run(r)
 			if err != nil && !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it let through", err)
@@ -324,7 +353,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 		t.Run(k.name+" waits while the approval does not stand, and seeds the step once", func(t *testing.T) {
 			t.Parallel()
-			r := newStartsRig(t, steps, startsGate())
+			r := newStartsRig(t, steps, startsGate(), k.reported...)
 			r.client.answers(startsNotStanding())
 			want := []record.GateSeed{{ArtifactID: startsDoc, Step: record.DesignStepSpec, Version: 4, Generation: 1}}
 			for try := 1; try <= 2; try++ {
@@ -345,7 +374,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 		})
 		t.Run(k.name+" waits on a closed record with no read", func(t *testing.T) {
 			t.Parallel()
-			r := newStartsRig(t, steps, closedGate())
+			r := newStartsRig(t, steps, closedGate(), k.reported...)
 			if err := k.run(r); !errors.Is(err, wait.ErrWaiting) {
 				t.Fatalf("the start = %v, want it held (wait.ErrWaiting)", err)
 			}
@@ -464,7 +493,7 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 	// document on the old root, so the step is logged and passed over, neither held nor seeded.
 	t.Run("an unflagged carried copy is passed over", func(t *testing.T) {
 		t.Parallel()
-		r := newStartsRig(t, steps, startsGate())
+		r := newStartsRig(t, steps, startsGate(), startsRoot)
 		old := startsNotStanding()
 		old.IssueKey = "LEGION-100"
 		r.client.answers(old)
@@ -566,7 +595,12 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, tc.steps, tc.gate)
 			r.client.answers(startsNotStanding())
-			if err := r.execute(startsRoot, r.firstPhase(startsRoot)); err != nil {
+			first := r.firstPhase(startsRoot)
+			if err := r.execute(startsRoot, first); !errors.Is(err, wait.ErrWaiting) || r.spawns() != 0 {
+				t.Fatalf("the first phase's start before its design report = %v, spawns = %d; want held with no spawn", err, r.spawns())
+			}
+			r.recordWorkStart(startsRoot)
+			if err := r.execute(startsRoot, first); err != nil {
 				t.Fatalf("the first phase's start = %v, want it run", err)
 			}
 			if err := r.execute(startsRoot, r.merger()); err != nil {

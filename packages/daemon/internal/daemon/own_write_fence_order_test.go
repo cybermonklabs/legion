@@ -283,6 +283,9 @@ func newFenceOrderRig(t *testing.T, accepting bool) *causalRig {
 	d, client, rootSeq := causalDispatch(t)
 	d.patch(mnwChild, map[string]any{"labels": []string{"legion"}})
 	r := newCausalRig(t, d, client, rootSeq, isolatedOutboxPool(t))
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RecordWorkStart(ctx, tx, mnwChild, 1, record.WorkStart{At: r.clock().Add(-time.Hour), Generation: 1})
+	})
 	if !accepting {
 		return r
 	}

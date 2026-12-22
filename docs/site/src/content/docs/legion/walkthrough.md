@@ -43,8 +43,9 @@ The Inbox opens the request in its reading column: the spec as the version to ap
 
 ## 4. The phases run
 
-After approval the daemon starts the issue's steps. On the default steps it starts the planner,
-then the implementer, which opens the pull request, then the tester and the reviewer. The issue's
+Once the issue's architect reports the design complete and any required approval is in place,
+the daemon starts the issue's steps. On the default steps it starts the planner, then the
+implementer, which opens the pull request, then the tester and the reviewer. The issue's
 status follows: `in_progress`, `testing`, `needs_review`, then `retro` once the reviewer has
 approved and the architect has accepted.
 

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -410,10 +411,8 @@ func TestReleaseAdoptsTheStateInfra214Reached(t *testing.T) {
 	a.assertTheArchitectsBacklogStands(adoptionChild)
 }
 
-// A labelled todo issue under a backlog child of the live tree, which the tree's architect has not
-// released, is recorded as a root of its own that waits for no slot (its preparation read the tree
-// above its unrecorded parent). One release of it runs it in the tree, planning under the open
-// gate, its parent recorded as the backlog child it sits under.
+// The labelled issue starts as a root of its own because its parent is not released. The wave
+// adopts it into the live tree, and its own architect's design report makes its first step eligible.
 func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 	const parent = "LEGION-169"
 	a := newAdoptionHarness(t, 2)
@@ -428,6 +427,7 @@ func TestReleaseAdoptsAHeldRootUnderAnUnreleasedChild(t *testing.T) {
 	if recorder := a.release(adoptionChild); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", adoptionChild, recorder.Code, recorder.Body)
 	}
+	reportChildDesignComplete(t, a.harness, adoptionTree, adoptionChild)
 	a.assertJoinedAndPlanning(adoptionChild, 2)
 	if got := a.record(adoptionChild); got.Parent == nil || *got.Parent != parent {
 		t.Fatalf("%s's parent = %v, want %s", adoptionChild, got.Parent, parent)
@@ -471,7 +471,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -480,7 +480,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -577,7 +577,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		a.recordIssue(queuedRoot(adoptable, "B"))
 		a.recordIssue(queuedRoot(unadoptable, "C"))
 		seed(a, func(tx pgx.Tx) error {
-			_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
+			_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
 			return err
 		})
 		a.shows(adoptable, "todo", adoptionTree, 2, true)
@@ -613,8 +613,8 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 // the adoption fact (enterTodoChild) would answer CHILD_IN_OTHER_TREE had the adoption not
 // already moved it. That is what this proves — the adoption's write lands before that read — and
 // with it the rest of C4 of dispatch://INFRA-3107 end to end: the member joins the live tree at
-// the generation it had raised by one, on the repository it was recorded with, a root of none,
-// and the open gate starts it planning at the slot that stands free.
+// the generation it had raised by one, on its original repository. Its own architect can then
+// complete its design and start it in the live tree.
 func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	const closed, member = "LEGION-500", "LEGION-501"
 	a := newAdoptionHarness(t, 2)
@@ -634,12 +634,12 @@ func TestReleaseOfAClosedTreesMemberIsAcceptedWhole(t *testing.T) {
 	}
 	var response WaveReleaseResponse
 	decodeInto(t, recorder, &response)
-	// The release accepts the whole wave. The new line needs a rank decision before
-	// its member starts, which the harness supplies after the response is written.
+	// The member has never started work and its architect has not completed its design.
 	want := WaveReleaseResponse{Released: []string{member}, Started: []string{}, Held: []HeldChild{}}
 	if !reflect.DeepEqual(response, want) {
 		t.Fatalf("release answer = %#v, want %#v: the whole wave is accepted", response, want)
 	}
+	reportChildDesignComplete(t, a.harness, adoptionTree, member)
 	a.assertJoinedAndPlanning(member, 4)
 	got := a.record(member)
 	if got.Repo != "sjawhar/legion" || got.DefaultBranch != "main" || got.GitHubRepo != "sjawhar/legion" {
@@ -923,6 +923,11 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	a.recordIssue(record.Issue{Key: open, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: open,
 		Parent: record.ParentOf(parked), Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B2", LastDispatchSeq: 1})
 	if err := store.Transact(ctx, a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		for _, key := range []string{member, sibling, open} {
+			if err := a.records.RecordWorkStart(ctx, tx, key, 1, record.WorkStart{At: lingered}); err != nil {
+				return err
+			}
+		}
 		if _, err := a.records.PutMergeSnapshot(ctx, tx, member, merge); err != nil {
 			return err
 		}
@@ -933,7 +938,7 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		return a.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: open, Repo: "acme/widgets", Number: openPR,
 			Branch: claim.IssueBranch(open), Base: "main", HeadSHA: strings.Repeat("4", 40), Failing: []string{}})
 	}); err != nil {
-		t.Fatalf("seed the merged and the open pull request: %v", err)
+		t.Fatalf("seed prior work and the merged and open pull requests: %v", err)
 	}
 	pullRows := func(key string) int {
 		t.Helper()
@@ -968,6 +973,10 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		a.shows(key, status, adoptionTree, 2, false)
 	}
 
+	original := a.record(member).WorkStart
+	if original == nil {
+		t.Fatal("the merged member has no receipt before the release")
+	}
 	if recorder := a.release(member, sibling, open); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s, %s and %s = %d %s, want released", member, sibling, open, recorder.Code, recorder.Body)
 	}
@@ -977,6 +986,9 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 	got := a.record(member)
 	if got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 3 || got.Phase != phase.Planning {
 		t.Fatalf("%s after the release = %#v, want its next change 3 planning in the tree of %s", member, got, adoptionTree)
+	}
+	if got.WorkStart == nil || *got.WorkStart != *original {
+		t.Fatalf("receipt after adopting %s into its next change = %+v, want the original receipt %+v", member, got.WorkStart, original)
 	}
 	keepsMerge("after the release", got)
 	if got.NextChangeFollows != mergedPR || got.NextChangeFollowsRepo != merge.Repo {
@@ -998,9 +1010,12 @@ func TestReleaseOfAMergedParkedMemberStartsANextChangeThatFollowsItsMerge(t *tes
 		t.Fatalf("%s's open request = %+v, want the architect's release request, carried by change 3", member, request)
 	}
 
-	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 || got.Phase != phase.Planning {
-		t.Fatalf("%s after the release = %#v, want it rerun as today at generation 3, planning, with no next change and no merge", sibling, got)
+	if got := a.record(sibling); got.Tree != adoptionTree || got.Generation != 3 || got.NextChange != 0 || got.Merge.Number != 0 ||
+		got.Phase != phase.Admitted || got.WorkStart != nil {
+		t.Fatalf("%s after the release = %#v, want it admitted at generation 3 without a design report, a next change or a merge", sibling, got)
 	}
+	reportChildDesignComplete(t, a.harness, adoptionTree, sibling)
+	a.assertJoinedAndPlanning(sibling, 3)
 	if n := pullRows(sibling); n != 0 {
 		t.Fatalf("%s holds %d pull request rows after the release, want none: no pull request was ever its own", sibling, n)
 	}
@@ -1082,6 +1097,9 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	}
 	// The member's own architect gave version 1 in the parked tree. The record stands at its planner step.
 	if err := store.Transact(context.Background(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := a.records.RecordWorkStart(ctx, tx, member, 2, record.WorkStart{At: lingered}); err != nil {
+			return err
+		}
 		v := record.PlanVersion{Issue: member, Generation: 2, Version: 1, ArtifactID: memberDoc, Source: record.PlanSourceOwner,
 			GivenBy: own, GivenAt: time.Now().Add(-2 * time.Hour)}
 		task := record.PlanTask{Issue: member, Generation: 2, Task: "a", PlanVersion: 1, BlockText: "Version one.", State: record.TaskWaiting}
@@ -1099,7 +1117,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		running, _ := stored.TaskOf("a")
 		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
-		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
+		t.Fatalf("seed the member's work on its own architect's plan: %v", err)
 	}
 	block := func(text string) dispatch.DocumentBlock {
 		return dispatch.DocumentBlock{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "planner implementer reviewer"}, Text: text}
@@ -1180,8 +1198,7 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	if recorder := a.release(member); recorder.Code != http.StatusOK {
 		t.Fatalf("release of %s = %d %s, want released", member, recorder.Code, recorder.Body)
 	}
-	// The adoption parks it at done at generation 3, and the release's todo runs it again at 4,
-	// where a slot stands free and the gate is open, so its first step starts in the release.
+	reportChildDesignComplete(t, a.harness, adoptionTree, member)
 	a.assertJoinedAndPlanning(member, 4)
 	stored := a.planAt(member, 4)
 	if stored == nil || stored.Version.ArtifactID != memberDoc || stored.Version.Version != 2 || stored.Version.GivenBy != a.architect.token {
@@ -1271,6 +1288,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		if release := a.release(member); release.Code != http.StatusOK {
 			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
 		}
+		reportChildDesignComplete(t, a.harness, adoptionTree, member)
 		runs(t, a, 3, doc, 2)
 	})
 
@@ -1307,6 +1325,11 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 	t.Run("an earlier owner's version at generation 0 is set aside, and the first step runs the release's plan", func(t *testing.T) {
 		a := newAdoptionHarness(t, 2)
 		parkedTree(t, a, phase.Planning, 2, "in_progress", "in_progress")
+		if err := store.Transact(t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return a.records.RecordWorkStart(ctx, tx, member, 2, record.WorkStart{At: time.Now().UTC()})
+		}); err != nil {
+			t.Fatalf("seed prior work for %s: %v", member, err)
+		}
 		a.statuses.givePlan(doc, 2, taskBlock(plan.DefaultTask, "planner implementer reviewer"))
 		parkedArchitect, err := claim.NewToken(project, parked, claim.RoleArchitect)
 		if err != nil {
@@ -1319,6 +1342,7 @@ func TestAPlanGivenBeforeAReleaseWaitsWhereTheReleaseRunsAFirstStep(t *testing.T
 		if release := a.release(member); release.Code != http.StatusOK {
 			t.Fatalf("release of %s = %d %s, want released", member, release.Code, release.Body)
 		}
+		reportChildDesignComplete(t, a.harness, adoptionTree, member)
 		runs(t, a, 4, doc, 2)
 	})
 

@@ -1,0 +1,30 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addValues": {
+        "admission.held.*.reason": [
+          "design_report"
+        ]
+      }
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/handoff/complete",
+      "addFieldPaths": [
+        "designComplete"
+      ]
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "admission.held.*.reason",
+      "values": [
+        "design_report"
+      ]
+    }
+  ]
+}

@@ -332,60 +332,14 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return nil
 }
 
-// StartFirstPhase starts the first phase of one issue the waiting line has just given a slot to.
-// For a child it also starts the child's own architect, which owns the child while it holds its
-// role, and tells the architect above the child that it started (ChildStartedNotice). It is the
-// half of the old gate-opening behaviour that needs a slot, and it is deliberately the only half
-// here.
+// StartFirstPhase starts the first phase after admission gives the issue a slot. For a
+// child it tells the architect above it which phase started and which blockers it waited
+// for, in Dispatch order. It sends no start notice if the first step instead leaves
+// the issue held, for example because its role cannot run (Walk.lostAt).
 //
-// It is the one place a child's first phase starts the child's architect (a later phase start
-// starts a failed one again, reviveArchitect), because every door into a child's run — an
-// architect's release_children or rerun_child, a person's todo under a live tree, the close of the
-// last issue a child waited on — reaches the child's first phase only here. A start in each door
-// would start an architect for a child that then waits at admitted for a slot, and build a pod
-// for it. The start is the plain one (gateOpened's), with no task: the architect's catch-up at
-// its launch's ready tells it the child and every issue under it (claimReady). Starting a claim
-// that already exists resumes its session, so a child that comes back — a rerun, a person's move
-// back to todo — gets the architect that worked it before (in a new session once supervise's
-// Machine.forgetSession has dropped the old one). A root's architect is admission's, started
-// when its tree was admitted, so a root's first phase starts no architect.
-//
-// It replaces the two doors that used to start a first phase themselves, the gate's opening
-// (advanceAdmittedTree) and a child's release (enterChild), which are gone. Neither could stay:
-// an issue that started at its gate's opening would be in a worker phase with no slot, and would
-// then join the line's first part by the moment its gate opened rather than by its tree root's
-// Dispatch rank, so a tree that keeps filing children would take the slots a higher-ranked root
-// is waiting for. An issue that has not started waits at admitted in the line's second part,
-// which is ordered by that rank, and this is where it starts.
-//
-// Choosing the issues — a member of a live tree, standing where enterChild left it
-// (phase.Admitted) with its tree's design gate open and no unfinished Dispatch issue of its own
-// — happens outside the cap loop, once per admission pass, over the facts that pass already read
-// (record.Waiting and the mirror rows admission loads beside it). That selection needs no slot
-// and costs nothing, so a pass that stops at a held candidate still makes it, and the state's
-// `blocked` still reports exactly what the deciders decided.
-//
-// The start itself, the child's architect's start, its log line and the notice all say that the
-// issue starts its first step, so all of them wait for the slot and travel together: told for an
-// issue that got no slot, the notice would tell the architect above the child that a child began
-// work it has not begun, and the architect would run for a child that does none. A pass that stops
-// at a held candidate therefore withholds the starts and the notice of them alike, which is the
-// honest set. The notice names the phase the move reached (phaseNow), the first step of the child's
-// plan, which is planning only on today's default steps.
-//
-// waited is every issue the mirror row still names, in Dispatch's own order, all of them done by
-// now — or empty, when the issue named none or someone took its blocked-by links off while it
-// waited, which the notice's reason says instead. A child's move out of admitted tells nobody
-// (noticeFor), so this child-status is the one notice of its start. A tree's own root gets no
-// notice here: the architect this would tell is the root's own, which the phase-finished of the
-// move out of admitted already tells (noticeFor).
-//
-// A first step no role may start (Walk.lostAt) starts nothing: the move into
-// it (startReady) stops the task where it stands, at admitted, and holds the issue where no other
-// task of it runs (stopLostRole), whose owner the task-stopped notice tells. So a held issue is
-// told no start and logs none here, a root as well as a child. The start of a child's own
-// architect, which the gate's opening queues before the move (gateOpened), stays: that architect
-// owns the stopped child, and its next version of the plan starts the task again.
+// A child that reported its design already has its architect and branch from
+// PrepareChildDesign. A child that can proceed on a carried start mark queues those
+// before its worker instead. A root's architect starts at tree admission.
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
@@ -411,43 +365,22 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-// gateOpened moves an admitted member of a tree whose gate is open into the first step of its
-// plan, behind a row creating its branch (record.IssueBranch): its first worker's start waits for
-// that row, so no worker's push is the one that creates the branch. A member whose earlier row a
-// linger dropped, or one admitted before the daemon queued such rows, gets its row here. The plan
-// is settled first (planFirstStep). issue stands at admitted: it is a member the waiting line
-// offers its first step (record.LineFirstPhase). Whatever the plan's count of tasks, each task
-// whose needs are done starts at its first step (startReady), which writes the plan node after the
-// first task's status and tells the architect the gate's opening once, after that task's start
-// (noticeFor). The gate's opening is the move out of admitted (Table's one row of
-// TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
-// opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
-// which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
-// needs, its generation's own or one carried from an earlier
-// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
-// architect registers ends the hold.
-//
-// A child's own architect starts between the branch row and the first worker's start
-// (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
-// slot mark and a task only while the open next change carries a request (requestedTask), so it
-// waits for the branch row as every start of the issue does and for no slot. It is queued before
-// the first worker's start because the outbox runs an issue's starts one at a time, oldest first,
-// so the architect's claim exists by that worker's launch. That is the order the outbox tries, not
-// one it holds to: a start that fails and backs off holds back none of the rows behind it.
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if err := e.planFirstStep(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
-		return err
-	}
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	reportedCurrentDesign := issue.WorkStart.ReportedByArchitect() && issue.WorkStart.Generation == issue.Generation
+	switch {
+	case claim.IsTreeRoot(issue.Key, issue.Tree):
+		if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
+			return err
+		}
+	case !reportedCurrentDesign:
 		start, err := e.childArchitectStart(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
+		if err := e.queueIssueBranchAndArchitect(ctx, tx, issue, start); err != nil {
 			return err
 		}
 	}
@@ -464,7 +397,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err
 	}
-	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the design gate opened")
+	return e.startReady(ctx, tx, issue, stored, TriggerGateOpened, "the issue is ready for its first step")
 }
 
 // stopLostRole stops s's task, whose step at lost no role may start (Walk.lostAt): its role is one

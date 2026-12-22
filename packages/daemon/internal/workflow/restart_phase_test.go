@@ -43,7 +43,12 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 			}
 			entry := before[0].Entry
 
+			var logged bytes.Buffer
+			engine.log = slog.New(slog.NewTextHandler(&logged, nil))
 			result := applyFacts(t, pool, engine)("operator-retry", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, FreshSession: fresh})
+			if line := logged.String(); strings.Contains(line, "workflow: a held phase is released") {
+				t.Errorf("the retry of a running step logged a hold release: %s", line)
+			}
 
 			if result.Refusal != nil {
 				t.Fatalf("the operator's retry was refused: %+v", result.Refusal)
@@ -74,6 +79,9 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 		t.Fatalf("the refused retry started the tester %+v, want nothing", starts)
+	}
+	if at := storedIssue(t, pool, root.Key).Phase; at != phase.Implementing {
+		t.Fatalf("the refused retry left %s in %s, want implementing", root.Key, at)
 	}
 }
 

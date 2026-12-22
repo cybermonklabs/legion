@@ -622,10 +622,10 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // ran, so it goes back the way a task that was never stopped goes into its first step: it waits at
 // no act again with its stop's reason gone (moveTask), the hold is cleared, and the issue stands
 // where its tasks put it (putScope): for a task alone, admitted, where the hold is from, since no
-// stop holds a root that waits on a person (stopRefusal). Nothing starts here: the design gate, the
-// waiting line and admission decide when the first step starts (StartFirstPhase), and no count is
-// raised, since no run of the task ended. Admitted has no Dispatch status of its own
-// (PhaseStatus), so none is written. The issue leaves held, which is a movement (the rule in
+// stop holds a root that waits on a person (stopRefusal). Nothing starts here: admission waits
+// for the design report and the other requirements of the line before it starts the first step
+// (StartFirstPhase), and no count is raised, since no run of the task ended. Admitted has no Dispatch
+// status of its own (PhaseStatus), so none is written. The issue leaves held, which is a movement (the rule in
 // dispatchIssue). The act is task_released, which the log line names.
 func (e *Engine) waitForFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, reason string) error {
 	written, err := e.waitAtNoAct(ctx, tx, &s, "")

@@ -114,8 +114,7 @@ func TestLeftSessionClaimsLive(t *testing.T) {
 
 // newLeftSessionClaimsLive starts the listener on the script's broker, then Dispatch on that broker
 // with ENVOY_URL at the listener, and boots the daemon on the rig with a cap of three, one slot for
-// each step's root. The design gate is off, as the blockers proof runs it, so a root's architect's
-// own registration of its design opens its tree and starts its planning.
+// each step's root. The design gate is off so planning does not need a person's approval.
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -330,7 +329,7 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	r.note("read back: for %s Dispatch still shows the claim of %s, its events hold no issue.released, and dispatch read --issue %s prints %q",
 		liveSettle, holder, root.Key, line)
 
-	entry, found := claimLeftEntry()
+	entry, found := leftClaimsContractEntry(leftClaimsEntrySlug)
 	if !found {
 		r.fails("served-at-the-entry", "this build registers no contract entry %s; it registers %+v", leftClaimsEntrySlug, api.NumberedEntries())
 	}
@@ -355,11 +354,8 @@ func leftClaimsSession(root, name string) string {
 	return "ses-" + strings.ToLower(root) + "-" + name
 }
 
-// rootInPlanning hands root, which a session created and labelled, to Legion as the person's todo,
-// waits for it to take a slot and for its architect's launch, brings that architect up on session
-// (bringUp), and has the architect register root's primary document as its design, as its tool
-// does, which with the gate off opens the tree and starts its planning. It answers the architect's
-// claim token.
+// rootInPlanning admits root via the person's todo, registers the architect on session, and
+// reports its design complete as that architect. It returns the architect's claim token.
 func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string) claim.Token {
 	t := r.t
 	t.Helper()
@@ -370,12 +366,21 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	secret := r.bringUp(lastLaunch(t, r.rt, architect), session)
 	awaitDispatchStatus(t, r.baseURL, root.Key, "in_progress")
 	grant := sessionGrants(t, r.d, session, secret, root.Key)
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+	// The negative control runs this driver inside the older daemon's source tree.
+	if _, hasWorkStart := leftClaimsContractEntry("work-start"); hasWorkStart {
+		status, answer := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": grant(), "designComplete": true, "summary": "Design complete.",
+			"report": `{"summary":"Use the issue plan."}`,
+		}, false)
+		if status != http.StatusOK {
+			t.Fatalf("the architect's design report for %s = %d; body %s", root.Key, status, answer)
+		}
+	} else if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
 		GrantID: grant(), Issue: root.Key, ArtifactID: root.PrimaryArtifactID, Version: 1,
 	}, false); status != http.StatusOK {
 		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", root.Key, status, answer)
 	}
-	settled(t, r.d, "start the planning of "+root.Key+" once its architect registered its design", func(s api.State) bool {
+	settled(t, r.d, "start the planning of "+root.Key, func(s api.State) bool {
 		return s.Issues[root.Key].Phase == phase.Planning
 	})
 	r.note("%s is in planning with a slot; its architect's claim %s is registered as session %s", root.Key, architect, session)
@@ -698,11 +703,10 @@ func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[s
 	return left, fmt.Sprintf("200, claimLeft %s", served), true
 }
 
-// claimLeftEntry is the claim-left contract entry with the number the build the driver runs in
-// gives it, and whether that build registers one at all.
-func claimLeftEntry() (api.NumberedEntry, bool) {
+// Look up a contract by slug because its number depends on the build.
+func leftClaimsContractEntry(slug string) (api.NumberedEntry, bool) {
 	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == leftClaimsEntrySlug {
+		if entry.Slug == slug {
 			return entry, true
 		}
 	}

@@ -40,6 +40,7 @@ func TestTheWaitingLineRunsReturnsFirstThenTheBoardsRank(t *testing.T) {
 		// it holds no slot, and it is no root that never ran.
 		lineIssue("LEGION-50", "LEGION-50", "todo", phase.Accepting, "B"),
 	}
+	issues[0].WorkStart = &record.WorkStartMark{At: opened}
 	facts := record.LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{
 			"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow},
@@ -106,6 +107,7 @@ func TestTheWaitingLineLeavesOutAnIssueABlockerHolds(t *testing.T) {
 		lineIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"),
 		lineIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"),
 	}
+	issues[0].WorkStart = &record.WorkStartMark{At: fixedNow}
 	approved := 1
 	facts := record.LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},

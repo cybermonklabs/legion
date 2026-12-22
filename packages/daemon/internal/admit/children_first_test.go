@@ -1,14 +1,19 @@
 package admit
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,9 +52,10 @@ func cfTree(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return quiet(t, cap)
 }
 
-// openGate applies a person's approval of the root's spec, the fact that opens its design gate.
+// openGate completes the root's design and applies the legacy gate's approval.
 func openGate(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
+	completeDesign(t, pool, admission, cfRoot)
 	applyFact(t, pool, admission, id, intake.DispatchArtifact{Key: cfRoot, ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 }
@@ -130,10 +136,11 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 
-	// The architect's design-approved turn releases the wave. Each child takes a slot of its own
-	// and starts planning; the root still waits, and is told nothing more.
+	// Each child takes a slot of its own. Its owner completes design before its first worker starts.
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
 	releaseChild(t, pool, admission, "release-second", cfSecond, cfRoot, 6)
+	completeDesign(t, pool, admission, cfFirst)
+	completeDesign(t, pool, admission, cfSecond)
 	for _, key := range []string{cfFirst, cfSecond} {
 		if got := issue(t, pool, key); got.Phase != phase.Planning || got.Tree != cfRoot {
 			t.Fatalf("%s after its release = %#v, want it planning in %s's tree", key, got, cfRoot)
@@ -158,6 +165,64 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
+func TestARootWithDesignApprovalOffYieldsItsSlotToItsOpenChild(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, slog.New(slog.NewJSONHandler(&logged, nil)))
+	applyMirrored(t, pool, admission, "root-todo", intake.DispatchIssue{Key: cfRoot, ResolvedRepo: "acme/widgets", Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: cfRoot, Rank: "A", HandedOver: handed}, admission.engine)
+	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 2)
+	if child := issue(t, pool, cfFirst); child.Tree != cfRoot || child.Status != "todo" || child.Phase != phase.Admitted || child.WorkStart != nil {
+		t.Fatalf("released child = %s in %s, phase %s, design report %+v; want todo in %s at admitted without a report",
+			child.Status, child.Tree, child.Phase, child.WorkStart, cfRoot)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+	assertHeld(t, pool, admission, "design_report", cfFirst)
+	logged.Reset()
+
+	completeDesignBeforePass(t, pool, admission, cfRoot)
+	seedFixtureRank(t, pool, admission)
+	tick(t, pool, admission, "root-reported")
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Errorf("root starts after its design report with %s still open = %+v, want only its original architect", cfFirst, starts)
+	}
+	assertSlots(t, pool, nil)
+	if starts := startsOf(t, pool, cfFirst); len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("child starts before its design report = %+v, want only its architect without a slot", starts)
+	}
+	state := pnState(t, pool, admission)
+	line := state.Issues[cfFirst].WaitingLine
+	if line == nil || !strings.Contains(line.Reason, "Its first worker waits for its architect's design report.") {
+		t.Errorf("the child's waiting line = %+v, want the first worker's design-report wait", line)
+	}
+	passes, _ := passRecords(t, &logged)
+	if !slices.ContainsFunc(passes, func(pass passRecord) bool {
+		return slices.ContainsFunc(pass.Passed, func(entry record.SlotPassed) bool {
+			return entry.Issue == cfFirst && entry.Reason == "design_report"
+		})
+	}) {
+		t.Errorf("slot passes = %+v, want %s passed over for design_report", passes, cfFirst)
+	}
+
+	completeDesign(t, pool, admission, cfFirst)
+	if starts := startsOf(t, pool, cfFirst); len(starts) != 2 || starts[0].role != claim.RoleArchitect ||
+		starts[1].role != claim.RolePlanner || !starts[1].needsSlot {
+		t.Fatalf("child starts after its design report = %+v, want its architect followed by one slot-bound planner", starts)
+	}
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+		t.Fatalf("root starts while the child works = %+v, want only its original architect", starts)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfFirst, Index: 0, AdmittedAt: fixedNow}})
+
+	moveChild(t, pool, admission, "park-first", cfFirst, cfRoot, "backlog", 3)
+	if starts := startsOf(t, pool, cfRoot); len(starts) != 2 || starts[0].role != claim.RoleArchitect ||
+		starts[1].role != claim.RolePlanner || !starts[1].needsSlot {
+		t.Fatalf("root starts after the child leaves = %+v, want its architect followed by one slot-bound planner", starts)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
+}
+
 // A5. A parent below the root waits for its own child exactly as the root does: the released
 // child of the root starts, and its own unreleased child holds its first phase while the root's
 // wait on it goes on.
@@ -171,6 +236,7 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 
 	openGate(t, pool, admission, "gate-approved")
 	releaseChild(t, pool, admission, "release-first", cfFirst, cfRoot, 5)
+	completeDesign(t, pool, admission, cfFirst)
 
 	if got := issue(t, pool, cfFirst); got.Phase != phase.Admitted {
 		t.Fatalf("the released child with an open child of its own = %#v, want it held at admitted", got)
@@ -258,9 +324,7 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	}
 }
 
-// A5. A root with no Dispatch children at all starts planning at its gate's opening, on the slot
-// it holds, which is the control for every wait above.
-func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
+func TestARootWithNoChildrenStartsPlanningAfterDesignAndGateApproval(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
@@ -273,6 +337,63 @@ func TestARootWithNoChildrenStartsPlanningAtItsGatesOpening(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 	if told := childrenFirstNotices(t, pool, cfRoot); len(told) != 0 {
 		t.Fatalf("children-first notices = %+v, want none: nothing hangs under it", told)
+	}
+}
+
+func TestTheRootArchitectIsAskedForItsDesignReportOnceAfterTheGateOpens(t *testing.T) {
+	t.Parallel()
+	const noticeKind = "design-report-needed"
+	for _, gate := range []config.DesignGate{config.DesignGateRootIssues, config.DesignGateOff} {
+		t.Run(string(gate), func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := newAdmissionWithGate(t, 2, gate, nil)
+			const reported = "LEGION-4"
+			for _, key := range []string{cfRoot, reported} {
+				seedSlotted(t, pool, key, key)
+				seedGate(t, pool, record.DesignGate{Issue: key, ArtifactID: "spec-" + key,
+					LatestVersion: 1, ApprovedVersion: new(1)})
+				seedArchitectSession(t, pool, key, "ses-"+key)
+			}
+			completeDesignBeforePass(t, pool, admission, reported)
+
+			tick(t, pool, admission, "first-pass")
+			tick(t, pool, admission, "second-pass")
+			told := gateNotices(t, pool, cfRoot, noticeKind)
+			if len(told) != 1 {
+				t.Errorf("the outbox holds %d design-report notices after two passes, want one", len(told))
+			} else {
+				if told[0].Role != claim.RoleArchitect || told[0].DesignReportGeneration != 1 ||
+					told[0].DesignReportLaunch != 1 || told[0].DesignReportSession != "ses-"+cfRoot {
+					t.Errorf("the report notice = %+v, want the root architect's first launch and session", told[0])
+				}
+				for _, want := range []string{cfRoot, "gate", "open", "handoff_complete", "design_complete: true", "summary", "JSON report"} {
+					if !strings.Contains(told[0].Reason, want) {
+						t.Errorf("the report notice %q does not name %q", told[0].Reason, want)
+					}
+				}
+			}
+			if notices := gateNotices(t, pool, reported, noticeKind); len(notices) != 0 {
+				t.Errorf("the root with a receipt was asked to report: %+v", notices)
+			}
+			if starts := startsOf(t, pool, cfRoot); len(starts) != 0 {
+				t.Fatalf("the root started work before reporting its design: %+v", starts)
+			}
+
+			if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = $2`, cfRoot, noticeKind); err != nil {
+				t.Fatalf("remove the notice as delivery does: %v", err)
+			}
+			tick(t, pool, admission, "pass-after-delivery")
+			if notices := gateNotices(t, pool, cfRoot, noticeKind); len(notices) != 0 {
+				t.Errorf("another notice arrived after delivery: %+v", notices)
+			}
+
+			completion := designCompletion(t, testProject, cfRoot, 1)
+			applyOwnersCall(t, pool, admission, "design-reported", completion)
+			starts := startsOf(t, pool, cfRoot)
+			if len(starts) != 1 || starts[0].role != claim.RolePlanner || !strings.Contains(starts[0].task, completion.Start.Report) {
+				t.Fatalf("after its design report the root queued %+v, want one planner with the report", starts)
+			}
+		})
 	}
 }
 

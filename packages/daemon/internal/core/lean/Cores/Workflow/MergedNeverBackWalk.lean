@@ -1419,7 +1419,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   return .yield (acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                    body := row.report } ended worked))
+                    body := row.report, record := row.record } ended worked))
 
 theorem MergedNeverBack.settlePass_eq (st : Stepping) :
     settlePass st = if (!st.s.attests || st.s.lingers) = true then st

@@ -1,12 +1,10 @@
 //go:build e2e
 
-// The live proof's driver for INFRA-252: a labelled root still queued in admission, which a person
-// then makes a child of a live tree, joins that tree and runs there, rather than running as a tree
-// of its own. Its first phase waits for a slot of its own, as every issue the daemon starts does
-// (INFRA-980), and its own architect starts with that phase, as every child's does (INFRA-3915).
-// The live tree's root holds no slot while a Dispatch child of it is open and takes one again once
-// none is (dispatch://INFRA-3320 R9, R11, R12), so the child admission's sweep adopts runs on the
-// slot its joining frees, and each child a release adopts waits in the line for a slot of its own.
+// The proof drives a queued root's adoption into a live tree. After adoption, its architect
+// works the design before its first worker can start. The design does not take a slot, so a
+// full cap holds the first worker without holding the architect.
+// The live root gives up its slot while its child is open, so the first adopted child can use
+// that slot. Later releases compete for slots their predecessors give back.
 // Admission's sweep adopts it once its recorded parent is in the live tree
 // (admit's adoptQueuedRoots); an architect's release_children adopts it from the Dispatch chain it
 // reads, from todo, from backlog, and from the state INFRA-214 reached, before it answers
@@ -44,8 +42,8 @@
 // listener is the package's noticeListener. GitHub is childAdoptionGitHub, which knows each
 // repository's default branch and takes each issue branch the workflow creates. No agent runs:
 // every claim is launched by the package's fake runtime, which provisions each claim's workspace in
-// its own pod (fake.Runtime.InPod), so no host clone is made; the tree's architect is brought to
-// ready over the daemon's own worker stream and HTTP routes. The live tree, the slots a second and
+// its own pod (fake.Runtime.InPod), so no host clone is made. The driver plays the architects
+// over the worker stream and HTTP routes. The live tree, the slots a second and
 // a third tree hold, step 7's parked root, step 9's run of a root of its own, step 10's parked
 // member and step 11's other tree are seeded through the store, as every daemon test seeds its
 // fixture; every issue the change acts on is recorded by the daemon from its own envelopes.
@@ -73,6 +71,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -108,9 +107,8 @@ type childAdoptionLive struct {
 	liveProof
 	rt    *fake.Runtime
 	built *built
-	// tree is the live tree's root, T, whose design gate is approved, so a todo child that joins
-	// it starts planning once it has a slot; T holds a slot while no child of it is open and none
-	// while one is (dispatch://INFRA-3320 R9, R11). filler, X, is a second tree holding a slot
+	// T has an approved gate. Its children still need their own design reports and worker slots.
+	// T holds a slot while no child of it is open. Filler, X, is a second tree holding a slot
 	// until step 5 parks it, and spare, Y, a third holding the last slot until step 2 parks it.
 	tree, filler, spare string
 	// architect is T's architect session, registered once over the daemon's own routes.
@@ -158,7 +156,7 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	r.d = startDaemonLogging(t, r.cfg, o, r.log())
-	r.architect = r.registerArchitect()
+	r.architect = r.registerArchitect(r.tree)
 	return r
 }
 
@@ -245,24 +243,25 @@ func (r *childAdoptionLive) seedTrees() {
 	writePrompt(t, r.cfg, architect)
 }
 
-// childAdoptionArchitect is T's architect session as its agent holds it: the session its
-// registration named and the capability secret the registration returned, which buys its grants.
+// The grant must name the issue whose architect registered the session, not always the tree root.
 type childAdoptionArchitect struct {
+	issue   string
 	session string
 	secret  string
+	sh      *shim
 }
 
-// registerArchitect brings T's relaunched architect claim to ready, as its pane's shim and its
-// agent do: it waits for the launch, dials the worker stream with the launch's boot token,
-// registers the session and reports it ready.
-func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
+func (r *childAdoptionLive) registerArchitect(issue string) *childAdoptionArchitect {
 	t := r.t
 	t.Helper()
-	token := r.token(r.tree, claim.RoleArchitect)
+	token := r.token(issue, claim.RoleArchitect)
 	testwait.Eventually(t, "the launch of "+string(token), func() bool { return r.launched(token) })
 	launch := lastLaunch(t, r.rt, token)
-	dialShim(t, r.built.address, launch.BootToken)
-	const session = "ses_architect"
+	sh := dialShim(t, r.built.address, launch.BootToken)
+	session := "ses_architect"
+	if issue != r.tree {
+		session += "_" + strings.ToLower(issue)
+	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
@@ -279,16 +278,14 @@ func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready %s = %d %s, want 204", token, status, body)
 	}
-	return &childAdoptionArchitect{session: session, secret: registered.Secret}
+	return &childAdoptionArchitect{issue: issue, session: session, secret: registered.Secret, sh: sh}
 }
 
-// grant is a capability grant minted for T's architect now, as its `legion` tool mints one per
-// operation.
-func (r *childAdoptionLive) grant() string {
+func (r *childAdoptionLive) grant(architect *childAdoptionArchitect) string {
 	t := r.t
 	t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/grants",
-		api.GrantRequest{SessionID: r.architect.session, Secret: r.architect.secret, Tree: r.tree, Issue: r.tree}, false)
+		api.GrantRequest{SessionID: architect.session, Secret: architect.secret, Tree: r.tree, Issue: architect.issue}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's grant = %d %s, want 200", status, body)
 	}
@@ -303,7 +300,7 @@ func (r *childAdoptionLive) grant() string {
 // status and, for any answer but 200, the failure it names.
 func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
 	r.t.Helper()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: r.grant(), Issues: keys}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: r.grant(r.architect), Issues: keys}, false)
 	var failure api.Failure
 	if status != http.StatusOK {
 		if err := json.Unmarshal(body, &failure); err != nil {
@@ -320,7 +317,7 @@ func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
 func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
 	r.t.Helper()
 	writes := len(r.board.writes())
-	status, body := r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: r.grant(), Issue: key}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/children/rerun", api.ChildRequest{GrantID: r.grant(r.architect), Issue: key}, false)
 	var failure api.Failure
 	if status == http.StatusConflict {
 		if err := json.Unmarshal(body, &failure); err != nil {
@@ -476,9 +473,44 @@ func planning(issue api.Issue) bool {
 	return issue.Phase == phase.Planning && planner
 }
 
+func (r *childAdoptionLive) reportChildDesign(key string) {
+	t := r.t
+	t.Helper()
+	architect := r.registerArchitect(key)
+	token := r.token(key, claim.RoleArchitect)
+	prompt := architect.sh.prompt()
+	architect.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
+	architect.sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	testwait.Eventually(t, key+"'s architect working its design task", func() bool {
+		held := r.d.claim(token)
+		return held.State == string(supervise.StateWorking) && held.Pending != nil && held.Pending.ConfirmedAt != nil
+	})
+	got := r.issue(key)
+	_, planner := got.Workers[claim.RolePlanner]
+	if got.Phase != phase.Admitted || got.Slot != nil || planner || got.Architect == nil || got.Architect.Session != architect.session {
+		t.Fatalf("%s before its design report is %s, slot %+v, planner %t, architect %+v; want admitted with architect %s, no slot and no planner",
+			key, got.Phase, got.Slot, planner, got.Architect, architect.session)
+	}
+	status, body := r.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: r.grant(architect), DesignComplete: new(true), Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the design report of %s = %d %s, want 200", key, status, body)
+	}
+	if err := r.d.reportActivity(token, architect.session, architect.secret, claim.BackgroundWork{}); err != nil {
+		t.Fatalf("report idle activity for %s after its design: %v", key, err)
+	}
+	architect.sh.send(shimwire.AgentEnd{})
+	architect.sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	testwait.Eventually(t, key+"'s architect finished its design turn", func() bool {
+		held := r.d.claim(token)
+		return held.State != string(supervise.StateWorking) && held.Pending == nil
+	})
+	r.note("read back: %s had a registered architect but no slot or planner before its design report; the daemon accepted the report on its own grant", key)
+}
+
 // runsInTree requires key, as GET /legion/v1/state shows it, to be planning with its planner's
-// claim and its own architect's claim, which its first phase start starts beside the planner's
-// (workflow's Engine.StartFirstPhase), the fake runtime asked to launch that architect, key
+// claim and its own architect's claim, the fake runtime asked to launch that architect, key
 // holding a slot of its own, which a child's first phase takes as every started issue does, and
 // out of the admission line.
 func (r *childAdoptionLive) runsInTree(key string) api.Issue {
@@ -496,17 +528,19 @@ func (r *childAdoptionLive) runsInTree(key string) api.Issue {
 	return got
 }
 
-// waitsForASlot requires key, as GET /legion/v1/state shows it now, to be a child that has joined
-// T and waits in admission.waiting for a slot of its own: admitted, holding no slot, with no
-// architect's claim and no launch of one, since its architect starts only with its first phase.
-func (r *childAdoptionLive) waitsForASlot(key string) {
+func (r *childAdoptionLive) reportDesignWhileWaitingForSlot(key string) {
 	r.t.Helper()
-	got := r.issue(key)
-	if got.Phase != phase.Admitted || got.Slot != nil || got.Architect != nil || r.launched(r.token(key, claim.RoleArchitect)) || !r.waiting(key) {
-		r.t.Fatalf("%s is %s, slot %v, architect %v, waiting %v: want it admitted in admission.waiting with no slot and no architect while every slot is held",
-			key, got.Phase, got.Slot, got.Architect, r.waiting(key))
+	r.reportChildDesign(key)
+	state := r.state()
+	got := state.Issues[key]
+	_, planner := got.Workers[claim.RolePlanner]
+	if got.Phase != phase.Admitted || got.Slot != nil || planner || got.Architect == nil || got.Architect.Session == "" ||
+		!slices.Contains(state.Admission.Waiting, key) {
+		r.t.Fatalf("%s after its design report is %s, slot %v, planner %t, architect %v, admission.waiting %v: want admitted with its architect, no slot and no planner",
+			key, got.Phase, got.Slot, planner, got.Architect, state.Admission.Waiting)
 	}
-	r.note("read back: %s is %s in admission.waiting %v, with no slot and no architect: every slot is held", key, got.Phase, r.state().Admission.Waiting)
+	r.note("read back: %s remains in admission.waiting %v with its architect but no slot or planner after its design report",
+		key, state.Admission.Waiting)
 }
 
 // backlogAndFree is T's architect's own write of backlog on key, a child a step started that the
@@ -566,9 +600,7 @@ func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cf
 // Step 1 (AC1). C, a labelled todo root with no parent, queues in admission while every slot is
 // held. A person makes it a child of T, and Dispatch's event says so: C joins T, and T's architect
 // is told. T, in planning, now has an open child, so it moves to awaiting_children and gives its
-// slot back (dispatch://INFRA-3320 R9, R11): C takes that slot, while X and Y keep theirs, and
-// plans under T's open gate with its own architect, which its first phase start starts in T, and
-// keeps running there.
+// slot back. C's architect reports the design before C takes that slot; X and Y keep theirs.
 func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	t := r.t
 	c := r.key(3)
@@ -587,6 +619,7 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 		return got.Phase == phase.AwaitingChildren && got.Slot == nil
 	})
 	r.note("read back: %s, with %s an open child of it, is in %s and holds no slot (dispatch://INFRA-3320 R9, R11)", r.tree, c, held.Phase)
+	r.reportChildDesign(c)
 	got := r.runsInTree(c)
 	state := r.state()
 	if active, want := slices.Sorted(slices.Values(state.Admission.Active)), slices.Sorted(slices.Values([]string{c, r.filler, r.spare})); !slices.Equal(active, want) {
@@ -615,8 +648,8 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 // Step 2 (AC2, todo). D, a labelled todo root, queues while every slot is held. Dispatch shows it
 // as a child of T, but no event of the re-parent reaches the daemon. T's architect releases it: the
 // release adopts D before it answers, so D is in T, waiting in the line for a slot of its own, with
-// no further envelope, and the release wrote nothing to Dispatch. A person then moves Y to backlog,
-// which frees Y's slot: D takes it and plans, its architect beside it. C, step 1's child, keeps
+// no further envelope, and the release wrote nothing to Dispatch. D's architect reports
+// its design before a person frees Y's slot, which D takes for planning. C, step 1's child, keeps
 // running until step 4 ends, so T stays in awaiting_children through steps 2 to 4: the daemon's
 // copy of Dispatch never shows D or E, step 4's child, under T, since no event of their re-parent
 // reaches it and the stand-in answers the release's read at sequence 1, older than the event that
@@ -639,11 +672,11 @@ func (r *childAdoptionLive) releaseAdoptsFromTodo() {
 	recorded := r.inTree(d, r.tree)
 	r.note("read back as the release answered, before any envelope: the daemon records %s in the tree of %s at generation %d",
 		d, recorded.Tree, recorded.Generation)
-	r.waitsForASlot(d)
 	if wrote := r.statusWrites(writes); len(wrote) != 0 {
 		t.Fatalf("the release wrote %+v to Dispatch, want nothing: %s was already todo", wrote, d)
 	}
 	r.note("read back: the Dispatch stand-in took no status write")
+	r.reportDesignWhileWaitingForSlot(d)
 	r.publishIssue(r.spare, "backlog", "", true, false)
 	r.note("drove %s, the third slotted tree, to backlog: an issue.updated envelope", r.spare)
 	r.waitFor(r.spare+"'s slot freed", r.spare, func(got api.Issue) bool { return got.Slot == nil })
@@ -654,8 +687,8 @@ func (r *childAdoptionLive) releaseAdoptsFromTodo() {
 // moves it to backlog, which takes it out of the line and lingers it. Dispatch shows it re-parented
 // under T, still in backlog, with no event of that. T's architect releases it: before the release
 // answers, F is in T, parked at done, and the release wrote todo to Dispatch. That write's own
-// event puts F back in the line in T, waiting for a slot of its own; T's architect then moves D,
-// step 2's child, to backlog, and F takes D's slot and runs in T.
+// event puts F back in the line in T. Its architect reports the design while the cap is full,
+// then F takes D's slot when T's architect moves D to backlog.
 func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	t := r.t
 	f := r.key(5)
@@ -694,7 +727,7 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	r.publishIssue(f, "todo", r.tree, true, true)
 	r.note("drove that write's own event: an issue.updated envelope of %s, status todo, actor %s", f, dispatch.DaemonSession(f))
 	r.waitFor(f+" back in the line in the tree of "+r.tree, f, func(got api.Issue) bool { return got.Phase == phase.Admitted })
-	r.waitsForASlot(f)
+	r.reportDesignWhileWaitingForSlot(f)
 	r.backlogAndFree(r.key(4))
 	r.runsInTree(f)
 	r.inTree(f, r.tree)
@@ -702,9 +735,9 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 
 // Step 4 (AC3). E reaches INFRA-214's state: a labelled todo root, moved to backlog (which lingers
 // it), its label taken off and moved back to todo, so admission readmits nothing. Dispatch shows it
-// under T with no event of that. T's architect releases it inside its linger: E is in T, waiting in
-// the line for a slot of its own until T's architect moves F, step 3's child, to backlog, and then
-// planning on F's slot; once its old linger's deadline passes, the linger's close stops none of it.
+// under T with no event of that. T's architect releases it inside its linger. E's architect
+// reports the design while E waits for a slot. E plans on F's slot once F moves to backlog;
+// the old linger's close must not stop E.
 // T's architect then moves E to backlog, and then C, step 1's child, so no child of T holds a slot
 // when step 5 begins: with no child of it open, T comes back to planning on a slot
 // (dispatch://INFRA-3320 R12), and T and X hold the only slots.
@@ -745,7 +778,7 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect inside its linger: %d", e, r.tree, status)
 	recorded := r.inTree(e, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d", e, recorded.Tree, recorded.Generation)
-	r.waitsForASlot(e)
+	r.reportDesignWhileWaitingForSlot(e)
 	r.backlogAndFree(r.key(5))
 	adopted := r.runsInTree(e)
 
@@ -827,6 +860,7 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", h, r.tree, status)
 	recorded := r.inTree(h, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
+	r.reportChildDesign(h)
 	r.runsInTree(h)
 	r.backlogAndFree(h)
 }
@@ -866,6 +900,7 @@ func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 		recorded := r.inTree(key, r.tree)
 		r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", key, recorded.Tree, recorded.Generation, *recorded.Parent)
 	}
+	r.reportChildDesign(k)
 	r.runsInTree(k)
 	if got := r.issue(h); got.Phase != phase.Admitted || got.Slot != nil || got.Architect != nil || r.waiting(h) || r.launched(r.token(h, claim.RoleArchitect)) {
 		t.Fatalf("%s is %s, slot %v, architect %v, waiting %v while its child %s runs: want it admitted out of the line with no slot and no architect, waiting for its open child",
@@ -873,6 +908,7 @@ func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 	}
 	r.note("read back: %s is %s, out of admission.waiting, with no slot and no architect, while its own child %s runs", h, phase.Admitted, k)
 	r.backlogAndFree(k)
+	r.reportChildDesign(h)
 	r.runsInTree(h)
 	r.backlogAndFree(h)
 }
@@ -912,6 +948,7 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	r.note("drove POST /legion/v1/waves/release {%s} by %s's architect: %d", h, r.tree, status)
 	recorded := r.inTree(h, r.tree)
 	r.note("read back as the release answered: the daemon records %s in the tree of %s at generation %d, parent %s", h, recorded.Tree, recorded.Generation, *recorded.Parent)
+	r.reportChildDesign(h)
 	r.runsInTree(h)
 	r.backlogAndFree(h)
 }

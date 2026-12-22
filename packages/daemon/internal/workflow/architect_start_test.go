@@ -16,12 +16,14 @@ import (
 
 // The lead of a tree nobody has architected, shared by every pinning of that shape.
 const freshLead = "LEGION-208 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
-	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then"
+	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed." + designInstruction
 
 // The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
-	"Take it up in this turn, as your role says: claim it in Dispatch, then"
+	"Take it up in this turn, as your role says: claim it in Dispatch. Decompose nothing anew." + designInstruction
+
+const designInstruction = " When the design is complete, call handoff_complete with design_complete: true, a summary, and the design report as a JSON object. Then"
 
 // The closing sentence of each shape: what starts the tree's next work, and whether more is coming
 // to the architect, as each holds of the root its shape is written for. A carried root's depends on
@@ -32,7 +34,7 @@ const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier gener
 // closing of a root whose design gate is open is not here: it is held to its place and its form
 // alone (openGateClosing), not to its words.
 const (
-	freshClosing         = " Nothing else starts this tree, and no message is coming."
+	freshClosing         = readmittedClosing + " Do not wait for a message to start the design."
 	carriedClosing       = " The daemon starts that phase's own worker itself."
 	carriedOwnClosing    = " That phase is your own, so the daemon starts no worker for it."
 	carriedHeldClosing   = " No worker works that phase, so the daemon starts none for it."
@@ -41,8 +43,9 @@ const (
 	carriedStackedClosing = " Pull request #42 merged into `legion/LEGION-300`, so the daemon starts no worker for that phase. " +
 		"This merge closes nothing and moves no phase, so the root stays in merging. " +
 		"A person closes the root issue. `close_root` refuses it once its phase has started."
-	gateStandingClosing  = " Its own first phase starts only once its design gate opens."
-	readmittedClosing    = " Its own first phase starts only once its design gate opens again."
+	gateStandingClosing = " Its own first phase starts after you report the completed design with handoff_complete (design_complete: true) and, " +
+		"where the project requires approval, after its design gate opens."
+	readmittedClosing    = " Its own first phase starts after that report and, where the project requires approval, after its design gate opens."
 	gateOpenInstructions = "Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands."
 )
 
@@ -144,12 +147,10 @@ func childDecision() record.KeptDecisions {
 // has to go on, so what it says is the whole of what that turn knows. Each shape names the gate
 // the deployment arms, where its text speaks of the gate at all, so one gated step, two and none
 // are all pinned. Each ends in a closing of its own, and every clause of it holds of the root it
-// is sent to: no root but a fresh tree's is told that nothing else starts it and no message is
-// coming, since a carried root's phase worker, an open gate's first phase, a person's review of a
-// registered step and the re-admitted members of a tree that ran each start something or bring a
-// message. The closing of a root whose design gate is open is the one part not pinned: it is held
-// to its place after the instructions and its form alone, not to its words (assertArchitectTask,
-// openGateClosing).
+// is sent to: only a fresh tree without a running member is told not to wait for a message to
+// start design. The closing of a root whose design gate is open is the one part not pinned: it
+// is held to its place after the instructions and its form alone, not to its words
+// (assertArchitectTask, openGateClosing).
 func TestTheArchitectTaskOfEachShape(t *testing.T) {
 	t.Parallel()
 	two := []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec}
@@ -179,8 +180,8 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then" +
-				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
+				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed." +
+				designInstruction + " request approval of its primary document and register that step of its design gate." + readmittedClosing,
 		},
 		{
 			name: "a root a hand-over carried in",
@@ -279,23 +280,23 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates the spec",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, Served: 1},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates two steps",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: two}, Served: 1},
 			want: readmittedLead + " request approval of each document this deployment gates and register each of their steps of its design gate again: " +
-				"its Verification document and its primary document. Decompose nothing anew." + readmittedClosing,
+				"its Verification document and its primary document." + readmittedClosing,
 		},
 		{
 			name:  "a tree that ran at an earlier generation, under a deployment that gates no step",
 			start: ArchitectStart{Root: admittedRoot(), Served: 1},
-			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " register that spec again at its current version, which opens the design gate with no approval." + readmittedClosing,
 		},
 		{
 			name:  "a tree re-admitted while a member of it runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
-			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again. Decompose nothing anew." + readmittedClosing,
+			want:  readmittedLead + " request approval of its primary document and register that step of its design gate again." + readmittedClosing,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -451,8 +452,8 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // same member at generation 1 leaves the tree one nobody has architected, told nothing that
 // member makes false; a root a hand-over carried in past admitted takes the carried shape
 // whatever its gate rows say; a carried root that never left admitted has no phase of its own to
-// take up, so it reads as any other root standing there; a root whose gate rows open its gate
-// reads apart from one whose rows stand part way, since the daemon starts its first phase itself;
+// take up, so it reads as any other root standing there; an open gate no longer holds the first
+// phase, whereas a gate that is not open may still need work;
 // and a root whose open next change a request started is told the request first, with the
 // hand-over's lines beside it where a hand-over carried it in past admitted, as one carries a child
 // that a request made a root of its own (admit's carryGateTo), and with no hand-over otherwise.

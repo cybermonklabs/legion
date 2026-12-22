@@ -400,7 +400,7 @@ instance : Wire RoleEntry where
 
 instance : Wire Handoff where
   put x rest := Wire.put x.word <| Wire.put x.version <| Wire.put x.role <| Wire.put x.session <|
-    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body rest
+    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <| Wire.put x.record rest
   get bs := do
     let (word, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
@@ -410,7 +410,8 @@ instance : Wire Handoff where
     let (verdict, bs) ← Wire.get (α := String) bs
     let (summary, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
-    pure (⟨word, version, role, session, head, verdict, summary, body⟩, bs)
+    let (record, bs) ← Wire.get (α := String) bs
+    pure (⟨word, version, role, session, head, verdict, summary, body, record⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
@@ -1134,7 +1135,7 @@ instance : Mark RoleEntry where
 instance : Mark Handoff where
   mark p x := ⟨Mark.mark (p + 1) x.word, Mark.mark (p + 2) x.version, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.session, Mark.mark (p + 5) x.head, Mark.mark (p + 6) x.verdict,
-    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body⟩
+    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body, Mark.mark (p + 9) x.record⟩
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,

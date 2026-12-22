@@ -161,6 +161,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"},
 			{ID: 42, Consumer: "legion-go-LEGION-wake", Subject: "notifications.legion.LEGION.wake"}}},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Task: "Write the spec."},
+		SuperviseRequest{Op: "start", Tree: "LEGION-200", Role: claim.RoleArchitect, Generation: 3,
+			Task: "Prepare the child's design.", ChildDesign: true},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleReviewer, Generation: 3, Phase: phase.Reviewing, News: true},
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, News: true},
 		DesignNewsReconcile{},
@@ -530,7 +532,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindSubWorkflowBind, OutboxKindSubWorkflowInclusion)
@@ -684,6 +686,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		// The stacked carry read reads GitHub and applies what it read as a fact, as the merge read
+		// does, and starts no turn; the notice its fact may write is held.
+		OutboxKindStackedCarryRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",
@@ -810,6 +815,9 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 			Progress: MergeReadProgress{Candidates: []MergeReadCandidate{{Repo: "acme/widgets", Source: MergeReadSourceLink}}}}, reason: "candidate names its repository"},
 		{name: "a decision on an architect's notice", payload: Notice{Kind: "design-approved", Decision: DecisionDesignApproved}, reason: "only a parked-decision controller notice does"},
 		{name: "a root on an architect's notice", payload: Notice{Kind: "design-approved", Root: "LEGION-1"}, reason: "only a parked-decision controller notice does"},
+		{name: "a design report request without a generation", payload: Notice{Kind: DesignReportNeededNotice}, reason: "requires its issue generation, architect launch and session"},
+		{name: "a design report generation on a different notice", payload: Notice{Kind: "phase-finished", DesignReportGeneration: 1}, reason: "only a design report request carries"},
+		{name: "a design report generation on a tick", payload: ControllerNotice{Kind: TickNotice, DesignReportGeneration: 1}, reason: "a controller notice does not carry design_report_generation"},
 		{name: "a review's document on a phase-finished notice",
 			payload: Notice{Kind: "phase-finished", Artifact: "artifact-1"},
 			reason:  "only a design-approved or design-changes-requested notice does"},
@@ -1956,6 +1964,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "session-store-fault", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "the session store did not answer, so this claim's agent is not started again yet"},
 		{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec"},
+		{Kind: DesignReportNeededNotice, Role: claim.RoleArchitect, DesignReportGeneration: 3, DesignReportLaunch: 2,
+			DesignReportSession: "ses-architect", Reason: "LEGION-208 waits for its architect's design report."},
 		{Kind: "design-changes-requested", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "name the rollback path"},
 		{Kind: "carried-gate-opened", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-208/spec", Reason: "the gate came with the hand-over"},
 		{Kind: "basis-ended", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-100/spec",

@@ -177,14 +177,12 @@ func (r *versionNewsLive) a2() {
 	r.held("%s, whose gate did not move, were sent nothing in the window the reviewer's task arrived in", versionNewsNames(others))
 }
 
-// Step A1. One approval request names both documents of a tree, the architect registers the
-// Verification document as criteria and then the spec, and one approval of both opens both rows,
-// which releases the root into planning; a new version of the Verification document then closes
-// the criteria row, the spec row standing approved.
 func (r *versionNewsLive) a1() {
 	tree := r.trees["a1"]
 	key := tree.root().key
 	architect := r.claimant(tree.root(), claim.RoleArchitect)
+	// Requesting and registering approval can put the root in awaiting_person.
+	r.reportDesign(architect)
 	ask := r.requestApproval(architect, tree)
 	named := map[string]int{}
 	for _, document := range ask.Approval.Documents {

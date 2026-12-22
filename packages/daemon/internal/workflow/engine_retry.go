@@ -471,11 +471,12 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 //
 // A task held at no act, whose first act never went out, has no step to start again: its release
 // takes it back into the wait for that act that a task never held stands in (waitAtNoAct, as a
-// task stopped there takes it, waitForFirstStep), and the design gate, the waiting line and
-// admission start its first step (StartFirstPhase), so no role is started here and the issue
-// stands at admitted, which has no Dispatch status of its own. That holds for a hold from admitted
-// and for a hold whose origin is unknown (record.PlanTask.HoldOriginUnknown) alike: the release
-// ends the hold and recovers no origin, and it reads none from the issue's copy.
+// task stopped there takes it, waitForFirstStep). Admission starts its first step when its
+// design and the other requirements of the waiting line are met (StartFirstPhase), so no
+// role is started here and the issue stands at admitted, which has no Dispatch status of its
+// own. That holds for a hold from admitted and for a hold whose origin is unknown
+// (record.PlanTask.HoldOriginUnknown) alike: the release ends the hold and recovers no origin,
+// and it reads none from the issue's copy.
 func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, reason string) (phase.Phase, error) {
 	held := s.at() == phase.Held
 	from := s.standsAt()

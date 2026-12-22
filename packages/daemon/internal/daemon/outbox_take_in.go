@@ -218,12 +218,12 @@ func (r *outbox) reserveSubWorkflowSend(ctx context.Context, take record.TakeIn,
 		generation := staged.Generation
 		if sentAtGeneration == nil {
 			for _, child := range take.Issues {
-				holder, err := r.engine.SubWorkflowLiveHolder(ctx, tx, child, true)
+				reason, err := r.engine.SubWorkflowBindingRefusal(ctx, tx, child, true)
 				if err != nil {
 					return err
 				}
-				if holder != "" {
-					fact.Refusal = intake.TakeInRefused(child, take.Tree, "TAKE_IN_HELD", fmt.Sprintf("%s started work before the binding was reserved", holder))
+				if reason != "" {
+					fact.Refusal = intake.TakeInRefused(child, take.Tree, "TAKE_IN_HELD", reason)
 					return nil
 				}
 			}

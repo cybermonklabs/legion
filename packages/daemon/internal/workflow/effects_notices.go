@@ -76,6 +76,13 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 	return e.enqueue(ctx, tx, issue, notice)
 }
 
+func DesignReportNeeded(root string, generation, launch uint64, session string) record.Notice {
+	return record.Notice{Kind: record.DesignReportNeededNotice, Role: claim.RoleArchitect,
+		DesignReportGeneration: generation, DesignReportLaunch: launch, DesignReportSession: session,
+		Reason: fmt.Sprintf("The design gate of %s has opened. Its first phase still waits for your design report. "+
+			"Call handoff_complete with design_complete: true, a summary, and the JSON report.", root)}
+}
+
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
 // the project's controller: the two publishes retry apart, so a controller's role topic that keeps
 // failing never sends the architect the same notice again. Two notices are told this way, each one
@@ -136,23 +143,22 @@ func ChildReenteredNotice(child, root string) record.Notice {
 // ChildStartedNotice is the notice the architect above a child is told whenever the child starts
 // its first phase (Engine.StartFirstPhase), its reason naming that phase, first, the first step of
 // the child's plan (planning on today's default steps), saying why it starts now and that the
-// child's own architect starts with it. waited is every issue the child's mirror row still names,
-// in Dispatch's own order, all of them done by now: the last of them closed, which is what freed
-// the child.
+// child's own architect started before it. waited is every issue the child's mirror row still names,
+// in Dispatch's own order, all of them done by now: the last of them closed, which freed
+// the child from that hold.
 //
 // Empty, the child's own links say nothing about why it starts, and the reason says what is true
 // of every child the line starts instead: it reached the front of the waiting line and took a
-// slot. That covers both an issue that never named a blocker — which is most of them now that a
-// child waits for a slot like any other issue — and one whose blocked-by links a person or the
-// architect took off while it waited, which the record cannot tell apart from the first. Naming
-// links that were taken off would be a guess, and a reason the architect reads and cannot check
-// is worse than a plain one.
+// slot. That covers both an issue that never named a blocker and one whose blocked-by links a
+// person or the architect took off while it waited, which the record cannot tell apart from the
+// first. Naming links that were taken off would be a guess, and a reason the architect reads and
+// cannot check is worse than a plain one.
 //
-// The reason then says what the reader keeps of the child: from this start the child's own
-// architect owns it — its decomposition, its children and its acceptance — while that architect
-// holds its role. So the reader hears the child's child-status and child-closed and that
-// architect's worker-died and worker-stalled, and, while that architect does not hold its role,
-// every other notice of the child too (record.OwningArchitect).
+// The reason then says what the reader keeps of the child: the child's own architect owns it —
+// its decomposition, its children and its acceptance — while that architect holds its role.
+// So the reader hears the child's child-status and child-closed and that architect's worker-died
+// and worker-stalled, and, while that architect does not hold its role, every other notice of
+// the child too (record.OwningArchitect).
 //
 // A start nobody hears of is the silent state the hold's report exists to remove, so no child
 // starts without one. It is the same child-status kind a child's leave and a re-entry are told
@@ -164,9 +170,9 @@ func ChildStartedNotice(child, root string, first phase.Phase, waited []string) 
 	if len(waited) == 0 {
 		why = "it reached the front of the waiting line and took an admission slot"
 	}
-	reason := fmt.Sprintf("%s starts %s under %s: %s. Its own architect starts with it and owns it while that architect "+
-		"holds its role: its decomposition, its children and its acceptance. You hear its child-status and child-closed "+
-		"notices, a worker-died or worker-stalled of its architect, and its other notices while its architect does not "+
-		"hold its role, which the daemon's holdsRole decides", child, first, root, why)
+	reason := fmt.Sprintf("%s starts %s under %s: %s. Legion queues its own architect after release, before its first phase. "+
+		"That architect owns it while it holds its role: its decomposition, its children and its acceptance. "+
+		"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, "+
+		"and its other notices while its architect does not hold its role, which the daemon's holdsRole decides", child, first, root, why)
 	return record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: reason}
 }

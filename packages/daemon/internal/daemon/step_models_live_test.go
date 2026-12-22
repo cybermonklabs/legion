@@ -1623,17 +1623,14 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 
 // ---- the chain ------------------------------------------------------------------------------------
 
-// driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
-// implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand held for that task and for each record to reach Dispatch ended. Whatever it reached, it
-// keeps the run's evidence.
+// driveChain keeps the run's evidence even if the chain fails before both tasks stop.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
 	for _, issue := range r.issues {
 		r.givePlan(issue)
 	}
 	for _, issue := range r.issues {
-		r.openGate(issue)
+		r.startWork(issue)
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
@@ -1671,10 +1668,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
 }
 
-// openGate is the person approving issue's spec at version 1 and its architect registering that
-// version (register_gate). That opens the issue's gate. Its plan's first step then starts its
-// implementer.
-func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
+func (r *stepModelsLive) startWork(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
@@ -1682,15 +1676,16 @@ func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
 	}
+	reportOwnerDesign(r.t, r.d, r.architectGrant(issue))
 	var stands string
-	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {
+	r.await(issue.key+" to leave admitted after its design report", stepModelsWait, func() bool {
 		stands = string(r.d.state().Issues[issue.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
 	if stands != string(phase.Implementing) {
-		r.fails("the first step", "%s's gate opened and it stands in %s, want implementing, its plan's first step", issue.key, stands)
+		r.fails("the first step", "%s stands in %s after its design report, want implementing, its plan's first step", issue.key, stands)
 	}
-	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
+	r.note("%s reported its design complete and stands in %s", issue.key, stands)
 }
 
 // driveTurns answers what the stand-ins tell the driver until each issue's task is stopped. A step

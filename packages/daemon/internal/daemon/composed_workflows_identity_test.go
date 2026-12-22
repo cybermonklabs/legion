@@ -296,6 +296,7 @@ func composedMixed(t *testing.T) {
 		doc := r.document("plan.md", r.planText(tasksPlan{order: []string{"independent"}, steps: map[string]string{"independent": "implementer tester"}}))
 		w.owner.ownTurn()
 		r.giveComposition(w.owner, w.child, doc, 1)
+		reportOwnerDesign(t, r.d, w.owner.grant())
 		w.owner.endTurn()
 	}
 	r.key = w.parent

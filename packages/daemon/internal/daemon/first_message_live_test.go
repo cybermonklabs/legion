@@ -225,10 +225,16 @@ func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token)
 		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		_, err = seedIssueAt(ctx, tx, r.records, *held, held.Phase)
-		return err
+		if _, err := seedIssueAt(ctx, tx, r.records, *held, held.Phase); err != nil {
+			return err
+		}
+		if held.WorkStart != nil {
+			return nil
+		}
+		// The fixture starts in implementing after migrations have run, so no migration backfilled its earlier start.
+		return r.records.RecordWorkStart(ctx, tx, issue, held.Generation, record.WorkStart{At: now, Generation: held.Generation})
 	}); err != nil {
-		t.Fatalf("store the task's steps: %v", err)
+		t.Fatalf("store the task's steps and prior work start: %v", err)
 	}
 }
 

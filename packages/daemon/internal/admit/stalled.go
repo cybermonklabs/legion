@@ -492,24 +492,23 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // one walk of the record package (record.Waiting) and a second derivation is the fault
 // dispatch://INFRA-2560 was filed for.
 //
-// Seven words silence. Five are R5's waits by design as the ladder names them: a tree whose
+// Eight words silence. They are waits by design as the ladder names them: a tree whose
 // root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
 // held a phase start because a child of it is still open, which its children's finishing moves
-// (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, whose architect
-// is writing the design the work must follow (design_gate); an issue a Dispatch blocked-by link
-// holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
-// is a merged issue whose close waits in verifying, for its checks, its production check, a defect
-// or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits). The seventh is an issue of a tree whose root's request for new work waits for
-// the daemon's read of its earlier merge (root_merge_read): the read's answer ends that wait, or,
-// where the read ended unread or stopped, a person's act ends it, which merge-unread tells the
-// controller. R5's
+// (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, waiting for
+// approval (design_gate); an issue whose first worker waits for its architect's report
+// (design_report); an issue a Dispatch blocked-by link holds (dispatch_blocker); an issue the
+// children-first rule holds (children_first); a merged issue whose close waits in verifying,
+// for its checks, its production check, a defect or an issue beneath it, which the daemon closes
+// once that wait ends (close_waits); and an issue of a tree whose root's request for new work
+// waits for the daemon's read of its earlier merge (root_merge_read): the read's answer ends that
+// wait, or, where the read ended unread or stopped, a person's act ends it, which merge-unread
+// tells the controller. R5's
 // fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
-// of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
-// line's own membership, an entry holding no slot (record.LineEntry.Holds), and
-// root_awaiting_person and design_gate are the two ways the daemon keeps such an issue out of the
-// line instead. The test of that wait is the need and not the mechanism: each earlier reading of
-// it named a mechanism and missed a shape that answers to the same cause.
+// of the ladder's: it is the line's own membership, an entry holding no slot (record.LineEntry.Holds).
+// A tree-level hold can keep an issue out of the line instead. The test of that wait is the
+// need and not the mechanism: each earlier reading of it named a mechanism and missed a shape
+// that answers to the same cause.
 //
 // A started issue that gave its row back to wait on another issue (blockers.waitsOf, admit's
 // releaseSlotsForWaits) is that membership too, and so is no word of the ladder's either: it
@@ -560,6 +559,7 @@ var silencedTree = map[record.HeldReason]bool{
 	record.HeldTakingIn:            false,
 	record.HeldAwaitingPlan:        false,
 	record.HeldRootAwaitingPerson:  true,
+	record.HeldDesignReport:        true,
 	record.HeldDesignGate:          true,
 	record.HeldDispatchBlocker:     true,
 	record.HeldChildrenFirst:       true,
@@ -860,8 +860,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     a holder never carries: it is an entry of the line that holds no slot
 //     (record.LineEntry.Holds);
 //  3. the free-slot term: some entry of the line waits on no other issue (blockers.LineWaitsOn,
-//     the rule the promotion itself reads per kind) nor on its worker's declared wait
-//     (record.LineEntry.WaitingOn), and the promotion starts it under the cap
+//     the rule the promotion itself reads per kind), a design report or its worker's declared
+//     wait, and the promotion starts it under the cap
 //     and the P0 bound (capLets, the cap's half the promotion reads too, under the pass's own
 //     rule — facts — over the holders counted as the promotion counts them,
 //     record.SlotHolders): it takes a row the holders the cap counts (record.SlotRule.CapCounted)
@@ -913,7 +913,8 @@ func (a *Admission) lineCanMove(issues []record.Issue, facts record.LineFacts, h
 			// An entry no decision ranks waits for the fresh read (record.RankLine).
 			continue
 		}
-		if len(blockers.LineWaitsOn(rows, entry)) == 0 && entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
+		if !entry.WaitsForDesignReport() && len(blockers.LineWaitsOn(rows, entry)) == 0 &&
+			entry.WaitingOn == "" && a.capLets(entry, held, facts, gate) {
 			// An entry the promotion of this very pass starts: the line moves.
 			return true
 		}

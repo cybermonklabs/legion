@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func (e *Engine) subWorkflowMergeTaken(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {
+// queueSubWorkflowInclusionReads records the containing merge before deciding
+// whether the parent can close. View checks instead need the new task standing.
+func (e *Engine) queueSubWorkflowInclusionReads(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) error {
 	if s.plan != nil && pr.MergeSHA != "" && pr.HeadSHA != "" {
 		bindings, err := record.TaskBindings(ctx, tx, e.store, s.plan)
 		if err != nil {
@@ -54,7 +56,7 @@ func (e *Engine) subWorkflowMergeTaken(ctx context.Context, tx pgx.Tx, s TaskSco
 			}
 		}
 	}
-	return e.subWorkflowChanged(ctx, tx, s.issue.Key)
+	return nil
 }
 
 func (e *Engine) subWorkflowCloseFacts(ctx context.Context, tx pgx.Tx, issue record.Issue, view *closeView) error {
@@ -762,7 +764,10 @@ func (e *Engine) subWorkflowIncluded(ctx context.Context, tx pgx.Tx, f intake.Su
 		if err != nil {
 			return err
 		}
-		if err := e.subWorkflowMergeTaken(ctx, tx, TaskScope{issue: *child, plan: stored}, *pr); err != nil {
+		if err := e.queueSubWorkflowInclusionReads(ctx, tx, TaskScope{issue: *child, plan: stored}, *pr); err != nil {
+			return err
+		}
+		if err := e.subWorkflowChanged(ctx, tx, child.Key); err != nil {
 			return err
 		}
 	}
@@ -808,5 +813,8 @@ func (e *Engine) takeSubWorkflowTaskMerge(ctx context.Context, tx pgx.Tx, s Task
 	if err := e.StartReady(ctx, tx, written, s.Task(), claim.RoleMerger); err != nil {
 		return false, err
 	}
-	return true, e.subWorkflowMergeTaken(ctx, tx, s, pr)
+	if err := e.queueSubWorkflowInclusionReads(ctx, tx, s, pr); err != nil {
+		return true, err
+	}
+	return true, e.subWorkflowChanged(ctx, tx, s.issue.Key)
 }

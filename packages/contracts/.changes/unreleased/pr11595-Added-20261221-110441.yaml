@@ -1,0 +1,5 @@
+kind: Added
+body: 'The handoff completion request accepts `designComplete: true` with the issue architect’s summary and design report, and the state’s `admission.held` reason adds `design_report` for a first worker that waits for that report (daemon API entry `20261221082901`); a caller below that entry reads `design_gate` in its place.'
+time: 2026-12-21T11:04:41.434027775Z
+custom:
+    Issue: pr11595

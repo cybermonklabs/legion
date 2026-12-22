@@ -573,7 +573,15 @@ func (f *lookIDFixture) seedImplementing() {
 	f.board.place(f.key, "in_progress", f.root, false)
 	f.seedRoot()
 	f.seed(f.child(phase.Implementing, "in_progress"))
-	f.write("the child's pull request", func(tx pgx.Tx) error {
+	f.write("the child's pull request and earlier work start", func(tx pgx.Tx) error {
+		if !f.r.base {
+			// The migration cannot backfill the earlier start of a child seeded after it ran.
+			if _, err := tx.Exec(ctx, `update issues
+				set work_start = jsonb_build_object('at', moved_at, 'generation', generation)
+				where key = $1`, f.key); err != nil {
+				return err
+			}
+		}
 		return f.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: f.key, Repo: liveRepo, Number: f.number, Branch: claim.IssueBranch(f.key),
 			HeadSHA: lookIDHead, Base: lookIDBranch, Failing: []string{},

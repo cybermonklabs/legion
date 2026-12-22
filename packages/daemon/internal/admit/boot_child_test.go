@@ -81,6 +81,7 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 		Status: "todo", Title: "child", Parent: bootRoot, Rank: "B", HandedOver: labelled}, admission.engine)
 	apply(t, pool, admission, "grandchild-todo", intake.DispatchIssue{Key: bootGrandchild, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated",
 		Status: "todo", Title: "grandchild", Parent: bootChild, Rank: "C"}, admission.engine)
+	completeDesign(t, pool, admission, bootChild)
 	return issue(t, pool, bootChild), issue(t, pool, bootGrandchild), effects(t, pool)
 }
 
@@ -92,11 +93,8 @@ func echoed(t *testing.T, labelled bool) (record.Issue, record.Issue, []effect) 
 // A labelled child of a running tree is recorded into it too, as its event would, not admitted as a
 // tree of its own.
 //
-// What the two must agree on is the record and the outbox, not the phase either reaches: a child
-// now stands at admitted until the waiting line gives it a slot, so with the root holding one of
-// the two slots only the first child starts. The guard below therefore pins the tree each child
-// lands in, which is the thing the boot read could get wrong, and leaves the phase to the
-// comparison with the live events, which is the subject.
+// Compare both the records and the queued starts after the first child's owner completes design.
+// The root holds one of the two slots, so only that child can start its phase worker.
 func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -128,6 +126,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 			} else {
 				reconcileWithPosition(t, pool, admission, bootListing(tc.labelled), 10, 10, true)
 			}
+			completeDesign(t, pool, admission, bootChild)
 
 			for key, want := range map[string]record.Issue{bootChild: wantChild, bootGrandchild: wantGrandchild} {
 				got := maybeIssue(t, pool, key)

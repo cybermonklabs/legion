@@ -1681,8 +1681,9 @@ func phaseStandIn(at phase.Phase) phase.Phase {
 // it had passed. The strip stands one word in for each word, whatever state the row's issue is
 // in, and of those two only `tree_closed` is true in both windows: the root is closed and
 // lingers. `design_gate`, a person's approval owed, is not what holds such an issue, so a reader
-// below the entry reads `tree_closed` after the deadline too. `children_first`, `at_work` and
-// `tree_closed` arrived with the field at
+// below the entry reads `tree_closed` after the deadline too. `design_report` is served as
+// `design_gate`: older readers do not distinguish an architect's report from approval.
+// `children_first`, `at_work`, `tree_closed` and `design_gate` arrived with the field at
 // heldContract, so no reader that knows `admission.held` refuses any of them
 // (fieldArrivals.heldBack). Every other word the table holds back has no older word of its own and
 // is served as `unclassified` (withoutUnadmittedHeldWords).
@@ -1694,6 +1695,8 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 		return record.HeldAtWork, true
 	case record.HeldRootMergeRead:
 		return record.HeldTreeClosed, true
+	case record.HeldDesignReport:
+		return record.HeldDesignGate, true
 	}
 	return "", false
 }
@@ -2221,23 +2224,24 @@ func withoutUnadmittedHoldReason(issue Issue, restore int) (Issue, bool) {
 // reader does not admit. It follows the declared table (answers.go's heldReasons) and takes any
 // word the table holds back from restore (fieldArrivals.heldBack says which words and why): today
 // the `children_before_retro` and `task_stopped` of OwnerPlanContract, the `awaiting_children` of
-// gateBasisContract, the `close_waits` of defectCallsContract and the `root_merge_read` of
-// blockedCycleAndMergeReadContract, and tomorrow any word the table gives a later arrival. A reader
-// from heldContract up to such a contract reads `reason` with a `z.enum` of the words before it and
-// refuses the whole body for another.
+// gateBasisContract, the `close_waits` of defectCallsContract, the `root_merge_read` of
+// blockedCycleAndMergeReadContract and the `design_report` of workStartContract, and tomorrow any
+// word the table gives a later arrival. A reader from heldContract up to such a contract reads
+// `reason` with a `z.enum` of the words before it and refuses the whole body for another.
 //
 // The row is rewritten rather than dropped, which is where this parts company with
 // withoutUnadmittedStrandedStates: an older word does stand for it. A word an older word of the
 // field stands in for is served as that word, with its `heldBy`, which names what that word names
 // (heldReasonStandIn): `awaiting_children` as `children_first`, the wait that word named before
-// gateBasisContract gave it its own, `close_waits` as `at_work`, the word a merged issue whose
-// close waits read before defectCallsContract gave the wait its own, and `root_merge_read` as
-// `tree_closed`, held by the same root. Every other such word is
-// served as `unclassified` with no `heldBy`: each issue of the two holds OwnerPlanContract added
+// gateBasisContract gave it its own; `close_waits` as `at_work`, the word a merged issue whose
+// close waits read before defectCallsContract gave the wait its own; `root_merge_read` as
+// `tree_closed`, held by the same root; and `design_report` as `design_gate`, the older word for
+// a design hold. Every other such word is served as `unclassified` with no `heldBy`: each issue
+// of the two holds OwnerPlanContract added
 // read `unclassified` at every daemon before that contract, and a word no row of the table
 // declares is no word any older reader is known to admit. `unclassified`, `children_first`,
-// `at_work` and `tree_closed` all arrived with the field, so every reader that knows the field
-// admits them. So the
+// `at_work`, `tree_closed` and `design_gate` all arrived with the field, so every reader that
+// knows the field admits them. So the
 // row is served as that reader read it before, and every other row as it stands.
 //
 // A state whose rows name no such word is returned as it is, with no copy made. Otherwise the

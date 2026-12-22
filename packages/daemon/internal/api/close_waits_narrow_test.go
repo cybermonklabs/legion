@@ -98,3 +98,24 @@ func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
 		t.Errorf("the source held reason = %s, want close_waits left as it was", got)
 	}
 }
+
+func TestDesignReportHeldReasonIsServedFromWorkStartContract(t *testing.T) {
+	state := State{Admission: Admission{Held: []HeldIssue{{Issue: "LEGION-308", Reason: "design_report"}}}}
+	handler := stateServer(t, state, nil)
+	current := entryNumber(workStartContract)
+	for _, tc := range []struct {
+		name     string
+		contract int
+		reason   string
+	}{
+		{name: "older caller", contract: current - 1, reason: "design_gate"},
+		{name: "work-start caller", contract: current, reason: "design_report"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, reasons := phasesAndHeldWords(t, stateStating(t, handler, "192.0.2.1:41000", tc.contract))
+			if got := reasons["LEGION-308"]; got != tc.reason {
+				t.Errorf("LEGION-308's held reason = %q, want %q", got, tc.reason)
+			}
+		})
+	}
+}

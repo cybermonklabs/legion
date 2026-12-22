@@ -89,6 +89,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	seedSlotted(t, pool, "LEGION-100", "A")
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", ArtifactID: "artifact-1", LatestVersion: 1})
 	before := slots(t, pool)
+	completeDesign(t, pool, admission, "LEGION-100")
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
 		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
@@ -153,6 +154,14 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 	}
 	assertRowHolders(t, pool, "LEGION-200")
 	assertWaiting(t, pool, []string{"LEGION-101"})
+	if starts := startsOf(t, pool, "LEGION-101"); len(starts) != 1 || starts[0].role != claim.RoleArchitect || starts[0].needsSlot {
+		t.Fatalf("starts at a full cap = %+v, want only the child's architect without a worker slot", starts)
+	}
+	completeDesign(t, pool, admission, "LEGION-101")
+	if got := issue(t, pool, "LEGION-101"); got.Phase != phase.Admitted {
+		t.Fatalf("the child with design complete at a full cap = %s, want admitted until a slot frees", got.Phase)
+	}
+	assertRowHolders(t, pool, "LEGION-200")
 
 	closeTree(t, pool, admission, "second-closed", "LEGION-200", "B")
 

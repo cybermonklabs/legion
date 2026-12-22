@@ -1100,6 +1100,7 @@ func TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff(t *testing.T
 	})
 
 	r.person(http.MethodPatch, "/api/v1/issues/"+blocker, map[string]string{"status": "done"}, http.StatusOK, nil)
+	reportOwnerDesign(t, r.d, r.workerOf(child, claim.RoleArchitect).grant())
 	r.awaitIssue(child, "its prerequisite closed while its root awaits merge", func(issue api.Issue) error {
 		if issue.Phase != phase.Planning || issue.Tree != root {
 			return fmt.Errorf("%s in %s in tree %s, want planning in %s", child, issue.Phase, issue.Tree, root)
@@ -1935,6 +1936,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 			if scenario.held {
 				wantState = record.TaskStopped
 			}
+			if before.WorkStart == nil || before.WorkStart.Generation != 0 {
+				t.Fatalf("the repair's work-start receipt = %+v, want the predecessor's historical receipt", before.WorkStart)
+			}
 			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
 				!reflect.DeepEqual(readFailure(), failure) {
 				t.Fatalf("the repair before the read = %+v, task %+v, failure %+v; want change 2 with its unfinished task and original production failure",
@@ -1967,6 +1971,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(taskAfter, taskBefore) {
 				t.Fatalf("the check read completed or moved the unperformed production repair: before generation %d change %d phase %s task %+v; after generation %d change %d phase %s task %+v",
 					before.Generation, before.NextChange, before.Phase, taskBefore, after.Generation, after.NextChange, after.Phase, taskAfter)
+			}
+			if !reflect.DeepEqual(after.WorkStart, before.WorkStart) {
+				t.Fatalf("the check read changed the repair's work-start receipt: before %+v, after %+v", before.WorkStart, after.WorkStart)
 			}
 			if wait := r.storedWait(r.key); wait.Unread != nil {
 				t.Fatalf("the repair survived only because the applied read did not count: %+v", wait.Unread)

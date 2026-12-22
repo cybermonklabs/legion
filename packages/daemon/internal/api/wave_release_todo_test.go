@@ -28,13 +28,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child Dispatch already shows todo when an architect above it releases it — set todo before its
-// tree was live, by a person or another session, so no todo event of it ever reached the live tree
-// — is recorded under the tree and started by the release, as a child the release moves into todo
-// is by that move's event. Dispatch makes no event for a status an issue already has, so before,
-// the release answered the child released and nothing recorded or started it: read_record found
-// no record, and rerun_child answered ISSUE_NOT_FOUND (LEGION-627). The architect's retry of the
-// same wave changes nothing more, and rerun_child finds the child running in the tree.
+// Dispatch produces no status event when the child already stands at todo. The release must
+// record it so its architect can complete its design. Retrying the release must not start a
+// new run.
 func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T) {
 	h := newHarness(t)
 	records := record.NewStore()
@@ -72,9 +68,10 @@ func TestWaveReleaseRecordsAndStartsAChildDispatchAlreadyShowsTodo(t *testing.T)
 	}
 
 	release()
+	reportChildDesignComplete(t, h, root, child)
 	recorded := recordedChild(t, h, child)
 	if recorded == nil || recorded.Tree != root || recorded.Phase != phase.Planning || recorded.Generation != 1 || recorded.LastDispatchSeq != 7 || recorded.Title != "the child" {
-		t.Fatalf("the released todo child's record = %#v, want it recorded in %s's tree at Dispatch's sequence 7 and planning under the open gate", recorded, root)
+		t.Fatalf("the child after release and design completion = %#v, want it planning in %s's tree at Dispatch's sequence 7", recorded, root)
 	}
 	if len(statuses.writes) != 0 {
 		t.Fatalf("Dispatch writes = %#v, want none: the child is already todo", statuses.writes)

@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The tree of dispatch://INFRA-5471's cases: a root a person moved out of the workflow and back,
@@ -88,7 +89,7 @@ func readmittedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, clea
 	}
 	if cleaned {
 		inTx(t, pool, func(tx pgx.Tx) {
-			if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", rmRoot, err)
 			}
 		})
@@ -125,6 +126,7 @@ func runningTree(t *testing.T, pool *pgxpool.Pool, cleaned bool) {
 	parent := rmRoot
 	putIssue(t, pool, record.Issue{Key: rmReopened, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: rmReopened, Tree: rmRoot, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B4", LastDispatchSeq: 1})
+	seedLegacyWorkStart(t, pool, rmReopened)
 	if cleaned {
 		putIssue(t, pool, record.Issue{Key: rmAdmitted, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: rmAdmitted, Tree: rmRoot, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B5", LastDispatchSeq: 1})
@@ -282,9 +284,16 @@ func TestReadmittedMembersComeBackWhenTheGateOpensFirst(t *testing.T) {
 	}
 }
 
-// INFRA-5471, case 2, the control: the same tree promoted before its gate opens. The promotion
-// brings the members back as it always has, and the registration after it starts none of them
-// again. It passes before and after the change.
+func expectReopenedDesignStart(t *testing.T, before map[string]any) {
+	t.Helper()
+	if starts, ok := before[rmReopened].([]memberStart); !ok || len(starts) != 0 {
+		t.Fatalf("starts of reopened member before gate approval = %+v, want none", before[rmReopened])
+	}
+	before[rmReopened] = []memberStart{{role: claim.RoleArchitect, withTask: true}}
+}
+
+// Opening the gate after promotion does not start any mid-phase member again. The reopened
+// member is still admitted, so this pass can start its architect to finish its new design.
 func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -295,10 +304,11 @@ func TestReadmittedMembersComeBackOnceWhenThePromotionComesFirst(t *testing.T) {
 	assertMembersBack(t, pool, admission, lines)
 
 	before := membersStarted(t, pool)
+	expectReopenedDesignStart(t, before)
 	registerApprovedSpec(t, pool, admission, "root-gate")
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-		t.Fatalf("the members after the registration = %#v, want them as the promotion left them, %#v: once in a generation", got, before)
+		t.Fatalf("the members after registration = %#v, want %#v: only the reopened member's design starts", got, before)
 	}
 }
 
@@ -366,7 +376,7 @@ func TestReadmittedMembersOfACleanedTreeWaitForThePromotion(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the lifecycle of %s's tree: found %t, %v", rmRoot, found, err)
 		}
-		if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, context.Background()), tx, "legion", rmRoot, lifecycle.Epoch); err != nil {
 			t.Fatalf("confirm the cleanup of %s's tree: %v", rmRoot, err)
 		}
 		if _, err := tx.Exec(t.Context(), `update outbox set lease_until = now() - interval '1 second'
@@ -515,10 +525,11 @@ func TestReadmittedMembersOfARootAnEarlierReleasePromotedComeBackNoSecondTime(t 
 				t.Fatalf("the root the earlier release promoted = %#v, want it still marked: the case's premise", got)
 			}
 
+			expectReopenedDesignStart(t, before)
 			openRootGate(t, pool)
 			applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 			if got := membersStarted(t, pool); !reflect.DeepEqual(got, before) {
-				t.Fatalf("the members after the gate opened = %#v, want them as the earlier release's promotion left them, %#v", got, before)
+				t.Fatalf("the members after the gate opened = %#v, want %#v: no repeated mid-phase starts, only the reopened member's design start", got, before)
 			}
 			if got := issue(t, pool, rmRoot); got.MembersOwed {
 				t.Fatalf("the root the earlier release promoted = %#v, want its stale mark cleared", got)
@@ -536,7 +547,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 	takeSlot(t, pool, rmRoot)
 	root := issue(t, pool, rmRoot)
 	root.Status, root.DispatchStatus = "in_progress", "in_progress"
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if _, err := tx.Exec(ctx, `update issues set status = 'in_progress', dispatch_status = 'in_progress' where key = $1`, rmRoot); err != nil {
 			return err

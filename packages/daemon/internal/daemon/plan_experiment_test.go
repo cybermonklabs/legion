@@ -250,6 +250,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
 		r.approve(issue.PrimaryArtifactID)
+		reportOwnerDesign(t, r.d, grants[i]())
 	}
 	for _, issue := range created {
 		settled(t, r.d, "start the first step of "+issue.Key, func(s api.State) bool {

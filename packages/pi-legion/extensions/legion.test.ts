@@ -4177,7 +4177,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at",
+            text: "handoff_complete for an architect requires design_complete: true with summary and report, or a retro the architect owns. The daemon's record must say the claim serves that retro or name retro as its phase. Leave out check_opened_at.",
           },
         ],
       });

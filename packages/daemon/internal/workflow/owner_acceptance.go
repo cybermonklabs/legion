@@ -531,19 +531,27 @@ func (e *Engine) restartAcceptanceOwner(ctx context.Context, tx pgx.Tx, s TaskSc
 }
 
 // childRestartReason is the reason of the worker-died that tells the architect above a child of
-// the failure of the child's own architect, by what restartFailedOwner did (claimFailed). Where
-// the daemon starts the owner again, or a start of it is queued, the reason says how the architect
-// above stops an owner that fails at each start for a cause that stays: stop_task, or, where that
-// answers PLAN_NOT_TAKEN, a person's word to park the child, since an architect writes backlog only
-// when a person asked for it.
+// the failure of the child's own architect (claimFailed). At acceptance, if a restart is queued,
+// the reason says how to stop an owner that fails at each start for a cause that stays:
+// stop_task, or, where that answers PLAN_NOT_TAKEN, ask a person whether to park the child,
+// since an architect writes backlog only when a person asked for it. A child still in design
+// has no running step to stop, so the reason directs the architect to ask a person.
 func childRestartReason(issue record.Issue, restart ownerRestart) string {
+	designDue := issue.Phase == phase.Admitted && issue.WorkStart == nil
 	start := "the daemon starts it again now"
 	switch restart {
 	case ownerRestarted:
 	case ownerStartQueued:
 		start = "a start of it is queued already"
 	default:
-		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
+		if !designDue {
+			return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
+		}
+		start = "its claim is already live again"
+	}
+	if designDue {
+		return fmt.Sprintf("%[1]s's own architect failed before reporting its design: %[2]s, and its notices come to you until it runs again. "+
+			"Where it fails at each start for a cause that stays, ask a person whether to park %[1]s", issue.Key, start)
 	}
 	return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told: %[2]s, and its notices come to you until it runs again. "+
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)

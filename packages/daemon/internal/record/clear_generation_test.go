@@ -256,6 +256,9 @@ func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *te
 		if _, spec := SpecDecision(kind); spec {
 			notice.Version, notice.Actor, notice.Ref = 3, "user:alice", ref
 		}
+		if kind == DesignReportNeededNotice {
+			notice.DesignReportGeneration, notice.DesignReportLaunch, notice.DesignReportSession = 1, 2, "ses-architect"
+		}
 		payloads = append(payloads, notice, ControllerNotice{Kind: kind})
 	}
 	for _, decision := range validDecisionKinds {

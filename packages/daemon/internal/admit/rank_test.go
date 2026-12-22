@@ -27,7 +27,7 @@ const rankFirst, rankSecond = "LEGION-1", "LEGION-2"
 // stands as the fact's own pass left it; the ask itself is the test's to take (rankAsk).
 func rankFact(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, f intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	if result, err := intake.ApplyFact(t.Context(), testpg.Counted(pool), "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: %+v, %v", id, result, err)
 	}
 	settleOwedPasses(t, pool, a)
@@ -44,8 +44,8 @@ func rankAsk(t *testing.T, a *Admission) intake.RankAsk {
 
 func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -125,6 +125,7 @@ func TestAPassAsksForRankAfterReturningASlotAndStartingAFirstPhase(t *testing.T)
 	seedUnslottedRoot(t, pool, rankFirst, "A", phase.Implementing)
 	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
 	seedUnslottedRoot(t, pool, rankSecond, "B", phase.Admitted)
+	completeDesignBeforePass(t, pool, a, rankSecond)
 	seedGate(t, pool, record.DesignGate{Issue: rankSecond, ArtifactID: "artifact-" + rankSecond, LatestVersion: 1, ApprovedVersion: new(1),
 		ApprovedMark: record.EventMark{Seq: 4, At: fixedNow.Add(-time.Hour)}, EverOpened: true})
 	seedWaiting(t, pool, queued, "C")
@@ -622,7 +623,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	wakes := 0
 	a.UseRankReads(func() { wakes++ })
 	rollback := errors.New("roll back the listing")
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}

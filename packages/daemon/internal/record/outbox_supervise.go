@@ -54,6 +54,9 @@ type SuperviseRequest struct {
 	Claim   claim.Token `json:"claim,omitempty"`
 	Session string      `json:"session,omitempty"`
 	Task    string      `json:"task,omitempty"`
+	// ChildDesign keeps a child's first architect start pending while its tree is stopped,
+	// independently of the instructions in Task.
+	ChildDesign bool `json:"childDesign,omitempty"`
 	// WaitID fences a time-wake task against later declarations on its original run.
 	WaitID string `json:"waitId,omitempty"`
 	// PlanTask is the id of the plan task whose step a phase worker's start starts
@@ -247,12 +250,11 @@ type SuperviseRequest struct {
 	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
 	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
-	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
-	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root
-	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
-	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
-	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
+	// workflow.Engine.StartPromotedWorker, and each other role's that has run), a re-admitted child's
+	// design start and the first worker start of a re-admitted root or child, and each start a
+	// person's todo on a held root produces, which reopens no generation (workflow's releaseHeldRoot:
+	// the held phase's retry among them). A start such a move leaves to a later fact names it as
+	// well, from the wait that kept it (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
 	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,

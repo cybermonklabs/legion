@@ -34,11 +34,11 @@ func openSpecGate(root string, version int) record.DesignGate {
 // roots that can enter awaiting_person. A list shorter than the one the tree was admitted under
 // leaves every remaining step open, and an open step has ever_opened set, so record.AtWork gives
 // such a root no work and record.CanWaitOnPerson answers false for it: a hold that asked only
-// that predicate would hold nothing, and the waiting line would offer its first phase the slot
-// the root holds (record.Waiting classes it LineFirstPhase, StartFirstPhase runs
-// it), and the root would start on a document version nobody approved — the version the catch-up
-// has still to read off Dispatch. A held READY of the same tree is released the same way, through
-// the pass's own first-phase starts, whose hold is this one.
+// that predicate would hold nothing. With its design report recorded, the waiting line could
+// offer its first phase the slot the root holds (record.Waiting classes it LineFirstPhase,
+// StartFirstPhase runs it), and the root could start on a document version nobody approved —
+// the version the catch-up has still to read off Dispatch. A held READY of the same tree is
+// released the same way, through the pass's own first-phase starts, whose hold is this one.
 //
 // So holdForCatchUp itself must hold a root standing at admitted under an open gate. The boot that
 // never ran such a root is still left alone: its gate stands at no open step, and replaying the

@@ -44,10 +44,9 @@
 // writes them, each issue with the Dispatch status of its phase (sessionsStatus). Each role the
 // run seeds is then started through the daemon's own start path, by the function part one's seed
 // starts its claims with (startRoles): a root's architect as admission's promotion starts it
-// (workflow.Engine.StartArchitect), a child's own architect as the child's first phase start
-// starts it for every child the daemon starts (Engine.StartFirstPhase, which queues the plain
-// start workflow's childArchitectStart builds), and a member's phase worker as the promotion of a
-// mid-phase member starts it (Engine.StartPromotedWorker). Each start of a root's architect or a
+// (workflow.Engine.StartArchitect), a child's own architect through the plain start this fixture
+// queues by calling Engine.StartFirstPhase directly, and a member's phase worker as the promotion
+// of a mid-phase member starts it (Engine.StartPromotedWorker). Each start of a root's architect or a
 // worker raises its role's entry on the role's phases row; the plain start of a child's own
 // architect raises none and carries no task. A worker's raise also writes its issue's holder row
 // of the told record, from the gate the seed wrote (record.Store.BaselineAgentTold). Each claim is a
@@ -177,8 +176,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -542,7 +541,7 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

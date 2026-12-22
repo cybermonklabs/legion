@@ -131,9 +131,9 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // architect: while that claim does not hold its role (the daemon's holdsRole), the architect
 // above it takes the child's notices, and a later start of the role brings it back, as
 // supervise's table decides for the state it stands in. The workflow queues such a start itself
-// at its child's first phase start and, for a failed one, at each later phase start
-// (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
-// controller's fresh_session among them. One that its own exit retired gets no worker-died, and
+// when a child's design is prepared and, for a failed one, at each later phase start
+// (reviveArchitect); others come from elsewhere, an operator's retry or the controller's
+// fresh_session among them. One that its own exit retired gets no worker-died, and
 // nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
 // is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
 // a start of the phase brings the worker back, and no other claim of its role.

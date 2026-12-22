@@ -257,17 +257,17 @@ def ReadmittedFresh (s s' : State) : Prop :=
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
     s'.runningAgentsKnown = s.runningAgentsKnown
 
-/-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
-`takeFirstPlan`, from `planFirstStep` `:115-146`, from `gateOpened` `workflow/engine_phase_start.go:415-418`, at
-#10082's head 0d2156a2): the owner's newest plan of another generation, carried without `carried` (`plan.go:184-187`;
-`record/plan.go:1554-1556`: each task waiting, its runtime state cleared), or the project's default steps
-(`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
-(`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
-line and needs the plan's: it has not started. The rows and runs are read along the plan's lines; nothing else of the
-state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
-the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
-each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
-engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
+/-- The write of a run's plan where its generation holds none (`workflow/plan.go`, `takeFirstPlan`):
+design completion settles the plan, and first-phase promotion can settle it for a run with no report.
+The owner's newest eligible plan of another generation is carried without `carried` (`record/plan.go`,
+`CarryPlan`: each task waiting, its runtime state cleared), or the project supplies its default steps
+(`defaultRows`). The loader reads each task at place 0 waiting for nothing (`corerun/workflowcore/line.go`),
+its agent held by no children (`load.go`), its id, line and needs the plan's: it has not started.
+The rows and runs are read along the plan's lines. Nothing else of the state changes: the run's row
+says whether the run attests, and its first start writes that row (`runStarted`).
+The write owes no start: first-phase promotion then starts each task whose needs are done (`startReady`,
+`workflow/tasks.go`), each the engine's move (`engineMove`), and none where the tree lingers or the issue
+left admitted. -/
 def FirstPlan (s s' : State) : Prop :=
   (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
     s' = { s with tasks := s'.tasks, rows := s'.rows, runs := s'.runs }

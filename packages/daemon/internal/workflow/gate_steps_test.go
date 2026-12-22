@@ -19,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The documents of the steps these tests gate. gateDoc is the root's primary document, which the
@@ -169,20 +170,19 @@ func admissionPass(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 // in its order: every issue that no longer needs its slot gives it back (releaseSlots, judged by
 // record.NeedsSlot); blockers.JudgeLine then judges what each started issue waits on, and every
 // one that waits gives its row back too (releaseSlotsForWaits, record.Store.ReleaseSlotForWait);
-// and the line judged again after both releases (record.Waiting) says which issues' first phase
-// starts, which Engine.StartFirstPhase starts — a root a shorter step list left at admitted
-// among them. It leaves out what the cap decides: it promotes every candidate it reaches,
-// grants no slot, starts no root's architect (a child's own architect is started by
-// Engine.StartFirstPhase, so the pass queues that start) and resumes no returning issue, so an
-// issue that gave its row back for a wait stands in the line (record.LineWaitingOnIssue) and is
-// started by nothing here. It leaves out these steps of the real pass too: ReconcileAwaiting (run
+// and the line judged again after both releases (record.Waiting) supplies the entries whose first
+// phase the fixture promotes directly (Engine.StartFirstPhase). It leaves out what the cap decides:
+// it grants no slots, prepares no child's design, starts no root's architect and resumes no
+// returning issue, so an issue that gave its row back for a wait stands in the line
+// (record.LineWaitingOnIssue) and is started by nothing here. It leaves out these steps of the real
+// pass too: ReconcileAwaiting (run
 // first there), adoptQueuedRoots, finishFencedStarts, releaseUnslotted, tellChildrenFirst, the
 // second loop of releaseSlots (which clears record.Issue.ReleasedForWaitAt) and the re-read
 // rounds, so it cannot prove what any of them does. internal/admit's own tests run the real pass
 // with its cap.
 func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held func(string) bool) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(scoped context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's admission pass", treelock.Exclusive(), func(scoped context.Context, tx pgx.Tx) error {
 		scoped = engine.OpenFact(scoped)
 		store := record.NewStore()
 		read := func() ([]record.Issue, []record.Slot, record.LineFacts) {
@@ -294,14 +294,17 @@ func TestGatedStepsHoldEveryPhaseUntilEveryStepIsApproved(t *testing.T) {
 			engine := stepsEngine(twoSteps(), nil)
 			apply := applyFacts(t, pool, engine)
 			seedGatedTree(t, pool)
+			giveDesign(t, apply, gatedRoot, 1)
 			bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+			giveDesign(t, apply, "LEGION-209", 1)
 
 			apply("approve-one-step", stepApproval(gatedRoot, tc.approvedDoc, tc.approvedVersion, record.EventMark{Seq: 7}))
+			admissionPass(t, pool, engine)
 			if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 				t.Fatalf("the root = %s with the %s step closed, want it admitted: every gated step holds its first phase", got, tc.closed)
 			}
@@ -646,6 +649,7 @@ func TestGatedStepsAChangesRequestOnOneStepLeavesTheOtherOpen(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
 	bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
+	giveDesign(t, apply, gatedRoot, 1)
 
 	// Each registration carries the approval its read of Dispatch found, so both steps open.
 	reviewer := dispatch.Actor{Kind: "user", ID: "alice"}
@@ -721,6 +725,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	})
 
 	claimReady(t, pool, engine, "LEGION-209", claim.RoleArchitect, 1)
+	giveDesign(t, apply, "LEGION-209", 2)
 	caught := lastCatchUp(t, pool)
 	if !caught.HandedOver || !caught.Carried {
 		t.Fatalf("the catch-up says handed over %t, carried %t; want both of a root whose gate came with it", caught.HandedOver, caught.Carried)
@@ -732,6 +737,7 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	if fmt.Sprint(caught.Gates) != fmt.Sprint(want) {
 		t.Fatalf("the catch-up states %#v, want one entry for each carried step: %#v", caught.Gates, want)
 	}
+	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the carried root = %s while a carried step is closed, want it admitted", got)
 	}
@@ -791,12 +797,14 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		engine := stepsEngine(steps, nil)
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
+		giveDesign(t, apply, gatedRoot, 1)
 
 		// The spec step alone is registered and approved, each through its own fact; the
 		// criteria step has no row at all.
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
 			RequestAsk: "ask-spec", Since: record.EventMark{Seq: 5}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 6}))
+		admissionPass(t, pool, engine)
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 			t.Fatalf("the root = %s with the criteria step unregistered, want it admitted", got)
 		}
@@ -811,6 +819,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 
 		bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
 		apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 3})
+		admissionPass(t, pool, engine)
 		if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 			t.Fatalf("the root = %s with the criteria step registered and closed, want it admitted", got)
 		}
@@ -827,6 +836,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
 		bindStep(t, pool, record.DesignStepCriteria, criteriaDoc)
+		giveDesign(t, apply, gatedRoot, 1)
 
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4,
 			RequestAsk: "ask-spec", Since: record.EventMark{Seq: 5}})
@@ -888,7 +898,10 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 	pool := migratedPool(t)
 	spec := stepsEngine([]record.DesignStep{record.DesignStepSpec}, nil)
 	seedGatedTree(t, pool)
-	applyFacts(t, pool, spec)("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
+	apply := applyFacts(t, pool, spec)
+	giveDesign(t, apply, gatedRoot, 1)
+	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
+	admissionPass(t, pool, spec)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
 		t.Fatalf("the root = %s under the one step it holds unapproved, want it admitted", got)
 	}
@@ -897,7 +910,10 @@ func TestChangedStepListTakesHoldAtTheNextBoot(t *testing.T) {
 	longer := stepsEngine(twoSteps(), nil)
 	applyMirrored(t, pool, longer, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 2,
 		Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
-	applyFacts(t, pool, longer)("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
+	apply = applyFacts(t, pool, longer)
+	giveDesign(t, apply, "LEGION-209", 1)
+	apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
+	admissionPass(t, pool, longer)
 	for _, held := range []string{gatedRoot, "LEGION-209"} {
 		if got := phaseOf(t, pool, held); got != phase.Admitted {
 			t.Fatalf("%s after the approval of the spec = %s, want it admitted: the added step holds it", held, got)
@@ -956,6 +972,7 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
+		giveDesign(t, apply, gatedRoot, 1)
 
 		apply("register", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice})
 		admissionPass(t, pool, engine)
@@ -994,6 +1011,11 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 		for _, issue := range []string{gatedRoot, "LEGION-209"} {
 			seedGate(t, pool, record.DesignGate{Issue: issue, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(3)})
 		}
+		giveDesign(t, apply, "LEGION-209", 2)
+		admissionPass(t, pool, engine)
+		if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
+			t.Fatalf("the carried root = %s before the old document's approval, want it admitted", got)
+		}
 
 		apply("approve-the-old-document", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 9}))
 		admissionPass(t, pool, engine)
@@ -1006,9 +1028,8 @@ func TestLegacyPolicyRootIssuesBehavesAsItDoesToday(t *testing.T) {
 	})
 }
 
-// `gates.design: off` resolves to the empty list and behaves as it did before: the registration
-// records the spec step and opens it at once, with no person asked, and the root's first phase
-// starts at the admission pass after it.
+// With the approval policy off, registration still records an open spec step, but only the
+// owner's design report makes the root eligible to start.
 func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1023,8 +1044,14 @@ func TestLegacyPolicyOffBehavesAsItDoesToday(t *testing.T) {
 		t.Fatalf("the gates = %#v, want the spec step recorded and open at once, with no person asked", gates)
 	}
 	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("the root = %s after registration without its owner's report, want it admitted", got)
+	}
+
+	giveDesign(t, apply, gatedRoot, 1)
+	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-		t.Fatalf("the root = %s under the empty list once its spec is registered, want planning", got)
+		t.Fatalf("the root = %s after its owner reports the design, want planning", got)
 	}
 }
 
@@ -1054,11 +1081,13 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := applyFacts(t, pool, engine)
 			seedGatedTree(t, pool)
+			giveDesign(t, apply, gatedRoot, 1)
 
 			apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 			apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 			applyMirrored(t, pool, engine, "child-todo", intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: gatedRoot, Rank: "V"})
+			giveDesign(t, apply, "LEGION-209", 1)
 			if criteria := gatesOf(t, pool, gatedRoot)[record.DesignStepCriteria]; criteria.LatestVersion != 2 || criteria.ApprovedVersion != nil {
 				t.Fatalf("the criteria row = %#v, want it registered at version 2 and closed: a person has still to approve it", criteria)
 			}
@@ -1141,10 +1170,15 @@ func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
 	seedGatedTree(t, pool)
+	giveDesign(t, apply, gatedRoot, 1)
 
 	apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	apply("criteria-version", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion,
 		Version: 3, Mark: record.EventMark{Seq: 6}})
+	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("the root = %s before its spec is approved, want it admitted", got)
+	}
 	apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
 	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
@@ -1155,11 +1189,8 @@ func TestATreeWithNoCriteriaRowIsGatedOnTheSpecAlone(t *testing.T) {
 	}
 }
 
-// Under `gates.design: off` no step holds a tree, a criteria row among them. register_gate
-// records a Verification document as the spec step there (internal/api's
-// TestRegisterGateStepRefusals), and a criteria row a tree kept from a deployment that gated spec
-// holds nothing, closed as it stands: the spec's registration opens the tree at once, and a new
-// version of the kept document moves no row and tells nobody.
+// Turning off approvals leaves a retained criteria row in place but ignores it for scheduling
+// and for later version events.
 func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1170,8 +1201,14 @@ func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 
 	apply("register", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 	admissionPass(t, pool, engine)
+	if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+		t.Fatalf("the root = %s after registration without its owner's report, want it admitted", got)
+	}
+
+	giveDesign(t, apply, gatedRoot, 1)
+	admissionPass(t, pool, engine)
 	if got := phaseOf(t, pool, gatedRoot); got != phase.Planning {
-		t.Fatalf("the root = %s under off with a closed criteria row kept, want planning", got)
+		t.Fatalf("the root = %s after its owner reports the design with a closed criteria row kept, want planning", got)
 	}
 	apply("criteria-3", intake.DispatchArtifact{Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion,
 		Version: 3, Mark: record.EventMark{Seq: 8}})
@@ -1183,8 +1220,8 @@ func TestUnderOffAKeptCriteriaRowGatesNothing(t *testing.T) {
 
 // "Ever opened" is whether the tree's work was ever released, and a Verification document
 // registered as criteria reads right in both orders. Registered before the first opening, with
-// the spec approved first, it holds that release: the tree reads never opened and closed, so the
-// root still has its design to finish at admitted and waits on the person for that document.
+// the spec approved first, it holds that release even after the architect reports the design:
+// the tree reads never opened and closed, and the root waits on the person for that document.
 // Registered after the gate already opened, it joins a tree its gate released: the row is
 // written as ever opened, and the tree reads opened once and closed.
 func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T) {
@@ -1194,6 +1231,7 @@ func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
+		giveDesign(t, apply, gatedRoot, 1)
 
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4})
 		// The registration reads an approval request of the Verification document open on the
@@ -1201,6 +1239,10 @@ func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T)
 		apply("register-criteria", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2,
 			RequestAsk: "ask-criteria", Since: record.EventMark{Seq: 6}})
 		apply("approve-spec", stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}))
+		admissionPass(t, pool, engine)
+		if got := phaseOf(t, pool, gatedRoot); got != phase.Admitted {
+			t.Fatalf("the root = %s with the Verification document unapproved, want it admitted", got)
+		}
 
 		gate := record.TreeGate{Steps: engine.cfg.Steps, Rows: gatesOf(t, pool, gatedRoot)}
 		if gate.EverOpened() || gate.Open() {
@@ -1219,6 +1261,7 @@ func TestAVerificationDocumentReadsEverOpenedByWhenItWasRegistered(t *testing.T)
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
 		seedGatedTree(t, pool)
+		giveDesign(t, apply, gatedRoot, 1)
 
 		apply("register-spec", intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4,
 			ReviewedBy: dispatch.Actor{Kind: "user", ID: "alice"}})

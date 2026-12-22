@@ -57,12 +57,12 @@ func (e *Engine) startWaited(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 // worker starts nobody.
 //
 // The architect's two phases, admitted and accepting (the owner's acceptance, record.PlaceRole),
-// start no worker: the architect is already started — admission starts a root's with its tree
-// and a child's own starts with the child's first phase (StartFirstPhase). They start the step
-// the issue stands in, which no worker's start begins (startStandingStep): accepting's step, and
-// nothing for admitted, which runs none (stepAt). The start of the owner's acceptance tells its
-// owner, the issue's own architect, the step as one owner-step with the task told composes
-// (tellOwnersAcceptance), so accepting is told the whole task a worker's start is given.
+// start no worker: admission starts a root's architect with its tree and a child's own before
+// its first worker starts. They start the step the issue stands in, which no worker's start
+// begins (startStandingStep): accepting's step, and nothing for admitted, which runs none
+// (stepAt). The start of the owner's acceptance tells its owner, the issue's own architect,
+// the step as one owner-step with the task told composes (tellOwnersAcceptance), so accepting
+// is told the whole task a worker's start is given.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
 // architect again when its claim has failed (reviveArchitect). This function is the one place in
@@ -328,9 +328,9 @@ func (e *Engine) ownArchitectRun(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // architectStartQueued is whether run, an issue's own architect's, holds a queued start the outbox
-// will act on for the issue standing in current: one of no phase, as a phase start queues
-// (childArchitectStart), or of current, as a re-admission brings a mid-phase child's architect
-// back (admit's startMidPhaseMembers). The outbox finishes, without acting, a start of a phase the
+// will act on for the issue standing in current: one of no phase, as for a child design start
+// or a plain start (childArchitectStart), or of current, as a re-admission brings a mid-phase child's
+// architect back (admit's startMidPhaseMembers). The outbox finishes, without acting, a start of a phase the
 // issue has left, so a start of another phase does not count. It is queuedStartActs with no stop
 // weighed against it (a stop of 0, which every row's id is above): every such start counts,
 // whatever stop is queued beside it.
@@ -339,10 +339,10 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 }
 
 // childArchitectStart is the start of issue's own architect, with no phase, entry, slot mark or
-// kept decisions. A child's first phase start queues it (gateOpened), and so does its next phase
-// start while the claim has failed (reviveArchitect). The restart of a failed owner at its
-// acceptance queues it too, a root's architect among them (restartFailedOwner): that start is
-// the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
+// kept decisions. Child design preparation uses it before the first phase and adds a design task;
+// a later phase start uses it while the claim has failed (reviveArchitect). The restart of a failed
+// owner at its acceptance queues it too, a root's architect among them (restartFailedOwner): that
+// start is the claim's retry, and the root's catch-up at the ready tells it its acceptance. A root
 // architect's start at its tree's admission carries the task its record derives and the entry it
 // raises instead (StartArchitect), and the rule that closes the difference between an architect's
 // owed and held work reaches a tree's root alone (ArchitectAtWork).
@@ -353,12 +353,12 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 // whatever its state, a running claim's included (supervise.Machine.TakeReadmission), so these
 // later starts of the workflow's leave the failures counted since.
 //
-// Every start through this function, the restart at acceptance included, carries the request's
+// A start through this function, the restart at acceptance included, carries the request's
 // instruction as its task (D17, requestedTask) while the issue's open next change carries a
 // request for new work, read in the caller's transaction (changeCarriesRequest). That task names
 // none of the change's reasons: the first start of the change's phase names each. Otherwise the
-// start carries no task, and its catch-up at its launch's ready is its first instruction
-// (claimReady).
+// start carries no task unless child design preparation supplies one, and its catch-up at its
+// launch's ready is the first instruction for a plain start (claimReady).
 func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
 	if err != nil {

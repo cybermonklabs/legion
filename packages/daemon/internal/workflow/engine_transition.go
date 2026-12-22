@@ -512,14 +512,14 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // notice drops). The first is its own sign-off, whose only recipient would be the architect that
 // just acted. The second is the merge that closes the issue, whose close tells the architect above
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
-// the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
-// the architect above the child with a child-status (ChildStartedNotice), and the child's own
-// architect, which the move starts (gateOpened), learns of the child from its catch-up.
+// and suspends a root's architect with the rest of its tree. The third is a child's first-phase
+// promotion, the move out of admitted that starts the child's first phase (StartFirstPhase).
+// That start tells the architect above the child with a child-status (ChildStartedNotice)
+// rather than a phase-finished.
 //
-// The gate's opening is the one move out of admitted (Table). On a tree's own root it tells the
-// root's own architect, and its notice names no role: a phase-finished names the worker whose phase
-// ended, and admitted has none, since its role is the architect, the role that reads this notice.
+// First-phase promotion is the one move out of admitted that starts work (Table). On a tree's
+// own root it tells the root's own architect, and its notice names no role: a phase-finished
+// names the worker whose phase ended, and admitted has none.
 //
 // A worker's own backward move (TriggerBackward, request_backward_move) keeps the phase-finished
 // kind the architect's prompt routes on, and says in its reason what happened and who asked: the

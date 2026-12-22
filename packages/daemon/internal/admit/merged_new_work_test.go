@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -58,6 +59,7 @@ func mnwIssue(key, tree string, parent *string, at phase.Phase, status string, g
 // mnwSnapshot records mnwMerged as key's merge snapshot (ANSWERED).
 func mnwSnapshot(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	seedLegacyWorkStart(t, pool, key)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if _, err := record.NewStore().PutMergeSnapshot(context.Background(), tx, key, mnwMerged); err != nil {
 			t.Fatalf("record the merge of %s: %v", key, err)
@@ -323,7 +325,9 @@ func mnwState(t *testing.T, pool *pgxpool.Pool, key string) string {
 	}
 	parent := deref(got.Parent)
 	got.Parent = nil
-	return fmt.Sprintf("%+v under %q %v", withoutMovement(*got), parent, claims)
+	workStart := got.WorkStart
+	got.WorkStart = nil
+	return fmt.Sprintf("%+v under %q %v; work start: %+v", withoutMovement(*got), parent, claims, workStart)
 }
 
 // mnwMove is key's move to status at seq under parent ("" for a root), as who made it: "person"
@@ -484,11 +488,12 @@ func mnwClosedRoot(t *testing.T, pool *pgxpool.Pool, lingers, members bool) {
 	seedLifecycle(t, pool, mnwRoot)
 	if !lingers {
 		inTx(t, pool, func(tx pgx.Tx) {
-			reserved, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+			ctx := testpg.Held(t, context.Background())
+			reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
 			}
-			if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", mnwRoot, reserved.Epoch); err != nil {
+			if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, reserved.Epoch); err != nil {
 				t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
 			}
 		})

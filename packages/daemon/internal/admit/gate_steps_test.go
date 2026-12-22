@@ -43,6 +43,7 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmissionWithSteps(t, 1, steps, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		runningRoot(t, pool)
+		completeDesign(t, pool, admission, "LEGION-100")
 
 		// The spec step is registered with the approval its read of Dispatch found, so it is open
 		// and the work stands on the criteria step, which has no row at all.
@@ -245,6 +246,8 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 				ArtifactID: "artifact-root", LatestVersion: 1})
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria,
 				ArtifactID: criteriaDoc, LatestVersion: 4, ApprovedVersion: new(4)})
+			previous := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil)
+			completeDesign(t, pool, previous, "LEGION-100")
 			if tc.catchUp {
 				admission.HoldForCatchUp("LEGION-100")
 			}

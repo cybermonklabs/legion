@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A gate's registration and each artifact event that opens or closes it write one Info line
@@ -45,7 +46,7 @@ func TestTheDesignGateLogsItsRegistrationAndEachOpenOrClose(t *testing.T) {
 	apply := func(id string, fact intake.Fact) []string {
 		t.Helper()
 		logged.Reset()
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 		lines := []string{}
@@ -82,9 +83,8 @@ func TestTheDesignGateLogsItsRegistrationAndEachOpenOrClose(t *testing.T) {
 		{"a version after the approval", intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "art-1", Kind: intake.DispatchArtifactVersion, Version: 4},
 			[]string{
 				`msg="workflow: design gate closed" issue=LEGION-1 artifact=art-1 event=version version=4 seq=0`,
-				// The root is still admitted: an approval opens the gate and the waiting line
-				// starts the first phase at its slot (StartFirstPhase), which this test's
-				// admission stub does not do, so the architect is the one holder there is.
+				// The root is still admitted: the approval opened the gate, but the admission stub
+				// does not promote the first phase, so the architect is the one holder there is.
 				`msg="workflow: the design gate moved and every phase worker of the tree and the root's architect are told" issue=LEGION-1 tree=LEGION-1 step=spec version=4 open=false told=1`,
 			}},
 		// The registration of the closed step whose read carries the person's approval of version 4

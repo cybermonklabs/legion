@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Every pass looks at every child a blocker holds: admission's promotion hands the workflow the
@@ -47,7 +48,7 @@ func TestAFactJudgesHeldChildrenWithAsManyStatementsWhateverNumberOfTreesHoldOne
 		admission := newAdmission(t, 2*trees+2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		fact := intake.DispatchArtifact{Key: fmt.Sprintf("LEGION-%d", 200), ArtifactID: "spec", Kind: intake.DispatchArtifactVersion, Version: 2}
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), "dispatch", "a document version", fact, handlers...); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", "a document version", fact, handlers...); err != nil {
 			t.Fatalf("apply a fact with %d trees holding a child: %v", trees, err)
 		}
 		// The fact owes its pass (Apply's pass rule), which runs on the same counted pool, so the
@@ -104,6 +105,8 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 	})
 
 	admission := newAdmission(t, 4, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	completeDesignBeforePass(t, pool, admission, closedChild)
+	completeDesignBeforePass(t, pool, admission, openChild)
 	fact := intake.DispatchArtifact{Key: open, ArtifactID: "spec-open", Kind: intake.DispatchArtifactVersion, Version: 2}
 	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "a document version", fact,
 		blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission); err != nil {

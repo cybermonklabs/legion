@@ -710,6 +710,10 @@ func (r *ownerStepsRig) continueRunningChildChange(child string, defect int64, t
 	t := r.t
 	t.Helper()
 	before := r.restartStateOf(child)
+	owner := r.tokenOf(child, claim.RoleArchitect)
+	if receipt := before.issue.WorkStart; receipt == nil || receipt.Claim != owner || receipt.Generation != 1 {
+		t.Fatalf("the running child's receipt = %+v, want the report of %s from generation 1", receipt, owner)
+	}
 	if !before.issue.Merge.Complete() || before.issue.Merge.Number != before.issue.NextChangeFollows || before.pull != nil {
 		t.Fatalf("the child's retained merge = %+v, follows %d, pull %+v; want a complete earlier merge and no new pull request",
 			before.issue.Merge, before.issue.NextChangeFollows, before.pull)
@@ -831,6 +835,7 @@ func (r *ownerStepsRig) runningChildIdentity(child string, before restartState, 
 	if got.issue.Tree != before.issue.Tree || got.issue.Generation != before.issue.Generation ||
 		got.issue.NextChange != before.issue.NextChange || got.issue.NextChanges != before.issue.NextChanges ||
 		got.issue.NextChangeFollows != before.issue.NextChangeFollows || got.issue.Phase != phase.Implementing ||
+		!reflect.DeepEqual(got.issue.WorkStart, before.issue.WorkStart) ||
 		got.issue.Merge != before.issue.Merge || !reflect.DeepEqual(got.plan, before.plan) ||
 		!reflect.DeepEqual(got.gates, before.gates) || !reflect.DeepEqual(got.phases, before.phases) ||
 		!reflect.DeepEqual(got.defects, before.defects) || got.pull != nil || !reflect.DeepEqual(r.stepStartsOfGeneration(child, before.issue.Generation), starts) {
@@ -936,6 +941,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		t.Helper()
 		got := r.restartStateOf(child)
 		if got.issue.Generation != generation || got.issue.NextChange != generation || got.issue.NextChanges != changes ||
+			!reflect.DeepEqual(got.issue.WorkStart, prior.issue.WorkStart) ||
 			got.issue.Tree != prior.issue.Tree || got.issue.NextChangeFollows != prior.issue.NextChangeFollows ||
 			got.issue.Merge != prior.issue.Merge || got.defect(defect).CarriedBy != generation ||
 			!got.defect(defect).Open() || !reflect.DeepEqual(got.gates, prior.gates) || got.pull != nil {
@@ -1099,6 +1105,12 @@ func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key s
 func (r *ownerStepsRig) putSeededChild(ctx context.Context, tx pgx.Tx, issue record.Issue, gate string, plan record.PlanVersion,
 	tasks []record.PlanTask, steps []record.PlanStep, row record.PhaseRow, from phase.Phase, defect record.Defect) (int64, error) {
 	if err := recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
+		return 0, err
+	}
+	start := designReport(r.t, issue.Key, 1).Start
+	start.At = issue.Merge.MergedAt.Add(-time.Hour)
+	start.Claim = r.tokenOf(issue.Key, claim.RoleArchitect)
+	if err := r.records.RecordWorkStart(ctx, tx, issue.Key, issue.Generation, start); err != nil {
 		return 0, err
 	}
 	if wrote, err := r.records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {

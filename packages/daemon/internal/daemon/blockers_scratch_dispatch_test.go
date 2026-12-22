@@ -203,19 +203,28 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the project token of %s: %v", cfg.Project, err)
 	}
-	architect, err := claim.NewToken(project, free, claim.RoleArchitect)
-	if err != nil {
-		t.Fatalf("the architect claim token of %s: %v", free, err)
-	}
-	testwait.Eventually(t, "the daemon to launch the architect of "+free, func() bool {
-		for _, call := range rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == architect {
-				return true
-			}
+	launchOf := func(key string, role claim.Role) runtime.SpawnSpec {
+		t.Helper()
+		token, err := claim.NewToken(project, key, role)
+		if err != nil {
+			t.Fatalf("the %s claim token of %s: %v", role, key, err)
 		}
-		return false
-	})
-	grant := architectGrants(t, d, lastLaunch(t, rt, architect), free)
+		testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon to launch the "+string(role)+" of "+key, func() bool {
+			for _, call := range rt.Calls() {
+				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
+					return true
+				}
+			}
+			return false
+		})
+		return lastLaunch(t, rt, token)
+	}
+	grant := architectGrants(t, d, launchOf(free, claim.RoleArchitect), free)
+	completeChildDesign := func(key string) {
+		t.Helper()
+		session, secret := registerLaunch(t, d, launchOf(key, claim.RoleArchitect))
+		reportOwnerDesign(t, d, sessionGrantsForIssue(t, d, session, secret, free, key)())
+	}
 
 	// Dispatch refuses a new issue whose title shares a word with one already in its project as a
 	// possible duplicate, so the issues this step and the last add share no word with those before.
@@ -245,7 +254,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	var namedGateClosed []api.BlockedIssue
 	judgeGateClosed := func(s api.State) {
@@ -288,6 +297,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}, false); status != http.StatusOK {
 		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", free, status, answer)
 	}
+	reportOwnerDesign(t, d, grant())
 	state, body = settled(t, d, "record the design gate of "+free+" open and its row given back", func(s api.State) bool {
 		gate := s.Issues[free].DesignGate
 		if gate == nil || gate.ApprovedVersion == nil {
@@ -424,14 +434,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		Released: []string{stalled, ready}, Started: []string{},
 		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
 	}
-	// Started reports the snapshot at the end of the request. The rank reader may
-	// finish before that snapshot or after it; the held child must never be started.
-	if slices.Equal(released.Started, []string{ready}) {
-		want.Started = []string{ready}
-	}
+	// The release can launch an architect, but it cannot report that architect's design.
 	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
+		t.Fatalf("release_children answered %s; want both released, %s held on %s, and no worker started", answer, stalled, blocked)
 	}
+	completeChildDesign(ready)
 	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
 		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
 	})
@@ -450,6 +457,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 
 	awaitDispatchStatus(t, baseURL, blocked, "in_progress")
 	setDispatchStatus(t, baseURL, blocked, "done")
+	completeChildDesign(child)
+	completeChildDesign(stalled)
 	state, body = settled(t, d, "start the held child once its blocker closed", func(s api.State) bool {
 		recorded, ok := s.Issues[child]
 		return ok && recorded.Phase != phase.Admitted
@@ -662,6 +671,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	if len(unlinking.BlockedBy) != 0 {
 		t.Fatalf("Dispatch answered the removal of %s's links with blocked_by %v", unlinked, unlinking.BlockedBy)
 	}
+	completeChildDesign(unlinked)
 	state, body = settled(t, d, "start the held child "+unlinked+" once its links were taken off", func(s api.State) bool {
 		recorded, ok := s.Issues[unlinked]
 		return ok && recorded.Phase != phase.Admitted
@@ -726,28 +736,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 	}
 
-	// The two claims the child's run launched register, as their plugins do once their agents
-	// boot: its planner, and its own architect, which every child's first phase start starts beside
-	// the planner. The close of the tree they ran in, below, suspends every claim of that tree's
-	// issues, and a suspend reaching an agent still booting is held until the agent is ready; this
-	// harness boots no agent, so either claim left unregistered would stay launching under that
-	// tree once the child is handed over as a root of its own, and the cleanup of that tree, which
-	// step 9's re-admission waits on, would wait on it in turn.
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleArchitect} {
-		token, err := claim.NewToken(project, child, role)
-		if err != nil {
-			t.Fatalf("the %s claim token of %s: %v", role, child, err)
-		}
-		testwait.Eventually(t, "the daemon to launch the "+string(role)+" of "+child, func() bool {
-			for _, call := range rt.Calls() {
-				if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
-					return true
-				}
-			}
-			return false
-		})
-		registerLaunch(t, d, lastLaunch(t, rt, token))
-	}
+	// The architect already registered to report design completion. Register the planner too,
+	// so the tree's close can suspend both claims before the child is handed over.
+	registerLaunch(t, d, launchOf(child, claim.RolePlanner))
 
 	ran := state.Issues[child].Generation
 	setDispatchStatus(t, baseURL, child, "in_progress")
@@ -918,14 +909,14 @@ func blockedOn(state api.State, issue string) ([]string, bool) {
 	return nil, false
 }
 
-// childStartedOwnership is how every child-status notice of a child's start ends, after its
-// reason: the child's own architect starts with it and owns it while that architect holds its
+// childStartedOwnership is how every child-status notice of a child's first phase ends, after its
+// reason: the child's own architect started before it and owns it while that architect holds its
 // role, so the architect it tells hears only what goes above that architect
 // (workflow.ChildStartedNotice).
-const childStartedOwnership = ". Its own architect starts with it and owns it while that architect holds its role: its " +
-	"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
-	"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
-	"holdsRole decides"
+const childStartedOwnership = ". Legion queues its own architect after release, before its first phase. " +
+	"That architect owns it while it holds its role: its decomposition, its children and its acceptance. " +
+	"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
+	"and its other notices while its architect does not hold its role, which the daemon's holdsRole decides"
 
 // childStatusNotices is the reason of every child-status notice the daemon has queued on issue for
 // the architect above it, oldest first, read off the daemon's own outbox, where a notice stands
@@ -956,14 +947,18 @@ func architectGrants(t *testing.T, d *daemon, launch runtime.SpawnSpec, tree str
 // sessionGrants answers a fresh grant on tree for the registered session and its secret on every
 // call, as the architect's plugin mints one per command.
 func sessionGrants(t *testing.T, d *daemon, session, secret, tree string) func() string {
+	return sessionGrantsForIssue(t, d, session, secret, tree, tree)
+}
+
+func sessionGrantsForIssue(t *testing.T, d *daemon, session, secret, tree, issue string) func() string {
 	t.Helper()
 	return func() string {
 		t.Helper()
 		status, body := d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-			SessionID: session, Secret: secret, Tree: tree, Issue: tree,
+			SessionID: session, Secret: secret, Tree: tree, Issue: issue,
 		}, false)
 		if status != http.StatusOK {
-			t.Fatalf("the architect's grant on %s = %d; body %s", tree, status, body)
+			t.Fatalf("the architect's grant on %s = %d; body %s", issue, status, body)
 		}
 		var minted api.GrantResponse
 		if err := json.Unmarshal(body, &minted); err != nil {

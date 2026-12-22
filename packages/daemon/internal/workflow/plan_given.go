@@ -678,12 +678,9 @@ func (e *Engine) subWorkflowRefusals(ctx context.Context, tx pgx.Tx, issue strin
 			if ok && (b.Issue != issue || b.Task != task.ID || b.Generation != generation || b.View) {
 				reason = fmt.Sprintf("%s is already bound by task %s of %s", child, b.Task, b.Issue)
 			} else if !ok || b.Owner != task.SubOwnerRole() {
-				holder, err := e.SubWorkflowLiveHolder(ctx, tx, child, false)
+				reason, err = e.SubWorkflowBindingRefusal(ctx, tx, child, false)
 				if err != nil {
 					return nil, err
-				}
-				if holder != "" {
-					reason = fmt.Sprintf("%s still has live work held by %s; hand over the work before binding it", child, holder)
 				}
 			}
 		}
@@ -696,7 +693,9 @@ func (e *Engine) subWorkflowRefusals(ctx context.Context, tx pgx.Tx, issue strin
 	return refused, nil
 }
 
-func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child string, pending bool) (string, error) {
+// SubWorkflowBindingRefusal reads why a child cannot move by itself, both to
+// stage the plan and before the first send. A reserved send must replay instead.
+func (e *Engine) SubWorkflowBindingRefusal(ctx context.Context, tx pgx.Tx, child string, pending bool) (string, error) {
 	project, err := claim.ProjectToken(claim.ProjectOfKey(child))
 	if err != nil {
 		return "", err
@@ -709,6 +708,23 @@ func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 	issue := record.Issue{Key: child, Project: claim.ProjectOfKey(child)}
 	if stored != nil {
 		issue = *stored
+		if issue.Tree == child {
+			members, err := e.store.TreeIssues(ctx, tx, child)
+			if err != nil {
+				return "", err
+			}
+			var live []string
+			for _, member := range members {
+				if member.Key != child && record.InWorkflow(member) {
+					live = append(live, member.Key)
+				}
+			}
+			if len(live) != 0 {
+				slices.Sort(live)
+				return fmt.Sprintf("%s is the root of tree %s with live members %s; use ordinary takeover to move the tree before binding its root",
+					child, issue.Tree, strings.Join(live, ", ")), nil
+			}
+		}
 	}
 	census := newTakeInCensus(shown, stored)
 	census.managers = map[string]record.Manager{}
@@ -726,11 +742,14 @@ func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 		acquire.Starts[i].Kind = core.AcquireHolds
 	}
 	if decision := core.Acquire(acquire); decision.Outcome == core.AcquireHeld {
-		return decision.Holder, nil
+		return subWorkflowHeldReason(child, decision.Holder, pending), nil
 	}
 	check, err := e.store.NewestOpenProductionCheck(ctx, tx, child)
-	if err != nil || check != nil {
-		return "its open production check", err
+	if err != nil {
+		return "", err
+	}
+	if check != nil {
+		return subWorkflowHeldReason(child, "its open production check", pending), nil
 	}
 	if issue.Tree == "" {
 		return "", nil
@@ -740,9 +759,16 @@ func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 		return "", err
 	}
 	if slices.ContainsFunc(retros, func(r record.RunRetro) bool { return r.Issue == child }) {
-		return "its open retro", nil
+		return subWorkflowHeldReason(child, "its open retro", pending), nil
 	}
 	return "", nil
+}
+
+func subWorkflowHeldReason(child, holder string, pending bool) string {
+	if pending {
+		return fmt.Sprintf("%s started work before the binding was reserved", holder)
+	}
+	return fmt.Sprintf("%s still has live work held by %s; hand over the work before binding it", child, holder)
 }
 
 // afterVersion is what a version written on a recorded issue starts, whatever the plan's count of
@@ -757,8 +783,8 @@ func (e *Engine) SubWorkflowLiveHolder(ctx context.Context, tx pgx.Tx, child str
 // (waitForFirstStep). Then, once the work started, each task whose needs are done starts
 // (startReady), in the version's transaction: a task the version adds, and a task left waiting
 // whose needs the version made done.
-// Before the work starts nothing starts: the gate's opening starts each task whose needs are done
-// (gateOpened). A running task whose text alone the version changes goes on where it stands, and
+// Before first-phase promotion a plan version can change what will run but starts no task.
+// A running task whose text alone the version changes goes on where it stands, and
 // nothing is written or sent for it: every start of it composed after the version reads the text
 // from the plan in force (standingPart), and every start task sent for it after the version, a
 // stored one among them, takes the text of its own task at its send (supervise's Deps.TaskText,

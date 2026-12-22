@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -148,7 +149,7 @@ func passFacts(t *testing.T, pool *pgxpool.Pool) (record.LineFacts, []record.Slo
 		if slots, err = records.Slots(ctx, tx); err != nil {
 			t.Fatalf("list the slots: %v", err)
 		}
-		if facts, err = record.ReadLineFacts(ctx, tx, records, testProject, issues, nil); err != nil {
+		if facts, err = record.ReadLineFacts(ctx, tx, records, testProject, issues, config.DesignGateRootIssues.Steps()); err != nil {
 			t.Fatalf("read the line facts: %v", err)
 		}
 		if _, facts, _, _, err = blockers.JudgeLine(ctx, tx, records, testProject, issues, slots, facts, nil, fixedNow); err != nil {
@@ -200,7 +201,7 @@ func seedPullRequest(t *testing.T, pool *pgxpool.Pool, issue string, number int,
 // measure reads are written through the daemon's own store, as the supervisor writes them.
 func claimStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	t.Helper()
-	records, err := store.Open(context.Background(), pool.Config().ConnString())
+	records, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -940,6 +941,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		seedMirror(t, pool, firstSlotRoot, "in_progress")
 		seedMirrorChild(t, pool, firstSlot, "todo", firstSlotRoot)
 		idle(firstSlotRoot, firstSlotRoot)
+		completeDesignBeforePass(t, pool, admission, firstSlot)
 
 		// 6. A tree with none of those waits: the plain stopped tree.
 		const stopped = "LEGION-540"
@@ -1192,6 +1194,10 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		deadRecords := claimStore(t, deadPool)
 		seedClaim(t, deadRecords, deadAwaiting, deadAwaiting, claim.RoleArchitect, supervise.StateIdle)
 		seedClaim(t, deadRecords, deadParent, deadParent, claim.RoleArchitect, architect)
+		if opened {
+			completeDesignBeforePass(t, deadPool, deadAdmission, deadParent)
+			completeDesignBeforePass(t, deadPool, deadAdmission, deadChild)
+		}
 
 		// The project's own premise, read from the facts its pass judges from before any pass
 		// runs: both slots of the project are held, each by a root one of the five waits

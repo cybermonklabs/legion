@@ -471,6 +471,28 @@ test("tasks/stop, release_children's waves/release and gates/register answer {} 
   );
 });
 
+test("an architect can hand off the design report in a scenario without a worker phase", async () => {
+  await withStandin(
+    freshDir(),
+    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted"],
+    async (standin) => {
+      const claim = await register(standin);
+      const body = {
+        grantId: await grant(standin, claim),
+        summary: "Design is complete.",
+        verdict: "",
+        report: '{"note":"Use the issue plan."}',
+        designComplete: true,
+      };
+      const route = "/legion/v1/handoff/complete";
+      const response = await post(standin, route, body);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({});
+      expect(lineOf(standin, route)).toMatchObject({ status: 200, body });
+    }
+  );
+});
+
 // Catches: what the claim owes answered 404, or answered from anything but the phase the record
 // holds its issue in. The phase reminder (pi-shared/src/phase-reminder.ts) asks `claims/owed`
 // after each turn, and the stall watch asks it for its notice's owner: unanswered, the reminder

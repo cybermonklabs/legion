@@ -323,6 +323,7 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      design_complete: { type: "boolean" },
       failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
@@ -1420,10 +1421,9 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-/** What a root architect's `handoff_complete` is refused with, unless its claim serves a retro or
- * its record names the phase retro for it. */
-const ROOT_REFUSAL =
-  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
+/** An architect who reports neither design completion nor a retro gets this refusal. */
+const ARCHITECT_REFUSAL =
+  "handoff_complete for an architect requires design_complete: true with summary and report, or a retro the architect owns. The daemon's record must say the claim serves that retro or name retro as its phase. Leave out check_opened_at.";
 
 // A root architect serves no production check, and runs no phase but the phase retro of a run of
 // the line before the retro of no phase. It completes only the retro it does as the owner of a
@@ -1450,7 +1450,7 @@ test("a root architect's completion whose record says its claim serves no retro 
         retroReports: served === undefined ? {} : { [implementer.claimToken]: served },
       });
       await expect(executePhaseOp(root.ops, input), `${served}`).rejects.toThrow(
-        new Error(ROOT_REFUSAL)
+        new Error(ARCHITECT_REFUSAL)
       );
       expect(root.routes, `${served}`).toEqual(["/legion/v1/issues/LEGION-208/record"]);
       expect(root.claims, `${served}`).toEqual([implementer.claimToken]);
@@ -1467,7 +1467,7 @@ test("a root architect's completion whose record says its claim serves no retro 
       check_opened_at: CHECK_OPENED,
       look_id: LOOK_ID,
     })
-  ).rejects.toThrow(new Error(ROOT_REFUSAL));
+  ).rejects.toThrow(new Error(ARCHITECT_REFUSAL));
   expect(check.routes).toEqual([]);
 });
 
@@ -1520,10 +1520,15 @@ test("a root architect's handoff_complete with a field problem is refused for th
   const root = runtime({ ...implementer, role: "architect" });
   for (const [input, message] of [
     [{ op: "handoff_complete" }, "handoff_complete requires summary"],
+    [{ op: "handoff_complete", summary: " ", verdict: "maybe" }, "verdict is pass, pending or fail"],
     [{ op: "handoff_complete", summary: "x", plan_rating: 4 }, "plan_rating without plan_reason"],
     [
+      { op: "handoff_complete", summary: "x", plan_reason: "The plan fit the work." },
+      "plan_reason without plan_rating",
+    ],
+    [
       { op: "handoff_complete", phase: "plan" },
-      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks; handoff_complete requires summary',
     ],
   ] as const) {
     await expect(executePhaseOp(root.ops, input)).rejects.toThrow(message);
@@ -1531,14 +1536,85 @@ test("a root architect's handoff_complete with a field problem is refused for th
   expect(root.routes).toEqual([]);
 });
 
-// The owner of a task that merges with no step of the type implementation does that task's retro
-// itself; on a root that owner is the root architect, and the daemon's record says its claim
-// serves that retro. Its completion with no verdict is that retro's report, rated or not: the
-// retro asks for a rating with its reason, and the daemon takes the report without one. The
-// report is posted with no commit and no handoff lookup, as every retro report of no phase is,
-// though the record names a phase for the architect's claim (the phase its task stands in). The
-// fault is the tool refusing the unrated report before the daemon sees it (its control: the gate
-// deciding on the rating again, under which the unrated report is refused as unavailable).
+test("a child architect's bare handoff_complete reads its claimed record and posts only the retro it serves", async () => {
+  const claim: ClaimCapability = {
+    ...implementer,
+    issue: "LEGION-209",
+    role: "architect",
+    claimToken: "legion-legion-legion-209-architect",
+    generation: 1,
+  };
+  const state = daemonFixture("state.json");
+  const issues = state.issues as Record<string, object>;
+  const childState = {
+    ...state,
+    issues: { ...issues, [claim.issue]: { ...issues[claim.issue], phase: "merging" } },
+  };
+  const completion = { op: "handoff_complete", summary: "Done." };
+  const refused = runtime(claim, childState, {
+    completionPhases: { [claim.claimToken]: "merging" },
+    retroReports: { [claim.claimToken]: false },
+  });
+  await expect(executePhaseOp(refused.ops, completion)).rejects.toThrow(
+    new Error(ARCHITECT_REFUSAL)
+  );
+  expect(refused.claims).toEqual([claim.claimToken]);
+  expect(refused.routes).toEqual(["/legion/v1/issues/LEGION-209/record"]);
+  expect(refused.posted).toEqual([]);
+  expect(refused.lookups).toEqual([]);
+
+  const retro = runtime(claim, childState, {
+    completionPhases: { [claim.claimToken]: "merging" },
+    retroReports: { [claim.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(retro.ops, {
+      ...completion,
+      verdict: "pass",
+      check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
+    })
+  ).rejects.toThrow(new Error(ARCHITECT_REFUSAL));
+  expect(retro.routes).toEqual([]);
+  await expect(executePhaseOp(retro.ops, completion)).resolves.toEqual(
+    daemonFixture("handoff-complete.json")
+  );
+  expect(retro.claims).toEqual([claim.claimToken]);
+  expect(retro.routes).toEqual([
+    "/legion/v1/issues/LEGION-209/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(retro.lookups).toEqual([]);
+  expect(retro.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Done.",
+    verdict: "",
+  });
+});
+
+test("design completion rejects a non-architect, a false marker or a missing report before a daemon request", async () => {
+  const worker = runtime();
+  const architect = runtime({ ...implementer, role: "architect" });
+  const completion = {
+    op: "handoff_complete",
+    summary: "Design is complete.",
+    design_complete: true,
+  };
+  const report = '{"note":"Use the issue plan."}';
+  await expect(executePhaseOp(worker.ops, { ...completion, report })).rejects.toThrow(
+    "design_complete is for an architect"
+  );
+  await expect(
+    executePhaseOp(architect.ops, { ...completion, report, design_complete: false })
+  ).rejects.toThrow("design_complete must be true when given");
+  await expect(executePhaseOp(architect.ops, completion)).rejects.toThrow("requires report");
+  expect(worker.routes).toEqual([]);
+  expect(architect.routes).toEqual([]);
+});
+
+// The owner of a task that merges with no implementation step does that task's retro. The
+// daemon's claimed record selects the report, rated or not, even when it also names a phase.
 test("a root architect's retro report with no plan rating, whose record says its claim serves that retro, is posted with no commit", async () => {
   const { ops, routes, posted, lookups } = runtime(
     { ...implementer, role: "architect" },
@@ -1616,7 +1692,7 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, failed_tasks',
+      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to, report, design_complete, failed_tasks',
     ],
   ] as const;
   for (const [input, message] of refusals) {

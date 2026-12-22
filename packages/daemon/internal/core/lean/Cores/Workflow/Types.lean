@@ -356,6 +356,8 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
+  record : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/

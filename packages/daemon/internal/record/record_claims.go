@@ -289,7 +289,8 @@ type RoleClaim struct {
 	// entry was first queued, as R7 says (dispatch://INFRA-2614), and the third (admit's
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
-	Handshake supervise.EntryHandshake
+	Handshake         supervise.EntryHandshake
+	ServingGeneration uint64
 	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
 	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
 	// phase and the production check look a turn with no task of its own behind it still works,
@@ -331,8 +332,9 @@ func TreeLingers(ctx context.Context, store Store, tx pgx.Tx, tree string) (bool
 	return root != nil && root.Lingers(), err
 }
 
-// ArchitectOfTree is shared by architect requests and plan-giver checks so a claim registered
-// in a former tree cannot confer authority after an issue leaves that tree's management.
+// ArchitectOfTree checks the issue's current managing tree, not the tree recorded on the claim.
+// Architect requests and plan-giver checks use this rule, including when design completion or
+// first-phase promotion selects a stored plan (PlansOfEarlierOwners).
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
 	authority, err := ReadArchitectAuthority(ctx, store, tx, architect, &issue)
 	if err != nil {

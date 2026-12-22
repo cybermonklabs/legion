@@ -351,7 +351,7 @@ func (g *codecGen) failedInput() workflow.FailedInput {
 
 func (g *codecGen) handoff() workflow.Handoff {
 	return workflow.Handoff{Word: g.text(), Version: g.num(), Role: g.text(), Session: g.text(), Head: g.text(),
-		Verdict: g.text(), Summary: g.text(), Body: g.text()}
+		Verdict: g.text(), Summary: g.text(), Body: g.text(), Record: g.text()}
 }
 
 func (g *codecGen) notice() workflow.Notice {

@@ -257,14 +257,15 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
   /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
-  it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
-  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
-  engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
-  the check of `record.TreeLingers` in `versionRefusal`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
-  which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
-  tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
-  only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
-  2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
+  it (`startReady`, `workflow/tasks.go`), after each move of a task past its last step (`runReady`,
+  `corerun/workflowcore/carry.go`), at first-phase promotion, and at a new plan version after work has started.
+  While the tree lingers the engine starts nothing (the line skips a lingering member, `record/project.go`;
+  `versionRefusal` checks `record.TreeLingers` before taking a new plan version, and the core's work points do
+  nothing, `C5Points.lean`). The next move is the linger's end, which the p-core-holds split takes (a linger is
+  `NoHolds`' first hold).
+  `gateOpened` has its own early return on a lingering tree (`workflow/engine_phase_start.go`); in admission
+  the line only reaches admitted, live, unlingering members whose tree design is ready (`firstPhaseStartsNow`,
+  `record/project.go`), and promotion requires the issue's own report before starting a worker. -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
   /-- The verifying holds it (LEGION's rule and ruling (a)): it passed, or runs and waited for its

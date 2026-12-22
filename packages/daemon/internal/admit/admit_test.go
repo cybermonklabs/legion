@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -727,7 +728,7 @@ func TestApplyFactRecordsRankTitleAndParentChangesAtTheSameStatus(t *testing.T) 
 func TestTheBootListingOfATitleHoldingNULWritesNothingTheRecordAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	facts := store.NewPool(pool)
+	facts := testpg.ForProject(pool)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedSlotted(t, pool, "LEGION-1", "A")
@@ -810,13 +811,22 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleMerger, Claim: "merger", Summary: "READY #85 at gen1 (approved at gen1) for " + child}); err != nil {
 			t.Fatalf("seed the child's merger: %v", err)
 		}
+		if err := records.RecordWorkStart(ctx, tx, child, 1, designCompletion(t, testProject, child, 1).Start); err != nil {
+			t.Fatalf("record the original design of the mid-phase child: %v", err)
+		}
 	})
+	seedLegacyWorkStart(t, pool, key)
+	childBefore := issue(t, pool, child)
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed}, engine)
 	readmitted := issue(t, pool, key)
-	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted {
-		t.Fatalf("readmitted = %#v, want generation 2, admitted", readmitted)
+	if readmitted.Generation != 2 || readmitted.Phase != phase.Admitted || readmitted.WorkStart != nil {
+		t.Fatalf("readmitted = %#v, want generation 2, admitted without a receipt", readmitted)
+	}
+	if got := issue(t, pool, child); got.Generation != childBefore.Generation || got.WorkStart == nil || *got.WorkStart != *childBefore.WorkStart {
+		t.Fatalf("the returning child = generation %d with receipt %+v, want its original generation %d and receipt %+v",
+			got.Generation, got.WorkStart, childBefore.Generation, childBefore.WorkStart)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -843,6 +853,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}{
 		{id: "gen2-register", fact: intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 1}},
 		{id: "gen2-approved", fact: intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 1, Actor: alice}},
+		{id: "gen2-design", fact: designCompletion(t, testProject, key, 2)},
 		{id: "gen2-plan", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: roleToken(t, key, claim.RolePlanner), Summary: "planned", HandoffRecord: "gen2-plan", HandoffVersion: 1}},
 		{id: "gen2-implement", fact: intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: roleToken(t, key, claim.RoleImplementer), Summary: "implemented", Commit: "gen2-handoff", HandoffRecord: "gen2-implement", HandoffVersion: 4}},
 	} {
@@ -864,16 +875,16 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 
 // A signed-off child reopened to todo belongs to its tree while the tree is live: it runs in that
 // tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
-// re-enters it, and the waiting line starts the child's next generation under the open gate once
-// a slot of its own is free, and with it the child's own architect, which every child's first
-// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a
-// lingering tree the child is an orphan, and admission admits it as a root of its own, as the
-// shipped daemon does — handed to Legion by its label, as every root is.
+// re-enters it in the same tree and clears its old receipt. Its own architect can start before
+// a slot is free, and the waiting line starts the first worker only after the new design report
+// and a slot. Under a lingering tree the child is an orphan, and admission admits it as a root
+// of its own, as the shipped daemon does — handed to Legion by its label, as every root is.
 //
 // The tree's architect hears twice about the live-tree re-entry, and the two sentences are
 // different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
 // and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
-// events now that a child starts at its slot rather than at its re-entry, and each is told once.
+// events because a child starts its first worker at its slot rather than at re-entry, and each
+// is told once.
 func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -917,11 +928,22 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 					}
 				}
 			})
+			seedLegacyWorkStart(t, pool, child)
 			// The child closed with no merge in its record: a person confirmed that its work never
 			// merged (D17), so its todo re-enters it, or admits it as an orphan, as today.
 			confirmNeverMerged(t, pool, child)
 
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: tc.handedOver}, engine)
+			if !tc.lingering {
+				reentered := issue(t, pool, child)
+				if reentered.Tree != root || reentered.Generation != 2 || reentered.Phase != phase.Admitted || reentered.WorkStart != nil {
+					t.Fatalf("reopened child = %+v, want admitted without a receipt at generation 2 in %s", reentered, root)
+				}
+				if starts := startsOf(t, pool, child); len(starts) != 1 || starts[0].role != claim.RoleArchitect {
+					t.Fatalf("starts before the reopened child's design report = %+v, want just its own architect", starts)
+				}
+				completeDesign(t, pool, admission, child)
+			}
 			reopened := issue(t, pool, child)
 			var architectStarts, told int
 			for _, got := range effects(t, pool) {
@@ -934,7 +956,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 			}
 			if !tc.lingering {
 				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
-					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
+					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning after its new design report in tree %s at generation 2, its architect started once and the tree's architect told of the re-entry and worker start", reopened, architectStarts, told, root)
 				}
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
 				return
@@ -1207,7 +1229,7 @@ func TestCapturedDispatchTodoEventAdmitsAndProjectsActiveSlot(t *testing.T) {
 		}
 		return nil, false, nil
 	}
-	consumers, err := intake.OpenConsumers(context.Background(), js, countedFixturePool(pool), intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	consumers, err := intake.OpenConsumers(context.Background(), js, testpg.ForProject(pool), intake.ConsumerSpec{Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, NakDelay: time.Millisecond, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		ReadDispatchEvent: readBack, ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the admission's consumers")})
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)

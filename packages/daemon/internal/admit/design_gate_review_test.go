@@ -118,9 +118,7 @@ func TestAChangesRequestBeforeRegistrationKeepsTheSlotAndTellsTheArchitect(t *te
 	}
 }
 
-// A person who approved the spec before the architect registered it has the gate open at
-// registration: the root starts planning in its own slot.
-func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(t *testing.T) {
+func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotUntilDesignCompletion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -130,8 +128,13 @@ func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(
 	applyFact(t, pool, admission, "registered-approved-gate",
 		intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root", Version: 3, ApprovedVersion: 3, ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 
+	if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Admitted || len(startsOf(t, pool, root.Key)) != 0 {
+		t.Fatalf("root after approved registration = %s; want admitted with no start until its owner reports", root.Phase)
+	}
+	completeDesign(t, pool, admission, "LEGION-100")
+
 	if root := issue(t, pool, "LEGION-100"); root.Phase != phase.Planning {
-		t.Fatalf("root after approved registration = %#v, want planning", root)
+		t.Fatalf("root after its owner's design completion = %#v, want planning", root)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 	if gate := storedGate(t, pool, "LEGION-100"); !classify.DesignGateOpen(*gate) || gate.ApprovedMark != (record.EventMark{Seq: 9, At: reviewedAt}) {
@@ -277,15 +280,7 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 	}
 }
 
-// A registration whose read of Dispatch began before a review the daemon has already applied at
-// that version is the older reader: the person acted after it. The gate keeps that review — a
-// told changes request is not told again, an approval is not rolled back — and no wait starts,
-// since only the person's next act could answer one. Where that review is an approval, the
-// registration itself tells the architect nothing and writes nothing, so it runs no admission pass
-// (operation.promoteWritten); every required step is open, so the next pass — the review's own,
-// which the gate seeded here never ran, and the tick stands for — starts the root
-// (record.Waiting's LineFirstPhase): a root whose steps are all open never stays at admitted
-// waiting for a gate fact that has already happened.
+// An older registration must not replace the review the gate already holds.
 func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	reviewed := record.EventMark{Seq: 11, At: reviewedAt.Add(time.Minute)}
@@ -315,6 +310,9 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 			seedSlotted(t, pool, "LEGION-100", "A")
 			seedWaiting(t, pool, "LEGION-NEXT", "B")
 			seedArchitectSession(t, pool, "LEGION-100", architect.ID)
+			if tc.open {
+				completeDesign(t, pool, admission, "LEGION-100")
+			}
 			seedGate(t, pool, tc.gate)
 
 			applyFact(t, pool, admission, "register-v4", intake.GateRegistered{

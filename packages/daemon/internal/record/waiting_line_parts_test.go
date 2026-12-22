@@ -42,6 +42,7 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 		linePartIssue("LEGION-20", "LEGION-20", "todo", phase.Admitted, "A"),
 		answered,
 	}
+	issues[0].WorkStart = &WorkStartMark{At: opened}
 	facts := LineFacts{
 		Lifecycles: map[string]treelifecycle.Lifecycle{"LEGION-10": {Tree: "LEGION-10", Authority: treelifecycle.AuthorityWorkflow}},
 		Gates: map[string]TreeGate{"LEGION-10": {Rows: map[DesignStep]DesignGate{DesignStepSpec: {

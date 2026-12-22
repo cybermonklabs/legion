@@ -98,10 +98,10 @@ func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, 
 // own. No later move of the run writes another.
 //
 // The next run is the issue re-admitted, which stands it at admitted at the next generation
-// (admit's readmit), and its gate opened by a new engine over the same store, as after a restart,
+// (admit's readmit), and then promoted by a new engine over the same store, as after a restart,
 // through the admission's own start (StartFirstPhase). That run writes a plan of its own beside
 // the first, with run 2's generation and run 2's id, and the first stays as it was. A second
-// opening of that gate, by one more engine, writes no plan: the issue has left admitted.
+// promotion, by one more engine, writes no plan: the issue has left admitted.
 func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -136,11 +136,11 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	openTheGate()
 	second := defaultPlanNamed("LEGION-208/2", 2)
 	if plans := planWrites(t, pool, root.Key); !reflect.DeepEqual(plans, []record.PlanRecord{first, second}) {
-		t.Fatalf("the gate of run 2 left the plans %+v, want run 1's %+v and run 2's %+v", plans, first, second)
+		t.Fatalf("the promotion of run 2 left the plans %+v, want run 1's %+v and run 2's %+v", plans, first, second)
 	}
 	openTheGate()
 	if plans := planWrites(t, pool, root.Key); len(plans) != 2 {
-		t.Fatalf("a second opening of run 2's gate left %d plan records, want the two the two runs wrote: %+v", len(plans), plans)
+		t.Fatalf("repeating run 2's promotion left %d plan records, want one for each run: %+v", len(plans), plans)
 	}
 }
 

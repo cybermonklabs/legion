@@ -374,6 +374,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
 		return e.dispatchIssue(ctx, tx, fact)
+	case intake.DesignCompleted:
+		return e.designCompleted(ctx, tx, fact)
 	case intake.GateRegistered:
 		return e.gateRegistered(ctx, tx, fact)
 	case intake.DispatchArtifact:
@@ -447,6 +449,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
+	case intake.StackedCarryReadDone:
+		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:

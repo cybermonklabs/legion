@@ -109,7 +109,7 @@ func TestAMergeQueuesNoSiblingPullRequestClose(t *testing.T) {
 		{"into a branch of no Legion name", mergeCase{base: "release/2026-12"}},
 		{"into another issue's join branch", mergeCase{base: otherJoinBranch, stacked: true}},
 		{"into the join branch of another issue's task", mergeCase{base: claim.TaskBranch("LEGION-300", "b") + claim.JoinBranchSuffix, stacked: true}},
-		{"into the issue's own join branch", mergeCase{base: claim.IssueBranch("LEGION-208") + claim.JoinBranchSuffix}},
+		{"into the issue's own join branch", mergeCase{base: claim.IssueBranch("LEGION-208") + claim.JoinBranchSuffix, stacked: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

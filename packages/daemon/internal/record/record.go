@@ -45,7 +45,8 @@ type Issue struct {
 	// and none (IssueStateNone) otherwise. Only the writers of those moves write it (workflow's
 	// moveTask, and the writes of a new generation and a leave), and PutStanding writes it as given; it
 	// is never taken from Phase.
-	OwnState IssueState
+	OwnState  IssueState
+	WorkStart *WorkStartMark
 	// HandedOver is whether the issue carried LegionLabel when Dispatch last showed it: what hands
 	// a root, or an orphan admitted as one, to Legion. A child running under its tree needs none.
 	HandedOver bool

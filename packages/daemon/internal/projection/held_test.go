@@ -140,8 +140,10 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 	// is still open: it stands in awaiting_children, holding no slot, and its held-by is that open
 	// child, LEGION-187, which Dispatch shows at todo under it (record.LineFacts.StartedParentWaits).
 	waitingRoot := treeRoot("LEGION-185", "todo", phase.Admitted)
+	waitingRoot.WorkStart = &record.WorkStartMark{At: opened}
 	waitingParent := treeMember("LEGION-186", "LEGION-185", "LEGION-185", "in_progress", phase.AwaitingChildren)
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Reviewing, Since: releasedAt}
+	reportRoot := treeRoot("LEGION-188", "in_progress", phase.Admitted)
 	// A root a person closed and then asked new work of, at done with the status todo, under the
 	// linger its close armed, whose request waits for the read of its earlier merge
 	// (record.Issue.MergeReadWaits), and a member of its tree: nothing of that tree opens before the
@@ -157,7 +159,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		issues: []record.Issue{closedRoot, closedMember, parkedRoot, parkedMember, unlabelled, queuedRoot, underQueued,
 			askingRoot, askingMember, gatedRoot, gatedMember, openRoot, blockedChild, merging, beneathMerging, unplaced,
 			slotHolder, verifyingMember, linkedRoot, parentOfOpen, answeredRoot, heldParent, childAtWork, stoppedTask, waitingRoot, waitingParent,
-			readingRoot, readingMember, taking, taken},
+			reportRoot, readingRoot, readingMember, taking, taken},
 		slots: []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: projectedAt},
 			{Issue: "LEGION-160", Index: 1, AdmittedAt: projectedAt},
@@ -174,6 +176,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 			"LEGION-170": openGate("LEGION-170", opened),
 			"LEGION-180": openGate("LEGION-180", opened),
 			"LEGION-185": openGate("LEGION-185", opened),
+			"LEGION-188": openGate("LEGION-188", opened),
 			"LEGION-195": openGate("LEGION-195", opened),
 			"LEGION-197": openGate("LEGION-197", opened),
 		},
@@ -194,7 +197,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		},
 	}
 
-	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}
@@ -214,6 +217,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-176", Reason: record.HeldCloseWaits},
 		{Issue: "LEGION-181", Reason: record.HeldChildrenFirst, HeldBy: []string{"LEGION-182"}},
 		{Issue: "LEGION-186", Reason: record.HeldAwaitingChildren, HeldBy: []string{"LEGION-187"}},
+		{Issue: "LEGION-188", Reason: record.HeldDesignReport, HeldBy: []string{"LEGION-188"}},
 		{Issue: "LEGION-195", Reason: record.HeldChildrenBeforeRetro, HeldBy: []string{"LEGION-196"}},
 		{Issue: "LEGION-197", Reason: record.HeldTaskStopped},
 		{Issue: "LEGION-199", Reason: record.HeldRootMergeRead, HeldBy: []string{"LEGION-198"}},
@@ -309,7 +313,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 // runs and the issues that hold it (heldRow).
 func wordFor(t *testing.T, store projectionStore, key string) api.HeldIssue {
 	t.Helper()
-	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	state, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}, Now: projectedAt})
 	if err != nil {
 		t.Fatalf("Project: %v", err)
 	}

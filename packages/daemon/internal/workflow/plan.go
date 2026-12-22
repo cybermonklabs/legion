@@ -101,7 +101,8 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
-// planFirstStep settles the chosen plan before the gate starts its workers.
+// planFirstStep settles the chosen plan before the first worker starts: at design completion, or
+// at first-phase promotion (gateOpened) if the plan still needs settling.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)

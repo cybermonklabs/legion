@@ -372,7 +372,7 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 	f := &slotsFixture{cap: 4}
 	// A running tree whose root holds a slot at work, its child owing its tester a start, and a
-	// second child whose first phase waits in the starting part.
+	// second child in the starting part that still waits for its architect's report.
 	f.hold(slotsRoot("ACME-10", "in_progress", phase.Implementing, "b"), slotsBefore(400))
 	f.add(slotsChild("ACME-12", "ACME-10", "testing", phase.Testing, "d"))
 	f.owes("ACME-12", slotsBefore(180))
@@ -500,7 +500,9 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				// The tree whose child waits: its root holds a slot at admitted under an open
 				// gate, and a second child of it holds one at work.
 				f.hold(slotsRoot("ACME-30", "in_progress", phase.Admitted, ""), slotsBefore(180))
-				f.add(slotsChild("ACME-31", "ACME-30", "todo", phase.Admitted, "p"))
+				child := slotsChild("ACME-31", "ACME-30", "todo", phase.Admitted, "p")
+				child.WorkStart = &record.WorkStartMark{At: slotsBefore(60)}
+				f.add(child)
 				f.hold(slotsChild("ACME-32", "ACME-30", "in_progress", phase.Implementing, ""), slotsBefore(180))
 				// A returned member a link holds back, and a root waiting for its tree.
 				released := slotsRoot("ACME-37", "in_progress", phase.Implementing, "b")
@@ -520,7 +522,9 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.add(slotsRoot("ACME-41", "todo", phase.Admitted, "k"))
 				f.hold(slotsRoot("ACME-42", "in_progress", phase.Implementing, ""), slotsBefore(180))
 				f.hold(slotsRoot("ACME-45", "in_progress", phase.Admitted, ""), slotsBefore(180))
-				f.add(slotsChild("ACME-46", "ACME-45", "todo", phase.Admitted, "o"))
+				child := slotsChild("ACME-46", "ACME-45", "todo", phase.Admitted, "o")
+				child.WorkStart = &record.WorkStartMark{At: slotsBefore(60)}
+				f.add(child)
 			},
 			waiting: []string{"ACME-41", "ACME-46"},
 			first:   "ACME-41",

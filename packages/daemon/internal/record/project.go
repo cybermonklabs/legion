@@ -598,10 +598,9 @@ const (
 	// promotion opens the tree lifecycle and hands the architect its tree.
 	LineQueuedRoot
 	// LineFirstPhase is an issue of a tree that already runs, standing at admitted with its
-	// tree's design gate open, whose first phase can start: a released child, and the root itself
-	// once its own work comes round. Its promotion starts that phase as the gate's opening used
-	// to (workflow's gateOpened), and starts a child's own architect with it
-	// (workflow's StartFirstPhase).
+	// tree's design ready: a released child, and the root itself once its own work comes round.
+	// Its promotion starts its first phase only after its design report. A released child
+	// without a report sits here so admission can start its architect without taking a slot.
 	LineFirstPhase
 	// LineWaitingOnIssue is an issue the daemon has started that waits on another issue — a
 	// Dispatch blocker of it that is not done, or an open child its own first phase waits for —
@@ -700,6 +699,12 @@ type LineEntry struct {
 	// its row back (StartedWait.WaitingOn), and "" for every other entry. It is kept apart from
 	// Waits, which names issues alone.
 	WaitingOn string
+}
+
+// WaitsForDesignReport distinguishes a first-phase entry that can start only its architect
+// from a queued root, whose admission slot is needed to open the tree and start its architect.
+func (e LineEntry) WaitsForDesignReport() bool {
+	return e.Kind == LineFirstPhase && e.Issue.WorkStart == nil
 }
 
 // LineFacts is everything the waiting line and the set of live trees are read from beyond the
@@ -1319,6 +1324,22 @@ func (g TreeGate) Open() bool {
 	return g.openBy(GateOpen)
 }
 
+// DesignDone lets a root's report stand for the gate only in a project that requires no
+// approval. A mark backfilled from an old start cannot stand for a report.
+func (g TreeGate) DesignDone(root Issue) bool {
+	return g.designReportedWithoutApproval(root) || g.Open()
+}
+
+// DesignEverDone also recognizes a gate that closed again: reopening design for review does
+// not put the tree back into its initial design phase.
+func (g TreeGate) DesignEverDone(root Issue) bool {
+	return g.designReportedWithoutApproval(root) || g.EverOpened()
+}
+
+func (g TreeGate) designReportedWithoutApproval(root Issue) bool {
+	return len(g.Steps) == 0 && root.WorkStart.ReportedByArchitect()
+}
+
 // ToldOpen is Open over the standing each row last told (ToldStanding) rather than over
 // GateOpen: every step the tree's work waits on has a row, and each reads open as told. The
 // readers that tell or say the tree's standing read it: the first opening's baseline (workflow's
@@ -1397,27 +1418,22 @@ func later(a, b time.Time) time.Time {
 // and must pass over one whose phase has no worker at all; and workflow's unpromptedPhaseWorker,
 // which finds a live phase worker nothing will prompt. The fourth, blockers.waitsOf, asks it
 // of a started issue at phase.Admitted to decide a slot release: a tree's root there whose
-// design gate has never opened is its architect at work, so it waits on nothing and keeps its
+// initial design is not yet done is its architect at work, so it waits on nothing and keeps its
 // row.
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
 // is the role of the issue's plan that the plan names for the step the
 // issue's task stands at. Merging has one too, and keeps it: its merger's own merge is what ends
-// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only for
-// a root whose design gate has never opened at every step the deployment gates, where its
-// architect is writing the design; after that opening the root's own turns start no phase
-// worker, and its children do the work. Every other phase is a wait: a child at admitted,
-// accepting, held, awaiting_person, awaiting_children, done.
+// the phase, so there is no armed READY waiting on a person here any more. Admitted is work only
+// for a root whose design has never been done (DesignEverDone). An admitted child can do design
+// without a worker slot. Every other phase is a wait: accepting, held, awaiting_person,
+// awaiting_children, done.
 func AtWork(issue Issue, gate TreeGate) bool {
 	switch issue.Phase {
-	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro:
-		return true
-	case phase.Merging:
-		// The merger works this phase, so an issue in it is at work. Its own merge is what ends
-		// it: there is no armed READY to wait for here any more.
+	case phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Step, phase.Retro, phase.Merging:
 		return true
 	case phase.Admitted:
-		return claim.IsTreeRoot(issue.Key, issue.Tree) && !gate.EverOpened()
+		return claim.IsTreeRoot(issue.Key, issue.Tree) && !gate.DesignEverDone(issue)
 	default:
 		return false
 	}
@@ -1542,10 +1558,10 @@ func CanWaitOnPerson(root Issue, gate TreeGate, slotted bool) bool {
 //
 //   - a root in awaiting_person;
 //   - a root the boot's admission pass could move into it (workflow's ReconcileAwaiting) — at
-//     admitted, with a row of its own saying the daemon started it (slotted), its design gate
-//     never opened (CanWaitOnPerson, which is workflow's decideAwait's rule 0);
-//   - a root whose tree this boot's own step list opens and whose work that opening releases: one
-//     standing at admitted, whose first phase the waiting line offers a slot to (Waiting classes it
+//     admitted, with a row of its own saying the daemon started it (slotted), its initial design
+//     not yet done (CanWaitOnPerson, which is workflow's decideAwait's rule 0);
+//   - a root whose tree's design is ready: one standing at admitted, whose first phase the
+//     waiting line offers a slot to once its report is recorded (Waiting classes it
 //     LineFirstPhase, and workflow's StartFirstPhase runs it).
 //
 // gate is the root's own design gate under this boot's step list, the zero value for a root with
@@ -1565,10 +1581,8 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	if issue.Phase == phase.AwaitingPerson {
 		return true
 	}
-	if gate.Open() {
-		if issue.Phase == phase.Admitted {
-			return true
-		}
+	if issue.Phase == phase.Admitted && gate.DesignDone(issue) {
+		return true
 	}
 	return CanWaitOnPerson(issue, gate, slotted)
 }
@@ -1908,33 +1922,33 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	return line, heldRows
 }
 
-// firstPhaseStartsNow says whether issue's first phase may start now, by the facts of the pass
-// that builds the waiting line (line, as Waiting builds them over its issues): every hold of the
-// line's starting part, read in Waiting's order. queued says whether issue is a root that waits
-// for its tree to be opened (QueuedRoot over its tree's lifecycle and its own gate), which its
-// promotion starts and not this branch. unopened is Waiting's set of the queued roots whose
-// promotion has still to open their tree (AwaitsPromotion), by key. It is the one statement of
-// those holds: Waiting reads it of each issue it may offer a first phase.
+// firstPhaseStartsNow says whether issue belongs in the first-phase part of the waiting line,
+// by the facts of the pass that builds it (line, as Waiting builds them over its issues).
+// queued says whether issue is a root that waits for its tree to be opened (QueuedRoot over
+// its tree's lifecycle and its own gate), which its promotion starts and not this branch.
+// unopened is Waiting's set of the queued roots whose promotion has still to open their tree
+// (AwaitsPromotion), by key. Waiting reads this predicate of each issue it may offer a first phase.
 //
 // The issue must stand where its first phase can start — at admitted, waiting on no person and
 // in the workflow by its status — and its tree must run: its root recorded among the pass's
 // issues, not lingering, and live, since the line is work the daemon is about to start and a
 // tree that has left runs nothing. A root that handed work to a person starts nothing of its tree
-// while it waits: its members start with its resume (admit's promotion of the answered root). The
-// tree's design gate must stand open.
+// while it waits.
 //
 // A member of a tree whose root waits for its promotion takes no first phase before that
-// promotion opens the tree (unopened). Such a root's gate is shut, and the gate's own
-// hold holds the member, but in three cases: a re-admitted root whose tree has no lifecycle open
-// under the workflow and a root on the next change a request started, which keeps the gate its
-// generation before opened (D17), whose gates say nothing until their promotion (ran), and a root
-// another tree handed over with an open gate. A root whose label a person took off while its
+// promotion opens the tree (unopened). Design readiness (TreeGate.DesignDone) does not by itself
+// open a re-admitted tree with no open lifecycle, a root on a next change that kept its prior
+// design, or a root handed over from another tree. A root whose label a person took off while its
 // members are still owed their return takes no first phase of its own either: nothing hands its
 // tree to the daemon, so the admission pass brings no member back (MembersReturnOwed), and a first
 // phase would start its work ahead of them. A marked root that is still handed over is not held
 // here: the pass brings its members back before the line is judged, and a root that pass passes
 // over for the promotion's hold (admit's heldKeys) is offered its first phase here and stopped by
 // the promotion loop through the same hold, so the candidates behind it keep waiting.
+//
+// A root without a work-start receipt stays out of this line; its architect already has the
+// design task. A child without a receipt can enter so promotion can queue its architect
+// without granting a worker slot.
 //
 // A child an unfinished Dispatch issue holds where it stands (LineFacts.Held) waits for that
 // issue, not for a slot: offered one it would take it from an issue that can work, and its own
@@ -1944,16 +1958,17 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 // A parent whose own Dispatch children are still open does its work after theirs
 // (LineFacts.ChildWaits): offered a slot it would build beside the children whose merges its own
 // head is meant to carry. The architect that owns it is told once per issue and run of its tree
-// when the wait begins (admit's tellChildrenFirst): the root's own architect for a root, and for
-// a child the architect above it, since the child's own starts only with that first phase. A
-// person's todo on a child that ran or was held starts and stops nothing (workflow's
-// ReenterChild), so its own architect, if it held its role, still holds it and is told. The state
-// names it under admission.blocked meanwhile.
+// when the wait begins (admit's tellChildrenFirst): its own architect if it holds its role, or
+// the architect above it for a child that does not have a holding architect. The state names
+// it under admission.blocked meanwhile.
 func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{}, line HeldFacts) bool {
 	if issue.Phase != phase.Admitted || issue.AwaitingPerson() || OutOfWorkflow(issue.Status) || queued {
 		return false
 	}
 	if line.Facts.TakingIn[issue.Key] != "" || !line.Facts.takenInMayStart(issue.Key) {
+		return false
+	}
+	if rootAwaitsDesignReport(issue) {
 		return false
 	}
 	root, recorded := line.ByKey[issue.Tree]
@@ -1963,7 +1978,7 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	if _, awaits := unopened[issue.Tree]; awaits || (issue.MembersOwed && !issue.HandedOver) {
 		return false
 	}
-	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].Open() {
+	if root.AwaitingPerson() || !line.Facts.Gates[issue.Tree].DesignDone(root) {
 		return false
 	}
 	if _, blocked := line.Facts.Held[issue.Key]; blocked {
@@ -1971,6 +1986,14 @@ func firstPhaseStartsNow(issue Issue, queued bool, unopened map[string]struct{},
 	}
 	_, waits := line.Facts.ChildWaits[issue.Key]
 	return !waits
+}
+
+func rootAwaitsDesignReport(issue Issue) bool {
+	return issue.Phase == phase.Admitted && claim.IsTreeRoot(issue.Key, issue.Tree) && issue.WorkStart == nil
+}
+
+func (issue Issue) AwaitsRootDesignReport() bool {
+	return rootAwaitsDesignReport(issue) && !issue.AwaitingPerson() && !issue.Lingers() && InWorkflow(issue)
 }
 
 // WaitingIssues is the issues of a waiting line, in its order, for a reader that wants the
@@ -2031,17 +2054,13 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // ran says whether this root's own record shows the generation it carries already running under
 // Legion. Two things say so, and the slot says neither any more. The record stands in a phase of
 // its own (Issue.CarriesRun — neither admitted nor done): it is at work, merging, in accepting,
-// held or waiting on a person. Or its design gate has opened at every step the
-// deployment gates at some point (TreeGate.EverOpened), after which the root stands at admitted
-// while its architect revises the design and its own first phase waits in the line as a member
-// of its tree (LineFirstPhase).
-// A re-admission clears the gate with the rest of the generation, so a tree Legion takes back
-// queues again as a root that never ran, which is what it is. A next change keeps the gate (D17),
-// which the paragraph below answers for.
+// held or waiting on a person. Or its initial design is complete, after which the root may
+// still stand at admitted while its first worker waits. A re-admission clears the design with
+// the rest of a fresh generation; a next change keeps it.
 //
-// The gate says nothing of a root whose members are still owed their return (Issue.MembersOwed)
-// in two cases, and the root stays queued whatever its gate says, so that its promotion opens its
-// tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
+// The completed design says nothing of a root whose members are still owed their return
+// (Issue.MembersOwed) in two cases, and the root stays queued whatever its gate says, so that its
+// promotion opens its tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
 // (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
 // cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
 // tree has nothing open to run in, and only the promotion opens its next epoch.
@@ -2066,8 +2085,8 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // it here again and promote it a second time, starting its merger over a merge that has already
 // been made.
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
-	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
+	designSaysRan := gate.DesignEverDone(issue) && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
+	return issue.HandedOverFrom == "" && (issue.CarriesRun() || designSaysRan)
 }
 
 // AwaitsPromotion says whether root waits for the promotion that opens its tree: it is a queued
@@ -2084,23 +2103,22 @@ func AwaitsPromotion(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGat
 }
 
 // MembersReturnOwed says whether the admission pass acts on root's mark now: a re-admission owes
-// the members their return (Issue.MembersOwed), the root's design gate has opened
-// (TreeGate.EverOpened) and its tree runs (TreeRuns, over lifecycle, its tree's lifecycle), so the
-// root is no queued root and no promotion will come for it. That is a re-admitted root whose
-// architect registered an approved design while the root still waited in the line: the promotion
-// that brings a re-admitted tree's members back (admit's returnOwedMembers) no longer comes, and
-// the pass brings them back instead, once, and clears the mark (dispatch://INFRA-5471). This
-// release's promotion clears the mark itself, so a tree it opened never reads true here. A true
-// answer can also be a stale mark an earlier release's promotion left, which never names the
-// column (admit's promotedByEarlierRelease): the pass clears it and starts nothing (admit's
-// returnMembersOfRunningTrees).
+// the members their return (Issue.MembersOwed), the root's design was completed
+// (TreeGate.DesignEverDone) and its tree runs (TreeRuns, over lifecycle, its tree's lifecycle), so the
+// root is no queued root and no promotion will come for it. If the design became ready while the root
+// still waited in the line, the promotion that brings a re-admitted tree's members back
+// (admit's returnOwedMembers) no longer comes, and the pass brings them back instead, once, and
+// clears the mark (dispatch://INFRA-5471). This release's promotion clears the mark itself, so a tree
+// it opened never reads true here. A true answer can also be a stale mark an earlier release's
+// promotion left, which never names the column (admit's promotedByEarlierRelease): the pass clears
+// it and starts nothing (admit's returnMembersOfRunningTrees).
 //
 // The root must still be handed to Legion (Issue.HandedOver), as a promotion asks of a queued root:
 // a root whose label a person took off while it waited is no queued root either, and the tree runs
 // by its lifecycle, but nothing hands that tree's work to the daemon, so the mark stands until the
 // label is back and the members come back then.
 func MembersReturnOwed(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
-	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.EverOpened() &&
+	return root.MembersOwed && root.HandedOver && claim.IsTreeRoot(root.Key, root.Tree) && gate.DesignEverDone(root) &&
 		TreeRuns(root, lifecycle, gate)
 }
 

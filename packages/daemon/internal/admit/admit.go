@@ -402,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -1071,8 +1071,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
-			rule.StartsOutsideCap(candidate.Issue) {
+		if candidate.WaitsForDesignReport() || len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 ||
+			candidate.WaitingOn != "" || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
 		taking++
@@ -3539,6 +3539,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellChildrenFirst(ctx, tx, issues, facts); err != nil {
 		return 0, released, err
 	}
+	if err := a.tellDesignReportNeeded(ctx, tx, issues, facts.Gates); err != nil {
+		return 0, released, err
+	}
 	// Every tree of this project that has stopped is told to the controller here, after the
 	// releases and the line's judgement: the rule reads the facts this pass already holds —
 	// what a blocker holds, what waits for its children, and the slot rows the line was judged
@@ -3638,6 +3641,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			// way: the wait's end (its time, news or new work) owes the pass that promotes it.
 			if candidate.WaitingOn != "" {
 				moves.pass(candidate, place, record.PassedDeclaredWait)
+				continue
+			}
+			if candidate.WaitsForDesignReport() {
+				// The architect must be able to finish the design before a worker slot is free.
+				if err := a.engine.PrepareChildDesign(ctx, tx, issue); err != nil {
+					return admitted, released, err
+				}
+				moves.pass(candidate, place, record.SlotPassedReason(record.HeldDesignReport))
 				continue
 			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
@@ -3808,7 +3819,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.engine.ResumeAwaitedRoot(ctx, tx, issue, *awaiting); err != nil {
 					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.Gates[issue.Tree].DesignDone(issue)
 			case record.LineQueuedRoot:
 				// LineQueuedRoot is the QueuedRoot judgement. k12's exemption is read here whole,
 				// before the write below clears the hand-over mark it reads: a root handed over
@@ -3898,7 +3909,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
 					return admitted, released, err
 				}
-				opened = opened || facts.Gates[issue.Tree].Open()
+				opened = opened || facts.Gates[issue.Tree].DesignDone(issue)
 			case record.LineFirstPhase:
 				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
 					return admitted, released, err
@@ -3906,9 +3917,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 		}
-		// A resume, or a tree opened above whose design gate already stands open, releases
-		// members of its own tree that stood at admitted on the snapshot this round read and
-		// would otherwise wait a whole fact for their first phase. An issue whose wait ended
+		// A resume, or a tree opened above whose design is ready, may make members of its
+		// own tree that stood at admitted on this round's snapshot eligible for promotion.
+		// They would otherwise wait a whole fact for their first phase. An issue whose wait ended
 		// and took its row back is read again for the same reason and with the same reach: the
 		// row is all its own promotion gave it, and what its record needs next — the first
 		// phase of an issue standing at admitted — is the line's to offer, from the record the
@@ -4204,6 +4215,50 @@ func (a *Admission) tellChildrenFirst(ctx context.Context, tx pgx.Tx, issues []r
 		children := len(facts.ChildWaits[key].Open)
 		a.logOnCommit(ctx, "admission: an issue waits for the Dispatch children under it", "issue", key,
 			"tree", parent.Tree, "generation", parent.Generation, "children", children)
+	}
+	return nil
+}
+
+func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issues []record.Issue, gates map[string]record.TreeGate) error {
+	var roots []*record.Issue
+	var tokens []claim.Token
+	for i := range issues {
+		root := &issues[i]
+		if !root.AwaitsRootDesignReport() || !gates[root.Key].EverOpened() {
+			continue
+		}
+		project, err := claim.ProjectToken(root.Project)
+		if err != nil {
+			return err
+		}
+		token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
+		if err != nil {
+			return err
+		}
+		roots, tokens = append(roots, root), append(tokens, token)
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	architects, err := a.store.RoleClaims(ctx, tx, tokens)
+	if err != nil {
+		return fmt.Errorf("read architects that owe a design report: %w", err)
+	}
+	for i, root := range roots {
+		architect := architects[tokens[i]]
+		if architect == nil || architect.Tree != root.Key || architect.Session == "" ||
+			!record.CanAskForDesignReport(architect.State, architect.SuspendedBy) {
+			continue
+		}
+		fresh, err := a.store.MarkDesignReportNotice(ctx, tx, root.Key, root.Generation, architect.Launch, architect.Session)
+		if err != nil {
+			return err
+		}
+		if fresh {
+			if err := a.enqueue(ctx, tx, root.Key, workflow.DesignReportNeeded(root.Key, root.Generation, architect.Launch, architect.Session), a.now()); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -5177,8 +5232,8 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 // in the shape both selections answer (phaseWorkersOf and rootArchitectOf), and when
 // the issue was admitted (record.Slot.AdmittedAt), which the gate arm of the stall reading weighs
 // its bound from (architectStalls). A candidate with no slot carries the zero time. That arm reads
-// only a root at admitted with no step of its design gate registered; a root at admitted is
-// released for a wait only once its design gate has opened (blockers.waitsOf).
+// only a root at admitted with no step of its design gate registered; an admitted root
+// still doing its initial design keeps its slot (blockers.waitsOf).
 type slotHolder struct {
 	phaseWorker
 	admittedAt time.Time
@@ -5459,9 +5514,8 @@ func (a *Admission) architectReached(ctx context.Context, tx pgx.Tx, root record
 // (workflow.ArchitectHearsSlotted, the slotted form of the daemon's one reading of that
 // question, workflow.ArchitectHears: a root that lingers, one Dispatch has taken out of the
 // workflow, and an issue that is not its tree's root, which is what leaves a child's own
-// sub-architect claim outside the rule, since its start, which the child's first phase start
-// queues (workflow's gateOpened), carries no task and raises no entry). The slotted form
-// reads nothing, because root is one readSlotHolders holds: it holds one of the slots this pass
+// sub-architect claim outside the rule, since its design start raises no root architect entry.
+// The slotted form reads nothing, because root is one readSlotHolders holds: it holds one of the slots this pass
 // read, or stands in accepting, retro or merging in a tree that runs, or was released for a wait in a tree that
 // runs (record.TreeRuns, which no queued root does), and so waits for none. And the root must be
 // inside the reach (workflow.ArchitectAtWork): a root standing at admitted, whatever its design

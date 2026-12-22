@@ -96,6 +96,15 @@ func retroWakeTask(id string) bool { return strings.HasPrefix(id, retroWakeTaskP
 // (RetroWakeTaskID).
 func (d Delivery) RetroWake() bool { return retroWakeTask(d.ID) }
 
+const childDesignTaskPrefix = "child-design:"
+
+// ChildDesignTaskID preserves the design assignment after its outbox row finishes.
+func ChildDesignTaskID(id string) string { return childDesignTaskPrefix + id }
+
+func (d *Delivery) ChildDesignOf(generation uint64) bool {
+	return d != nil && d.Generation == generation && strings.HasPrefix(d.ID, childDesignTaskPrefix)
+}
+
 // WorkRevision orders assignments and real work invalidations for one claim. Zero is unknown.
 type WorkRevision uint64
 

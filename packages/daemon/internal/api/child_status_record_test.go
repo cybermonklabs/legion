@@ -81,6 +81,9 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 		if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: statusRoot, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)}); err != nil {
 			return err
 		}
+		if err := records.RecordWorkStart(ctx, tx, statusChild, 1, record.WorkStart{At: time.Now().UTC()}); err != nil {
+			return err
+		}
 		return records.PutGate(context.Background(), tx, record.DesignGate{Issue: statusRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 1, ApprovedVersion: &approved})
 	}); err != nil {
 		t.Fatalf("seed the live tree: %v", err)
@@ -197,13 +200,10 @@ func TestTheEndChildRuleGolden(t *testing.T) {
 	golden(t, "end-child-rule.json", map[string]string{"rule": record.EndChildRule, "notTakenYet": record.StatusNotTakenYet})
 }
 
-// The restart of a running child is a backlog of the child, then rerun_child. Dispatch refuses
-// that backlog from an architect's proven session, but the daemon still takes its owning
-// architect's backlog event as it takes a person's move: the child leaves the workflow at the
-// event's own sequence. rerun_child then starts the child's next run in the record within its own
-// request, as the todo move's event would, without waiting for that event: the rerun writes todo
-// to Dispatch, and the child's entry into planning writes in_progress, the status of that phase,
-// over it. The write's echo, once it arrives, changes nothing.
+// Dispatch refuses a backlog write from an architect's proven session, but the daemon still
+// takes the owning architect's backlog event, like a person's move, at the event's sequence.
+// rerun_child records the next generation without waiting for the todo write's echo. The child
+// needs a new design report before it starts planning and writes in_progress. The echo changes nothing.
 func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
@@ -228,15 +228,27 @@ func TestTheOwningArchitectsBacklogThenRerunChildRestartsTheChild(t *testing.T) 
 	if want := []statusWrite{{issue: statusChild, status: "todo", seq: 5}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %#v, want %#v: the architect's own backlog is no write of the daemon", statuses.writes, want)
 	}
+	completeChildRerunDesign(t, h, 6)
 	rerun := recordedChild(t, h, statusChild)
 	if rerun == nil || rerun.Phase != phase.Planning || rerun.Status != "in_progress" || rerun.LastDispatchSeq != 6 || rerun.Generation != 2 {
-		t.Fatalf("the child's record once rerun_child answered = %#v, want its next run (generation 2) planning, in_progress as planning's status, at its write's sequence 6", rerun)
+		t.Fatalf("the child's record after design completion = %#v, want its next run (generation 2) planning, in_progress as planning's status, at the rerun write's sequence 6", rerun)
 	}
 	if got := superviseRows(t, h, "start", claim.RolePlanner); got != planners+1 {
 		t.Fatalf("planner start rows = %d, want the rerun to start the planner once more than the %d before it", got, planners)
 	}
 
 	assertEchoChangesNothing(t, h, handlers, statusEcho(6, "todo"))
+}
+
+func completeChildRerunDesign(t *testing.T, h *harness, seq int64) {
+	t.Helper()
+	child := recordedChild(t, h, statusChild)
+	if child == nil || child.Phase != phase.Admitted || child.Status != "todo" ||
+		child.Generation != 2 || child.LastDispatchSeq != seq || child.NextChange != 0 || child.WorkStart != nil {
+		t.Fatalf("child after rerun_child = %#v, want generation 2 admitted at sequence %d without an earlier receipt", child, seq)
+	}
+	reportChildDesignComplete(t, h, statusRoot, statusChild)
+	settleOwedPasses(t, h.store.Pool(), h.rankHandlers...)
 }
 
 // The controller's set_status moves the record within its own request too: the controller parking

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -65,16 +66,15 @@ func newObservedRig(t *testing.T) *observedRig {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
 	r := &observedRig{stateRig: newStateRig(t)}
-	if r.claims, err = store.Open(context.Background(), r.pool.Config().ConnString()); err != nil {
+	if r.claims, err = testpg.OpenStore(context.Background(), r.pool.Config().ConnString()); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
-	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: every word of
-	// the ladder reads the same over these records with nothing promoted.
+	// A configured spec gate distinguishes a wait for approval from a wait for a design report.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
+		gatedSteps:  []record.DesignStep{record.DesignStepSpec},
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
 		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:    func() map[claim.Token]capabilities.Report { return nil }}
@@ -297,6 +297,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}

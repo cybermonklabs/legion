@@ -1354,6 +1354,7 @@ func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
 	w.String(h.Verdict)
 	w.String(h.Summary)
 	w.String(h.Body)
+	w.String(h.Record)
 	w.Bool(h.Auxiliary != nil)
 	if h.Auxiliary != nil {
 		w.String(string(h.Auxiliary.Phase))
@@ -1363,7 +1364,7 @@ func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
 
 func GetHandoff(r *leancodec.Reader) workflow.Handoff {
 	h := workflow.Handoff{Word: r.String(), Version: r.Int64(), Role: r.String(), Session: r.String(),
-		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String()}
+		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String(), Record: r.String()}
 	if r.Bool() {
 		h.Auxiliary = &workflow.AuxiliaryHandoff{Phase: workflow.Phase(r.String()), Record: r.String()}
 	}
@@ -1373,13 +1374,14 @@ func GetHandoff(r *leancodec.Reader) workflow.Handoff {
 func MarkHandoff(at int64, h workflow.Handoff) workflow.Handoff {
 	var auxiliary *workflow.AuxiliaryHandoff
 	if h.Auxiliary != nil {
-		auxiliary = &workflow.AuxiliaryHandoff{Phase: workflow.Phase(leancodec.MarkString(at+9, string(h.Auxiliary.Phase))),
-			Record: leancodec.MarkString(at+10, h.Auxiliary.Record)}
+		auxiliary = &workflow.AuxiliaryHandoff{Phase: workflow.Phase(leancodec.MarkString(at+10, string(h.Auxiliary.Phase))),
+			Record: leancodec.MarkString(at+11, h.Auxiliary.Record)}
 	}
 	return workflow.Handoff{Word: leancodec.MarkString(at+1, h.Word), Version: leancodec.MarkInt64(at+2, h.Version),
 		Role: leancodec.MarkString(at+3, h.Role), Session: leancodec.MarkString(at+4, h.Session),
 		Head: leancodec.MarkString(at+5, h.Head), Verdict: leancodec.MarkString(at+6, h.Verdict),
-		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body), Auxiliary: auxiliary}
+		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body),
+		Record: leancodec.MarkString(at+9, h.Record), Auxiliary: auxiliary}
 }
 
 func PutNotice(w *leancodec.Writer, n workflow.Notice) {

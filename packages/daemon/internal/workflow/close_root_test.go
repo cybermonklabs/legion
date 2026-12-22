@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A root architect whose human decided no change at the design gate ends its tree while the root
@@ -31,7 +32,7 @@ func TestAnArchitectClosesItsAdmittedRootBeforeItsFirstPhase(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("apply %s: %v", id, err)
 		}
@@ -98,7 +99,7 @@ func TestAnArchitectClosesItsRootThatWaitsOnAPerson(t *testing.T) {
 		Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: phase.AwaitingPerson, Generation: 1, Status: "in_progress",
 		Rank: "U", Awaiting: &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 3, At: since}}}, phase.AwaitingPerson)
 
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "close",
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close",
 		intake.CloseRoot{Issue: "LEGION-1", Reason: "the person answered: close this"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("close = %+v, %v; want it accepted for a root waiting on a person", result.Refusal, err)
@@ -147,7 +148,7 @@ func TestCloseRootIsRefusedOnceATreeHasStartedOrForAChild(t *testing.T) {
 			}
 			tc.issue.Project, tc.issue.Title, tc.issue.Generation, tc.issue.Rank = "LEGION", tc.issue.Key, 1, "V"
 			seedAt(t, pool, tc.issue, tc.issue.Phase)
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: tc.issue.Key, Reason: "moot"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Code != tc.code {
 				t.Fatalf("close = %+v, %v; want refused %s", result.Refusal, err, tc.code)
 			}
@@ -183,7 +184,7 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			apply := func(id string, fact intake.Fact) intake.Result {
 				t.Helper()
-				result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+				result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 				if err != nil {
 					t.Fatalf("apply %s: %v", id, err)
 				}
@@ -221,9 +222,8 @@ func TestACloseRootsOwnDoneEventLeavesNothingAndItsFactDecides(t *testing.T) {
 	}
 }
 
-// Every phase change is one journal line once its fact commits, naming the issue, tree, phases,
-// trigger and resulting status. Here the design gate is off, so the architect's registration
-// opens it and the admitted root moves to planning.
+// Only the committed move after the owner reports the design should log a phase change:
+// opening the configured gate does not start the root.
 func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -231,10 +231,10 @@ func TestAPhaseChangeIsOneJournalLine(t *testing.T) {
 	seedTreeLifecycle(t, pool, "LEGION-1")
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateOff, slog.New(slog.NewTextHandler(&logged, nil)))
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "gate", intake.GateRegistered{Issue: "LEGION-1", ArtifactID: "art-1", Version: 1}, engine, admissionStub{}); err != nil {
 		t.Fatalf("register the gate: %v", err)
 	}
-	// The gate's opening releases the root; the waiting line starts its first phase.
+	giveDesign(t, applyFactsRaw(t, pool, engine), "LEGION-1", 1)
 	startUnblockedChildren(t, pool, engine)
 	var got []string
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -285,7 +285,7 @@ func TestATakenCloseDropsTheSetBackItsRouteQueued(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("queue the route's set-back: %v", err)
 			}
-			result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot"}, engine, admissionStub{})
+			result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", "close", intake.CloseRoot{Issue: "LEGION-1", Reason: "moot"}, engine, admissionStub{})
 			if err != nil {
 				t.Fatalf("apply the close: %v", err)
 			}

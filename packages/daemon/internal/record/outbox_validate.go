@@ -144,6 +144,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
+		if value.Kind == DesignReportNeededNotice {
+			if value.DesignReportGeneration == 0 || value.DesignReportLaunch == 0 || value.DesignReportSession == "" {
+				return fmt.Errorf("a design report request requires its issue generation, architect launch and session")
+			}
+		} else if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" || value.DesignReportWaking {
+			return fmt.Errorf("only a design report request carries its issue generation, architect launch and session")
+		}
 		if err := value.validateObligation(issue); err != nil {
 			return err
 		}
@@ -208,6 +215,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if value.DesignReportGeneration != 0 || value.DesignReportLaunch != 0 || value.DesignReportSession != "" || value.DesignReportWaking {
+			return fmt.Errorf("a controller notice does not carry design_report_generation")
 		}
 		if err := value.validateObligation(); err != nil {
 			return err
@@ -739,6 +749,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
+		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

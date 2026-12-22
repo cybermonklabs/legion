@@ -215,6 +215,7 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	if status != http.StatusOK {
 		t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
 	}
+	reportOwnerDesign(t, r.d, r.worker(claim.RoleArchitect).grant())
 	r.waitPhase(phase.Planning)
 	return r
 }

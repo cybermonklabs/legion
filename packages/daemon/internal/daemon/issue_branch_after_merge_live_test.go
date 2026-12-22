@@ -101,6 +101,7 @@ type afterMergeOutcome struct {
 // branch was deleted. Each arm gives its issue a plan and opens its gate, which starts the issue's
 // task again: the first step's start queues the issue's branch row, and the implementer's start
 // waits for it.
+// The third arm keeps the first run's receipt rather than reporting a new design.
 //
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newIssueBranchAfterMergeLive).
 func TestIssueBranchAfterMergeLive(t *testing.T) {
@@ -170,6 +171,10 @@ func (l *issueBranchAfterMergeLive) seedHistory(r *ownerStepsRig) {
 		}
 		if issue == nil {
 			return fmt.Errorf("the store holds no record of %s", nextChange.key)
+		}
+		if err := r.records.RecordWorkStart(ctx, tx, issue.Key, issue.Generation,
+			record.WorkStart{At: at.Add(-time.Hour), Generation: issue.Generation}); err != nil {
+			return err
 		}
 		issue.Generation, issue.NextChange, issue.NextChanges = 2, 2, 1
 		issue.NextChangeFollows, issue.NextChangeFollowsRepo = start.Number, start.Repo
@@ -352,7 +357,27 @@ func (l *issueBranchAfterMergeLive) nextChange() {
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
 	l.note("before the boot: %s's pull request #%d squash-merged into %s at head %s as %s, %s deleted on origin; the record holds %s at generation 2, its next change open there, starting from #%d merged into %s at %s, the merge snapshot naming that merge, and no pull request row",
 		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, issue.key, issue.number, merged.base, merged.head)
-	l.startTask()
+	l.givePlan(afterMergePlan...)
+	spec := l.specs[issue.key]
+	l.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	status, body := l.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
+		"grantId": l.worker(claim.RoleArchitect).grant(), "issue": issue.key, "artifactId": spec, "version": 1}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register_gate for the next change of %s = %d %s, want 200", issue.key, status, body)
+	}
+	var first phase.Phase
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue.key+" to leave admitted with its earlier start", func() bool {
+		first = l.d.state().Issues[issue.key].Phase
+		return first != "" && first != phase.Admitted
+	})
+	if first != phase.Implementing {
+		t.Fatalf("%s's gate opened and its first step is %s, want %s", issue.key, first, phase.Implementing)
+	}
+	l.takeImplementer()
+	start := readIssue(t, l.st.Pool(), issue.key).WorkStart
+	if start == nil || start.Generation != 1 || start.ReportedByArchitect() {
+		t.Fatalf("next change has work-start receipt %+v, want the seeded generation-1 receipt", start)
+	}
 	tip, base := l.origin.Head(t, branch), l.origin.Head(t, merged.base)
 	l.note("%s's plan given and its gate opened at generation %d; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s; the base %s's head %s",
 		issue.key, l.d.state().Issues[issue.key].Generation, issue.key, l.originBranches(), merged.base, base)
@@ -369,6 +394,11 @@ func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 	l.t.Helper()
 	l.givePlan(afterMergePlan...)
 	l.openGate(phase.Implementing)
+	return l.takeImplementer()
+}
+
+func (l *issueBranchAfterMergeLive) takeImplementer() *stepClaimant {
+	l.t.Helper()
 	implementer := l.worker(claim.RoleImplementer)
 	implementer.take()
 	testwait.WithinPolling(l.t, stepRecordsWait, 100*time.Millisecond, "no unfinished issue_branch row of "+l.key, func() bool {

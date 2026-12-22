@@ -258,6 +258,8 @@ var IssueRecordFields = []RecordFieldDecision{
 	{Field: "LastDispatchSeq", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "OwnState", Column: ColumnWithheld,
 		Reason: "the state of its own the issue was last moved into, admitted, verifying or done, which no task row holds: one of the inputs the workflow computes the issue's phase from, and a reader reads that phase (`phase`), never this input"},
+	{Field: "WorkStart", Column: ColumnWithheld,
+		Reason: "the mark of the issue architect's design report, which admission reads to let the first worker start: a reader sees the wait for it as the held word design_report, and the report itself reaches the first worker's task"},
 	{Field: "HandedOver", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "TakenBack", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DispatchStatus", Column: ColumnWithheld, Reason: BookkeepingReason},

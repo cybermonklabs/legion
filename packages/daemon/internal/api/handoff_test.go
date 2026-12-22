@@ -313,6 +313,20 @@ func (h *harness) complete(req HandoffCompleteRequest) *httptest.ResponseRecorde
 	return h.request(http.MethodPost, "/legion/v1/handoff/complete", req, nil)
 }
 
+func reportDesignComplete(t *testing.T, h *harness, owner liveClaim) {
+	t.Helper()
+	if answer := h.complete(HandoffCompleteRequest{
+		GrantID: owner.grant(t), DesignComplete: new(true), Summary: "Design is complete", Report: `{"summary":"Start the issue's work."}`,
+	}); answer.Code != http.StatusOK {
+		t.Fatalf("complete design for %s: %d %s", owner.token, answer.Code, answer.Body)
+	}
+}
+
+func reportChildDesignComplete(t *testing.T, h *harness, tree, issue string) {
+	t.Helper()
+	reportDesignComplete(t, h, newLiveClaimIn(t, h, tree, issue, claim.RoleArchitect))
+}
+
 // completeRaw posts to the completion route the body `{"grantId":<grant>,"verdict":""<members>}`,
 // written by hand: members, which start with a comma, are what HandoffCompleteRequest cannot write,
 // a member null or written twice.

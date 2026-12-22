@@ -733,6 +733,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// New starts wait behind returned work in the same band.
 		returned := bandPart{entry.Band, record.PartReturned}
 		switch {
+		case entry.WaitsForDesignReport():
+			view.WaitingLine.Reason = designReportLineReason(entry)
 		case facts.RankFallback:
 			view.WaitingLine.Reason = fallbackLineReason(entry)
 		case entry.Band == "" && facts.RankRanked > 0:

@@ -79,6 +79,9 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		if err != nil {
 			return err
 		}
+		if err := p.records.RecordWorkStart(ctx, tx, child.Key, child.Generation, record.WorkStart{At: child.MovedAt, Generation: child.Generation}); err != nil {
+			return err
+		}
 		runs, err := p.records.OpenRuns(ctx, tx, []string{child.Key})
 		if err != nil {
 			return err

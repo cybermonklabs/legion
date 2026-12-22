@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The live proof that every child that starts runs under an architect of its own (INFRA-3915):
-# a child's first phase start starts that architect beside its planner, whether the child came in
-# by the release_children of the architect above it, by a person's todo under a live tree or by
-# the close of the issue it waited on; at its ready the child's architect is told its own issue and
+# A child's own architect starts before its first phase. The driver submits the architect's
+# design report before waiting for the planner. It checks this order after release_children,
+# after a person's move to todo, and after the last blocker closes.
+# At ready the child's architect is told its own issue and
 # every issue under it, in a catch-up on its own topic alone, which the daemon logs as it publishes
 # it; it files and releases its own children, whose child-status and child-closed notices then
 # reach it rather than the root's architect; it reruns only issues under its own and is answered

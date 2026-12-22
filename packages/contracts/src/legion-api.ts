@@ -1687,7 +1687,8 @@ const legionBlockedIssue = z.object({
  * whose close waits read before that entry gave the wait a held word of its own. `root_merge_read`
  * came with entry 20261220050804 (blocked-cycle-and-merge-read): an issue of a tree whose root's
  * request for new work waits for the daemon's read of its earlier merge; a caller below it is
- * served each such row as `tree_closed`, with its `heldBy`. Those are the three words that strip
+ * served each such row as `tree_closed`, with its `heldBy`. `design_report` is served as
+ * `design_gate` below entry 20261221082901 (work-start). Those are the four words that strip
  * stands another in for (`heldReasonStandIn`).
  * `at_work` names an issue in `accepting`, `retro` or `merging`, which keeps no admission slot;
  * `record.HeldAtWork` says which issues read it.
@@ -1702,6 +1703,7 @@ export const LEGION_HELD_REASONS = [
   "ancestry",
   "root_awaiting_person",
   "awaiting_children",
+  "design_report",
   "design_gate",
   "dispatch_blocker",
   "children_first",
@@ -3534,9 +3536,10 @@ export function legionHandoffReportRules(
     });
 }
 
-/** `api.HandoffCompleteRequest`, the observation one worker reports to the workflow: a phase
- * completion, a production check's look report when `checkOpenedAt` names the check, or the
- * report of the retro Legion runs after an issue's close. `checkOpenedAt` selects the check
+/** `api.HandoffCompleteRequest` — the request of `POST /legion/v1/handoff/complete`.
+ * An architect sends `designComplete: true` with its summary and JSON-object report before
+ * the first step; there is no worker commit or plan rating.
+ * `checkOpenedAt` selects the production check's look
  * report; without it, the claim's retro takes its own route, but for a call with no
  * `planRating` and no `planReason` once that retro's report is recorded, which is no report of
  * it. Otherwise the call is a phase completion, which the daemon refuses with
@@ -3547,7 +3550,7 @@ export function legionHandoffReportRules(
  * record's body as `report` (`HANDOFF_REPORT_REQUIRED` without it): the text of one JSON object of
  * at most `DISPATCH_HANDOFF_BODY_MAX` bytes (`legionHandoffReportRules`, `HANDOFF_REPORT_INVALID`),
  * which the daemon writes as that record itself, under the claim's session, and hands the next
- * step. Every other completion, a check report and a retro's report carry none
+ * step. Other phase completions, a check report and a retro's report carry none
  * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
  * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
@@ -3612,6 +3615,8 @@ export const LegionHandoffCompleteRequest = z
     grantId: nonEmptyString,
     summary: nonEmptyString,
     verdict: z.string(),
+    /** The architect's report of design completion has no worker commit or plan rating. */
+    designComplete: z.literal(true).optional(),
     commit: nonEmptyString.optional(),
     report: legionHandoffReportRules(z.string(), {
       object: "report is one JSON object",
@@ -3631,6 +3636,24 @@ export const LegionHandoffCompleteRequest = z
       .refine((tasks) => new Set(tasks).size === tasks.length)
       .optional(),
   })
+  .refine(
+    (request) =>
+      request.designComplete === undefined ||
+      (request.report !== undefined &&
+        request.verdict === "" &&
+        request.commit === undefined &&
+        request.checkOpenedAt === undefined &&
+        request.lookId === undefined &&
+        request.wakeAt === undefined &&
+        request.planRating === undefined &&
+        request.planReason === undefined &&
+        request.returnTo === undefined &&
+        request.failedTasks === undefined),
+    {
+      message:
+        "a design completion carries a summary and report, not a step, retro or check verdict",
+    }
+  )
   .refine(
     (request) => legionPlanRatingLoneField(request.planRating, request.planReason) === undefined,
     { message: "planRating and planReason appear together" }

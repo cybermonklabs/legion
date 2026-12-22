@@ -186,6 +186,14 @@ func (r *personHandoverRig) registerApprovedGate(key, artifactID string, version
 	})
 }
 
+func (r *personHandoverRig) reportGatedOwnerDesign(key string, grant func() string) {
+	r.t.Helper()
+	reportOwnerDesign(r.t, r.d, grant())
+	if standing := r.record(key).Phase; standing != phase.Admitted {
+		r.t.Fatalf("%s stands at %s after its design report, want admitted until its gate opens", key, standing)
+	}
+}
+
 // stepOf is the spec step of key as the state answers it, the zero entry for none.
 func stepOf(state api.State, key string) api.GatedStepView {
 	for _, step := range state.Issues[key].GatedSteps {
@@ -526,6 +534,7 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		started := r.heldStartTask(parent.Key)
 		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d",
 			root.Key, parent.Key, parent.Key, started.ID, started.Generation)
+		r.reportGatedOwnerDesign(parent.Key, parentGrant)
 		r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, c.approval.Version, parentGrant)
 	}
 	r.ready(parent.Key)
@@ -855,9 +864,11 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	approval := r.approve(parent.PrimaryArtifactID)
 
 	// 5. P's architect registers P's own gate.
+	r.reportGatedOwnerDesign(parent.Key, parentGrant)
 	r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, approval.Version, parentGrant)
 
 	// 6. R's registration on P's approved version, held after its reads, its gate seed held.
+	r.reportGatedOwnerDesign(root.Key, rootGrant)
 	held.hold(root.Key, record.OutboxKindGateSeed)
 	reached, release := pause.arm(t, root.Key)
 	answered := sendHeld(t, r.d, "/legion/v1/gates/register", basisCall(rootGrant(), root, 1, parent.PrimaryArtifactID, approval.Version, reason))
@@ -901,7 +912,9 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	carriedParentGrant := r.admit(carriedParent.Key)
 	r.linkUnder(carriedRoot, carriedParent, true, carried.Version)
 	r.writeDocument(carriedRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(carriedParent.Key, "p2")}}))
+	r.reportGatedOwnerDesign(carriedParent.Key, carriedParentGrant)
 	r.registerApprovedGate(carriedParent.Key, carriedParent.PrimaryArtifactID, carried.Version, carriedParentGrant)
+	r.reportGatedOwnerDesign(carriedRoot.Key, carriedGrant)
 	r.registerBasis(carriedGrant(), carriedRoot, 1, carriedParent, carried.Version, reason)
 	t.Logf("Dispatch carried the person's approval of version %d of %s to version %d, and %s registered on it", before.Version, carriedParent.Key, carried.Version, carriedRoot.Key)
 	r.readAncestorOpening(ancestorOpening{root: carriedRoot, parent: carriedParent, rootVersion: 1, approval: carried, reason: reason, parentLive: true})
@@ -921,6 +934,7 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	r.setStatus(backlogParent.Key, "backlog")
 	r.linkUnder(backlogRoot, backlogParent, false, 0)
 	r.writeDocument(backlogRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(backlogParent.Key, "p2")}}))
+	r.reportGatedOwnerDesign(backlogRoot.Key, backlogGrant)
 	r.registerBasis(backlogGrant(), backlogRoot, 1, backlogParent, backlogApproval.Version, reason)
 	r.readAncestorOpening(ancestorOpening{root: backlogRoot, parent: backlogParent, rootVersion: 1, approval: backlogApproval, reason: reason})
 
@@ -938,7 +952,9 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	olderParentGrant := r.admit(olderParent.Key)
 	r.linkUnder(olderRoot, olderParent, true, olderApproval.Version)
 	r.writeDocument(olderRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(olderParent.Key, "p2")}}))
+	r.reportGatedOwnerDesign(olderParent.Key, olderParentGrant)
 	r.registerApprovedGate(olderParent.Key, olderParent.PrimaryArtifactID, olderApproval.Version, olderParentGrant)
+	r.reportGatedOwnerDesign(olderRoot.Key, olderGrant)
 	r.registerBasis(olderGrant(), olderRoot, fourth, olderParent, olderApproval.Version, reason)
 	r.readAncestorOpening(ancestorOpening{root: olderRoot, parent: olderParent, rootVersion: fourth, approval: olderApproval, reason: reason, parentLive: true,
 		ownApproval: second})
@@ -1122,6 +1138,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	pinned := func(id string) string { return fmt.Sprintf("%s@v%d", specBlock(parent.Key, id), pv) }
 
 	// The case taken away: the world itself opens the step.
+	r.reportGatedOwnerDesign(root.Key, grant)
 	cases.opens("the world with its case taken away, a reason of 1,000 characters", call(), onBasis(parent.Key, pv, pinned("p2")))
 	r.oneBasisMessage(root.Key)
 
@@ -1308,6 +1325,7 @@ func TestBasisGateRefusals(t *testing.T) {
 	chain.refused("R's Verification document holding no check", onG(), http.StatusConflict, "VIEW_NO_CHECK", "holds no check block")
 	g1 := specBlock(grandparent.Key, "g1")
 	r.writeDocument(chainRoot.Key, "verification.md", checksMarkdown(verificationCheck{id: "k1", serves: []string{g1}}))
+	r.reportGatedOwnerDesign(chainRoot.Key, chainGrant)
 	chain.opens("G's approval with P neither reviewed nor requested", onG(), onBasis(grandparent.Key, gv, fmt.Sprintf("%s@v%d", g1, gv)))
 	r.requestApproval(middle.PrimaryArtifactID, "The roster is ready.")
 	chain.refused("G's approval with only an open approval request on P", onG(), http.StatusConflict, "BASIS_NOT_NEAREST",

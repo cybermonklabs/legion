@@ -262,6 +262,7 @@ func (l *experimentLive) firstStep(issue experimentIssue) drawnIssue {
 	l.t.Helper()
 	l.r.registerGate(issue.Key, issue.PrimaryArtifactID, issue.grant)
 	l.r.approve(issue.PrimaryArtifactID)
+	reportOwnerDesign(l.t, l.r.d, issue.grant())
 	settled(l.t, l.r.d, "start the first step of "+issue.Key, func(s api.State) bool {
 		started := s.Issues[issue.Key].Phase
 		return started != "" && started != phase.Admitted

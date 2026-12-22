@@ -80,6 +80,7 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3, ApprovedVersion: new(3)})
 	answerWait(t, pool, "LEGION-208", record.AnsweredByApproval, "version 3")
 	tick(t, pool, admission, "tick-2")
+	completeDesign(t, pool, admission, "LEGION-209")
 	if got := issue(t, pool, "LEGION-209").Phase; got != phase.Planning {
 		t.Fatalf("child phase = %s, want planning after its root's resume", got)
 	}
@@ -129,6 +130,7 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 			}
 			freeTheSlot(t, pool)
 			applyFact(t, pool, admission, "gate-opens", tc.open)
+			completeDesign(t, pool, admission, "LEGION-208")
 
 			root := issue(t, pool, "LEGION-208")
 			if root.Phase != phase.Planning || root.Awaiting != nil {

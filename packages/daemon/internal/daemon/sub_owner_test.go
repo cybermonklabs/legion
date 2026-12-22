@@ -363,6 +363,10 @@ func (r *tasksRig) startInlineOwner() (*stepClaimant, taskStep) {
 	if got := r.workflowCount(`select count(*) from design_gates where issue=$1 and approved_version=1 and ever_opened`, r.key); got != 1 {
 		r.t.Fatalf("the inline fixture did not open the design gate for %s", r.key)
 	}
+	if starts := r.workflowCount(`select count(*) from step_starts where issue=$1 and task='f'`, r.key); starts != 0 {
+		r.t.Fatalf("inline task f has %d starts before %s's design report", starts, r.key)
+	}
+	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
 
 	startFailure := ""
 	launched := testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
@@ -383,7 +387,7 @@ func (r *tasksRig) startInlineOwner() (*stepClaimant, taskStep) {
 		return false
 	})
 	if !launched || startFailure != "" {
-		r.t.Fatalf("inline task f did not launch its sub-owner after %s's design gate opened: phase %s; start failure: %s",
+		r.t.Fatalf("inline task f did not launch its sub-owner after %s's design report: phase %s; start failure: %s",
 			r.key, r.d.state().Issues[r.key].Phase, startFailure)
 	}
 	owner, f := r.stepWhere("sub-owner's first step of f", func(s taskStep) bool { return s.task == "f" && s.place == 1 && s.phase == "step" })

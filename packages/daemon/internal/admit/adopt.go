@@ -158,8 +158,8 @@ func (a *operation) adoptChildren(ctx context.Context, tx pgx.Tx, fact intake.Ch
 // handed to Legion, into the live tree its recorded parent runs in, when that root never ran as a
 // tree of its own (workflow's AdoptionRefusal, Engine.Adopt): a person made it a child of that tree,
 // so it takes no slot and no architect as a root of its own, and runs in the tree as any of its
-// todo children does: a slot and its own architect come with its first phase start (workflow's
-// Engine.StartFirstPhase). A candidate is a recorded root of this project in todo whose parent is
+// todo children does: its architect can start before the slot for its first phase is free.
+// A candidate is a recorded root of this project in todo whose parent is
 // recorded in a tree other than its own. One that ran as a tree of its own, or carries a run
 // handed over to it, keeps queueing as its own root: taking it out of the line would strand its
 // run with nobody told. So does one handed over as a root of its own (record.Issue.HandedOverFrom),

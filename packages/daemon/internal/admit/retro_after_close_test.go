@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -40,8 +41,9 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 // engine's): the start of the issue's run, and of the run of each issue above it.
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
+	completeDesignBeforePass(t, pool, admission, key)
 	stored := issue(t, pool, key)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if err := engine.StartFirstPhase(ctx, tx, stored, nil); err != nil {
 			return err
@@ -176,7 +178,8 @@ var retroAfterCloseDoors = []struct {
 // phase, which the admission's own start of it (workflow.Engine.StartFirstPhase) began, and its
 // close owed that run its retro. The todo takes either door (retroAfterCloseDoors), a row each:
 // "never merged" re-admits the root (readmit), and "merged" starts its next change
-// (continueChange). Either leaves the root at admitted at generation 2 with its linger cleared.
+// (continueChange). Both clear the linger, but the next change keeps its design and can start
+// planning in the same pass.
 //
 // The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
 // would stop that architect and queue its stop for the hour after, were the tree still read as
@@ -201,13 +204,22 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			}
 			seedWokenArchitect(t, pool, root)
 			door.before(t, pool, root)
+			previous := issue(t, pool, root).WorkStart
 
 			before := len(stepWrites(t, pool, root))
 			mark := outboxMark(t, pool)
 			apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
 				Title: root, Rank: "A", HandedOver: true}, engine)
-			if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("%s after a person's todo = generation %d in %s, lingering %t; want it at generation 2, at admitted, its linger cleared", root, got.Generation, got.Phase, got.Lingers())
+			got := issue(t, pool, root)
+			if got.Generation != 2 || got.Lingers() {
+				t.Fatalf("%s after a person's todo = generation %d, lingering %t; want generation 2 with its linger cleared", root, got.Generation, got.Lingers())
+			}
+			if door.cause == record.RetroEndNextChange {
+				if got.Phase != phase.Planning || got.NextChange != 2 || previous == nil || got.WorkStart == nil || *got.WorkStart != *previous {
+					t.Fatalf("%s after a person's todo = phase %s, next change %d, receipt %+v; want planning on next change 2 with the original receipt %+v", root, got.Phase, got.NextChange, got.WorkStart, previous)
+				}
+			} else if got.Phase != phase.Admitted || got.NextChange != 0 || got.WorkStart != nil {
+				t.Fatalf("%s after a person's todo = phase %s, next change %d, receipt %+v; want admission for a fresh design without a receipt", root, got.Phase, got.NextChange, got.WorkStart)
 			}
 
 			var ends, rated []record.StepRecord

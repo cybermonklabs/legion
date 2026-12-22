@@ -1,0 +1,5 @@
+kind: Added
+body: 'The shared Legion handoff tool accepts an architect’s design completion, with `design_complete: true`, a summary and a report.'
+time: 2026-12-21T11:04:41.52166643Z
+custom:
+    Issue: pr11595

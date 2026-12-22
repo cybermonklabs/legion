@@ -191,11 +191,11 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 //
 // It is the one door every child enters its tree through — the architect's release_children, a
 // person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
+// nothing. The child waits at phase.Admitted in the waiting line (record.Waiting), behind its
+// tree's design and behind whatever unfinished Dispatch issue it names. Admission's promotion
+// queues its architect without a slot and starts its first phase (gateOpened) only after the
+// child's report and a slot. The gate and the blockers are therefore read where the line is
+// read, once for the whole project, rather than here once per child.
 //
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // enterUnrecordedChild's, which draws that child's issue-unit experiments in this same transaction

@@ -370,9 +370,8 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 //
 // Three started issues wait on none of them, though a rule names them. A root waiting on a person
 // (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
-// holds is what its resume takes back. A tree's own root whose design gate has never opened
-// is its architect writing the design, which is the whole of that tree's work (record.AtWork at
-// phase.Admitted): releasing it would take the slot of the one issue of the tree that is working.
+// holds is what its resume takes back. A root still doing its initial design (record.AtWork at
+// phase.Admitted) keeps the slot its architect needs even when another issue holds the first worker.
 // And a root that arrived from another tree carrying the row it held there
 // (record.QueuedRoot) keeps that row: it stands in the line as record.LineQueuedRoot, whose own
 // rule exempts a root carrying a run (LineWaitsOn, WaitsOn, Exempt), so a release here would be

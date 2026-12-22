@@ -86,6 +86,10 @@ type HandoffCompleteRequest struct {
 	// handoff by the role that writes it, and refuses it on every other completion; the route
 	// refuses it on a check report and on a retro's report.
 	Report string `json:"report,omitempty"`
+	// DesignComplete is a pointer so that a body naming false is told from one naming none: only
+	// true asks for a design completion, and the contract's request has no false to send, so a
+	// false is refused (DESIGN_COMPLETE_FALSE) rather than read as an ordinary completion.
+	DesignComplete *bool `json:"designComplete,omitempty"`
 	// HandoffID and HandoffVersion are read only so that the body of a plugin from before
 	// oneCallCompletionContract is refused with a sentence of its own rather than as an unknown
 	// member: such a plugin names a record its worker wrote, and the daemon writes the record now
@@ -273,6 +277,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "READY_RETIRED", readyRetired)
 		return
 	}
+	if req.DesignComplete != nil && !*req.DesignComplete {
+		s.writeFailure(w, r, http.StatusBadRequest, "DESIGN_COMPLETE_FALSE", "designComplete is true or left out; send it as true to complete the design, or leave it out of any other completion; nothing was recorded")
+		return
+	}
 	if req.HandoffID != nil || req.HandoffVersion != nil {
 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_RECORD_RETIRED", handoffRecordRetired)
 		return
@@ -298,6 +306,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	at = completedAtOf(position)
 	if issue == nil {
 		s.writeFailure(w, r, http.StatusNotFound, "ISSUE_NOT_FOUND", "issue is not recorded")
+		return
+	}
+	if req.DesignComplete != nil {
+		s.completeDesign(w, r, grant, *issue, c, req, receivedAt)
 		return
 	}
 	// Only the request field chooses the check route. A check report reads nothing of the claim:

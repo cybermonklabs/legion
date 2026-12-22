@@ -391,11 +391,8 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 	writePrompt(t, r.cfg, reviewer)
 }
 
-// childFiled files child in Dispatch under the walk's issue, as a person files one: a todo issue
-// of the project with the legion label and its documents. The daemon takes it in, admits it under
-// the root and starts its first phase. The rig's design gate applies only to roots. Once it
-// stands in planning, GitHub opens its pull request on its own branch at its head and the rig
-// publishes the opened event. It adds the child to the run's issues and answers its key.
+// childFiled files a child under the walk's issue and reports its design as its own architect.
+// GitHub opens the child's pull request after planning begins.
 func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
 	t := r.t
 	t.Helper()
@@ -405,6 +402,7 @@ func (r *doneByChecksRig) childFiled(child doneByChecksIssueSpec) string {
 	r.documents(created.Key, child)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: child.title, number: child.number})
+	reportOwnerDesign(t, r.d, r.workerOf(created.Key, claim.RoleArchitect).grant())
 	r.waitPhaseOf(created.Key, phase.Planning)
 	r.standIn.open(child.number, claim.IssueBranch(created.Key), child.head)
 	opened := r.publishPull(child.number, "opened")

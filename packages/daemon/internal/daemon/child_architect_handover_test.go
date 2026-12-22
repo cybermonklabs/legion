@@ -11,7 +11,6 @@ import (
 )
 
 // A child its finished tree hands over as a root of its own keeps the architect that worked it.
-// The child's architect claim is the one its own first phase start created under its tree.
 // A person then closes the root as
 // done, its tree lingers, and the linger's end closes the tree's claims and hands the child, still
 // in the workflow, to Legion with one Dispatch write of todo and the legion label, which the
@@ -29,9 +28,11 @@ func TestAHandedOverChildKeepsItsArchitectsSession(t *testing.T) {
 	rig.drain()
 	first := launchesSince(rig.rt, token, 0)
 	if len(first) != 1 || first[0].Method != "Spawn" {
-		t.Fatalf("the child's first phase start launched its architect %+v, want one spawn", first)
+		t.Fatalf("the child's design start launched its architect %+v, want one spawn", first)
 	}
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
+	reportDesign(t, rig.pool, doorChild, rig.handlers...)
+	rig.drain()
 	// The child's planner is at work too, so the tree's close stops it as it stops the architect,
 	// and no role of the old tree still runs when the new tree's start comes (the outbox's
 	// stopElsewhere).

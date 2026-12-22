@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -129,13 +130,14 @@ func (w planWorld) leaves(t *testing.T, key string) {
 	seedIssueAt(t, w.h, key, phase.Admitted)
 }
 
-// firstStep starts the first step of LEGION-209 as admission's line does (workflow's
-// StartFirstPhase), under the fact lock, in a transaction of its own with the commit scope a fact's
-// application gives the engine (Engine.OpenFact, Engine.SettleFact).
-func (w planWorld) firstStep(t *testing.T) {
+// firstStep reports design completion as the child's architect, then runs the first-phase
+// transition that admission normally runs.
+func (w planWorld) firstStep(t *testing.T) liveClaim {
 	t.Helper()
+	owner := newLiveClaimIn(t, w.h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+	reportDesignComplete(t, w.h, owner)
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		issue, err := record.NewStore().Issue(ctx, tx, "LEGION-209")
@@ -150,6 +152,7 @@ func (w planWorld) firstStep(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("start the first step of LEGION-209: %v", err)
 	}
+	return owner
 }
 
 // versionRow is one version of a plan as issue_plans holds it: its number, its document, the giver
@@ -555,9 +558,8 @@ func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
-		w.firstStep(t)
+		owner := w.firstStep(t)
 		w.handedOver(t, true)
-		owner := newLiveClaim(t, w.h, "LEGION-209", claim.RoleArchitect)
 		before := testdb.TableRows(t, w.h.store.Pool())
 
 		w.takenRunning(t, owner, 1, "the version the carried run walks")

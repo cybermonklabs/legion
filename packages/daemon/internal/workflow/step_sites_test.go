@@ -1040,8 +1040,8 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 }
 
 // An issue at admitted runs no step: the architect works that phase, and the task's first step is
-// planning. So an end and a start of the step an issue at admitted stands in write nothing, and the
-// opening of its gate (StartFirstPhase) writes the start of planning and no end: startAgent and
+// planning. So an end and a start of the step an issue at admitted stands in write nothing, and
+// first-phase promotion (StartFirstPhase) writes the start of planning and no end: startAgent and
 // upgradedStart are never asked there, and endOfTransition's answer is read by no end.
 func TestAnIssueAtAdmittedRunsNoStep(t *testing.T) {
 	t.Parallel()

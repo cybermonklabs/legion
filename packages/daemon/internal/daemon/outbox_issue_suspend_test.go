@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -56,7 +57,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Helper()
 		runtimeCtx, stopRuntime := context.WithCancel(ctx)
 		t.Cleanup(stopRuntime)
-		reopened, err := store.Open(ctx, pool.Config().ConnString())
+		reopened, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -646,7 +647,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,6 +956,7 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	t.Run("a parked child moved back to todo re-enters and starts its first phase", func(t *testing.T) {
 		rig := newFenceRig(t, oneFenceChild("in_progress", phase.Implementing, claim.RoleImplementer))
 		child := rig.children[0]
+		seedDesignReport(t, rig.pool, child.Key, child.Generation)
 
 		// The implementer's start, written while the child still stood in the workflow and reaching
 		// the runner behind the park that took it out: its next_at puts it behind the park's own
@@ -975,36 +977,36 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 			t.Fatalf("%d supervise/issue_suspend rows of the parked child remain, want the declined start finished with the park's own", left)
 		}
 
-		// The person moves the parked child back to todo. Engine.ReenterChild clears the run the
-		// park left and enters the child again under its live tree at the next generation, standing
-		// at admitted; the waiting line promotes it in the same pass, and what it starts is the
-		// child's first phase (record.LineFirstPhase), not the phase the park interrupted.
 		applyFact(t, rig.pool, "dispatch", "child-todo", intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: 3, Type: "issue.updated", Status: "todo", Title: child.Title, Parent: rig.root.Key, Rank: "V"}, rig.engine, rig.admission)
 		back := readIssue(t, rig.pool, child.Key)
 		if back == nil {
 			t.Fatalf("the re-entered child %s is gone from the records", child.Key)
 		}
-		if back.Generation != child.Generation+1 || back.Phase != phase.Planning || back.Tree != rig.root.Key {
-			t.Fatalf("the re-entered child = %s at generation %d in tree %s, want its first phase at generation %d under the tree it was parked in",
-				back.Phase, back.Generation, back.Tree, child.Generation+1)
+		if back.Generation != child.Generation+1 || back.Phase != phase.Admitted || back.Tree != rig.root.Key || back.WorkStart != nil {
+			t.Fatalf("the re-entered child = %s at generation %d in tree %s with receipt %+v, want admitted at generation %d in %s without a receipt",
+				back.Phase, back.Generation, back.Tree, back.WorkStart, child.Generation+1, rig.root.Key)
 		}
-		// Nothing of the old run's phase work is wanted back: the re-entry queued two starts, the
-		// plain start of the child's own architect, which every child's first phase start queues
-		// ahead of its planner's (workflow's Engine.StartFirstPhase) and which resumes an architect
-		// claim the park suspended (none is seeded here), naming the person's move back to todo as
-		// the re-admission that opened the generation (record.SuperviseRequest.Readmission), and
-		// the planner's, of the new generation and the new run's first
-		// phase, carrying that phase's own task at the entry the transition raised on the planner's
-		// phases row, which is no resume of anything (workflow.StartOrOwe).
+		reportDesign(t, rig.pool, child.Key, rig.engine, rig.admission)
+		back = readIssue(t, rig.pool, child.Key)
+		if back.Phase != phase.Planning {
+			t.Fatalf("the child after its new design report stands %s, want planning", back.Phase)
+		}
+		// The architect can resume its old claim, but the new generation must not resume the
+		// old planner's task.
 		queued := startRequestsOf(t, rig.pool, child.Key)
 		if len(queued) != 2 {
 			t.Fatalf("the re-entry queued %d starts, want the child's architect's and the one of the planner's first phase: %+v", len(queued), queued)
 		}
 		readmission := record.Readmission{Issue: child.Key, Seq: 3}
-		if row := queued[0]; !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
-			Readmission: &readmission}) {
-			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the plain start of the child's own architect at generation %d naming the re-admission %+v",
-				row, row.Readmission, back.Generation, readmission)
+		row := queued[0]
+		if row.Task == "" {
+			t.Fatalf("the re-entry's first start carries task %q, want a request for a design report", row.Task)
+		}
+		row.Task = ""
+		if !reflect.DeepEqual(row, record.SuperviseRequest{Op: "start", Tree: rig.root.Key, Role: claim.RoleArchitect, Generation: back.Generation,
+			ChildDesign: true, Readmission: &readmission}) {
+			t.Fatalf("the re-entry's first start = %+v (re-admission %v), want the child's architect at generation %d naming the re-admission %+v",
+				queued[0], row.Readmission, back.Generation, readmission)
 		}
 		if row := queued[1]; row.Role != claim.RolePlanner || row.Generation != back.Generation || row.Phase != phase.Planning || row.ResumeTask {
 			t.Fatalf("the re-entry queued %+v, want a start of the planner at %s generation %d carrying no resume of the old run", row, phase.Planning, back.Generation)

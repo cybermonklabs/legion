@@ -244,23 +244,21 @@ func (r *ownerStepsRig) givePlan(steps ...string) string {
 	return artifact
 }
 
-// openGate is the opening of the walk's issue's gate (firstStep), which must start first.
+// openGate approves the spec, reports the design, and checks which phase starts first.
 func (r *ownerStepsRig) openGate(first phase.Phase) {
 	r.t.Helper()
 	if got := r.firstStep(); got != first {
-		r.t.Fatalf("%s's gate opened and its first step is %s, want %s", r.key, got, first)
+		r.t.Fatalf("%s's first phase after its design report is %s, want %s", r.key, got, first)
 	}
 }
 
-// firstStep is a person approving the walk's issue's spec at version 1 and its architect
-// registering that version (register_gate), which carries the approval and so opens the issue's
-// gate; the waiting line then starts the issue's first step. It answers the phase the issue stands
-// in once it has left admitted.
+// firstStep completes the design after the spec is approved and returns the phase that starts.
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	r.approveDesignGate()
+	reportOwnerDesign(r.t, r.d, r.worker(claim.RoleArchitect).grant())
 	var stands string
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted once its gate opened", func() bool {
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave admitted after its design report", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != "" && stands != string(phase.Admitted)
 	})
@@ -275,6 +273,16 @@ func (r *ownerStepsRig) approveDesignGate() {
 		"grantId": r.worker(claim.RoleArchitect).grant(), "issue": r.key, "artifactId": spec, "version": 1}, false)
 	if status != http.StatusOK {
 		r.t.Fatalf("register_gate of %s = %d %s, want 200", r.key, status, body)
+	}
+}
+
+func reportOwnerDesign(t *testing.T, d *daemon, grant string) {
+	t.Helper()
+	status, body := d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
+		GrantID: grant, DesignComplete: new(true), Summary: "Design complete.", Report: `{"summary":"Use the issue plan."}`,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("report owner design: %d %s, want 200", status, body)
 	}
 }
 
