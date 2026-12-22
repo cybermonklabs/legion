@@ -3942,6 +3942,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // session was away never closes a topic followed again since. Registered again without them,
   // the session's consumer stops relaying them at once.
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
+    const id = sessionID;
     const closed = await closeReplayedRemoval(frame, {
       sessionID,
       relay:
@@ -3957,22 +3958,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           : undefined,
       close: unfollow,
       // A removal names the parent, not the children using its relay.
-      unregister: async (topics) => {
-        topics = topics.filter((topic) => !childTopicHeld(topic));
-        if (topics.length === 0) return;
-        await active?.client
-          .unsubscribe({ sessionID, topics, exactTopics: hasRelayedSubagentTopics })
-          .then(
-            () => ledger?.released(topics),
-            (error: unknown) =>
-              logger.warn(
-                isBusUnanswered(error)
-                  ? busUnansweredRemoval("the topics of a subscription removal")
-                  : "envoy: a subscription removal was not taken out of the registry",
-                { topics, error: messageFor(error) }
-              )
-          );
-      },
+      unregister: (topics) =>
+        inTopicTurns(
+          topics,
+          async () => {
+            if (shuttingDown || !sessionOpen(id)) return;
+            topics = topics.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic));
+            if (topics.length === 0) return;
+            await active?.client
+              .unsubscribe({ sessionID: id, topics, exactTopics: hasRelayedSubagentTopics })
+              .then(
+                () => (sessionOpen(id) ? ledger?.released(topics) : undefined),
+                (error: unknown) =>
+                  logger.warn(
+                    isBusUnanswered(error)
+                      ? busUnansweredRemoval("the topics of a subscription removal")
+                      : "envoy: a subscription removal was not taken out of the registry",
+                    { topics, error: messageFor(error) }
+                  )
+              );
+          },
+          sharedInterestTurns
+        ),
       followedChanged: ledgerFollowedChanged,
     });
     if (closed.length === 0) return;
@@ -4154,27 +4161,36 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           }
         }
+        const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
         if (!forParent) {
-          if (pending !== undefined) {
+          if (childrenSettled !== undefined) {
             frame.release();
-            await Promise.all(pending);
+            await childrenSettled;
           }
           frame.done();
           owner.delivery.persist();
           return;
         }
-        if (pending !== undefined) {
-          const written = Promise.allSettled(pending);
-          await deliver(owner, {
-            ...frame,
-            done: () => {
-              void written.then((results) => {
-                if (results.some((result) => result.status === "rejected")) frame.nak("busy");
-                else frame.done();
-                if (relayOpen(owner)) owner.delivery.persist();
-              });
-            },
-          });
+        if (childrenSettled !== undefined) {
+          // Child failures never change the parent's outcome. Do not answer the relay
+          // while a sibling is still writing, even if the parent failed first.
+          try {
+            await deliver(owner, {
+              ...frame,
+              done: () => {
+                void childrenSettled.then(() => {
+                  frame.done();
+                  if (relayOpen(owner)) owner.delivery.persist();
+                });
+              },
+              nak: (refusal) => {
+                void childrenSettled.then(() => frame.nak(refusal));
+              },
+            });
+          } catch (error) {
+            await childrenSettled;
+            throw error;
+          }
           return;
         }
       }
@@ -5878,39 +5894,48 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // and `X` can be the session's own subject, which the role's end leaves followed.
       for (const subject of subjects) dropFollow(subject);
       const id = held === "" ? sessionID : held;
-      const removed =
-        id === sessionID ? subjects.filter((topic) => !childTopicHeld(topic)) : subjects;
-      if (removed.length === 0 || id === "") return;
-      // A base the session still follows leaves the row with a closed `X.>` (`takesFollowedBase`),
-      // so the session registers again, which puts back every subject it follows, as
-      // `envoy_unsubscribe` does. Each step warns in its own words.
-      const keptBase = takesFollowedBase(removed) && id === sessionID;
-      void active?.client
-        .unsubscribe({
-          sessionID: id,
-          topics: removed,
-          exactTopics: hasRelayedSubagentTopics && id === sessionID,
-        })
-        .then(
-          () =>
-            keptBase
-              ? registerSession().then(
-                  () => undefined,
-                  (error: unknown) =>
-                    logger.warn(
-                      "envoy: a followed subject was not registered again; the next heartbeat does it",
-                      { sessionID: id, error: messageFor(error) }
+      if (subjects.length === 0 || id === "") return;
+      void inTopicTurns(
+        expandSubscriptionTopics(subjects),
+        async () => {
+          const removed =
+            id === sessionID
+              ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
+              : subjects;
+          if (removed.length === 0) return;
+          // A base the session still follows leaves the row with a closed `X.>` (`takesFollowedBase`),
+          // so the session registers again, which puts back every subject it follows, as
+          // `envoy_unsubscribe` does. Each step warns in its own words.
+          const keptBase = takesFollowedBase(removed) && id === sessionID;
+          await active?.client
+            .unsubscribe({
+              sessionID: id,
+              topics: removed,
+              exactTopics: hasRelayedSubagentTopics && id === sessionID,
+            })
+            .then(
+              () =>
+                keptBase
+                  ? registerSession().then(
+                      () => undefined,
+                      (error: unknown) =>
+                        logger.warn(
+                          "envoy: a followed subject was not registered again; the next heartbeat does it",
+                          { sessionID: id, error: messageFor(error) }
+                        )
                     )
+                  : undefined,
+              (error: unknown) =>
+                logger.warn(
+                  isBusUnanswered(error)
+                    ? busUnansweredRemoval("a role's notice subjects or topics")
+                    : "envoy: a role's notice subjects or topics were not taken out of the registry",
+                  { topics: removed, sessionID: id, error: messageFor(error) }
                 )
-              : undefined,
-          (error: unknown) =>
-            logger.warn(
-              isBusUnanswered(error)
-                ? busUnansweredRemoval("a role's notice subjects or topics")
-                : "envoy: a role's notice subjects or topics were not taken out of the registry",
-              { topics: removed, sessionID: id, error: messageFor(error) }
-            )
-        );
+            );
+        },
+        sharedInterestTurns
+      );
     },
     roleTopics: roleTopicFollows,
   });
@@ -6459,11 +6484,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // the retired topics until the pass the move queued reads the registry itself. The failure is
     // this branch's to name: the step warns under the sentences it is handed, one for a bus that
     // did not answer and one for any other failure.
-    if (retired.length > 0)
-      await handle.unregisterTopics(sessionID, retired, {
-        failed: "envoy: could not unregister a resumed controller's stale topics",
-        busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
-      });
+    if (retired.length > 0) {
+      const id = sessionID;
+      await inTopicTurns(
+        expandSubscriptionTopics(retired),
+        async () => {
+          const removal = expandSubscriptionTopics(retired).filter(
+            (topic) =>
+              !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+          );
+          if (removal.length === 0) return;
+          await handle.unregisterTopics(
+            id,
+            removal,
+            {
+              failed: "envoy: could not unregister a resumed controller's stale topics",
+              busUnanswered: busUnansweredRemoval("a resumed controller's stale topics"),
+            },
+            true
+          );
+        },
+        sharedInterestTurns
+      );
+    }
     // The person's unfollows the entry still holds (`releasedOnResume`), released as a step of
     // this pass too. A release that lands forgets their records; one that fails keeps them, so
     // the next resume releases them, and they are not followed here either way.
@@ -6474,20 +6517,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ).filter(
       (topic) => !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
     );
-    if (
-      released.length > 0 &&
-      (await handle.unregisterTopics(
-        sessionID,
+    if (released.length > 0) {
+      const id = sessionID;
+      await inTopicTurns(
         released,
-        {
-          failed:
-            "envoy: could not release the topics this session unfollowed; the next resume releases them",
-          busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+        async () => {
+          const removal = released.filter(
+            (topic) =>
+              !parentTopicHeld(topic, own) && !parentTopicHeld(topic) && !childTopicHeld(topic)
+          );
+          if (removal.length === 0) return;
+          if (
+            (await handle.unregisterTopics(
+              id,
+              removal,
+              {
+                failed:
+                  "envoy: could not release the topics this session unfollowed; the next resume releases them",
+                busUnanswered: busUnansweredRemoval("the topics this session unfollowed"),
+              },
+              true
+            )) &&
+            sessionOpen(id)
+          ) {
+            await ledger?.released(removal);
+          }
         },
-        true
-      ))
-    ) {
-      await ledger?.released(released);
+        sharedInterestTurns
+      );
     }
     // A topic followed as the session's own is its own even where a role's claims are already in
     // place (a host move with no hold, or a pass whose move decided nothing): `follow` adds
@@ -6550,19 +6607,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     subjects: readonly string[]
   ): Promise<boolean> => {
     for (const subject of subjects) dropFollow(subject);
-    const removed =
-      host === sessionID ? subjects.filter((topic) => !childTopicHeld(topic)) : subjects;
-    if (removed.length === 0) return false;
-    await handle.unregisterTopics(
-      host,
-      removed,
-      {
-        failed: "envoy: could not unregister the role topics of a role this session does not hold",
-        busUnanswered: busUnansweredRemoval("the role topics of a role this session does not hold"),
+    return await inTopicTurns(
+      expandSubscriptionTopics(subjects),
+      async () => {
+        const removed =
+          host === sessionID
+            ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
+            : subjects;
+        if (removed.length === 0) return false;
+        await handle.unregisterTopics(
+          host,
+          removed,
+          {
+            failed:
+              "envoy: could not unregister the role topics of a role this session does not hold",
+            busUnanswered: busUnansweredRemoval(
+              "the role topics of a role this session does not hold"
+            ),
+          },
+          hasRelayedSubagentTopics && host === sessionID
+        );
+        return takesFollowedBase(removed);
       },
-      hasRelayedSubagentTopics && host === sessionID
+      sharedInterestTurns
     );
-    return takesFollowedBase(removed);
   };
 
   // After a pass settles the role. The topics opened for a role no hold landed for are closed
@@ -7504,7 +7572,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     deliver: (frame) => {
       const rendered = renderInbound(frame.data, subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
-      const identity = DedupeIdentitySchema.safeParse(rendered.envelope);
+      const identity = ClaimIdentitySchema.safeParse(rendered.envelope);
       const claim = delivered.claim(
         identity.success ? identity.data : { event_id: `${frame.streamID}:${frame.streamSeq}` }
       );
@@ -7536,8 +7604,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (rendered.envelope !== undefined && !shuttingDown) noteInbox(rendered.envelope);
           },
           (error: unknown) => {
-            claim.release();
-            throw error;
+            claim.settle();
+            if (!shuttingDown) {
+              logger.warn("envoy: a topic event could not be written to its subagent", {
+                sessionID: subagentID,
+                subject: frame.subject,
+                error: messageFor(error),
+              });
+            }
           }
         )
         .finally(() => subagentWrites.delete(subagentDelivery));
