@@ -11320,8 +11320,8 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 // it: the JSON type, the Vary on Accept-Encoding that compression adds before the Vary on
 // Dispatch-Trees (api/server.go:1326,1490), nosniff (api/response_compression.go:56), and the
 // version's: /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
-// (routes/router.go:1663) and the Link of the successor routes declares for the route
-// (identifierV1RefusalLink).
+// (routes/router.go:1655 at B, :1663 at H) and the Link of the successor routes declares for
+// the route (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
 	if !renamed {

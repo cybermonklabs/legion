@@ -3792,11 +3792,11 @@ type famMiscViewerParams struct {
 
 // famMiscViewerParamsOf is the famMiscViewerParams of kind, a request's credential, as B resolves
 // its actor (at B da72fb0f): a browser's cookie is its person at a browser, Kind "user" with no act
-// (api/server.go:1927); a personal token acts for its owner as a session with no list
+// (api/server.go:1867); a personal token acts for its owner as a session with no list
 // (api/agent_tokens.go:447); a broker token is the session the broker proved for its person, with
 // the projects its answer lists (api/broker_token.go:349), which the rig's stub broker answers with
 // idRefPersonEmail and no project (newIdentifierSharedRig's broker.Says); the shared agent token
-// holds no person (api/server.go:1925); and no credential resolves none.
+// holds no person (api/server.go:1840-1842); and no credential resolves none.
 func famMiscViewerParamsOf(kind identifierCredentialKind) famMiscViewerParams {
 	person := idRefPersonEmail
 	switch kind {
