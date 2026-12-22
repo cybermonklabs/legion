@@ -178,7 +178,6 @@ The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
 A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
 Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.

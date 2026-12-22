@@ -13,7 +13,11 @@
  *  The fixture keeps each blob report as `blob-report/<name>.jsonl`, text a reviewer can read, and
  *  each leg's Build Event Protocol file as `bep.jsonl`, since the e2e program reads every `.json`
  *  fixture as JSON and a BEP file is one JSON object a line; `layRecords()` lays the records out in
- *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it. */
+ *  a temporary directory as a leg uploads them, each blob report zipped as the blob reporter zips it.
+ *
+ *  `cached-leg` keeps the test events and two Playwright attempts per shard from three remote
+ *  hits in CI run 49939336580. `mixed-leg` keeps test events and one attempt per shard from CI
+ *  run 50848882030: shard 101 was cached (1,858 ms) and shard 17 ran (2,193 ms). */
 import { beforeAll, expect, test } from "bun:test";
 import {
   cpSync,
@@ -90,8 +94,8 @@ function filesUnder(dir: string): string[] {
 
 /** Lays the fixture's records out in `dir` as a leg uploads them: each blob report zipped as
  *  `report.jsonl` (shard 2's stored, the others deflated) and each `bep.jsonl` named `bep.json`. */
-function layRecords(dir: string): void {
-  cpSync(join(fixtures, "records"), dir, { recursive: true });
+function layRecords(dir: string, from = join(fixtures, "records")): void {
+  cpSync(from, dir, { recursive: true });
   for (const path of filesUnder(dir).filter((file) => file.endsWith(".jsonl"))) {
     const text = readFileSync(path, "utf8");
     if (path.endsWith("bep.jsonl")) {
@@ -162,7 +166,9 @@ const byTarget = [
 
 test("row-seconds by target, spec, project and stack count every attempt that ran and no skipped one", () => {
   const { err, out, status } = run(["--population", population, "--report", report]);
-  expect(err).toEqual([]);
+  expect(err).toEqual([
+    `diagnostic only: ${report} cannot distinguish fresh browser rows from cached rows without --records or --requests`,
+  ]);
   expect(status).toBe(0);
   expect(out).toEqual([
     "row-seconds 20.8 over 7 rows that ran",
@@ -282,7 +288,8 @@ test("--records exits 2 and names each population target that left no record", (
   expect(gone.err).toContain(
     '2 rows of the report match no attempt of a blob report in the records: "e2e/c.stub.e2e.ts › draws an issue › stub › ", "e2e/c.stub.e2e.ts › draws the list › stub › "'
   );
-  expect(gone.out).toContain("target UNKNOWN (UNKNOWN): 4.0 row-seconds, 19.2%, 2 rows");
+  expect(gone.out).toContain("row-seconds 16.8 over 5 rows that ran");
+  expect(gone.out.some((line) => line.startsWith("target UNKNOWN"))).toBe(false);
 });
 
 test("a report whose every row was skipped, and an empty report, print UNKNOWN and exit 2", () => {
@@ -291,11 +298,10 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
       JSON.stringify(whole).replaceAll(/"status":"(passed|failed)"/gu, '"status":"skipped"')
     )
   );
-  const allSkipped = run(["--population", population, "--report", skipped, "--budget", "100"]);
+  const allSkipped = run(["--population", population, "--report", skipped]);
   expect(allSkipped.status).toBe(2);
   expect(allSkipped.out).toEqual(["row-seconds UNKNOWN over 0 rows that ran"]);
   expect(allSkipped.err).toContain(`UNKNOWN: no row of ${skipped} ran, so it shows no row-seconds`);
-  expect(allSkipped.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 
   const empty = reportWith((whole) => ({ ...whole, suites: [] }));
   const none = run(["--population", population, "--report", empty]);
@@ -306,6 +312,19 @@ test("a report whose every row was skipped, and an empty report, print UNKNOWN a
   const json = run(["--population", population, "--report", empty, "--json"]);
   expect(json.status).toBe(2);
   expect(JSON.parse(json.out.join("\n")).rowSeconds).toBeNull();
+
+  const withRecords = run([
+    "--population",
+    population,
+    "--report",
+    empty,
+    "--records",
+    shared,
+    "--budget",
+    "100",
+  ]);
+  expect(withRecords.status).toBe(2);
+  expect(withRecords.err).toContain("budget --budget 100: UNKNOWN, no row-seconds were read");
 });
 
 /** Gives the alone target of a laid-out copy the server log the fixture leaves out: one call of
@@ -724,6 +743,120 @@ test("a target whose result a cache served has no timing, so a timing budget is 
   expect(status).toBe(2);
 });
 
+for (const kind of [
+  "remote",
+  "untimed remote",
+  "untimed local",
+  "missing TestResult",
+  "missing BEP",
+]) {
+  test(`${kind} does not count passing archived blob rows as fresh work`, () => {
+    const copy = directory("cached-leg");
+    const bep = join(copy, "bazel-bep-test-browser-2", "ordinary", "bep.json");
+    layRecords(copy, join(fixtures, "cached-leg"));
+    if (kind === "missing BEP") {
+      rmSync(bep);
+    } else if (kind === "missing TestResult") {
+      bepWith(copy, (events) => events.filter((event) => event.testResult === undefined));
+    } else if (kind.startsWith("untimed")) {
+      bepWith(copy, (events) =>
+        events.map((event) => {
+          const result = event.testResult as Record<string, unknown> | undefined;
+          if (result === undefined) return event;
+          const { status, executionInfo } = result;
+          return {
+            ...event,
+            testResult:
+              kind === "untimed local"
+                ? { status, cachedLocally: true }
+                : { status, executionInfo },
+          };
+        })
+      );
+    }
+    const { err, out, status } = run(["--requests", copy, "--budget", "1000", "--json"]);
+    const { rowSeconds, rows, seed, timing, budgets } = JSON.parse(out.join("\n"));
+    expect({ rowSeconds, rows, attempts: seed.attempts }).toEqual({
+      rowSeconds: null,
+      rows: 0,
+      attempts: [],
+    });
+    expect(budgets[0].verdict).toBe("unknown");
+    expect(timing.targets).toHaveLength(3);
+    const why =
+      kind === "missing BEP"
+        ? "there is no"
+        : kind === "missing TestResult"
+          ? "holds no test result"
+          : "came from a cache";
+    for (const label of ["e2e_full_shard_101", "e2e_full_shard_17", "e2e_full_shard_22"]) {
+      expect(err.some((line) => line.includes(label) && line.includes(why))).toBe(true);
+    }
+    expect(status).toBe(2);
+  });
+}
+
+test("in a real mixed leg only the row with a fresh TestResult counts", () => {
+  const mixed = directory("mixed-leg");
+  layRecords(mixed, join(fixtures, "mixed-leg"));
+  const { err, out, status } = run(["--records", mixed, "--budget", "1000", "--json"]);
+  const figures = JSON.parse(out.join("\n"));
+  expect(figures).toMatchObject({
+    rowSeconds: 2.193,
+    rows: 1,
+    byTarget: [{ name: "//packages/dispatch:e2e_full_shard_17", rows: 1, seconds: 2.193 }],
+    budgets: [{ flag: "--budget", verdict: "unknown" }],
+  });
+  expect(
+    err.some((line) => line.includes("e2e_full_shard_101") && line.includes("came from a cache"))
+  ).toBe(true);
+  expect(status).toBe(2);
+});
+
+test("a merged report cannot restore rows whose TestResult is missing or reused", () => {
+  const copy = records((dir) =>
+    bepWith(dir, (events) =>
+      events.flatMap((event) => {
+        const ids = event.id as { testResult?: { label: string; attempt: number } };
+        if (ids.testResult?.label === alone) return [];
+        if (ids.testResult?.label !== shard1) return [event];
+        // A timed, freshly executed attempt must not hide the later, untimed cache hit.
+        return [
+          event,
+          {
+            id: { testResult: { ...ids.testResult, attempt: 2 } },
+            testResult: { status: "PASSED", cachedLocally: true },
+          },
+        ];
+      })
+    )
+  );
+  const { out, err, status } = run([
+    "--population",
+    population,
+    "--report",
+    report,
+    "--requests",
+    copy,
+    "--seed-requests",
+    "1000",
+    "--no-duplicate-seeds",
+  ]);
+  expect(out[0]).toBe("row-seconds 4.0 over 2 rows that ran");
+  expect(out.filter((line) => line.startsWith("target "))).toEqual([
+    `target ${shard2} (stub): 4.0 row-seconds, 100.0%, 2 rows`,
+  ]);
+  expect(err.some((line) => line.includes(shard1) && line.includes("came from a cache"))).toBe(
+    true
+  );
+  expect(err.some((line) => line.includes(alone) && line.includes("holds no test result"))).toBe(
+    true
+  );
+  expect(err).toContainEqual(expect.stringMatching(/^budget --seed-requests 1000: UNKNOWN/u));
+  expect(err).toContainEqual(expect.stringMatching(/^budget --no-duplicate-seeds: UNKNOWN/u));
+  expect(status).toBe(2);
+});
+
 // Bazel's own attempts of a target (--flaky_test_attempts): a fast passing retry does not hide a
 // first attempt that ran past the limit.
 test("--target-max judges every Bazel attempt of a target, not only the last", () => {
@@ -794,6 +927,7 @@ test("--requests gives each row's seed phase and calls, the duplicate seed group
   expect(err).toContain(
     `UNKNOWN: ${alone} left no server log for worker 0 (${join(recordOf(shared, 2, "e2e_chromium_alone"), "test.outputs", "dispatch-e2e-record", "workers", "worker-0", "dispatch.log")}), so the seed calls of its 1 row there are not known`
   );
+  expect(err).toContain("diagnostic only: seed figures use navigation start, not first page load");
 
   // A seed measure no read row passes, while a row's calls are unknown, is UNKNOWN, not met.
   const unknown = run([
@@ -849,6 +983,19 @@ test("without --population the stack is UNKNOWN and the budgets that need it ref
   expect(refused.status).toBe(2);
   expect(refused.err.join("\n")).toContain("--real-budget needs --population");
 });
+
+for (const flag of ["--budget", "--real-budget"]) {
+  test(`${flag} refuses a report without execution records but accepts matching records`, () => {
+    const args = ["--population", population, "--report", report, flag, "100000"];
+    const refused = run(args);
+    expect(refused.status).toBe(2);
+    expect(refused.err).toContain(
+      `${flag} needs --records or --requests, whose Bazel TestResults distinguish fresh and cached rows`
+    );
+    const met = run([...args, "--records", shared]);
+    expect({ err: met.err, status: met.status }).toEqual({ err: [], status: 0 });
+  });
+}
 
 test("a blob report that is no zip, and a command line the usage does not take, exit 2", () => {
   const broken = records((copy) =>
