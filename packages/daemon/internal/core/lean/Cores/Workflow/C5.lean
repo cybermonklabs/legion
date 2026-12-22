@@ -2472,6 +2472,15 @@ def MovesOn (s : State) (e : Event) (st : Stepping) (ti : Nat) : Prop :=
   C5Frames.DistinctTasks s → taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true) ∧
     C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1)
 
+/-- Ordinary movement from a resumed report starts at the prepared place, not the input's early
+place. The report prefix and the rerun check witness that position. -/
+theorem movesOn_reportResume {s : State} {e : Event} {ready : Stepping} {ti : Nat}
+    (he : e.kind = EventReport) (ht : Taken s e.report)
+    (hf : taskIndex ready.s.tasks (ready.s.tasks.getD ti default).id = (ti, true))
+    (hr : C5Frames.ReportResume s e.report (ready.s.tasks.getD ti default).id
+      (ready.s.tasks.getD ti default).«at») : MovesOn s e ready ti :=
+  fun _ => ⟨hf, C5Frames.enteredBy_reportResume he ht hr⟩
+
 /-- The index a task's id finds is still its own once the list's ids are kept. -/
 theorem index_kept {l l' : List Task} {i : Nat} (hids : l'.map (·.id) = l.map (·.id))
     (hti : taskIndex l (l.getD i default).id = (i, true)) : taskIndex l' (l'.getD i default).id = (i, true) := by

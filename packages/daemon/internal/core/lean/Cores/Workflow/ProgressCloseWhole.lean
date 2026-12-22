@@ -618,9 +618,15 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
   obtain ⟨ht, hrw, hev, hat, hli, hoo⟩ := settleInput_fix s «at» hs hM.1
   have hmZA : ∀ j, CloseMoved ((settleFix s «at»).s.tasks.getD j default)
       ((settleInput s «at»).s.tasks.getD j default) := fun j => by
-    rw [ht, getD_map_joined]
-    exact closeMoved_joined _
-  exact ⟨hR.length.trans (by rw [ht, List.length_map]), fun j => (hmZA j).trans_leaves (hR.moved j),
+    rw [ht]
+    split
+    · exact Or.inl rfl
+    · rw [getD_map_joined]
+      exact closeMoved_joined _
+  have hlen : (settleInput s «at»).s.tasks.length = (settleFix s «at»).s.tasks.length := by
+    rw [ht]
+    split <;> simp
+  exact ⟨hR.length.trans hlen, fun j => (hmZA j).trans_leaves (hR.moved j),
     hR.evidence.trans hev, hR.attests.trans hat, hR.lingers.trans hli, hR.outOfWorkflow.trans hoo,
     fun j ha p r => (hrows j ha p r).trans (by rw [hrw]), settleFix_fixpoint s «at» (nodup_of_inv hs),
     fun hv j => by

@@ -250,12 +250,34 @@ theorem mem_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).1.implements = tr
     simp only [hp, Bool.false_eq_true, ↓reduceIte] at ⊢
     exact mem_of_getD_implements h
 
-/-- The rows' contract on a state's tasks: their ids are distinct (`plan.FromBlocks` refuses a plan that
-names one id twice, and `plan_tasks`' key is (issue, generation, task)); each step of the type
-implementation is a step place (the adapter's `lineSteps` sets `Implements` only there); and each line is
-shorter than `2 ^ 62` steps, the proofs' bound on a place as an `Int64`. -/
+/-- In a loaded line, no ordinary step follows a retro or merge. The stored-plan loader appends
+these phases after `record.Line`'s steps (or appends only the merge when the retro runs beside it).
+Without stored rows it uses `phase.Order`, which has the same suffix (`workflowcore/line.go:13–16,
+30–43`, `record/plan.go:780–781`, `plan/plan.go:657–672`, `phase/phase.go:82`). -/
+def TrailingEnginePhases (t : Task) : Prop :=
+  let enginePhase := fun (step : LineStep) => step.phase == Retro || step.phase == Merging
+  (t.line.dropWhile fun step => !enginePhase step).all enginePhase = true
+
+instance (t : Task) : Decidable (TrailingEnginePhases t) := by
+  unfold TrailingEnginePhases
+  infer_instance
+
+/-- Ordinary steps can stand alone or precede the engine suffix. They cannot follow it. -/
+theorem trailingEnginePhases_controls :
+    let tester : LineStep := { default with phase := Testing }
+    let implementer : LineStep := { default with phase := Implementing }
+    let retro : LineStep := { default with phase := Retro }
+    let merge : LineStep := { default with phase := Merging }
+    TrailingEnginePhases { default with line := [tester, implementer] } ∧
+    TrailingEnginePhases { default with line := [tester, implementer, retro, merge] } ∧
+    ¬ TrailingEnginePhases { default with line := [retro, tester, implementer, merge] } := by
+  decide
+
+/-- Distinct task ids, implementation flags confined to ordinary implementation steps, bounded
+line lengths, and trailing engine phases: the adapter's contract on a state's tasks. -/
 def Contract (s : State) : Prop :=
-  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧ (∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧
+    (∀ u ∈ s.tasks, u.line.length < 2 ^ 62) ∧ (∀ u ∈ s.tasks, TrailingEnginePhases u)
 
 /-- `Y` is the input `X` returned: its id, its last implementing place, its count of returns raised by one,
 and its line. -/

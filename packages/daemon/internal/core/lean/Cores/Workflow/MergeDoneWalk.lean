@@ -355,7 +355,7 @@ theorem KeepsMain.nodup {a b : Stepping} (h : KeepsMain a b) : (b.s.tasks.map (�
 /-- The input of a step, which meets the rows' contract and the loader's contract on tasks that merge, is a stepping
 the walk reaches from itself. -/
 theorem KeepsMain.refl_of {X : Stepping} (hc : Rows.Contract X.s) (hm : MergeContract X.s) : KeepsMain X X := by
-  refine ⟨hc.1, ⟨hm.last, hm.unattesting, hc.2.2⟩, rfl, fun i => ?_⟩
+  refine ⟨hc.1, ⟨hm.last, hm.unattesting, hc.2.2.1⟩, rfl, fun i => ?_⟩
   by_cases hi : i < X.s.tasks.length
   · have hmem := Rows.getD_mem hi
     exact TaskMain.refl (fun hg => hm.notPassed _ hmem hg)

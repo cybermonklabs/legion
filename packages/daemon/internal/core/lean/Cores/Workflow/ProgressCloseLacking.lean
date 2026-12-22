@@ -168,14 +168,21 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
 /-- The rows' contract, of a state whose tasks bear the input's ids and each a line of an input task. -/
 theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.map (·.id) = s.tasks.map (·.id))
     (hlines : C5Frames.LinesFrom s x.tasks) : Rows.Contract x := by
-  refine ⟨by rw [hids]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
+  refine ⟨by rw [hids]; exact hc.1, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩
   · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · intro step hs; rw [hl] at hs; exact absurd hs List.not_mem_nil
     · intro step hs himp
       exact hc.2.1 o ho step (hl ▸ hs) himp
   · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · rw [hl]; decide
-    · rw [← hl]; exact hc.2.2 o ho
+    · rw [← hl]; exact hc.2.2.1 o ho
+  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
+    · unfold Rows.TrailingEnginePhases
+      rw [hl]
+      rfl
+    · unfold Rows.TrailingEnginePhases
+      rw [← hl]
+      exact hc.2.2.2 o ho
 
 /-- The rows' contract of the state the settle's last pass reads, from the input's. -/
 theorem settleInput_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
@@ -189,10 +196,10 @@ theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length
     (h : ∀ j < a.tasks.length, (b.tasks.getD j default).id = (a.tasks.getD j default).id ∧
       (b.tasks.getD j default).line = (a.tasks.getD j default).line) :
     Rows.Contract b ∧ b.tasks.map (·.id) = a.tasks.map (·.id) := by
-  obtain ⟨hnd, hsteps, hN⟩ := hc
+  obtain ⟨hnd, hsteps, hN, hTrailing⟩ := hc
   have hids : b.tasks.map (·.id) = a.tasks.map (·.id) :=
     Rows.ids_of_getD hl fun j hj => (h j hj).1
-  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
+  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
   · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
     have hj' : j < a.tasks.length := by omega
     have hline := (h j hj').2
@@ -207,6 +214,14 @@ theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length
       Option.getD_some] at hline
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
+  · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
+    have hj' : j < a.tasks.length := by omega
+    have hline := (h j hj').2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj',
+      Option.getD_some] at hline
+    unfold Rows.TrailingEnginePhases
+    rw [hline]
+    exact hTrailing a.tasks[j] (List.getElem_mem hj')
 
 theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking s t = true) : implements t = true := by
   cases hi : implements t
@@ -412,8 +427,8 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     · -- the pass returns the task at `n`
       have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := Rows.getD_mem hn
-      have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
-      have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
+      have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).2 himp
+      have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm, -⟩ := hc.2.1 _ hXmem _ (Rows.mem_of_stepAt hstep.2) hstep.2
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
@@ -595,7 +610,7 @@ theorem returnLacking_tasks_verifying (st : Stepping) (hc : Rows.Contract st.s) 
   have hret : returnsLacking st.s (st.s.tasks.getD j default) = true →
       (returnLacking st).s.tasks.getD j default = verifyingHeld (st.s.tasks.getD j default) := fun hr => by
     rw [hL]
-    exact h1 hr ((Rows.lastImplementation_spec _ (hc.2.2 _ hXmem)).2 (implements_of_returnsLacking hr))
+    exact h1 hr ((Rows.lastImplementation_spec _ (hc.2.2.1 _ hXmem)).2 (implements_of_returnsLacking hr))
   refine ⟨?_, hret, fun hu hok => ?_⟩
   · rw [hL]
     by_cases hn : returnsLacking st.s (st.s.tasks.getD j default) = true ∨
@@ -883,12 +898,13 @@ theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPos
     omega
   · exact ProgressSettle.releaseHeldRetro_inv hi
 
-/-- **The state the settle's last pass reads, from the settle's stepping** (`settleFix`): the run end and the release
-keep every task (`release_none`), and the join of the carried joins writes only a task's `joinUnqueued` (`joinedTask`);
-the rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
+/-- The run end and release keep every task. Where the issue is in workflow, carried joins write
+only a task's `joinUnqueued`; in backlog they write nothing.
+The rows, the evidence, the plan's attests, the tree's lingers and whether the issue is out of the workflow are the
 stepping's. -/
 theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
-    (settleInput s «at»).s.tasks = (settleFix s «at»).s.tasks.map SettleKeeps.joinedTask ∧
+    (settleInput s «at»).s.tasks = (if (settleFix s «at»).s.outOfWorkflow then (settleFix s «at»).s.tasks
+      else (settleFix s «at»).s.tasks.map SettleKeeps.joinedTask) ∧
       (settleInput s «at»).s.rows = (settleFix s «at»).s.rows ∧
       (settleInput s «at»).s.evidence = (settleFix s «at»).s.evidence ∧
       (settleInput s «at»).s.attests = (settleFix s «at»).s.attests ∧
@@ -896,13 +912,17 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
       (settleInput s «at»).s.outOfWorkflow = (settleFix s «at»).s.outOfWorkflow := by
   have hl : (settleFix s «at»).s.lingers = false := (settleFix_keeps s «at» hs.1.1.1).2.2.trans hs.2.1.1
   have hE := ProgressSettle.endOverRuns_eq (settleFix s «at») none
-  obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
+  obtain ⟨hIdle, hActive⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
   have he : settleInput s «at» = joinCarried (endOverRuns (settleFix s «at») none) := by
     unfold settleInput
     rw [show settleAttestations (releaseVerifying { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
       release_none s «at» hs hid]
-  rw [he, hJ (by rw [hE]; exact hl), hE]
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  rw [he]
+  cases ho : (settleFix s «at»).s.outOfWorkflow
+  · rw [hActive ⟨by rw [hE]; exact hl, by rw [hE]; exact ho⟩, hE]
+    simp [ho]
+  · rw [hIdle (Or.inr (by rw [hE]; exact ho)), hE]
+    simp [ho]
 
 /-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :

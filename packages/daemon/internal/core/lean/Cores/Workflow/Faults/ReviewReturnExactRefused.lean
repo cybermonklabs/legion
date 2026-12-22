@@ -205,7 +205,7 @@ theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
   have hback := h.2 owedOther 0 0 default "" default default (by decide) (by decide)
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
     (fun h => absurd h (by decide))
-  simp only [show goesOn owedOther.s (owedOther.s.tasks.getD 0 default) 0 = false from rfl,
+  simp only [show returnGoesOn owedOther (owedOther.s.tasks.getD 0 default) 0 = false from rfl,
     Bool.false_eq_true, ↓reduceIte] at hback
   obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := hback.2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd

@@ -103,9 +103,10 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
   have hCC : C' = C := heldReleased_unique hC' hC
   subst hCC
   have hDD : D' = D := by
-    cases hl : C'.s.lingers
-    · exact (hD'.2 hl).trans (hD.2 hl).symm
-    · exact (hD'.1 hl).trans (hD.1 hl).symm
+    by_cases hi : C'.s.lingers = true ∨ C'.s.outOfWorkflow = true
+    · exact (hD'.1 hi).trans (hD.1 hi).symm
+    · simp only [not_or, Bool.not_eq_true] at hi
+      exact (hD'.2 hi).trans (hD.2 hi).symm
   subst hDD
   rw [hfo, hso]
 

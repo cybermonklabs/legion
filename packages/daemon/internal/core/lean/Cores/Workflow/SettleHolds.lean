@@ -49,38 +49,81 @@ theorem entry_wait {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     · rw [hout (h2 hh hc)]; exact hw _ (Or.inl rfl)
   · rw [hout (h1 hh)]; exact hw _ (Or.inl rfl)
 
-/-- A move on of a task waiting for its attestation writes no wait for a verifying: held at the merge's gate it waits
-for its attestation; else its wait left, it is done or passed, or enters its next place, waiting for nothing or for its
-agent. -/
+private theorem reran_wait {x out : Stepping} {j : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (h : rerunEarly x j c e w = (true, out)) :
+    (out.s.tasks.getD j default).wait ≠ WaitVerifying := by
+  obtain ⟨b, hb, hout⟩ := rerunEarly_shape x j c e w
+  rw [h] at hout
+  rcases hout with hf | hf | ⟨p, he⟩
+  · cases hf
+  · cases hf
+  · have hids : b.s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
+      rcases hb with rfl | rfl
+      · rfl
+      · rw [recordPassHead_recorded, putTask, map_id_set (SettleFrame.passRecorded_id x j).symm]
+    let T := b.s.tasks.getD j default
+    let L := mootOwed b (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    let U := { T with «at» := p, wait := "" }
+    have hL : L.s.tasks = b.s.tasks := mootOwed_tasks _ _ _
+    have hLj : j < L.s.tasks.length := by rw [hL, length_of_ids hids]; exact hj
+    have hLN : (L.s.tasks.map (·.id)).Nodup := by rw [hL, hids]; exact hN
+    have hLi : (L.s.tasks.getD j default).id = U.id := by rw [hL]
+    have hti : (taskIndex L.s.tasks U.id).1 = j := by rw [← hLi, taskIndex_nodup hLN hLj]
+    obtain ⟨-, -, -, hE⟩ := enters (B := L) (i := j) (T' := U) hLi hti hLj false c (rerunWords U.passedHead) e
+    have he' := congrArg Prod.snd he
+    change out = _ at he'
+    rw [he']
+    change ((enter { L with s.tasks := L.s.tasks.set j U } U false c (rerunWords U.passedHead) e).s.tasks.getD j
+      default).wait ≠ WaitVerifying
+    rcases entry_wait hE hLj with hw | hw <;> rw [hw]
+    · decide
+    · decide
+
+/-- Neither an early rerun nor the ordinary gate or entry writes a wait for a verifying. -/
 theorem moveOn_wait (x : Stepping) (j : Nat) (c : Handoff) (e : Notice) (w : StepRecord)
     (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hw : (x.s.tasks.getD j default).wait = WaitAttestation) :
+    (_hw : (x.s.tasks.getD j default).wait = WaitAttestation) :
     ((moveOn x j c e w).s.tasks.getD j default).wait ≠ WaitVerifying := by
-  cases hb : (passAttested x j).1
-  · have hP := C5Reach.passAttested_clears x j hb
-    have hlB : j < (passAttested x j).2.s.tasks.length := by
-      rw [(SettleFrame.passAttested_frame x j).1.1.length]; exact hj
-    have hM := SettleAttest.moveOn_moves x j c e w (s := x.s) (SettleAttest.passAttested_attests x j) hj hN hb
-    unfold SettleAttest.MovesFrom at hM
-    dsimp only at hM
-    obtain ⟨hdone, hent⟩ := hM
-    by_cases hend : ((passAttested x j).2.s.tasks.getD j default).«at» + 1 >
-        Int64.ofNat ((passAttested x j).2.s.tasks.getD j default).line.length
-    · rw [(hdone hend).1]
-      show (((passAttested x j).2.s.tasks.set j _).getD j default).wait ≠ WaitVerifying
-      rw [getD_set_self hlB]
-      show ((passAttested x j).2.s.tasks.getD j default).wait ≠ WaitVerifying
-      rw [hP]
-      decide
-    · rcases entry_wait (hent hend) hlB with h | h
-      · rw [h]
-        show ((passAttested x j).2.s.tasks.getD j default).wait ≠ WaitVerifying
-        rw [hP]
-        decide
-      · rw [h]
-        decide
-  · rw [SettleAttest.moveOn_held x j c e w hb hw, ((SettleFrame.passAttested_frame x j).2 hb hj).1]
-    decide
+  cases hr : rerunEarly x j c e (workedEnd w) with
+  | mk ran ready =>
+    cases ran
+    · have hF := (rerunEarly_frame x j c e (workedEnd w) hj hN).1
+      rw [hr] at hF
+      have hJ : j < ready.s.tasks.length := by rw [hF.1.length]; exact hj
+      have hNd : (ready.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
+      cases hb : (passAttested ready j).1
+      · have hP := C5Reach.passAttested_clears ready j hb
+        have hlB : j < (passAttested ready j).2.s.tasks.length := by
+          rw [(SettleFrame.passAttested_frame ready j).1.1.length]; exact hJ
+        have hM := SettleAttest.moveOn_moves x j c e w (s := ready.s)
+          (SettleAttest.passAttested_attests ready j) hJ hNd hr hb
+        unfold SettleAttest.MovesFrom at hM
+        dsimp only at hM
+        obtain ⟨hdone, hent⟩ := hM
+        by_cases hend : ((passAttested ready j).2.s.tasks.getD j default).«at» + 1 >
+            Int64.ofNat ((passAttested ready j).2.s.tasks.getD j default).line.length
+        · rw [(hdone hend).1]
+          show (((passAttested ready j).2.s.tasks.set j _).getD j default).wait ≠ WaitVerifying
+          rw [getD_set_self hlB]
+          show ((passAttested ready j).2.s.tasks.getD j default).wait ≠ WaitVerifying
+          rw [hP]
+          decide
+        · rcases entry_wait (hent hend) hlB with h | h
+          · rw [h]
+            show ((passAttested ready j).2.s.tasks.getD j default).wait ≠ WaitVerifying
+            rw [hP]
+            decide
+          · rw [h]
+            decide
+      · have hw := ((SettleFrame.passAttested_frame ready j).2 hb hJ).1
+        rw [Workflow.moveOn_held hr hb]
+        split
+        · rw [hw]; decide
+        · change ((passAttested ready j).2.s.tasks.getD j default).wait ≠ WaitVerifying
+          rw [hw]; decide
+    · rw [moveOn_reran hr]
+      exact reran_wait hj hN hr
 
 /-- A rejoin of a task that implements leaves the stepping as it was. -/
 theorem rejoin_implements (x : Stepping) (n : Nat) (hi : implements (x.s.tasks.getD n default) = true)

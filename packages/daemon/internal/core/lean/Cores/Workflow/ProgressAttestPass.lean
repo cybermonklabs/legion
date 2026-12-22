@@ -164,7 +164,7 @@ theorem settleAttestations_keeps {P : List (String × Int64)} (st : Stepping) (h
     ProgressEntry.Keeps P (settleAttestations st) :=
   settleAttestations_keeps_of (fun _ h => ProgressEntry.finishAttested_keeps h) ProgressEntry.grows_finishAttested
     (fun _ ti _ h _ => ProgressEntry.rejoinAttester_keeps h ti) ProgressEntry.grows_rejoinAttester
-    (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+    (fun _ _ c n w h hi _ hr _ hok => ProgressEntry.moveOn_running_keeps h hi hr hok (fun _ hx _ => hx) c n w)
     ProgressEntry.grows_moveOn st h
 
 /-- The settle of the attestations only adds effects, keeping their ids. -/

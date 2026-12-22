@@ -607,10 +607,68 @@ theorem recordThen_eq {α : Type} (st : Stepping) (ti : Nat) (k : Task → Bool 
   · split <;> split <;> split <;> rfl
   · rfl
 
-theorem passAttested_eq (st : Stepping) (ti : Nat) :
-    passAttested st ti = recordThen st ti (passGate st ti (lastStepOf (st.s.tasks.getD ti default))) := by
-  unfold passAttested recordThen passGate lastStepOf
-  rfl
+theorem recordPassHead_guard (st : Stepping) (t : Task) :
+    let ls := lastStepOf t
+    let imp := t.«at» == lastImplementation t
+    (!st.s.attests || !isStepPlace t t.«at» || t.wait == WaitAttestation || !imp && !ls) =
+      !(st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (imp || ls)) := by
+  intro ls imp
+  change (!st.s.attests || !isStepPlace t t.«at» || t.wait == WaitAttestation || !imp && !ls) =
+    !(st.s.attests && isStepPlace t t.«at» && !(t.wait == WaitAttestation) && (imp || ls))
+  generalize st.s.attests = a, isStepPlace t t.«at» = p, (t.wait == WaitAttestation) = w,
+    imp = i, ls = l
+  cases a <;> cases p <;> cases w <;> cases i <;> cases l <;> rfl
+
+theorem recordPassHead_recorded (st : Stepping) (ti : Nat) :
+    (recordPassHead st ti).2 = { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 } := by
+  let t := st.s.tasks.getD ti default
+  let g := st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+    (t.«at» == lastImplementation t || lastStepOf t)
+  have hg := recordPassHead_guard st t
+  unfold recordPassHead passRecorded
+  dsimp only [Id.run, pure, bind, t, lastStepOf] at hg ⊢
+  rw [hg]
+  cases he : g
+  · dsimp only [g, t, lastStepOf] at he
+    simp only [he, Bool.not_false, Bool.false_eq_true, ↓reduceIte, putTask, set_getD_self]
+  · dsimp only [g, t, lastStepOf] at he
+    simp only [he, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split <;> split <;> split <;> rfl
+
+private theorem recordPassHead_parts (st : Stepping) (ti : Nat) :
+    let t := st.s.tasks.getD ti default
+    let g := st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+      (t.«at» == lastImplementation t || lastStepOf t)
+    (g = false → recordPassHead st ti = (false, st) ∧ passRecorded st ti = (t, t.wait != "")) ∧
+    (g = true →
+      recordPassHead st ti = (true, { st with s.tasks := putTask st.s.tasks ti (passRecorded st ti).1 }) ∧
+        (passRecorded st ti).2 = true) := by
+  dsimp only [lastStepOf]
+  have hg := recordPassHead_guard st (st.s.tasks.getD ti default)
+  dsimp only [lastStepOf] at hg
+  constructor
+  · intro h
+    constructor
+    · unfold recordPassHead
+      simp only [Id.run, pure, bind, hg, h, Bool.not_false, ↓reduceIte]
+    · unfold passRecorded
+      simp only [Id.run, pure, bind, h, Bool.false_eq_true, ↓reduceIte]
+  · intro h
+    refine ⟨Prod.ext ?_ (recordPassHead_recorded st ti), ?_⟩
+    · unfold recordPassHead
+      simp only [Id.run, pure, bind, hg, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      split <;> split <;> split <;> rfl
+    · unfold passRecorded
+      simp only [Id.run, pure, bind, h, ↓reduceIte]
+      split <;> split <;> split <;> rfl
+
+private theorem passRecorded_lastStep (st : Stepping) (ti : Nat) :
+    lastStepOf (passRecorded st ti).1 = lastStepOf (st.s.tasks.getD ti default) := by
+  unfold passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> rfl
+  · rfl
 
 theorem passRecorded_id (st : Stepping) (ti : Nat) :
     (passRecorded st ti).1.id = (st.s.tasks.getD ti default).id := by
@@ -647,6 +705,63 @@ theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
   -- Named, so that `rfl` does not try to reduce the gate's ancestry read on free tasks.
   generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M
   rfl
+
+attribute [local irreducible] mergeAttested waitAttestation in
+private theorem passAttested_afterRecord (st : Stepping) (ti : Nat) :
+    let R := recordPassHead st ti
+    let t := R.2.s.tasks.getD ti default
+    passAttested st ti =
+      passGate R.2 ti (lastStepOf t) t (R.1 || (st.s.tasks.getD ti default).wait != "") := by
+  dsimp only
+  unfold passAttested
+  generalize recordPassHead st ti = p
+  obtain ⟨recorded, B⟩ := p
+  dsimp only [Id.run, pure, bind]
+  rw [passGate_eq]
+  have hSelf : { B with s.tasks := putTask B.s.tasks ti (B.s.tasks.getD ti default) } = B := by
+    rw [putTask, set_getD_self]
+  rw [hSelf] <;> generalize mergeAttested B ti = M <;> rfl
+
+attribute [local irreducible] mergeAttested waitAttestation in
+private theorem passGate_written (st : Stepping) (ti : Nat) (ls : Bool) (t : Task) :
+    passGate { st with s.tasks := putTask st.s.tasks ti t } ti ls t true = passGate st ti ls t true := by
+  let B : Stepping := { st with s.tasks := putTask st.s.tasks ti t }
+  change passGate B ti ls t true = passGate st ti ls t true
+  have hSet (u : Task) : { B with s.tasks := putTask B.s.tasks ti u } =
+      { st with s.tasks := putTask st.s.tasks ti u } := by
+    simp only [B, putTask, List.set_set]
+  rw [passGate_eq, passGate_eq, hSet t, hSet { t with wait := "" }] <;> rfl
+
+theorem passAttested_eq (st : Stepping) (ti : Nat) :
+    passAttested st ti = recordThen st ti (passGate st ti (lastStepOf (st.s.tasks.getD ti default))) := by
+  let t := st.s.tasks.getD ti default
+  let p := passRecorded st ti
+  let g := st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation &&
+    (t.«at» == lastImplementation t || lastStepOf t)
+  obtain ⟨hOff, hOn⟩ := recordPassHead_parts st ti
+  rw [passAttested_afterRecord, recordThen_eq]
+  dsimp only
+  cases hg : g
+  · obtain ⟨hHead, hPass⟩ := hOff hg
+    rw [hHead, hPass] <;> rfl
+  · obtain ⟨hHead, hPass⟩ := hOn hg
+    have hi : ti < st.s.tasks.length := by
+      apply Decidable.byContradiction
+      intro hn
+      have ht : t = default := by
+        dsimp only [t]
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hn)]
+        rfl
+      have hp : isStepPlace t t.«at» = false := by rw [ht]; decide
+      simp only [g, hp, Bool.and_false, Bool.false_and, Bool.false_eq_true] at hg
+    let B : Stepping := { st with s.tasks := putTask st.s.tasks ti p.1 }
+    have hGet : B.s.tasks.getD ti default = p.1 := getD_set_self hi
+    rw [hHead, hPass]
+    change passGate B ti (lastStepOf (B.s.tasks.getD ti default)) (B.s.tasks.getD ti default) true =
+      passGate st ti (lastStepOf t) p.1 true
+    have hStep : lastStepOf p.1 = lastStepOf t := passRecorded_lastStep st ti
+    rw [hGet, hStep]
+    exact passGate_written st ti (lastStepOf t) p.1
 
 theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttestation st j) := by
   unfold waitAttestation
@@ -844,6 +959,101 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
+theorem recordPassHead_shape (st : Stepping) (j : Nat) :
+    (recordPassHead st j).2 = st ∨
+    ∃ t : Task, (recordPassHead st j).2 = { st with s.tasks := putTask st.s.tasks j t } ∧
+      (st.s.tasks.getD j default).id = t.id ∧ (st.s.tasks.getD j default).state = t.state := by
+  unfold recordPassHead
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · split <;> split <;> split <;> exact Or.inr ⟨_, rfl, rfl, rfl⟩
+
+/-- The task placed by a rerun, after withdrawing starts owed at the old place. -/
+def rerunPlace (st : Stepping) (j : Nat) (p : Int64) : Stepping :=
+  let t := st.s.tasks.getD j default
+  let left := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  { left with s.tasks := putTask left.s.tasks j { t with «at» := p, wait := "" } }
+
+attribute [local irreducible] enter recordPassHead rerunOwed mootOwed in
+theorem rerunEarly_shape (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+    ∃ b, (b = st ∨ b = (recordPassHead st j).2) ∧
+      let out := rerunEarly st j c n w
+      out = (false, b) ∨
+      out = (false, rerunPlace b j (stepCount (st.s.tasks.getD j default))) ∨
+      ∃ p, let T := { b.s.tasks.getD j default with «at» := p, wait := "" }
+           out = (true, (emit (enter (rerunPlace b j p) T false c (rerunWords T.passedHead) n)
+             { (default : Effect) with kind := EffectEndStep, step := w }).2) := by
+  let t := st.s.tasks.getD j default
+  cases ha : rerunning st.s t
+  · let b := (recordPassHead st j).2
+    let p := rerunOwed b.s (b.s.tasks.getD j default)
+    unfold rerunEarly
+    simp only [Id.run, pure, bind, show rerunning st.s (st.s.tasks.getD j default) = false from ha,
+      Bool.not_false, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact ⟨st, Or.inl rfl, Or.inl rfl⟩
+    · split
+      · exact ⟨b, Or.inr rfl, Or.inl rfl⟩
+      · exact ⟨b, Or.inr rfl, Or.inr (Or.inr ⟨p, rfl⟩)⟩
+  · let p := rerunOwed st.s t
+    unfold rerunEarly
+    simp only [Id.run, pure, bind, show rerunning st.s (st.s.tasks.getD j default) = true from ha,
+      Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact ⟨st, Or.inl rfl, Or.inr (Or.inl rfl)⟩
+    · exact ⟨st, Or.inl rfl, Or.inr (Or.inr ⟨p, rfl⟩)⟩
+
+theorem rerunPlace_tasks (st : Stepping) (j : Nat) (p : Int64) :
+    (rerunPlace st j p).s.tasks =
+      putTask st.s.tasks j { st.s.tasks.getD j default with «at» := p, wait := "" } := by
+  unfold rerunPlace
+  dsimp only
+  rw [mootOwed_tasks]
+
+theorem rerunPlace_frame (st : Stepping) (j : Nat) (p : Int64) : Frame j st (rerunPlace st j p) := by
+  let t := st.s.tasks.getD j default
+  have hm := same_mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  exact (hm.whole.frame j).trans (frame_set _ _ _ (by rw [hm.1]))
+
+theorem rerunEarly_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    Frame j st (rerunEarly st j c n w).2 ∧
+      (if (rerunEarly st j c n w).1 then
+        ∃ l, (rerunEarly st j c n w).2.effects = st.effects ++ l ∧
+          ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task
+       else ((rerunEarly st j c n w).2.s.tasks.getD j default).state =
+         (st.s.tasks.getD j default).state) := by
+  obtain ⟨b, hb, hout⟩ := rerunEarly_shape st j c n w
+  have ⟨hF, hstate⟩ : Frame j st b ∧ (b.s.tasks.getD j default).state = (st.s.tasks.getD j default).state := by
+    rcases hb with rfl | rfl
+    · exact ⟨Frame.refl _ _, rfl⟩
+    · rcases recordPassHead_shape st j with h | ⟨t, h, hi, hs⟩
+      · rw [h]; exact ⟨Frame.refl _ _, rfl⟩
+      · rw [h]
+        exact ⟨frame_set _ _ _ hi, by rw [putTask, getD_set_self hj, hs]⟩
+  have hjb : j < b.s.tasks.length := by rw [hF.1.length]; exact hj
+  rcases hout with h | h | ⟨p, h⟩
+  · rw [h]; exact ⟨hF, hstate⟩
+  · rw [h]
+    refine ⟨hF.trans (rerunPlace_frame _ _ _), ?_⟩
+    change ((rerunPlace b j _).s.tasks.getD j default).state = _
+    rw [rerunPlace_tasks, putTask, getD_set_self hjb]
+    exact hstate
+  · rw [h]
+    let T := { b.s.tasks.getD j default with «at» := p, wait := "" }
+    have hp := hF.trans (rerunPlace_frame b j p)
+    have hNp : ((rerunPlace b j p).s.tasks.map (·.id)).Nodup := by rw [hp.1.2.2.1]; exact hN
+    have hjp : j < (rerunPlace b j p).s.tasks.length := by rw [hp.1.length]; exact hj
+    have hi := taskIndex_nodup hNp hjp
+    rw [rerunPlace_tasks, putTask, getD_set_self hjb] at hi
+    have hi' : taskIndex (rerunPlace b j p).s.tasks T.id = (j, true) := by
+      rw [rerunPlace_tasks]
+      exact hi
+    have hE := frame_enter (rerunPlace b j p) T false c (rerunWords T.passedHead) n (by rw [hi']) hNp
+    rw [hi'] at hE
+    exact end_frame (hp.trans hE) w
+
 theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame j st (moveOn st j c n w) ∧
@@ -851,10 +1061,23 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
         ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
      ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
-  obtain ⟨hF, hH⟩ := passAttested_frame st j
+  let W := if (w.result == "") = true then { w with result := ResultPassed } else w
+  have hR := rerunEarly_frame st j c n W hj hN
   unfold moveOn
   dsimp only [Id.run, pure, bind]
-  generalize passAttested st j = p at hF hH ⊢
+  generalize rerunEarly st j c n W = q at hR ⊢
+  obtain ⟨ran, ready⟩ := q
+  cases ran
+  case true =>
+    simp only [Prod.fst, Prod.snd, Bool.true_eq, ↓reduceIte] at hR ⊢
+    obtain ⟨hR, l, hl, f, hf, hk, ht⟩ := hR
+    exact ⟨hR, Or.inr ⟨l, hl, f, hf, hk, ht.trans (worked_task w)⟩⟩
+  simp only [Prod.fst, Prod.snd, Bool.false_eq_true, ↓reduceIte] at hR ⊢
+  obtain ⟨hR, hstate⟩ := hR
+  have hready : j < ready.s.tasks.length := by rw [hR.1.length]; exact hj
+  obtain ⟨hF, hH⟩ := passAttested_frame ready j
+  have hF := hR.trans hF
+  generalize passAttested ready j = p at hF hH ⊢
   obtain ⟨held, st1⟩ := p
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -888,7 +1111,9 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
   · simp only [↓reduceIte]
     split
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
-    · exact ⟨hF, Or.inl (hH rfl hj)⟩
+    · refine ⟨hF, Or.inl ?_⟩
+      obtain ⟨hw, hs⟩ := hH rfl hready
+      exact ⟨hw, fun h => hs (fun he => h (hstate.symm.trans he))⟩
 
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, its entered step's round cleared, and the `join` of its id
 emitted. -/
@@ -1500,7 +1725,7 @@ theorem settle_moves_false_dup :
              SettleFrame.RepeatedHold st out.s.tasks j := by
   intro h
   obtain ⟨-, -, -, -, m, -, hj⟩ := h SettleFrame.dupCase
-  have h0 : ((settleAttestations SettleFrame.dupCase).s.tasks.getD 0 default).state = TaskPassed := by decide
+  have h0 : ((settleAttestations SettleFrame.dupCase).s.tasks.getD 0 default).state = TaskPassed := by decide +kernel
   rcases hj 0 with h1 | h1 | ⟨hp, -⟩ | hh
   · have h2 := congrArg Task.state h1
     rw [h0] at h2
@@ -1511,7 +1736,7 @@ theorem settle_moves_false_dup :
   · rcases hp with hp | hp
     · exact absurd hp (by decide)
     · exact absurd hp (by decide)
-  · exact absurd hh.wait_eq (by decide)
+  · exact absurd hh.wait_eq (by decide +kernel)
 
 /-- With distinct ids the third case is reached: alone, the task that waits for its attestation is moved on, ends
 passed, and an `end_step` names it. -/
@@ -1520,7 +1745,7 @@ theorem settle_moves_coverage :
     ((settleAttestations SettleFrame.soloCase).s.tasks.getD 0 default).state = TaskPassed ∧
     (settleAttestations SettleFrame.soloCase).effects.any
       (fun f => f.kind == EffectEndStep && f.step.task == "x") = true := by
-  decide
+  decide +kernel
 
 /-- info: 'Workflow.settle_moves_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_moves_frame

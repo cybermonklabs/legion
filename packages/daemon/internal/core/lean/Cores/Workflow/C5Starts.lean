@@ -790,6 +790,18 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : K
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
+private theorem KeepsStarts.recordPassHead {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsP a (recordPassHead x ti) := by
+  show KeepsP a _
+  ok_unfold [Workflow.recordPassHead]
+  repeat' keeps_step
+
+private theorem KeepsStarts.rerunEarly {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice}
+    {w : StepRecord} (h : KeepsStarts a x) : KeepsP a (rerunEarly x ti c n w) := by
+  show KeepsP a _
+  ok_unfold [Workflow.rerunEarly]
+  repeat' keeps_step
+
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by
   ok_unfold [Workflow.moveOn]

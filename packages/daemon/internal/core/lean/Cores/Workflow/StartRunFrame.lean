@@ -508,6 +508,18 @@ theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' rf_step
 
+private theorem Rf.recordPassHead {st : Stepping} {ti : Nat} (h : Rf X G st) :
+    RfP X G (recordPassHead st ti) := by
+  show RfP X G _
+  ok_unfold [Workflow.recordPassHead]
+  repeat' rf_step
+
+private theorem Rf.rerunEarly {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : Rf X G st) : RfP X G (rerunEarly st ti c n w) := by
+  show RfP X G _
+  ok_unfold [Workflow.rerunEarly]
+  repeat' rf_step
+
 theorem Rf.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Rf X G st) :
     Rf X G (moveOn st ti c n w) := by
   ok_unfold [Workflow.moveOn]

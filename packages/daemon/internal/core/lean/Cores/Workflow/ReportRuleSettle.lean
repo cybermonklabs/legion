@@ -149,15 +149,22 @@ theorem LateReviewOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : Late
   obtain ⟨st, h1, h2⟩ := h
   exact ⟨st, hS _ _ h1, h2⟩
 
+theorem ResumedGateHoldWith.mono {B : Stepping} (hS : ∀ st o, S st o → S' st o)
+    (h : ResumedGateHoldWith S B s t r out) : ResumedGateHoldWith S' B s t r out := by
+  obtain ⟨ready, gate, pre, h1, h2, h3, h4, h5, h6⟩ := h
+  exact ⟨ready, gate, pre, h1, h2, h3, h4, hS _ _ h5, h6⟩
+
 theorem GateHoldOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : GateHoldOutcomeWith S s t r out) :
     GateHoldOutcomeWith S' s t r out := by
-  obtain ⟨st, h1, h2⟩ := h
-  exact ⟨st, hS _ _ h1, h2⟩
+  rcases h with h | h
+  · obtain ⟨st, h1, h2⟩ := h
+    exact Or.inl ⟨st, hS _ _ h1, h2⟩
+  · exact Or.inr (ResumedGateHoldWith.mono hS h)
 
 theorem AttestAdvancesWith.mono (hS : ∀ st o, S st o → S' st o) (h : AttestAdvancesWith S s t r out) :
     AttestAdvancesWith S' s t r out := by
-  obtain ⟨B, pre, h1, h2, h3⟩ := h
-  exact ⟨B, pre, h1, h2, hS _ _ h3⟩
+  obtain ⟨pre, h1, h2⟩ := h
+  exact ⟨pre, hS _ _ h1, h2⟩
 
 theorem StaysAttestWith.mono (hS : ∀ st o, S st o → S' st o) {notices : List Effect}
     (h : StaysAttestWith S s t r out notices) : StaysAttestWith S' s t r out notices := by
@@ -191,8 +198,10 @@ theorem NormalReturnOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : No
 
 theorem HeldAnyOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : HeldAnyOutcomeWith S s t r out) :
     HeldAnyOutcomeWith S' s t r out := by
-  obtain ⟨pre, h1, h2⟩ := h
-  exact ⟨pre, hS _ _ h1, h2⟩
+  rcases h with h | h
+  · obtain ⟨pre, h1, h2⟩ := h
+    exact Or.inl ⟨pre, hS _ _ h1, h2⟩
+  · exact Or.inr (ResumedGateHoldWith.mono hS h)
 
 /-- The statement only grows when its settle does: the settle stands in it only as what an outcome's stepping settles
 to. -/

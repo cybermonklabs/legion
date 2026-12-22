@@ -251,19 +251,23 @@ theorem lastOf_mem : ∀ (last : Core.EffectID) (es : List Effect),
 theorem joinCarried_grows (C : Stepping) : ProgressEntry.Grows C (joinCarried C) := by
   obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
   cases hl : C.s.lingers
-  · rw [h2 hl]
-    exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
-      lastOf_mem _ _⟩
-  · rw [h1 hl]; exact ProgressEntry.Grows.refl C
+  · cases ho : C.s.outOfWorkflow
+    · rw [h2 ⟨hl, ho⟩]
+      exact ⟨(SettleKeeps.numbered C.s.lastEffect (SettleKeeps.carriedJoins C.s.tasks)).map (·.id), by simp,
+        lastOf_mem _ _⟩
+    · rw [h1 (Or.inr ho)]; exact ProgressEntry.Grows.refl C
+  · rw [h1 (Or.inl hl)]; exact ProgressEntry.Grows.refl C
 
 theorem joinCarried_same (C : Stepping) : ProgressEntry.Same C.s (joinCarried C).s := by
   obtain ⟨h1, h2⟩ := SettleKeeps.joinedAgain_joinCarried C
   cases hl : C.s.lingers
-  · rw [h2 hl]
-    refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    simp only [List.map_map]
-    exact List.map_congr_left fun t _ => view_joinedTask t
-  · rw [h1 hl]; exact ProgressEntry.Same.refl _
+  · cases ho : C.s.outOfWorkflow
+    · rw [h2 ⟨hl, ho⟩]
+      refine ⟨?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      simp only [List.map_map]
+      exact List.map_congr_left fun t _ => view_joinedTask t
+    · rw [h1 (Or.inr ho)]; exact ProgressEntry.Same.refl _
+  · rw [h1 (Or.inl hl)]; exact ProgressEntry.Same.refl _
 
 /-- **The join of the carried joins keeps the invariant.** -/
 theorem joinCarried_keeps {P : List (String × Int64)} {C : Stepping} (h : ProgressEntry.Keeps P C) : ProgressEntry.Keeps P (joinCarried C) :=

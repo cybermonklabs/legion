@@ -158,11 +158,14 @@ theorem settleInput_verifies (s : State) («at» : Core.Time) (hs : Inv s)
     (hid : IdsPositive (step s (NewSettle «at»)).2) :
     aTaskVerifies (settleInput s «at»).s.tasks = aTaskVerifies (settleFix s «at»).s.tasks := by
   obtain ⟨ht5, -⟩ := settleInput_fix s «at» hs hid
-  rw [aTaskVerifies_states, aTaskVerifies_states, ht5, List.map_map]
-  congr 1
-  apply List.map_congr_left
-  intro t _
-  exact (joinedTask_state_wait t).1
+  rw [aTaskVerifies_states, aTaskVerifies_states, ht5]
+  split
+  · rfl
+  · rw [List.map_map]
+    congr 1
+    apply List.map_congr_left
+    intro t _
+    exact (joinedTask_state_wait t).1
 
 /-- **The state the settle's last pass reads**: each wait for a verifying has a task that verifies. -/
 theorem settleInput_holds (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
@@ -170,9 +173,13 @@ theorem settleInput_holds (s : State) («at» : Core.Time) (hs : Inv s) (hid : I
       aTaskVerifies (settleInput s «at»).s.tasks = true := by
   obtain ⟨ht5, -⟩ := settleInput_fix s «at» hs hid
   intro j hw
-  rw [ht5, getD_map_joined, (joinedTask_state_wait _).2] at hw
-  rw [settleInput_verifies s «at» hs hid]
-  exact settleFix_holds s «at» hs.1.1.1 j hw
+  rw [ht5] at hw
+  split at hw
+  · rw [settleInput_verifies s «at» hs hid]
+    exact settleFix_holds s «at» hs.1.1.1 j hw
+  · rw [getD_map_joined, (joinedTask_state_wait _).2] at hw
+    rw [settleInput_verifies s «at» hs hid]
+    exact settleFix_holds s «at» hs.1.1.1 j hw
 
 /-- **The settle's last pass where no task verifies** holds no task: it returns, rejoins or keeps each task
 (`returnLacking_tasks`), so each task is moved as `CloseMoved` says, and none waits for a verifying: a kept one waited

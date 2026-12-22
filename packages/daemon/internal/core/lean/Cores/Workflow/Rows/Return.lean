@@ -3,10 +3,10 @@ import Cores.Workflow.Rows.Frame
 /-!
 # The return of a failed step, read from the copy
 
-`returnWork` (`step.go`), past its return of attested inputs, either goes on without counting a
-return, or puts the task at the place `returnPlace` answers and raises its count of returns.
-`returnWork_goesOn_eq` gives the forward entry and its failed end; `returnWork_eq` and
-`tailOf_spec` describe the counted return.
+`returnWork` (`step.go`), past its return of attested inputs, stamps the early failed row before
+routing. It either goes on without counting a return, goes back to the last implementation after
+a failed rerun, or goes back to `returnPlace`. `returnWork_goesOn_eq` and `returnWork_eq` give the
+entry and failed end for these routes; `tailOf_spec` describes the counted return.
 
 `returnTarget_spec` reads `returnTarget` (`Stepping.lean`) as the rule's words: the first step place
 before the task's of the type implementation, by `ImplBefore`, else 0.
@@ -210,10 +210,10 @@ would be a return target, and the current attesting step is not implementation. 
 theorem goesOn_next_ok {s : State} {t : Task} {rt : Int64}
     (hsteps : ∀ step ∈ t.line, step.implements = true →
       step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging ∧ step.attests = false)
-    (hN : t.line.length < 2 ^ 62) (hgo : goesOn s t rt = true) :
+    (hN : t.line.length < 2 ^ 62) (hgo : goesOn s t rt (returnPlace t rt) = true) :
     (stepAt t (t.«at» + 1)).2 = true := by
   simp only [goesOn, Bool.and_eq_true, beq_iff_eq] at hgo
-  obtain ⟨⟨⟨⟨⟨-, -⟩, hi⟩, hp⟩, ha⟩, hz⟩ := hgo
+  obtain ⟨⟨⟨⟨⟨-, hrt⟩, hown⟩, hi⟩, hp⟩, ha⟩ := hgo
   have hok : (stepAt t t.«at»).2 = true := by
     cases he : stepAt t t.«at» with
     | mk step ok =>
@@ -237,7 +237,17 @@ theorem goesOn_next_ok {s : State} {t : Task} {rt : Int64}
     have hbefore : ImplBefore t j := ⟨hj, hb, by rw [hget]; exact himp,
       by rw [hget]; exact hretro, by rw [hget]; exact hmerge⟩
     obtain ⟨q, hq, hbq, -⟩ := (returnTarget_spec t hN).1 ⟨j, hbefore⟩
-    exact ofNat_ne_zero (by have := hbq.1; omega) (hq.symm.trans hz)
+    have hnz : (returnTarget t != 0) = true := by
+      rw [hq]
+      simpa using ofNat_ne_zero (k := q) (by have := hbq.1; omega)
+    have htarget : returnPlace t rt = returnTarget t := by
+      rw [hrt]
+      simp [returnPlace, hnz]
+    have hqAt : Int64.ofNat (q + 1) = t.«at» := hq.symm.trans (htarget.symm.trans hown)
+    have hInt := congrArg Int64.toInt hqAt
+    rw [ofNat_toInt (by have := hbq.1; omega)] at hInt
+    have := hbq.2.1
+    omega
   have hne : t.«at».toInt ≠ (j : Int) + 1 := by
     intro he
     have hpj : t.«at» = Int64.ofNat (j + 1) := by
@@ -270,38 +280,116 @@ theorem leftFrom_tasks (st : Stepping) (T : Task) (P : Int64) : (leftFrom st T P
   · exact mootOwed_tasks _ _ _
   · rfl
 
+/-- The early-step failure is recorded before entry or route selection and changes only rows. -/
+def earlyFailureBase (st : Stepping) (T : Task) : Stepping :=
+  let row := rowAt st.s.rows T.id T.«at» (stepAt T T.«at»).1.role
+  if earlyAttesting st.s T T.«at» && row.verdict != VerdictFail then
+    { st with s.rows := putRow st.s.rows { row with verdict := VerdictFail } }
+  else st
+
+theorem earlyFailureBase_eq (st : Stepping) (T : Task) :
+    ∃ rows, earlyFailureBase st T = { st with s.rows := rows } := by
+  unfold earlyFailureBase
+  dsimp only
+  split <;> exact ⟨_, rfl⟩
+
+@[simp] theorem earlyFailureBase_tasks (st : Stepping) (T : Task) :
+    (earlyFailureBase st T).s.tasks = st.s.tasks := by
+  obtain ⟨_, h⟩ := earlyFailureBase_eq st T
+  rw [h]
+
+@[simp] theorem earlyFailureBase_effects (st : Stepping) (T : Task) :
+    (earlyFailureBase st T).effects = st.effects := by
+  obtain ⟨_, h⟩ := earlyFailureBase_eq st T
+  rw [h]
+
+/-- Only a failure with no explicit target can take the rerun route. -/
+def returnAgain (st : Stepping) (T : Task) (rt : Int64) : Bool :=
+  rt == 0 && rerunning (earlyFailureBase st T).s T
+
+/-- Forward routing is the ordinary go-on test, unless this is a counted rerun failure. -/
+def returnGoesOn (st : Stepping) (T : Task) (rt : Int64) : Bool :=
+  !returnAgain st T rt && goesOn st.s T rt (returnPlace T rt)
+
+/-- The destination of a counted failure, whether an ordinary return or a rerun failure. -/
+def returnDestination (st : Stepping) (T : Task) (rt : Int64) : Int64 :=
+  if returnAgain st T rt then lastImplementation T else returnPlace T rt
+
+theorem goesOn_earlyFailureBase (st : Stepping) (T : Task) (rt : Int64) :
+    goesOn (earlyFailureBase st T).s T rt (returnPlace T rt) =
+      goesOn st.s T rt (returnPlace T rt) := by
+  obtain ⟨_, h⟩ := earlyFailureBase_eq st T
+  rw [h]
+  rfl
+
 /-- A failure that goes on leaves its old place, enters the next one without counting a return,
 and ends the failed run without writing a return place. -/
 def goOnTail (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) (ended : Notice)
     (worked : StepRecord) : Stepping :=
   let T := st.s.tasks.getD ti default
-  let L := mootOwed st (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+  let L := leftFrom st T (T.«at» + 1)
   let U := { T with wait := "", «at» := T.«at» + 1 }
   (emit (enter { L with s.tasks := putTask L.s.tasks ti U } U false c reason ended)
     { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2
 
+/-- A counted return enters from the stamped base and records its destination on the failed end. -/
+def backTail (B : Stepping) (ti : Nat) (T : Task) (P : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord) : Stepping :=
+  tailOf (leftFrom B T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+    { worked with result := ResultFailed, returnedTo := P }
+
+/-- The normal return routes from the stamped base, retaining the entry and failed end of each route. -/
+theorem returnWork_moves (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
+    (ended : Notice) (worked : StepRecord)
+    (hret : returnAttested st ti c = (false, st))
+    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0) :
+    let T := st.s.tasks.getD ti default
+    let B := earlyFailureBase st T
+    returnWork st ti rt c reason ended worked =
+      (if returnGoesOn st T rt then goOnTail B ti c reason ended worked else
+        let P := returnDestination st T rt
+        tailOf (leftFrom B T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+          { worked with result := ResultFailed, returnedTo := P }) := by
+  dsimp only
+  have hn' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
+  unfold goOnTail tailOf
+  simp only [earlyFailureBase_tasks, returnGoesOn, returnDestination, returnAgain]
+  rw [← goesOn_earlyFailureBase st (st.s.tasks.getD ti default) rt]
+  unfold returnWork earlyFailureBase
+  rw [hret]
+  simp only [Bool.false_eq_true, ↓reduceIte, hn', Id.run_pure, Id.run_bind]
+  all_goals
+    repeat' first
+      | rfl
+      | simp only [Bool.false_eq_true, Bool.not_true, Bool.not_false, Bool.false_and,
+          Bool.true_and, Bool.false_or, Bool.true_or, Bool.or_false, Bool.or_true, ↓reduceIte, *]
+      | split
+    all_goals first
+      | rfl
+      | contradiction
+
 theorem returnWork_goesOn_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
     (hret : returnAttested st ti c = (false, st))
-    (hgo : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
-    returnWork st ti rt c reason ended worked = goOnTail st ti c reason ended worked := by
-  unfold returnWork goOnTail
-  simp only [Id.run_bind, hret, hgo, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+    (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0)
+    (hgo : returnGoesOn st (st.s.tasks.getD ti default) rt = true) :
+    returnWork st ti rt c reason ended worked =
+      goOnTail (earlyFailureBase st (st.s.tasks.getD ti default)) ti c reason ended worked := by
+  have h := returnWork_moves st ti rt c reason ended worked hret hne
+  simpa only [hgo, ↓reduceIte] using h
 
-/-- The counted return: no input return or forward move applies, and there is a place to return to. -/
 theorem returnWork_eq (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord)
     (hret : returnAttested st ti c = (false, st))
     (hne : returnPlace (st.s.tasks.getD ti default) rt ≠ 0)
-    (hgo : goesOn st.s (st.s.tasks.getD ti default) rt = false) :
+    (hgo : returnGoesOn st (st.s.tasks.getD ti default) rt = false) :
     returnWork st ti rt c reason ended worked =
       let T := st.s.tasks.getD ti default
-      let P := returnPlace T rt
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
+      let P := returnDestination st T rt
+      tailOf (leftFrom (earlyFailureBase st T) T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
         { worked with result := ResultFailed, returnedTo := P } := by
-  have hne' : (returnPlace (st.s.tasks.getD ti default) rt == 0) = false := by simpa using hne
-  unfold returnWork tailOf
-  simp only [Id.run_bind, hret, hne', hgo, id_pure, id_run, id_bind, Bool.false_eq_true, ↓reduceIte]
+  have h := returnWork_moves st ti rt c reason ended worked hret hne
+  simpa only [hgo, Bool.false_eq_true, ↓reduceIte] using h
 
 theorem ids_put {a : List Task} {k : Nat} {u : Task} (h : (a.getD k default).id = u.id) :
     (putTask a k u).map (·.id) = a.map (·.id) := by

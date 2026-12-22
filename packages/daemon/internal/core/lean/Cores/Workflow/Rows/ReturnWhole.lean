@@ -24,10 +24,11 @@ For a counted return, `ReturnWhole` adds to `ReturnRule`:
   open or the wait on open children, the phase-finished notice); then one `end_step` of the failed run, naming the
   destination.
 
-A failure that goes on must have exactly the stepping described by `goOnTail`: the withdrawal at
-the old place, the forward entry with the report and reason, and the failed run's end without a
-new return place. `return_whole` proves both cases of `returnWork`. `ReturnExactR3` and
-`ReturnExactR2` retain the earlier re-checks' assertions on counted returns.
+Both routes start by stamping the early failed row. A failure that goes on has exactly the
+stepping described by `goOnTail`: withdrawal, forward entry, and the failed end without a new
+return place. A counted failure enters its return destination and ends failed there; a rerun
+without an explicit target uses the last implementation. `ReturnExactR3` and `ReturnExactR2`
+retain the earlier re-checks' assertions under their ordinary return guard.
 -/
 
 namespace Workflow.Rows.ReturnRule
@@ -76,10 +77,11 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
     let T := st.s.tasks.getD ti default
+    let B := earlyFailureBase st T
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
-    if goesOn st.s T rt then out = goOnTail st ti c reason ended worked
+    if returnGoesOn st T rt then out = goOnTail B ti c reason ended worked
     else
       (∀ i, starts i out = starts i st + one T.id i) ∧
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
@@ -89,7 +91,8 @@ def ReturnExact (rw : ReturnFn) : Prop :=
       ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
         rest.map (fun e => { e with id := 0 }) =
           [{ (default : Effect) with
-              kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]
+              kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }] ∧
+        out.s.rows = (backTail B ti T (returnDestination st T rt) c reason ended worked).s.rows
 
 /-- Row 5 and R7, whole. -/
 def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
@@ -103,7 +106,7 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    goesOn st.s (st.s.tasks.getD ti default) rt = false →
+    goesOn st.s (st.s.tasks.getD ti default) rt (returnPlace (st.s.tasks.getD ti default) rt) = false →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
@@ -127,7 +130,7 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
-    goesOn st.s (st.s.tasks.getD ti default) rt = false →
+    goesOn st.s (st.s.tasks.getD ti default) rt (returnPlace (st.s.tasks.getD ti default) rt) = false →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
@@ -395,41 +398,43 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 theorem return_exact : ReturnExact returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   simp only []
-  by_cases hgo : goesOn st.s (st.s.tasks.getD ti default) rt = true
+  have hne := (returnPlace_spec (st.s.tasks.getD ti default) rt hok hN).2
+  by_cases hgo : returnGoesOn st (st.s.tasks.getD ti default) rt = true
   · simp only [hgo, ↓reduceIte]
-    exact returnWork_goesOn_eq st ti rt c reason ended worked (returnAttested_implements c himp) hgo
+    exact returnWork_goesOn_eq st ti rt c reason ended worked (returnAttested_implements c himp) hne hgo
   have hg := Bool.of_not_eq_true hgo
   simp only [hg, Bool.false_eq_true, ↓reduceIte]
-  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
-  obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
-  have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
-    hg
-  rw [hTdef] at heq
-  let P := returnPlace T rt
-  obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
-  have heq' : returnWork st ti rt c reason ended worked =
-      tailOf (leftFrom st T P) ti { T with wait := "", «at» := P, pass := T.pass + 1 } c reason ended
-        { worked with result := ResultFailed, returnedTo := P } := heq
-  rw [hL] at heq'
-  let L : Stepping := leftShape st ow M
-  have hLs : L.s = { st.s with owed := ow, lastEffect := st.s.lastEffect + Int64.ofNat M.length } := rfl
+  let T := st.s.tasks.getD ti default
+  let B := earlyFailureBase st T
+  let P := returnDestination st T rt
+  have hwd := (returnDestination_spec st T rt himp hok hN hsteps hw hwrt).2
+  have hbe : B.effects = st.effects := earlyFailureBase_effects st T
+  have hbt : B.s.tasks = st.s.tasks := earlyFailureBase_tasks st T
+  obtain ⟨rows, hB⟩ : ∃ rows, B = { st with s.rows := rows } := earlyFailureBase_eq st T
+  obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape B T P
+  have heq : returnWork st ti rt c reason ended worked = backTail B ti T P c reason ended worked :=
+    returnWork_eq st ti rt c reason ended worked (returnAttested_implements c himp) hne hg
+  let L : Stepping := leftShape B ow M
+  have hLs : L.s = { B.s with owed := ow, lastEffect := B.s.lastEffect + Int64.ofNat M.length } := rfl
   let T2 : Task := { T with wait := "", «at» := P, pass := T.pass + 1 }
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let st1 : Stepping := { L with s.tasks := putTask L.s.tasks ti T2 }
   let E := enter st1 T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := by
+    simpa only [backTail, hL] using heq
   rw [hout]
-  have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
   -- the task entered is the one written at its index
+  have hid : (L.s.tasks.getD ti default).id = T2.id := by
+    change (B.s.tasks.getD ti default).id = T.id
+    rw [hbt]
   have hids : st1.s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
-    ids_put (by show (st.s.tasks.getD ti default).id = _; rw [hTdef])
+    (ids_put hid).trans (congrArg (fun ts : List Task => ts.map (·.id)) hbt)
   have hidx : (taskIndex st1.s.tasks T2.id).1 = ti := by rw [taskIndex_of_ids _ hids]; exact hfirst
   have hget : st1.s.tasks.getD ti default = T2 := by
-    show (putTask st.s.tasks ti T2).getD ti default = T2
-    simp [putTask, List.getD_eq_getElem?_getD, hti]
+    show (putTask B.s.tasks ti T2).getD ti default = T2
+    simp [hbt, putTask, List.getD_eq_getElem?_getD, hti]
   have hk : key T2 = key (st1.s.tasks.getD (taskIndex st1.s.tasks T2.id).1 default) := by rw [hidx, hget]
   have ha : (stepAt T2 T2.«at»).1.phase ≠ Accepting := by rw [hs]; exact hwd.1
   have hr : (stepAt T2 T2.«at»).1.phase ≠ Retro := by rw [hs]; exact hwd.2.1
@@ -444,7 +449,9 @@ theorem return_exact : ReturnExact returnWork := by
     rw [emit_tasks]
     exact this.2.1
   rw [hd]
-  have hspecEq : specOf st.s { T with «at» := P } c reason = specOf st1.s T2 c reason := rfl
+  have hspecEq : specOf st.s { T with «at» := P } c reason = specOf st1.s T2 c reason := by
+    change specOf st.s { T with «at» := P } c reason = specOf B.s T2 c reason
+    rw [hB]
   rw [hspecEq]
   have hendStart : ∀ i, isStart i { endE with id := E.s.lastEffect + 1 } = false := fun i => by
     simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
@@ -453,15 +460,23 @@ theorem return_exact : ReturnExact returnWork := by
     rw [hx']
   have hcountL : ∀ p : Effect → Bool, (∀ e : Effect, e.kind = EffectMoot → p e = false) →
       count p st1 = count p st := fun p hp => by
-    show (st.effects ++ M).countP p = st.effects.countP p
+    show (B.effects ++ M).countP p = st.effects.countP p
+    rw [hbe]
     rw [List.countP_append, (List.countP_eq_zero (l := M)).2 fun x hx => by rw [hp x (hMk x hx)]; decide,
       Nat.add_zero]
-  have hS0 : OpensSince st.s.issue st.s.owner st.effects st1 :=
-    ⟨rfl, rfl, ⟨M, rfl, fun k e he hk' => by
+  have hS0 : OpensSince st.s.issue st.s.owner st.effects st1 := by
+    refine ⟨?_, ?_, M, ?_, ?_⟩
+    · change B.s.issue = st.s.issue
+      rw [hB]
+    · change B.s.owner = st.s.owner
+      rw [hB]
+    · change B.effects ++ M = st.effects ++ M
+      rw [hbe]
+    · intro k e he hk'
       exfalso
       have hmem : e ∈ M := List.mem_of_getElem? he
       rw [hMk e hmem] at hk'
-      rcases hk' with hk' | hk' <;> simp [EffectMoot, EffectOweTask, EffectAwaitAgent] at hk'⟩⟩
+      rcases hk' with hk' | hk' <;> simp [EffectMoot, EffectOweTask, EffectAwaitAgent] at hk'
   have hSE : OpensSince st.s.issue st.s.owner st.effects E := opensSince_enter st1 T2 true c reason ended hS0
   have hSO : OpensSince st.s.issue st.s.owner st.effects (emit E endE).2 :=
     opensSince_emit E endE (by simp [endE, EffectEndStep, EffectOweTask, EffectAwaitAgent]) hSE
@@ -482,17 +497,21 @@ theorem return_exact : ReturnExact returnWork := by
     simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
     exact h1
   · -- the exact list, in doc.go's order
-    have hkl : ti < st1.s.tasks.length := by simp [st1, L, putTask, hti]
+    have hkl : ti < st1.s.tasks.length := by
+      change ti < (putTask B.s.tasks ti T2).length
+      simpa [putTask, hbt] using hti
     obtain ⟨A, hA, hEA⟩ := entered_exact st1 T2 c reason ended ti hidx hkl hget ha hr hm
-    have hEA' := enteredAs_put L ti T2 { T with «at» := P } c reason ended A
-      (by show (st.s.tasks.getD ti default).id = _; rw [hTdef]) rfl rfl rfl hEA
-    have hEA'' := enteredAs_owed_sub (X := st) (Y := L) hLs hsub hEA'
-    refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA'', rfl⟩
-    show (E.effects ++ [{ endE with id := E.s.lastEffect + 1 }]).drop st.effects.length = _
-    rw [hA]
-    show (st.effects ++ M ++ A ++ [_]).drop st.effects.length = _
-    simp only [List.append_assoc]
-    exact List.drop_left
+    have hEA' := enteredAs_put L ti T2 { T with «at» := P } c reason ended A hid rfl rfl rfl hEA
+    have hEA'' := enteredAs_owed_sub (X := B) (Y := L) hLs hsub hEA'
+    rw [hB] at hM hEA''
+    refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA'', rfl, ?_⟩
+    · show (E.effects ++ [{ endE with id := E.s.lastEffect + 1 }]).drop st.effects.length = _
+      rw [hA]
+      show (B.effects ++ M ++ A ++ [_]).drop st.effects.length = _
+      rw [hbe]
+      simp only [List.append_assoc]
+      exact List.drop_left
+    · exact congrArg (fun x : Stepping => x.s.rows) (hout.symm.trans heq)
 
 theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 
@@ -505,7 +524,7 @@ theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hg
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only [hg, Bool.false_eq_true, ↓reduceIte] at h'
+  simp only [returnGoesOn, hg, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at h'
   exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/

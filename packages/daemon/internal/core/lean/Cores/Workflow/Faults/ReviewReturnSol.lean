@@ -26,7 +26,7 @@ def fixing : Stepping :=
             rows := [coded] },
     effects := [], «at» := 200 }
 
-theorem fixing_goesOn : goesOn fixing.s (fixing.s.tasks.getD 0 default) 0 = false := rfl
+theorem fixing_goesOn : returnGoesOn fixing (fixing.s.tasks.getD 0 default) 0 = false := rfl
 
 /-- Keep the kind and the task the rule reads; corrupt the rest of the start and drop its open's payload. -/
 def wrongPayload (e : Effect) : Effect :=
@@ -49,11 +49,11 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+  cases hg : returnGoesOn st (st.s.tasks.getD ti default) rt <;>
     simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
   all_goals
-    obtain ⟨hd, hp, hs, hc0, he, hn⟩ := hcopy
-    refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
+    obtain ⟨hd, hp, hs, hc0, he, hn, hrows⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_, hrows⟩
     · try intro hWorking
       change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
       rw [wrong_count]
@@ -132,11 +132,11 @@ def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have hcopy := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  cases hg : goesOn st.s (st.s.tasks.getD ti default) rt <;>
+  cases hg : returnGoesOn st (st.s.tasks.getD ti default) rt <;>
     simp only [hg, Bool.false_eq_true, ↓reduceIte] at hcopy ⊢
   all_goals
-    obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ := hcopy
-    refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
+    obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn, hrows⟩ := hcopy
+    refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_, hrows⟩
     · try intro hWorking
       have hlt : starts (st.s.tasks.getD ti default).id st <
           starts (st.s.tasks.getD ti default).id (returnWork st ti rt c reason ended worked) := by

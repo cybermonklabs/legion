@@ -1,5 +1,24 @@
 import Cores.Workflow.ProofsBase
 
+namespace Workflow.C5Reach
+
+/-- What rule 17 does with a taken report before it moves a task. -/
+inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
+  | base {st : Stepping} (row : Row) : st = takenWith s t r row → Pre s t r st
+  | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Pre s t r st →
+      Pre s t r (keepAttestations st ti r kept)
+  | merger {st : Stepping} (entry : Run) : Pre s t r st →
+      Pre s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | plain {st : Stepping} (f : Effect) : Quiet f → Pre s t r st → Pre s t r (emit st f).2
+  | rows {st : Stepping} (rows : List Row) : Pre s t r st → Pre s t r { st with s.rows := rows }
+  | lateReview {st : Stepping} (ti : Nat) (entry : Int64) (c : Handoff) (row : Row) : Pre s t r st →
+      Pre s t r (tellLateReview st ti entry c row)
+  | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Pre s t r st →
+      Pre s t r (tellPullRequestAtAnotherHead st T commit pr)
+  | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
+
+end Workflow.C5Reach
+
 namespace Workflow.C5Frames
 
 /-- The state's tasks have distinct ids: the workflow State's input contract. `plan.FromBlocks` refuses
@@ -206,6 +225,23 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
+/-- Position provenance for a current report's finished rerun. The prepared stepping is the exact
+result of the rerun check on the reporting task before its ordinary pass. -/
+def ReportResume (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  Case.current s r = true ∧
+    ∃ (before ready : Stepping) (t : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord),
+      let i := Case.index s r
+      let source := Case.task s r
+      let T := before.s.tasks.getD i default
+      let U := ready.s.tasks.getD i default
+      (C5Reach.Pre s t r before ∨ ∃ st row, C5Reach.Pre s t r st ∧
+        before = (approveAttestation st (st.s.tasks.getD i default) row).2) ∧
+      i < before.s.tasks.length ∧
+      T.id = source.id ∧ T.«at» = source.«at» ∧ T.line = source.line ∧
+      rerunning before.s T = true ∧ rerunOwed before.s T = 0 ∧
+      rerunEarly before i c n w = (false, ready) ∧
+      task = T.id ∧ U.id = task ∧ U.«at» = stepCount T ∧ place = U.«at»
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
@@ -215,12 +251,18 @@ whose own head's read lacks an input. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
-        WaitingAttestationPlaceCandidate s task place) ∨
+        WaitingAttestationPlaceCandidate s task place ∨
+        ∃ resumed, ReportResume s e.report task resumed ∧ place = resumed + 1) ∨
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place)
+
+theorem enteredBy_reportResume {s : State} {e : Event} {task : String} {resumed : Int64}
+    (he : e.kind = EventReport) (ht : Taken s e.report) (hr : ReportResume s e.report task resumed) :
+    EnteredByEvent s e task (resumed + 1) :=
+  Or.inl ⟨he, ht, Or.inr (Or.inr (Or.inr ⟨resumed, hr, rfl⟩))⟩
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task

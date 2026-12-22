@@ -10,10 +10,10 @@ INFRA-6532. The `Step.lean` functions that move a task (`enter`, `moveOn`, `retu
   accepts at an acceptance (an idle task at an acceptance carries it), waits for its busy agent (`waitAgent`), or enters
   ready (`enterReady`). Its exemption leaves the list. Its holds (`holdRetro`, `awaitChildren`,
   `rememberHeldRetroAgent`) only add effects and write tasks, so `enter` grows on every branch.
-- `moveOn`: where the merge's gate holds the task, it waits for its attestation and carries it
-  (`passAttested_held_keeps`, through `waitAttestation_keepsQ`); else at its line's end it is passed or done, waiting
-  for nothing (carried), or it is put at its next place, a step since that place is not past its line's end
-  (`stepAt_next`), and entered (`enter_keeps`). Its exemptions leave the list.
+- `moveOn`: a running task can enter an owed early rerun, or take its ordinary pass after preparation, which can
+  resume the last step. A held pass waits for attestation; any other pass finishes or enters the next place. The old
+  all-input statement also covered a task already passed; `passedRerun_refutes_eventKeeps` shows why that branch
+  cannot preserve progress today.
 - `returnInput`: the input is put running at the place, a step of its line, waiting for nothing, and entered moved
   back; marking its owed start failed (`oweFailedFrom`) keeps the effects' ids, and marking its held start failed
   (`setAgentWaitFailure`) keeps every held start, since `invalidAgentWait` reads no `start.failed`. Where no task has
@@ -419,28 +419,153 @@ theorem grows_leftFrom (B : Stepping) (T : Task) (d : Int64) : Grows B (leftFrom
   rw [leftFrom_leavesFor]
   exact grows_leavesFor B T d
 
-/-- `moveOn` only adds effects. -/
-theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
-    Grows st (moveOn st ti carried ended worked) := by
-  have hp := grows_passAttested st ti
-  cases hheld : (passAttested st ti).1
-  · rw [moveOn_through hheld]
+private theorem grows_recordPassHead (st : Stepping) (i : Nat) : Grows st (recordPassHead st i).2 := by
+  unfold recordPassHead
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · repeat' split
+    all_goals exact grows_tasks _ _
+
+private theorem grows_rerunEarly (st : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+    Grows st (rerunEarly st i c n w).2 := by
+  unfold rerunEarly
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Grows.refl _
+  · repeat' split
+    all_goals first
+      | exact Grows.refl _
+      | exact grows_recordPassHead _ _
+      | exact (grows_mootOwed _ _ _).trans (grows_tasks _ _)
+      | exact ((grows_recordPassHead _ _).trans (grows_mootOwed _ _ _)).trans (grows_tasks _ _)
+      | exact (((grows_mootOwed _ _ _).trans (grows_tasks _ _)).trans
+          (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+      | exact ((((grows_recordPassHead _ _).trans (grows_mootOwed _ _ _)).trans (grows_tasks _ _)).trans
+          (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+
+private theorem moveOn_ready_grows {before ready : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (hr : rerunEarly before ti c n (workedEnd w) = (false, ready)) : Grows ready (moveOn before ti c n w) := by
+  have hp := grows_passAttested ready ti
+  cases hheld : (passAttested ready ti).1
+  · rw [moveOn_through hr hheld]
     dsimp only
-    generalize (passAttested st ti).2 = B at hp
+    generalize (passAttested ready ti).2 = B at hp
     have hL := hp.trans (grows_leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at»)
     split
     · exact (((hL.trans (grows_forgetRunningAgent _ _)).trans (grows_tasks _ _)).trans
         (grows_tellEnded _ _)).trans (grows_emit _ _)
     · exact ((hL.trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
-  · rw [moveOn_held hheld]
+  · rw [moveOn_held hr hheld]
     split
     · exact hp
     · exact hp.trans (grows_emit _ _)
 
-/-- `moveOn` keeps the invariant: where the gate holds the task it waits for its attestation (carried); else at its
-line's end it is passed or done, waiting for nothing (carried), or it enters its next step (`enter_keeps`). Its
-exemptions leave the list. -/
-theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+/-- `moveOn` only adds effects. -/
+theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    Grows st (moveOn st ti carried ended worked) := by
+  have hr := grows_rerunEarly st ti carried ended (workedEnd worked)
+  cases he : rerunEarly st ti carried ended (workedEnd worked) with
+  | mk ran base =>
+    rw [he] at hr
+    cases ran
+    · exact hr.trans (moveOn_ready_grows he)
+    · rw [moveOn_reran he]
+      exact hr
+
+private theorem isStepPlace_ok {t : Task} {p : Int64} (h : isStepPlace t p = true) :
+    (stepAt t p).2 = true := by
+  simp only [isStepPlace, Bool.and_eq_true] at h
+  exact h.1.1
+
+private theorem rerunning_isStep {st : State} {t : Task} (h : rerunning st t = true) :
+    isStepPlace t t.«at» = true := by
+  unfold rerunning at h
+  split at h
+  · contradiction
+  · rename_i he
+    have he' : earlyAttesting st t t.«at» = true := by simpa using he
+    simp only [earlyAttesting, Bool.and_eq_true] at he'
+    exact he'.1.1.2
+
+private theorem rerunOwed_ok (s : State) (t : Task) :
+    rerunOwed s t ≠ 0 → (stepAt t (rerunOwed s t)).2 = true := by
+  unfold rerunOwed
+  simp only [Id.run_bind, Id.run_pure, Std.Legacy.Range.forIn_eq_forIn_range']
+  split
+  · rename_i p hp
+    intro _
+    apply isStepPlace_ok
+    suffices h : earlyAttesting s t p = true by
+      simp only [earlyAttesting, Bool.and_eq_true] at h
+      exact h.1.1.2
+    revert hp
+    refine SettleFrame.forIn_inv' (fun x : Option Int64 × Unit => x.1 = some p → earlyAttesting s t p = true)
+      _ ?_ _ _ ?_
+    · intro i b hb
+      dsimp only [Id.run, pure, bind]
+      split
+      · exact ⟨_, Or.inl rfl, hb⟩
+      · rename_i he
+        have he' : earlyAttesting s t (Int64.ofNat i) = true := by simpa using he
+        split
+        · exact ⟨_, Or.inr rfl, fun eq => (Option.some.inj eq) ▸ he'⟩
+        · split
+          · exact ⟨_, Or.inr rfl, fun eq => (Option.some.inj eq) ▸ he'⟩
+          · exact ⟨_, Or.inl rfl, hb⟩
+    · intro hn; cases hn
+  · exact fun h => absurd rfl h
+
+private theorem stepAt_bounds {t : Task} {p : Int64} (hN : t.line.length < 2 ^ 62)
+    (hp : (stepAt t p).2 = true) : 1 ≤ p.toInt ∧ p.toInt ≤ t.line.length := by
+  unfold stepAt at hp
+  split at hp
+  · contradiction
+  · rename_i h
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, gt_iff_lt, Int64.lt_iff_toInt_lt,
+      Int64.toInt_one, Rows.ofNat_toInt (show t.line.length < 2 ^ 63 by omega)] at h
+    omega
+
+private theorem stepCount_ok (t : Task) (p : Int64) (hN : t.line.length < 2 ^ 62)
+    (hp : isStepPlace t p = true) : (stepAt t (stepCount t)).2 = true := by
+  have hBound := stepAt_bounds hN (isStepPlace_ok hp)
+  let P := fun n (q : Int64 × Int64) => q.2.toInt = n + 1 ∧ 0 ≤ q.1.toInt ∧ q.1.toInt ≤ n ∧
+    (p.toInt ≤ n → 1 ≤ q.1.toInt)
+  have finish (q : Int64 × Int64) (h : P t.line.length q) : (stepAt t q.1).2 = true := by
+    have hpos := h.2.2.2 hBound.2
+    unfold stepAt
+    split
+    · rename_i hc
+      simp only [Bool.or_eq_true, decide_eq_true_eq, gt_iff_lt, Int64.lt_iff_toInt_lt, Int64.toInt_one,
+        Rows.ofNat_toInt (show t.line.length < 2 ^ 63 by omega)] at hc
+      have hle := h.2.2.1
+      omega
+    · rfl
+  unfold stepCount
+  simp only [Id.run_bind, Id.run_pure]
+  refine finish _ (SettleFrame.forIn_pos (P := P) _ _ _ ?_ ?_)
+  · refine ⟨by decide, by decide, by decide, ?_⟩
+    intro h
+    dsimp only at h
+    omega
+  · intro n hn q hq
+    obtain ⟨hplace, h0, hle, hpos⟩ := hq
+    dsimp only [Id.run, pure, bind, P] at hplace h0 hle hpos ⊢
+    have hnext := toInt_add_one (x := q.2) (by omega) (by omega)
+    have hinc := toInt_add_one (x := q.1) h0 (by omega)
+    split
+    · exact ⟨_, rfl, by dsimp only [P]; rw [hnext, hinc]; omega⟩
+    · rename_i hno
+      refine ⟨_, rfl, ?_⟩
+      dsimp only [P]
+      refine ⟨by rw [hnext]; omega, h0, by omega, fun hle' => hpos ?_⟩
+      by_contra hlt
+      have he : q.2 = p := Int64.toInt_inj.mp (by omega)
+      rw [he, hp] at hno
+      exact hno rfl
+
+/-- The ordinary pass preserves the invariant of the state prepared by the rerun check. -/
+private theorem moveOn_ready_keeps {P Q : List (String × Int64)} {before st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
@@ -448,18 +573,19 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
         0 < (st.s.tasks.getD ti default).line.length)
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (carried : Handoff) (ended : Notice)
-    (worked : StepRecord) : Keeps Q (moveOn st ti carried ended worked) := by
+    (worked : StepRecord) (hr : rerunEarly before ti carried ended (workedEnd worked) = (false, st)) :
+    Keeps Q (moveOn before ti carried ended worked) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_moveOn st ti carried ended worked))
+  · exact Or.inl (hb.grows (moveOn_ready_grows hr))
   have h : Keeps P st := Or.inr hI
   have hc := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-  have hN62 : (st.s.tasks.getD ti default).line.length < 2 ^ 62 := hc.contract.parts.1.1.2.2 _ hTm
+  have hN62 : (st.s.tasks.getD ti default).line.length < 2 ^ 62 := hc.contract.parts.1.1.2.2.1 _ hTm
   cases hheld : (passAttested st ti).1
   · have hpa := (passAttested_keeps h hi hT).1
     obtain ⟨hlen, hfs⟩ := passAttested_task st ti hi hT
     obtain ⟨hw', hid', hl', -, hat', hst', -, -⟩ := hfs hheld
-    rw [moveOn_through hheld]
+    rw [moveOn_through hr hheld]
     dsimp only
     generalize (passAttested st ti).2 = B at hpa hlen hw' hid' hl' hat' hst' ⊢
     generalize hT0 : st.s.tasks.getD ti default = T at hT hPQ hTm hN62 hpa hid' hl' hat' hst'
@@ -556,11 +682,244 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd hid'.symm hne
       · exact hPQ x hx (by rw [← hid']; exact hne)
-  · rw [moveOn_held hheld]
+  · rw [moveOn_held hr hheld]
     have hk := passAttested_held_keeps h hi hT hPQ hheld
     split
     · exact hk
     · exact emit_keeps hk _
+
+private theorem recordPassHead_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (i : Nat) :
+    Keeps P (recordPassHead st i).2 := by
+  rw [SettleFrame.recordPassHead_recorded]
+  exact h.fr (fr_task st i _ (passRecorded_view st i))
+
+private theorem recordPassHead_view (st : Stepping) (i : Nat) (hi : i < st.s.tasks.length) :
+    view ((recordPassHead st i).2.s.tasks.getD i default) = view (st.s.tasks.getD i default) := by
+  rw [SettleFrame.recordPassHead_recorded]
+  exact (congrArg view (getD_putTask_self hi _)).trans (passRecorded_view st i)
+
+private theorem recordPassHead_length (st : Stepping) (i : Nat) :
+    (recordPassHead st i).2.s.tasks.length = st.s.tasks.length := by
+  rw [SettleFrame.recordPassHead_recorded]
+  simp [putTask]
+
+/-- The rerun check placed a running task at a valid step, before the gate or entry consumes its exemption. -/
+private theorem rerunPlace_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
+    (hi : i < st.s.tasks.length) (p : Int64) (hrun : (st.s.tasks.getD i default).state = TaskRunning)
+    (hp : (stepAt (st.s.tasks.getD i default) p).2 = true) :
+    let T := st.s.tasks.getD i default
+    Keeps ((T.id, p) :: (T.id, T.«at») :: P) (SettleFrame.rerunPlace st i p) := by
+  let T := st.s.tasks.getD i default
+  let L := Leaves st T.id T.«at»
+  let U := { T with «at» := p, wait := "" }
+  have hT : L.s.tasks.getD i default = T := by rw [Leaves_tasks]
+  have hiL : i < L.s.tasks.length := by rw [Leaves_tasks]; exact hi
+  change Keeps ((T.id, p) :: (T.id, T.«at») :: P) (SettleFrame.rerunPlace st i p)
+  unfold SettleFrame.rerunPlace
+  dsimp only
+  rw [mootOwed_leaves]
+  refine putTask_keeps (leaves_keeps h T.id T.«at») hiL U (by rw [hT]) (by rw [hT]) (by rw [hT]) ?_
+    (always_of_ne (by change T.state ≠ TaskPassed; rw [hrun]; decide))
+    (fun _ _ _ _ => Or.inl ⟨⟨hrun, rfl⟩, hp⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
+    (Or.inl ⟨List.mem_cons_self, by decide⟩)
+  intro hI
+  refine ⟨by change T.state ≠ TaskHeld; rw [hrun]; decide,
+    by change T.state ≠ TaskHeldForChildren; rw [hrun]; decide,
+    by change T.state ≠ TaskAwaitingChildren; rw [hrun]; decide, ?_⟩
+  have hNo := ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hiL)).2.2.2
+  rw [hT] at hNo
+  exact hNo
+
+private theorem rerunning_before_last {s : State} {t : Task} (h : rerunning s t = true) :
+    implements t = true ∧ t.«at» < lastImplementation t := by
+  unfold rerunning at h
+  split at h
+  · contradiction
+  · rename_i hE
+    have hE' : earlyAttesting s t t.«at» = true := by simpa using hE
+    simp only [earlyAttesting, Bool.and_eq_true, decide_eq_true_eq] at hE'
+    exact ⟨hE'.1.1.1.2, hE'.2⟩
+
+/-- A move that did not start a rerun keeps the invariant, including when it resumes the last step. -/
+theorem moveOn_continues_keeps {P Q : List (String × Int64)} {st ready : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length)
+    (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
+      (st.s.tasks.getD ti default).state = TaskPassed ∧
+        Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
+        0 < (st.s.tasks.getD ti default).line.length)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) (n : Notice)
+    (w : StepRecord) (hr : rerunEarly st ti c n (workedEnd w) = (false, ready)) :
+    Keeps Q (moveOn st ti c n w) := by
+  rcases h with hb | hI
+  · exact Or.inl (hb.grows (grows_moveOn st ti c n w))
+  have h := Keeps.start hI
+  rcases rerunEarly_ready hr with rfl | rfl | hresume
+  · exact moveOn_ready_keeps h hi hT hPQ c n w hr
+  · obtain ⟨hid, hline, -, hat, hstate, -⟩ := view_eq (recordPassHead_view st ti hi)
+    refine moveOn_ready_keeps (recordPassHead_keeps h ti) (by rw [recordPassHead_length]; exact hi)
+      ?_ (by rw [hid]; exact hPQ) c n w hr
+    rw [hline, hat, hstate, Rows.stepAt_congr hline]
+    exact hT
+  · let T := st.s.tasks.getD ti default
+    obtain ⟨hAgain, -, he⟩ := hresume
+    have hN := (invAt_iff.mp hI).1.contract.parts.1.1.2.2.1 T (getD_mem hi)
+    have hrun : T.state = TaskRunning := by
+      rcases hT with ⟨hrun, -⟩ | ⟨-, hlast, -⟩
+      · exact hrun
+      · exfalso
+        obtain ⟨himpl, hlt⟩ := rerunning_before_last hAgain
+        obtain ⟨himplStep, hnonzero⟩ := Rows.lastImplementation_spec T hN
+        have hUpper := (stepAt_bounds hN (himplStep (hnonzero himpl)).1).2
+        have hBounds := stepAt_bounds hN (isStepPlace_ok (rerunning_isStep hAgain))
+        have hadd := toInt_add_one (x := T.«at») (by omega) (by omega)
+        change Int64.ofNat T.line.length < T.«at» + 1 at hlast
+        rw [Int64.lt_iff_toInt_lt, Rows.ofNat_toInt (show T.line.length < 2 ^ 63 by omega), hadd] at hlast
+        rw [Int64.lt_iff_toInt_lt] at hlt
+        omega
+    have hp := stepCount_ok T T.«at» hN (rerunning_isStep hAgain)
+    have he' : ready = SettleFrame.rerunPlace st ti (stepCount T) := by
+      rw [he, SettleFrame.rerunPlace]
+      dsimp only [T]
+      rw [mootOwed_leaves, Leaves_tasks] <;> rfl
+    have hTr := rerunPlace_keeps h hi (stepCount T) hrun hp
+    rw [← he'] at hTr
+    have hTasks : ready.s.tasks = putTask st.s.tasks ti { T with «at» := stepCount T, wait := "" } := by
+      rw [he', SettleFrame.rerunPlace_tasks]
+    have hJ : ti < ready.s.tasks.length := by rw [hTasks, putTask, List.length_set]; exact hi
+    have hGet : ready.s.tasks.getD ti default = { T with «at» := stepCount T, wait := "" } := by
+      rw [hTasks, getD_putTask_self hi]
+    refine moveOn_ready_keeps hTr hJ (Or.inl ⟨by rw [hGet]; exact hrun, by rw [hGet]; exact hp⟩)
+      ?_ c n w hr
+    intro x hx hne
+    rw [hGet] at hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact absurd rfl hne
+    · exact hPQ x hx hne
+
+private theorem rerunPrepared_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (i : Nat) :
+    Keeps P (rerunPrepared st i) := by
+  unfold rerunPrepared
+  split
+  · exact h
+  · exact recordPassHead_keeps h i
+
+/-- A move of a running task preserves progress, whether it enters an owed early rerun or passes the ordinary gate. -/
+theorem moveOn_running_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length) (hRun : (st.s.tasks.getD ti default).state = TaskRunning)
+    (hStep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q)
+    (c : Handoff) (n : Notice) (w : StepRecord) : Keeps Q (moveOn st ti c n w) := by
+  cases hr : rerunEarly st ti c n (workedEnd w) with
+  | mk ran ready =>
+    cases ran
+    · exact moveOn_continues_keeps h hi (Or.inl ⟨hRun, hStep⟩) hPQ c n w hr
+    · let B := rerunPrepared st ti
+      let T := B.s.tasks.getD ti default
+      let p := rerunOwed B.s T
+      let U := { T with «at» := p, wait := "" }
+      have hView : view T = view (st.s.tasks.getD ti default) := by
+        dsimp only [T, B, rerunPrepared]
+        split
+        · rfl
+        · exact recordPassHead_view st ti hi
+      obtain ⟨hid, -, -, -, hstate, -⟩ := view_eq hView
+      have hiB : ti < B.s.tasks.length := by
+        dsimp only [B, rerunPrepared]
+        split
+        · exact hi
+        · rw [recordPassHead_length]; exact hi
+      obtain ⟨he, hO⟩ := rerunEarly_started hr
+      have hElig : (!rerunning st.s (st.s.tasks.getD ti default) &&
+          ((st.s.tasks.getD ti default).«at» != stepCount (st.s.tasks.getD ti default) ||
+            !implements (st.s.tasks.getD ti default) || !st.s.attests)) = false := by
+        rcases he with h | ⟨ha, himp, hatt⟩
+        · simp [h]
+        · simp [ha, himp, hatt]
+      have hp := rerunOwed_ok B.s T hO
+      have hRunT : T.state = TaskRunning := hstate.trans hRun
+      rw [moveOn_reran hr]
+      have hh := rerunEarly_starts (c := c) (n := n) (w := workedEnd w) hElig (show rerunOwed B.s T = p from rfl) hO
+      have hEq := congrArg Prod.snd (hr.symm.trans hh)
+      change ready = _ at hEq
+      rw [hEq]
+      refine emit_keeps ?_ _
+      have hK := rerunPlace_keeps (rerunPrepared_keeps h ti) hiB p hRunT hp
+      let X := SettleFrame.rerunPlace B ti p
+      have hX : X.s.tasks = putTask B.s.tasks ti U := SettleFrame.rerunPlace_tasks B ti p
+      have hEqX : X = { Leaves B T.id T.«at» with s.tasks := (Leaves B T.id T.«at»).s.tasks.set ti U } := by
+        unfold X SettleFrame.rerunPlace
+        dsimp only [T]
+        rw [mootOwed_leaves] <;> rfl
+      rw [← hEqX]
+      refine enter_keeps hK (by rw [hX, putTask, List.length_set]; exact hiB)
+        (by rw [hX, getD_putTask_self hiB]) hRunT rfl hp List.mem_cons_self ?_ false c (rerunWords U.passedHead) n
+      intro x hx hne
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact absurd rfl hne
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact absurd rfl hne
+      · exact hPQ x hx (by rw [← hid]; exact hne)
+
+/-- The all-input progress statement for a move. A pull-request event on a passed implementation
+can currently start an early rerun without returning the task to the running state. -/
+def MoveOnKeeps : Prop :=
+  ∀ (P Q : List (String × Int64)) (st : Stepping) (ti : Nat),
+    Keeps P st → ti < st.s.tasks.length →
+    ((st.s.tasks.getD ti default).state = TaskRunning ∧
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
+      (st.s.tasks.getD ti default).state = TaskPassed ∧
+        Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
+        0 < (st.s.tasks.getD ti default).line.length) →
+    (∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) →
+    ∀ c n w, Keeps Q (moveOn st ti c n w)
+
+private def passedRerunTask : Task :=
+  { (default : Task) with id := "a", «at» := 2, state := TaskPassed, passedHead := "h",
+    pullState := PullRequestOpen, pullHead := "h",
+    line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true },
+      SettleFrame.dupStep] }
+
+private def passedRerunState : State :=
+  { (default : State) with
+    attests := true, runningAgentsKnown := true, tasks := [passedRerunTask],
+    pullRequest := { (default : PullRequest) with task := "a", state := PullRequestOpen, head := "h" },
+    rows := [
+      { (default : Row) with task := "a", place := 1, role := Tester, completed := 1, verdict := VerdictFail },
+      { (default : Row) with task := "a", place := 2, role := Implementer, completed := 1, commit := "h" }] }
+
+private def passedRerunEvent : Event :=
+  NewPullRequest 1 { task := "a", pullRequest := passedRerunState.pullRequest, own := true, tells := false }
+
+macro "progress_rerun_decide" : tactic => `(tactic| (
+  try dsimp only [Rows.Contract, Rows.ImplementsAtSteps, OneMerge, OwesApart, EntriesBelow, RunsApart, NoHolds,
+    Occupants, NoMergeWaits, IdleCarried, IdsPositive, EventOK]
+  decide +kernel))
+
+private theorem passedRerunInv : InvAt [] passedRerunState := by
+  refine ⟨⟨by progress_rerun_decide, rfl, by progress_rerun_decide, ⟨fun _ => 0, by progress_rerun_decide⟩,
+    by progress_rerun_decide, by progress_rerun_decide, by progress_rerun_decide, by progress_rerun_decide,
+    by progress_rerun_decide, by progress_rerun_decide⟩, by progress_rerun_decide, ?_, by progress_rerun_decide⟩
+  intro t ht
+  simp only [passedRerunState, List.mem_cons, List.not_mem_nil, or_false] at ht
+  subst t
+  refine ⟨by progress_rerun_decide, by progress_rerun_decide, fun _ => ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> progress_rerun_decide
+
+/-- An own, open pull request at the reported head starts a rerun on a passed task that is not
+on main. The end and entry effects have positive ids, but the task stays passed at the early place. -/
+theorem passedRerun_refutes_eventKeeps : ¬ EventKeeps step EventPullRequest := by
+  intro h
+  have hOut := h passedRerunEvent passedRerunState [] rfl passedRerunInv
+    (by progress_rerun_decide) (by progress_rerun_decide)
+  let out := (step passedRerunState passedRerunEvent).1
+  let t := out.tasks.getD 0 default
+  have hm : t ∈ out.tasks := by decide +kernel
+  have hP : t.state = TaskPassed := by rfl
+  have hShort : ¬ Int64.ofNat t.line.length < t.«at» + 1 := by decide +kernel
+  exact hShort ((hOut.2.2.1 t hm).1 hP).1
 
 /-! ## Exemptions of an id no task has -/
 
@@ -962,76 +1321,32 @@ theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (ret
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
     {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
     returnWork st ti rt c reason n w = st := by
-  have hg : goesOn st.s (st.s.tasks.getD ti default) rt = false := by
-    cases hgo : goesOn st.s (st.s.tasks.getD ti default) rt
-    · rfl
-    · exfalso
-      unfold goesOn at hgo
-      simp only [Bool.and_eq_true] at hgo
-      exact targetOf_ne rt (at_ne_zero_of_stepAt (isStepPlace_step hgo.1.1.2)) h0
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = true := by rw [h0]; decide
-  simp only [Bool.false_eq_true, ↓reduceIte, hg, returnPlace_eq, h0'] <;> rfl
+  simp only [Bool.false_eq_true, ↓reduceIte, returnPlace_eq, h0'] <;> rfl
 
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    cases hg : goesOn st.s (st.s.tasks.getD ti default) returnTo
-    · by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
-      · rw [returnWork_zero he h0]; exact Grows.refl _
-      · rw [returnWork_back he hg h0]
-        exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
-    · rw [returnWork_goesOn he hg]
-      exact (((grows_leaves _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+    by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
+    · rw [returnWork_zero he h0]; exact Grows.refl _
+    · rw [returnWork_moves he h0]
+      dsimp only
+      have hbase : Grows st (earlyFailureBase st (st.s.tasks.getD ti default)) := by
+        unfold earlyFailureBase
+        split
+        · exact (fr_rows _ _).2
+        · exact Grows.refl _
+      exact (((hbase.trans (grows_leavesFor _ _ _)).trans (grows_tasks _ _)).trans
+        (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
     · exact grows_returnAttested st ti carried
     · exact (grows_returnAttested st ti carried).trans (grows_emit _ _)
-
-/-- A failure that goes on keeps the entry invariant when its next place is on the line. -/
-private theorem returnWork_goesOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
-    (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
-    (hnext : (stepAt (st.s.tasks.getD ti default) ((st.s.tasks.getD ti default).«at» + 1)).2 = true)
-    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q)
-    {rt : Int64} {c : Handoff} {reason : String} {n : Notice} {w : StepRecord}
-    (he : returnAttested st ti c = (false, st)) (hg : goesOn st.s (st.s.tasks.getD ti default) rt = true) :
-    Keeps Q (returnWork st ti rt c reason n w) := by
-  rw [returnWork_goesOn he hg]
-  dsimp only
-  refine emit_keeps ?_ _
-  have hmem : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-  generalize hT : st.s.tasks.getD ti default = T at hrun hnext hPQ hmem ⊢
-  have hL := leaves_keeps h T.id T.«at»
-  generalize hLdef : Leaves st T.id T.«at» = L at hL ⊢
-  have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact Leaves_tasks _ _ _
-  have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
-  have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT
-  have hmemL : T ∈ L.s.tasks := by rw [hLt]; exact hmem
-  rw [← hLt]
-  let T' : Task := { T with wait := "", «at» := T.«at» + 1 }
-  have hK : Keeps ((T.id, T.«at» + 1) :: (T.id, T.«at») :: P)
-      { L with s.tasks := putTask L.s.tasks ti T' } := by
-    refine putTask_keeps hL hiL T' (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
-      (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only [T']; decide⟩)
-    · intro hI
-      refine ⟨?_, ?_, ?_, ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 T hmemL).2.2.2⟩ <;>
-        (dsimp only [T']; rw [hrun]; decide)
-    · exact always_of_ne (by dsimp only [T']; rw [hrun]; decide)
-    · intro _ _ _ _
-      exact Or.inl ⟨⟨hrun, rfl⟩, hnext⟩
-  change Keeps Q (enter { L with s.tasks := putTask L.s.tasks ti T' } T' false c reason n)
-  refine enter_keeps hK (by simpa [putTask] using hiL) (getD_putTask_self hiL _)
-    hrun rfl hnext List.mem_cons_self ?_ false c reason n
-  intro x hx hne
-  rcases List.mem_cons.mp hx with rfl | hx
-  · exact absurd rfl hne
-  rcases List.mem_cons.mp hx with rfl | hx
-  · exact absurd rfl hne
-  · exact hPQ x hx hne
 
 /-- `returnWork` keeps the invariant: a fail either waits for attestation of the returned inputs, goes on to its
 next step, or enters its return place moved back. Its exemptions leave the list. -/
@@ -1048,54 +1363,78 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   have hc := (invAt_iff.mp hI).1
   cases hr : (returnAttested st ti carried).1
   · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
-    by_cases hg : goesOn st.s (st.s.tasks.getD ti default) returnTo = true
-    · have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-      have hnext := Rows.goesOn_next_ok (hc.contract.parts.1.1.2.1 _ hTm)
-        (hc.contract.parts.1.1.2.2 _ hTm) hg
-      exact returnWork_goesOn_keeps h hi hT.1 hnext hPQ he hg
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
-    rw [returnWork_back he (Bool.eq_false_iff.mpr hg) h0]
+    rw [returnWork_moves he h0]
     dsimp only
     refine emit_keeps ?_ _
     have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
-    generalize hT0 : st.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
-    have htarget : (stepAt T (targetOf T returnTo)).2 = true := by
-      unfold targetOf
+    let T := st.s.tasks.getD ti default
+    let stamped := earlyFailureBase st T
+    let rerun := returnTo == 0 && rerunning stamped.s T
+    let goOn := !rerun && goesOn stamped.s T returnTo (targetOf T returnTo)
+    let dest := if rerun then lastImplementation T else if goOn then T.«at» + 1 else targetOf T returnTo
+    let next := { T with wait := "", «at» := dest, pass := if goOn then T.pass else T.pass + 1 }
+    have hsteps : Rows.ImplementsAtSteps T := hc.contract.parts.1.1.2.1 T hTm
+    have hlen := hc.contract.parts.1.1.2.2.1 T hTm
+    have htarget : (stepAt T dest).2 = true := by
+      dsimp only [dest]
       split
-      · rename_i hp
-        exact hto hp
+      · rename_i hR
+        have hr' : rerunning stamped.s T = true := (Bool.and_eq_true.mp hR).2
+        have himp : implements T = true := by
+          unfold rerunning at hr'
+          split at hr'
+          · contradiction
+          · rename_i hEarly
+            have hA : earlyAttesting stamped.s T T.«at» = true := by simpa using hEarly
+            unfold earlyAttesting at hA
+            simp only [Bool.and_eq_true] at hA
+            exact hA.1.1.1.2
+        exact ((Rows.lastImplementation_spec T hlen).1 ((Rows.lastImplementation_spec T hlen).2 himp)).1
       · split
-        · exact hT.2
-        · rename_i hne
-          exact returnTarget_step hne
-    have hLv := leavesFor_keeps h T (targetOf T returnTo)
-    generalize hLdef : LeavesFor st T (targetOf T returnTo) = L at hLv ⊢
-    have hLt : L.s.tasks = st.s.tasks := by rw [← hLdef]; exact LeavesFor_tasks _ _ _
+        · rename_i hG
+          have hg := (Bool.and_eq_true.mp hG).2
+          apply Rows.goesOn_next_ok (s := stamped.s) (rt := returnTo) hsteps hlen
+          rw [returnPlace_eq]
+          exact hg
+        · unfold targetOf
+          split
+          · rename_i hp
+            exact hto hp
+          · split
+            · exact hT.2
+            · rename_i hne
+              exact returnTarget_step hne
+    have hbase : Keeps P stamped := by
+      dsimp only [stamped, earlyFailureBase]
+      split
+      · exact rows_keeps h _
+      · exact h
+    have hstamp : stamped.s.tasks = st.s.tasks := by
+      dsimp only [stamped, earlyFailureBase]
+      split <;> rfl
+    have hLv := leavesFor_keeps hbase T dest
+    let L := LeavesFor stamped T dest
+    have hLt : L.s.tasks = st.s.tasks := (LeavesFor_tasks _ _ _).trans hstamp
     have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
-    have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT0
-    rw [← hLt]
-    have hK1 : Keeps ((T.id, targetOf T returnTo) :: (T.id, T.«at») :: P)
-        { L with
-          s.tasks := putTask L.s.tasks ti
-            { T with
-              wait := ""
-              «at» := targetOf T returnTo
-              pass := T.pass + 1 } } := by
-      refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
-        (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
+    have hTL : L.s.tasks.getD ti default = T := by rw [hLt]
+    have hK : Keeps ((T.id, dest) :: (T.id, T.«at») :: P)
+        { L with s.tasks := putTask L.s.tasks ti next } := by
+      refine putTask_keeps hLv hiL next (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
+        (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only [next]; decide⟩)
       · intro _
-        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
-      · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
+        refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only [next]; rw [hT.1]; decide)
+      · exact always_of_ne (by dsimp only [next]; rw [hT.1]; decide)
       · intro _ _ _ _
         exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
-    refine enter_keeps hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _) hT.1 rfl htarget
-      List.mem_cons_self ?_ true carried reason ended
-    intro x hx hne
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact absurd rfl hne
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact absurd rfl hne
-    · exact hPQ x hx hne
+    exact enter_keeps hK (by simpa [putTask] using hiL) (getD_putTask_self hiL _) hT.1 rfl htarget
+      List.mem_cons_self (by
+        intro x hx hne
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact absurd rfl hne
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact absurd rfl hne
+        · exact hPQ x hx hne) (!goOn) carried reason ended
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     have hk := (returnAttested_keeps h hi hT.1 hT.2 hPQ carried).2 hr
@@ -1155,8 +1494,8 @@ info: 'Workflow.ProgressEntry.passAttested_held_keeps' depends on axioms: [prope
 #guard_msgs in #print axioms grows_tasks
 /-- info: 'Workflow.ProgressEntry.grows_moveOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms grows_moveOn
-/-- info: 'Workflow.ProgressEntry.moveOn_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms moveOn_keeps
+/-- info: 'Workflow.ProgressEntry.moveOn_running_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moveOn_running_keeps
 /-- info: 'Workflow.ProgressEntry.Keeps.drop' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Keeps.drop
 /-- info: 'Workflow.ProgressEntry.oweFailedFrom_ids' depends on axioms: [propext, Quot.sound] -/

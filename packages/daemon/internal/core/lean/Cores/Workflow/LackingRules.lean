@@ -342,8 +342,8 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     · -- the pass returns the task at `n`
       have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := getD_mem hn
-      have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
-      have hstep := (lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
+      have h0 : lastImplementation (X n) ≠ 0 := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).2 himp
+      have hstep := (lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm, -⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
@@ -514,7 +514,7 @@ theorem returnLacking_holds : HeldRecorded returnLacking := by
   obtain ⟨L, hL, -, hall⟩ := returnLacking_verifying st hc.1 hv
   rw [hL]
   have h0 : lastImplementation (st.s.tasks.getD j default) ≠ 0 :=
-    (lastImplementation_spec _ (hc.2.2 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
+    (lastImplementation_spec _ (hc.2.2.1 _ (getD_mem hj))).2 (implements_of_returnsLacking hr)
   exact (hall j hj).1 hr h0
 
 /-- The same companion over a rejoin `rj` (the copy's `rejoinAttester`, or a planted one): while a task verifies, a

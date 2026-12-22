@@ -71,7 +71,8 @@ theorem identity_not_settle_passes : ¬ SettlePassesFor (settleWith id) := by
   have hX1 : X 1 = X 0 := hR0.1 hnot
   have hCB : C = B := by rw [← hXn, hX1, hX0]
   have hCl : C.s.lingers = false := by rw [hCB]; exact hBl
-  have hD' := hD.2 hCl
+  have hCo : C.s.outOfWorkflow = false := by rw [hCB]; exact hBo
+  have hD' := hD.2 ⟨hCl, hCo⟩
   have hDt : (D.s.tasks.getD 0 default).state = TaskDone := by
     rw [hD']
     show ((C.s.tasks.map joinedTask).getD 0 default).state = TaskDone

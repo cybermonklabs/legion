@@ -144,7 +144,7 @@ theorem settleRound_keeps {P : List (String × Int64)} {st : Stepping} {ti : Nat
     (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
     ProgressEntry.Keeps P (settleRound st ti row before at' c n w) :=
   settleRound_keeps_of
-    (fun h hi hr hok c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) (fun _ hx _ => hx) c n w)
+    (fun h hi hr hok c n w => moveOn_running_keeps h hi hr hok (fun _ hx _ => hx) c n w)
     (fun h hi hr hok c reason n w =>
       returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) (fun _ hx _ => hx) c reason n w)
     h hi hr hok row before at' c n w
