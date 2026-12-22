@@ -24,16 +24,33 @@ trap 'rm -rf "$WORK"' EXIT
 failures=0
 mkdir -p "$WORK/case" "$WORK/bin"
 
+# The container target that holds each test the rig runs, as the BUILD files define them:
+# internal/dispatch/telemetry's CONTAINER_PARTS and TWO_REPLICA_PARTS, and cmd/listener's
+# EVENT_STORE, which its event_store_containers_test runs.
+cat >"$WORK/targets" <<'EOF'
+TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test
+TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test
+TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test
+TestTwoReplicaRig //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test
+TestNoLoss //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test
+TestNoLossControls //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test
+TestNoLossCICases //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test
+EOF
+
 # The `bazel` BAZEL names: it answers `bazel test <target> … --test_arg=-test.run=^<test>$ …` with
 # the output recorded for <test> and its exit code, and a test with no recorded output as a
-# -test.run that matches no test answers. It appends each call's arguments to $WORK/bazel-args and
-# the case its --test_env=TELEMETRY_RIG_EVENTS named to $WORK/bazel-events.
+# -test.run that matches no test answers. A test asked of a target other than the one that holds
+# it ($WORK/targets) is answered as Bazel answers a target no BUILD file declares, exit 1 and no
+# test run. It appends each call's arguments to $WORK/bazel-args and the case its
+# --test_env=TELEMETRY_RIG_EVENTS named to $WORK/bazel-events.
 cat >"$WORK/bin/bazel" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$WORK/bazel-args"
 test=
+target=
 for arg in "\$@"; do
   case "\$arg" in
+    //*) target="\$arg" ;;
     --test_env=TELEMETRY_RIG_EVENTS=*) printf '%s\n' "\${arg#--test_env=TELEMETRY_RIG_EVENTS=}" >>"$WORK/bazel-events" ;;
     --test_arg=-test.run=*)
       test="\${arg#--test_arg=-test.run=^}"
@@ -41,6 +58,10 @@ for arg in "\$@"; do
       ;;
   esac
 done
+if ! grep -qxF -- "\$test \$target" "$WORK/targets"; then
+  printf "ERROR: Skipping '%s': no such target '%s' holding %s\nERROR: Couldn't start the build. Unable to run tests\n" "\$target" "\$target" "\$test"
+  exit 1
+fi
 if [ -f "$WORK/outputs/\$test" ]; then
   cat "$WORK/outputs/\$test"
   exit "\$(cat "$WORK/outputs/\$test.exit")"
@@ -160,9 +181,9 @@ check_row "a passing run prints the CI lane's lines" 0 "ci-job/01-queued.json: g
 check_row "a passing run prints c-github-use's lines" 0 "c-github-use: 663 messages published, 1 of them on the retired CI subject; the views give the hand count"
 check_row "a passing run names where bazel test's output is kept" 0 "output: $WORK/output.txt"
 check_fact "each test gets the case as an absolute path" test "$(sort -u "$WORK/bazel-events")" = "$WORK/case"
-check_fact "the rig runs TestOneRecord of the event store's container target by name" grep -qxF -- "test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test --test_env=TELEMETRY_RIG_EVENTS=$WORK/case --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v --test_arg=-test.run=^TestOneRecord\$ --test_output=all --nocache_test_results" "$WORK/bazel-args"
+check_fact "the rig runs TestOneRecord of its container part by name" grep -qxF -- "test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test --test_env=TELEMETRY_RIG_EVENTS=$WORK/case --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v --test_arg=-test.run=^TestOneRecord\$ --test_output=all --nocache_test_results" "$WORK/bazel-args"
 check_fact "the rig runs TestOneRecordThroughTheListener of the listener's container target by name" grep -qxF -- "test //packages/envoy/cmd/listener:event_store_containers_test --test_env=TELEMETRY_RIG_EVENTS=$WORK/case --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v --test_arg=-test.run=^TestOneRecordThroughTheListener\$ --test_output=all --nocache_test_results" "$WORK/bazel-args"
-check_fact "the rig runs TestGithubUseViewsGiveTheHandCount of the event store's container target by name" grep -qxF -- "test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test --test_env=TELEMETRY_RIG_EVENTS=$WORK/case --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v --test_arg=-test.run=^TestGithubUseViewsGiveTheHandCount\$ --test_output=all --nocache_test_results" "$WORK/bazel-args"
+check_fact "the rig runs TestGithubUseViewsGiveTheHandCount of its container part by name" grep -qxF -- "test //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test --test_env=TELEMETRY_RIG_EVENTS=$WORK/case --test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v --test_arg=-test.run=^TestGithubUseViewsGiveTheHandCount\$ --test_output=all --nocache_test_results" "$WORK/bazel-args"
 check_fact "each test runs with GO_TEST_WRAP_TESTV 0 (rules_go's ParseBool), so -test.v prints plain lines and no test2json framing" test "$(grep -c -- '--test_env=GO_TEST_WRAP_TESTV=0 --test_arg=-test.v ' "$WORK/bazel-args")" = 3
 
 record

@@ -118,9 +118,9 @@ set -euo pipefail
 # test that sends the cases through a real route, or a fixture of its own, is a row here, and
 # telemetry-rig.test.sh records its output.
 runs=(
-  "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test"
+  "TestOneRecord //packages/envoy/internal/dispatch/telemetry:telemetry_containers_one_record_test"
   "TestOneRecordThroughTheListener //packages/envoy/cmd/listener:event_store_containers_test"
-  "TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_test"
+  "TestGithubUseViewsGiveTheHandCount //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test"
 )
 
 # The tests of the two-replica rig, which --replicas 2 runs in place of runs, each with the
