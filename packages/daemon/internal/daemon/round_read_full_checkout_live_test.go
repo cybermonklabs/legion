@@ -24,11 +24,15 @@
 // release could read the pod; the release is switched off as well (idle_minutes: 0), since its
 // read keeps the setting at every commit and a failed one holds the round back an hour.
 //
-// The plan the issue holds from the seed on names the implementer's role alone; version 2, given
-// once the small setting is in force, names implementer-2, a slot the pod was built without, as the
+// The plan the issue holds from the seed on names Legion's own roles alone; version 2, given once
+// the small setting is in force, names implementer-2, a slot the pod was built without, as the
 // automatic-upgrade proof's part 2 does (automatic_upgrade_live_test.go). That drift is of a kind a
 // start waits on, so the daemon opens the round over the pod by itself, and at the round's bound
-// reads the workspace through the implementer's shim while the held turn runs.
+// reads the workspace through the implementer's shim while the held turn runs. Task a carries a
+// tester step after its implementer, and b's implementer-2 a reviewer after it, because a release
+// that holds every implementation task to a step that attests its work refuses a version with none;
+// the tester and the reviewer are slots the pod was built with, so implementer-2 is still the one
+// slot the round opens over.
 //
 // The pod's watchman cannot serve: the pod block mounts a read-only empty directory over the
 // image's /var/run/legion/watchman, so the launcher's watchman cannot make its listener there, every
