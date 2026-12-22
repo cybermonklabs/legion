@@ -28,8 +28,8 @@ go_library(
     ],
 )
 
-# container_test.go's row, which tests the container half itself: it starts a container through
-# the image helper, and runs in testnats_container_test alone.
+# container_test.go's row, which tests the container half itself: it starts a server through the
+# image helper and runs only in testnats_container_test.
 _CONTAINER_TESTS = [
     "TestAnNkeyServerAdmitsItsUserAlone",
 ]
