@@ -13,17 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// StackedMergesOnBase reads the merges into another issue's branch recorded on one base, and its
-// prepared statement's generic plan reads them through the partial index
-// pull_requests_stacked_on_base (migration 20261220204641), with no sequential scan of
-// pull_requests. Of 2,000 rows of LEGION-208 in acme/widgets, 1,500 open on main, 480 merged
-// into main and 20 merged into legion/LEGION-300 as merges into another issue's branch, it answers
-// the 20, by the repository in another case too, and none for main. The control drops the index in
-// a transaction it rolls back: the same plan then scans pull_requests, so the check can see a scan.
-//
-// The fault it catches is a read of the stacked merges that scans pull_requests at each merge into
-// a branch that is not another issue's, or a query whose state is a parameter the partial index's
-// predicate cannot be proved from.
+// StackedMergesInto reads only the merges into another issue's branch recorded on one base.
+// Its generic plan uses the partial index on pull_request_merges. The control drops the index
+// in a transaction it rolls back and requires the same plan to scan the table.
 func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -48,8 +40,8 @@ func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 		put(merged, PullRequestMerged, "main", false)
 		put(stacked, PullRequestMerged, stackedBase, true)
 	})
-	if _, err := st.Pool().Exec(ctx, "analyze pull_requests"); err != nil {
-		t.Fatalf("analyze pull_requests: %v", err)
+	if _, err := st.Pool().Exec(ctx, "analyze pull_request_merges"); err != nil {
+		t.Fatalf("analyze pull_request_merges: %v", err)
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -57,14 +49,14 @@ func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 			repo, base string
 			want       int
 		}{{"acme/widgets", stackedBase, stacked}, {"Acme/Widgets", stackedBase, stacked}, {"acme/widgets", "main", 0}} {
-			got, err := records.StackedMergesOnBase(ctx, tx, c.repo, c.base)
+			got, err := records.StackedMergesInto(ctx, tx, []string{c.repo}, c.base)
 			must(t, err)
 			if len(got) != c.want {
-				t.Errorf("StackedMergesOnBase(%s, %s) = %d rows, want %d", c.repo, c.base, len(got), c.want)
+				t.Errorf("StackedMergesInto(%s, %s) = %d rows, want %d", c.repo, c.base, len(got), c.want)
 			}
 			for _, pr := range got {
-				if pr.State != PullRequestMerged || !pr.MergedIntoIssueBase || pr.Base != c.base {
-					t.Errorf("StackedMergesOnBase(%s, %s) answers %+v, want only merges into another issue's branch on %s", c.repo, c.base, pr, c.base)
+				if !pr.MergedIntoIssueBase || pr.Base != c.base {
+					t.Errorf("StackedMergesInto(%s, %s) answers %+v, want only merges into another issue's branch on %s", c.repo, c.base, pr, c.base)
 				}
 			}
 		}
@@ -76,43 +68,43 @@ func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
 	explain := func(tx pgx.Tx) []byte {
 		t.Helper()
 		for _, sql := range []string{"set local plan_cache_mode = force_generic_plan",
-			"prepare stacked_merges_on_base (text, text) as " + stackedMergesOnBaseSQL} {
+			"prepare stacked_merges_into (text[], text) as " + stackedMergesIntoSQL} {
 			if _, err := tx.Exec(ctx, sql); err != nil {
 				t.Fatalf("%s: %v", sql, err)
 			}
 		}
 		var raw []byte
-		if err := tx.QueryRow(ctx, "explain (format json) execute stacked_merges_on_base ('acme/widgets', 'legion/LEGION-300')").Scan(&raw); err != nil {
-			t.Fatalf("explain the generic plan of StackedMergesOnBase: %v", err)
+		if err := tx.QueryRow(ctx, "explain (format json) execute stacked_merges_into (array['acme/widgets'], 'legion/LEGION-300')").Scan(&raw); err != nil {
+			t.Fatalf("explain the generic plan of StackedMergesInto: %v", err)
 		}
-		if _, err := tx.Exec(ctx, "deallocate stacked_merges_on_base"); err != nil {
-			t.Fatalf("deallocate the prepared StackedMergesOnBase: %v", err)
+		if _, err := tx.Exec(ctx, "deallocate stacked_merges_into"); err != nil {
+			t.Fatalf("deallocate the prepared StackedMergesInto: %v", err)
 		}
 		return raw
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		plan := pgplan.OnePlan(t, explain(tx))
-		if seq := pgplan.SeqScans(t, plan, "pull_requests"); len(seq) != 0 {
-			t.Errorf("the generic plan of StackedMergesOnBase scans pull_requests:\n%s", pgplan.Outline(t, plan))
+		if seq := pgplan.SeqScans(t, plan, "pull_request_merges"); len(seq) != 0 {
+			t.Errorf("the generic plan of StackedMergesInto scans pull_request_merges:\n%s", pgplan.Outline(t, plan))
 		}
 		indexed := false
-		for _, scan := range pgplan.IndexScans(t, plan, "pull_requests") {
-			indexed = indexed || scan.Index == "pull_requests_stacked_on_base"
+		for _, scan := range pgplan.IndexScans(t, plan, "pull_request_merges") {
+			indexed = indexed || scan.Index == "pull_request_merges_into_branch"
 		}
 		if !indexed {
-			t.Errorf("the generic plan of StackedMergesOnBase reads no pull_requests_stacked_on_base:\n%s", pgplan.Outline(t, plan))
+			t.Errorf("the generic plan of StackedMergesInto reads no pull_request_merges_into_branch:\n%s", pgplan.Outline(t, plan))
 		}
-		t.Logf("the generic plan of StackedMergesOnBase:\n%s", pgplan.Outline(t, plan))
+		t.Logf("the generic plan of StackedMergesInto:\n%s", pgplan.Outline(t, plan))
 	})
 
-	// The control: without the index, the same plan scans pull_requests.
+	// The control: without the index, the same plan scans pull_request_merges.
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "drop index pull_requests_stacked_on_base"); err != nil {
+		if _, err := tx.Exec(ctx, "drop index pull_request_merges_into_branch"); err != nil {
 			return err
 		}
 		plan := pgplan.OnePlan(t, explain(tx))
-		if seq := pgplan.SeqScans(t, plan, "pull_requests"); len(seq) == 0 {
-			t.Errorf("control: without pull_requests_stacked_on_base the plan holds no scan of pull_requests, so the check above could not see one:\n%s",
+		if seq := pgplan.SeqScans(t, plan, "pull_request_merges"); len(seq) == 0 {
+			t.Errorf("control: without pull_request_merges_into_branch the plan holds no scan of pull_request_merges:\n%s",
 				pgplan.Outline(t, plan))
 		}
 		return errRollBack

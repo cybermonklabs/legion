@@ -401,11 +401,15 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
-	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
-	// case, by issue: the stacked merges a merge of base carries on (workflow's
-	// closeOtherTasksCarriedBy).
-	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
+	// PullRequestMergesFrom reads observed merges from branch under any of repos, ignoring case.
+	// The current pull request rows need not still exist.
+	PullRequestMergesFrom(ctx context.Context, tx pgx.Tx, repos []string, branch string) ([]PullRequestMerge, error)
+	// StackedMergesInto reads the observed merges that targeted another issue's base.
+	StackedMergesInto(ctx context.Context, tx pgx.Tx, repos []string, base string) ([]PullRequestMerge, error)
+	// KeepOwnMerge records the entry to verifying at an issue's own recorded merge.
+	KeepOwnMerge(ctx context.Context, tx pgx.Tx, issue, repo string, number int, generation uint64) error
+	// LatestOwnMerge includes takes to the final base, not just stacked takes.
+	LatestOwnMerge(ctx context.Context, tx pgx.Tx, issue string) (*PullRequestMerge, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
 	// It is one query whatever the number of issues, for a caller that must name the pull request

@@ -22,18 +22,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The owning architect's done on a child held with its task stopped, whose own pull request merged,
-// stands the child in verifying, and Dispatch ends at the child's testing once the status writes the
-// daemon queued for it have run, also where an event that moves no status lands on the issue between
-// a write's read and its request, as the upload of the child's close-wait.md that the same move
-// queues can: the write reads the issue again and lands. Dispatch must not be left at the done
-// while the record holds the child in verifying, since the status repair passes over an issue
-// Dispatch shows out of the workflow.
+// The merge of a child held with its task stopped stands the child in verifying (workflow's
+// takeStoppedMerge), and the owning architect's done after it is set back, so Dispatch ends at the
+// child's testing once the status writes the daemon queued for it have run, also where an event
+// that moves no status lands on the issue between a write's read and its request, as the upload of
+// the child's close-wait.md that the same move queues can: the write reads the issue again and
+// lands. Dispatch must not be left at the done while the record holds the child in verifying,
+// since the status repair passes over an issue Dispatch shows out of the workflow.
 //
-// The fault it catches is a set-back no write of which survives a refused request: the move's
-// testing queued as an ordinary status row observed at the done, whose retry after Dispatch's
-// ISSUE_CHANGED finishes unwritten while Dispatch shows a status out of the workflow
-// (statusStillWanted), the case a re-assert's own rule exists for (record.ReassertStatusWrite).
+// The fault it catches is a set-back no write of which survives a refused request: the testing
+// re-asserted over the done, whose retry after Dispatch's ISSUE_CHANGED finishes unwritten while
+// Dispatch shows a status out of the workflow (statusStillWanted), the case a re-assert's own rule
+// exists for (record.ReassertStatusWrite).
 func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -182,6 +182,7 @@ type Facts struct {
 	FollowsRepo           string
 	Told                  []string
 	Unmerged              []record.UnmergedHead
+	Carried               Merge
 }
 
 // FactsOf is f as the judge reads it.
@@ -189,7 +190,7 @@ func FactsOf(f record.CloseFacts) Facts {
 	facts := Facts{Repo: f.Repo, Merge: mergeOf(f.Merge), Entered: TimeOf(f.Entered), EnteredGeneration: f.EnteredGeneration,
 		Beneath: f.Beneath, OpenChildren: f.OpenChildren, PullRequests: f.PullRequests, Generation: f.Generation,
 		ProductionOn: f.ProductionOn, OpenChange: f.OpenChange, FollowsNumber: int64(f.NextChangeFollows),
-		FollowsRepo: f.NextChangeFollowsRepo, Told: f.Told, Unmerged: f.Unmerged}
+		FollowsRepo: f.NextChangeFollowsRepo, Told: f.Told, Unmerged: f.Unmerged, Carried: mergeOf(f.Carried)}
 	for _, m := range f.Merges {
 		facts.Merges = append(facts.Merges, mergeOf(m))
 	}
@@ -467,6 +468,7 @@ func PutFacts(w *leancodec.Writer, f Facts) {
 	w.String(f.FollowsRepo)
 	leancodec.List(w, f.Told, (*leancodec.Writer).String)
 	leancodec.List(w, f.Unmerged, PutUnmergedHead)
+	PutMerge(w, f.Carried)
 }
 
 func PutUnmergedHead(w *leancodec.Writer, u record.UnmergedHead) {
@@ -599,7 +601,7 @@ func GetFacts(r *leancodec.Reader) Facts {
 		PullRequests: leancodec.ReadList(r, GetHeldPullRequest), Read: getOption(r, GetCheckRead),
 		Generation: uint64(r.Int64()), Production: leancodec.ReadList(r, GetProductionCheck), ProductionOn: r.Bool(),
 		Defects: leancodec.ReadList(r, GetDefect), OpenChange: r.Bool(), FollowsNumber: r.Int64(), FollowsRepo: r.String(),
-		Told: leancodec.ReadList(r, (*leancodec.Reader).String), Unmerged: leancodec.ReadList(r, GetUnmergedHead)}
+		Told: leancodec.ReadList(r, (*leancodec.Reader).String), Unmerged: leancodec.ReadList(r, GetUnmergedHead), Carried: GetMerge(r)}
 }
 
 func GetUnmergedHead(r *leancodec.Reader) record.UnmergedHead {
@@ -740,7 +742,7 @@ func MarkFacts(p int64, f Facts) Facts {
 		ProductionOn: leancodec.MarkBool(p+13, f.ProductionOn), Defects: leancodec.MarkList(p+14, f.Defects, MarkDefect),
 		OpenChange: leancodec.MarkBool(p+15, f.OpenChange), FollowsNumber: leancodec.MarkInt64(p+16, f.FollowsNumber),
 		FollowsRepo: leancodec.MarkString(p+17, f.FollowsRepo), Told: markStrings(p+18, f.Told),
-		Unmerged: leancodec.MarkList(p+19, f.Unmerged, MarkUnmergedHead)}
+		Unmerged: leancodec.MarkList(p+19, f.Unmerged, MarkUnmergedHead), Carried: MarkMerge(p+20, f.Carried)}
 }
 
 func MarkUnmergedHead(p int64, u record.UnmergedHead) record.UnmergedHead {

@@ -265,17 +265,21 @@ webhook or a separate read:
   A merged answer ends that reader without a head follow, mergeability fact or review read.
   The merge-queue read and the read of linked pull requests also record merges.
   The task's start and handoff reads apply a close without merging as its webhook would.
-  A merge into another Legion issue's branch closes nothing and tells the architect above a
-  child, or the root's own architect, `pr-merged-into-base`. Such a branch is a non-default
+  A root's merge into another Legion issue's branch closes nothing and tells the root's own
+  architect `pr-merged-into-base`. A child's merge there is its own merge: it moves the child to
+  `verifying` as a merge into any other branch does, below, its close also waiting for a later merge
+  that carries it on, which the read of its checks proves by GitHub's comparisons, and it tells the
+  architect above the child `pr-merged-into-base`. Such a branch is a non-default
   branch that the daemon records as the head of another Legion issue's pull request in the same
   project and repository, or whose name is another issue's Legion branch (`legion/<KEY>`, a
   task's branch of it, or the join branch of either), whether or not that issue has a pull
   request yet, and whether or not this daemon's project holds that issue. A change merged into
   another issue's join branch, directly or through another base, does not reach its task's branch
   on its own: nothing Legion records merges the join into that branch again unless the task's join
-  row runs again (a retry, a repair or a later join). Legion opens no production check, records no
-  wait and closes no other task's pull request for this path, including when such a run carries
-  the change on. The notice names the pull request that merged into the join branch. A merge into
+  row runs again (a retry, a repair or a later join). By the merges' times Legion opens no
+  production check, records no wait and closes no other task's pull request for this path; a
+  child's read can still prove it once such a run carried the change on. The notice names the pull
+  request that merged into the join branch. A merge into
   any other branch moves an issue waiting on it in `merging` to `verifying` once no other pull
   request of the issue holds its close, where its close waits for its checks and for the issues
   beneath it ([the close](/legion/legion/concepts/#the-close)), and tells the architect

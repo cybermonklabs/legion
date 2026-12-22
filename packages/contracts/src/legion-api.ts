@@ -1000,7 +1000,8 @@ const legionCloseWaitIssue = z.object({
 
 /** One pull request of the issue's set that holds its close (`closeWait.pullRequests`, entry
  * 20261204221307 (pull-requests)): its repository and number as the issue's link names them, why it
- * holds the close (`open`, `unread`, `unserved` or `unreadable`) and since when. */
+ * holds the close (`open`, `unread`, `unserved`, `unreadable`, or `uncarried`: a child's own merge
+ * into another issue's branch that no read proved a later merge carries on) and since when. */
 const legionCloseWaitPullRequest = z.object({
   repo: z.string().optional(),
   number: z.number().int().positive().optional(),

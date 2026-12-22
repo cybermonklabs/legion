@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -119,11 +120,11 @@ type moveStart struct {
 //     the hold that tells it to wait for the merge.
 //   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
-//     for nothing. A merge into another issue's branch takes nothing, and the issue stays in
-//     merging until a person for a root, or a person or its architect for a child, writes done and
-//     ends the standing step. The issues beneath the issue are a term of what its close waits for
-//     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
-//     its close wait names them (enterVerifying).
+//     for nothing. A root's merge into another issue's branch takes nothing, and the root stays in
+//     merging until a person writes done and ends the standing step; a child's is taken, and its
+//     close waits for a merge that carries it to the default branch. The issues beneath the issue
+//     are a term of what its close waits for (record.CloseFacts.Beneath), so the issue waits for
+//     them in verifying, and the document of its close wait names them (enterVerifying).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {
@@ -150,7 +151,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	standing := record.MergedInMerging(pr, move.into)
 	linkHolds := false
-	if mergeClosesAtMove(pr, move.into) {
+	if mergeClosesAtMove(issue, pr, move.into) {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
@@ -193,23 +194,33 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !mergeClosesAtMove(pr, move.into) {
+	if !mergeClosesAtMove(issue, pr, move.into) {
 		return nil
 	}
 	_, err = e.closeMerged(ctx, tx, s, pr, nil)
 	return err
 }
 
-// mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
-// no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
-// (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
-// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
-// boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
-// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
-// says the merger merges beside it only where a merger starts.
-func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
+// mergeClosesAtMove is whether a move into into takes the merge of issue on pr, its pull request
+// row, nil for none: pr merged before the move into merging (record.MergedInMerging), where its
+// merge takes (ownMergeTakes). The move takes it (closeMerged): the issue waits in verifying for its
+// close, or closes where its close waits for nothing. A root's merge into another issue's branch
+// takes nothing, at the move as at the merge (merged) and the boot's sweep (sweepMerged): the root
+// stays in merging. It is the statement that the move's take (startMove) and the task of the retro
+// beside the merge (handRetroTask) read, so that the task says the merger merges beside it only
+// where a merger starts.
+func mergeClosesAtMove(issue record.Issue, pr *record.PullRequest, into phase.Phase) bool {
+	return record.MergedInMerging(pr, into) && ownMergeTakes(issue, pr)
+}
+
+// ownMergeTakes says whether pr, the merged own pull request of issue's task that merges, ends that
+// task and stands issue in verifying at that merge, by the workflow core's rule
+// (coreworkflow.OwnMergeTakes): a merge to the issue's base, and a child's merge into another
+// issue's branch, whose close then waits for a merge out of other issues' branches that carries it
+// on (record.PullRequestHoldUncarried). A root's merge into another issue's branch is no merge of
+// its own.
+func ownMergeTakes(issue record.Issue, pr *record.PullRequest) bool {
+	return pr != nil && coreworkflow.OwnMergeTakes(!claim.IsTreeRoot(issue.Key, issue.Tree), pr.State == record.PullRequestMerged, pr.MergedIntoIssueBase)
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue

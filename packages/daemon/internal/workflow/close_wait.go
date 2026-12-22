@@ -22,8 +22,9 @@ import (
 // judged (record.CloseFacts), its answer (record.CloseWaitOf), the newest read's answer where it
 // decodes, the production checks of the generation less each replaced assessment (assessed), which
 // the stored wait names and the opening of a check reads, the issue's tree as the reading found it,
-// which the stored wait names the items beneath by, and the links of its set that hold the close
-// (setHolds), which the architect is told of once (tellHolds).
+// which the stored wait names the items beneath by, the links of its set that hold the close
+// (setHolds), which the architect is told of once (tellHolds), and a child's own merge into
+// another issue's branch with what carries it on (carry).
 type closeView struct {
 	facts    record.CloseFacts
 	wait     record.CloseWait
@@ -31,6 +32,19 @@ type closeView struct {
 	assessed []record.ProductionCheck
 	members  []record.Issue
 	holds    []heldLink
+	carry    stackedCarry
+}
+
+// stackedCarry holds the child's own stacked merge and the proof that carries it, if any.
+type stackedCarry struct {
+	own   *record.WaitMerge
+	proof *record.WaitCarried
+}
+
+// uncarried says whether c's merge still waits for a read that proves its carrier, which holds the
+// close (record.PullRequestHoldUncarried).
+func (c stackedCarry) uncarried() bool {
+	return c.own != nil && c.proof == nil
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -52,7 +66,9 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // row. The pull requests of the issue's set that hold its close are setHolds' own, so a link added
 // while the issue waits in verifying holds its close there as it held the move into verifying
 // (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
-// where none holds. The production term reads every check of the generation and leaves out
+// where none holds. A child's own merge into another issue's branch holds it too while no read
+// proved its carrier, and the carrier a read proved is the merge the production term reads
+// (stackedCarryOf). The production term reads every check of the generation and leaves out
 // replaced assessments in the judge. The unmerged heads come from the newest read that counts; a
 // stale read cannot start a change.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) (closeView, error) {
@@ -104,8 +120,66 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
+	carry, err := stackedCarryOf(ctx, tx, e.store, issue, stored, view.answer)
+	if err != nil {
+		return closeView{}, err
+	}
+	view.carry = carry
+	if carry.proof != nil {
+		view.facts.Carried = carry.proof.Merge()
+	}
+	if carry.uncarried() {
+		view.facts.PullRequests = append(view.facts.PullRequests,
+			record.HeldPullRequest{Repo: carry.own.Repo, Number: carry.own.Number, Hold: record.PullRequestHoldUncarried})
+	}
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
+}
+
+// stackedCarryOf reads the own merge independently of the current snapshot, which a later
+// linked merge can replace. The durable own take outlives a generation clear, and the proof
+// outlives the carrier's live row.
+func stackedCarryOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored record.StoredWait, answer *record.CheckReadAnswer) (stackedCarry, error) {
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return stackedCarry{}, nil
+	}
+	row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
+		return stackedCarry{}, err
+	}
+	var own record.WaitMerge
+	if row != nil && row.Issue == issue.Key && ownMergeTakes(issue, row) {
+		if !row.MergedIntoIssueBase {
+			return stackedCarry{}, nil
+		}
+		own = record.WaitMerge(row.MergeSnapshot())
+	} else {
+		kept, err := records.LatestOwnMerge(ctx, tx, issue.Key)
+		if err != nil || kept == nil || !kept.MergedIntoIssueBase {
+			return stackedCarry{}, err
+		}
+		own = record.WaitMerge(kept.Merge)
+	}
+	carry := stackedCarry{own: &own}
+	if kept := stored.Carried; kept != nil && kept.Carries(own.SHA) {
+		carry.proof = kept
+	} else if answer != nil && answer.Carried != nil && answer.Carried.Carries(own.SHA) {
+		carry.proof = answer.Carried
+	}
+	return carry, nil
+}
+
+// StackedMergeToProve is the child's own stacked merge, if it still needs a GitHub comparison.
+func StackedMergeToProve(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) (*record.WaitMerge, error) {
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		return nil, err
+	}
+	carry, err := stackedCarryOf(ctx, tx, records, issue, stored, nil)
+	if err != nil || !carry.uncarried() {
+		return nil, err
+	}
+	return carry.own, nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -186,12 +260,22 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // same rule: the change's end sets it, and it stays until an uploaded version has said it
 // (record.Store.ClearWaitShown), so a write of the wait between the end and that upload loses no
 // end of a change from the document.
+//
+// Carried keeps the proof for the issue's own stacked merge, even if the carrier's live row clears.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
 		Withdrawn: slices.Clone(old.Withdrawn)}
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
+	}
+	if proof := view.carry.proof; proof != nil {
+		stored.Carried = proof
+		if proof.Since.IsZero() {
+			kept := *proof
+			kept.Since = now
+			stored.Carried = &kept
+		}
 	}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
@@ -889,32 +973,42 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 	if checkHeldBack(view.wait) || len(changeReasons(issue, view)) > 0 || failed || view.facts.OpenChange {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, issue, view.assessed)
+	return e.openChecksInVerifying(ctx, tx, issue, view)
 }
 
 // openChecksInVerifying opens, for issue, which waits in verifying, the production check of each
-// merge of its run that no check of checks, its generation's, stands for (checkStands, openCheck):
-// in verifying, only a check the close's production term counts, of the issue's generation and
-// merge (record.ProductionCheck.CountsFor), since the opening and the term read one rule, or the
-// close would wait for an opening that nothing makes. The merges are its merge snapshot
-// (Issue.Merge), whose check the term waits for, and each other merge its record admits as its
-// run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a linked one
-// included, has a check of its own and none replaces another. A merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
-// reaches the default branch only through a later merge, which the leave follows
-// (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
-// pull request (endChange) open the checks of an issue in verifying here. No check opens here while
-// this process's boot has still to take the links of the running issues (awaitsBoot): until then
-// the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
-// set (checkHeldBack) cannot name an open pull request of such a link, and a check opened then
-// would open while that pull request holds the close. The boot's sweep asks a read of each issue in
-// verifying (judgeEachOnChecks), and that read opens the checks (openCheckAtRead).
-func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) error {
+// merge of its run that no check of view's assessed checks, its generation's, stands for
+// (checkStands, openCheck): in verifying, only a check the close's production term counts, of the
+// issue's generation and merge (record.ProductionCheck.CountsFor), since the opening and the term
+// read one rule, or the close would wait for an opening that nothing makes. The merges are its
+// merge snapshot (Issue.Merge), whose check the term waits for, and each other merge its record
+// admits as its run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a
+// linked one included, has a check of its own and none replaces another. A merge into another
+// issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change reaches the
+// default branch only through a later merge. For a child's own such merge that is the carrier a
+// read proved (view's stackedCarry), which opens here; a person's close before that follows the
+// recorded merges (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a
+// next change with no pull request (endChange) open the checks of an issue in verifying here. No
+// check opens here while this process's boot has still to take the links of the running issues
+// (awaitsBoot): until then the store lacks each link Dispatch gained while no daemon of this
+// release ran, so the hold of the set (checkHeldBack) cannot name an open pull request of such a
+// link, and a check opened then would open while that pull request holds the close. The boot's
+// sweep asks a read of each issue in verifying (judgeEachOnChecks), and that read opens the checks
+// (openCheckAtRead).
+func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {
 	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
 	if err != nil {
 		return err
 	}
-	merges := []record.Merge{issue.Merge}
+	checks := view.assessed
+	own := view.carry.own
+	var merges []record.Merge
+	if carried := view.facts.Carried; carried.Merged() {
+		merges = append(merges, carried)
+	}
+	if own == nil || !e.snapshotNames(issue, own.Repo, own.Number) {
+		merges = append(merges, issue.Merge)
+	}
 	for _, pr := range runs {
 		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
 			merges = append(merges, e.mergeOf(issue, *pr))
@@ -1132,14 +1226,24 @@ func (e *Engine) reassessAfterResult(ctx context.Context, tx pgx.Tx, issue recor
 	return e.startLook(ctx, tx, issue, check, wakeResult, fact.Check+", recorded after the production assessment closed", true)
 }
 
-func (e *Engine) newestReadChecks(ctx context.Context, tx pgx.Tx, issue string) ([]dispatch.CheckBlock, error) {
+// newestAnswer is the answer of issue's newest read of its checks where that read answered and its
+// answer decodes, nil otherwise.
+func (e *Engine) newestAnswer(ctx context.Context, tx pgx.Tx, issue string) (*record.CheckReadAnswer, error) {
 	read, err := e.store.NewestCheckRead(ctx, tx, issue)
-	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {
+	if err != nil || read == nil || read.Failure != "" {
 		return nil, err
 	}
-	var answer record.CheckReadAnswer
-	if json.Unmarshal(read.Answer, &answer) != nil {
+	answer, ok := record.DecodeCheckAnswer(read.Answer)
+	if !ok {
 		return nil, nil
+	}
+	return &answer, nil
+}
+
+func (e *Engine) newestReadChecks(ctx context.Context, tx pgx.Tx, issue string) ([]dispatch.CheckBlock, error) {
+	answer, err := e.newestAnswer(ctx, tx, issue)
+	if err != nil || answer == nil {
+		return nil, err
 	}
 	return answer.Results.Checks, nil
 }
@@ -1439,9 +1543,8 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 	return e.writeWait(ctx, tx, issue, old, stored)
 }
 
-// writeWait writes the stored wait where its JSON changed. Only a change of the terms
-// close-wait.md renders queues its row: a change of Failed or of VerificationArtifactID alone
-// writes no version.
+// writeWait stores changed wait data and queues a close-wait.md version only for a rendered change.
+// Read markers and carrier proof are not rendered.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {
@@ -1453,6 +1556,7 @@ func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, o
 	}
 	old.Failed, stored.Failed = nil, nil
 	old.VerificationArtifactID, stored.VerificationArtifactID = "", ""
+	old.Carried, stored.Carried = nil, nil
 	if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
 		return err
 	}
@@ -1478,7 +1582,9 @@ func sameStoredWait(a, b record.StoredWait) (bool, json.RawMessage, error) {
 // merge (Unread), and each check Dispatch answers unknown because it could not place a result or
 // could not make the read (not_placed, read_failed). Such a check at a basis that counts is listed
 // whether that basis is the recorded merge or a later one (record.CloseFacts.AfterMergeBasis), so
-// each is read again alike. The earliest of their since sets the backoff (closeReadAgain).
+// each is read again alike. So is a pull request of the set that holds the close as uncarried
+// (record.PullRequestHoldUncarried): only a read proves its carrier, and a carrier's merge event can
+// be lost. The earliest of their since sets the backoff (closeReadAgain).
 // storeWait asks it for the close of an issue in verifying and for an open next change
 // (judgeOpenChange), which ends with no pull request only at a fresh read.
 // A failed read, or no read, answers false: the outbox retries the failed read's own row, its wait
@@ -1501,6 +1607,11 @@ func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) 
 	for _, check := range stored.Checks {
 		if check.Answer == dispatch.PassStandsUnknown && (check.Reason == dispatch.PassStandsReasonNotPlaced || check.Reason == dispatch.PassStandsReasonReadFailed) {
 			take(check.Since)
+		}
+	}
+	for _, held := range stored.PullRequests {
+		if held.Hold == record.PullRequestHoldUncarried {
+			take(held.Since)
 		}
 	}
 	return since, found
@@ -1979,20 +2090,14 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
-// again keeps the snapshot of an earlier generation's merge (Issue.Merge). A generation clear
-// deletes ended rows except those whose end was written while the issue worked in another
-// repository (record's notOpen), which cannot supply the issue's own merge. A tree clear also
-// keeps the own pull request of a member standing at its merge (record.Postgres.keptAtMerge): the
-// member keeps its generation. The row's merge counts by the leave's rule of the issue's own merge
-// (ownMergeOfRun), which counts the merge of the own pull request of a task standing at its merge
-// whatever its date. A merged own row a release before this one wrote counts by it too: migration
-// 20261204192929 set merged_as_own on every merged row not into another issue's branch. Where the
-// rule does not count the row, it counts only if the record still holds the merged row named by
-// its snapshot (heldSnapshotMerge). A row whose merge was into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue.
+// again keeps the snapshot of an earlier generation's merge (Issue.Merge). A tree clear may keep
+// the own pull request of a member standing at its merge (record.Postgres.keptAtMerge), whose
+// generation stays the same. The row counts by the leave's rule (ownMergeOfRun) or when the issue
+// still names a held merged row as its snapshot (heldSnapshotMerge). Neither counts a merge the
+// issue does not take: a child's own stacked merge counts, and a root's does not (ownMergeTakes).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !record.IssueMerged(row) {
+	if err != nil || !ownMergeTakes(issue, row) {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
@@ -2005,16 +2110,13 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
-// The set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at
-// the status the issue holds once its move is judged: the move's own where the move was made, and
-// its status before the write otherwise. It is queued after the move, so where the move was made the
-// move's own write, which observes the done Dispatch shows (stoppedMergeVerifies), runs first and
-// the re-assert finds Dispatch at its status. That ordinary write finishes unwritten where Dispatch
-// refuses it ISSUE_CHANGED for an event that moves no status, such as the upload of close-wait.md
-// the move queues, since the done it then reads again is out of the workflow (statusStillWanted);
-// the re-assert's own rule writes over that done (setBackOwed). A moved child takes no set-back at
-// the status of its hold: the outbox would land that todo before the move's testing, and its echo
-// would read as the child set back to todo, which runs it again (ReenterChild).
+// setBackAndJudge sets back fact, a status out of the workflow on issue, whose merged work's close
+// waits (closeWaitDoor), tells the writer so, and judges the close, which its checks decide. The
+// set-back is the daemon's status re-asserted over the write (record.ReassertStatusWrite), at the
+// status the issue holds. A done moves no issue into verifying: a merge does (closeMerged), the
+// merge of a child held with its task stopped included (takeStoppedMerge), so no actor writes done
+// on merged work. A child still held there, whose merge the daemon could not take yet, is told so,
+// since nothing reads the checks of a held child and it has no close-wait.md.
 func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -2033,130 +2135,20 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	case fact.ActorSession == "":
 		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
 	}
-	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
-	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
-		owns := false
-		if held {
-			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
-				return err
-			}
-		}
-		if !owns {
-			closes = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
-		} else {
-			moved, stays, err := e.stoppedMergeVerifies(ctx, tx, *issue)
-			if err != nil {
-				return err
-			}
-			if moved != nil {
-				setBack = moved.Status
-			} else {
-				closes = fmt.Sprintf(" Its pull request merged, but it stays held with its task stopped: %s. Write done on it again once that has changed, or a person closes it.", stays)
-			}
-		}
+	closes := " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
+	if stoppedChild(*issue) {
+		closes = " Its pull request merged while it stays held with its task stopped, and a status write moves nothing: the daemon told its architect what holds its merge from standing it in verifying, where its checks close it, or a person closes it."
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
+	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: the daemon re-asserts its status over a status out of the workflow on an issue whose close waits", "issue", issue.Key,
-		"session", fact.ActorSession, "requester", fact.Requester, "wrote", fact.Status, "status", setBack)
+		"session", fact.ActorSession, "requester", fact.Requester, "wrote", fact.Status, "status", issue.Status)
 	if err := e.notice(ctx, tx, told, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: set + closes}); err != nil {
 		return err
 	}
-	// The copy in hand of a held child judges nothing (judgeCloseNoting): one the move stood in
-	// verifying queued the read of its checks at its entry (waitEntered).
+	// A held child's copy judges nothing (judgeCloseNoting).
 	return e.judgeClose(ctx, tx, *issue)
-}
-
-// stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
-// work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
-// merge is the merged pull request of the task of its plan that merges, the one that task's run
-// names (record.Store.MergeRunPullRequestRow), as the boot's sweep reads it (sweepMerged), and
-// closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
-// wherever its stop left it. So the task is done at its merge, and the child waits in verifying
-// with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done, left, or stand as
-// merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
-// its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
-// observes the done Dispatch shows, so it is the done's set-back (setBackAndJudge).
-//
-// A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
-// request of its own, and the take ends the change at it, marking merged the reasons it carries
-// (changeMerged), as a next change's merge in merging does. The clear that started the change
-// deleted every pull request row that was not open (record.Store.ClearChangeGeneration), but the
-// merge the change follows can come back after it (followedMerge): that row, like none, is no merge
-// of the change, so the child stays held.
-//
-// It answers the child's record as the move left it once the child stands in verifying, and
-// otherwise why it stays held: its next change has merged no pull request of its own, the record
-// holds no merged pull request of that task, another task of its plan is neither done nor stands as
-// merged (inputDone), this process's boot has still to take the links of the running issues
-// (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
-// each). All but the last write nothing.
-func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, "", err
-	}
-	if record.OnNextChange(issue) && (!record.IssueMerged(pr) || e.followedMerge(issue, pr)) {
-		return nil, "its next change has merged no pull request of its own", nil
-	}
-	if !record.IssueMerged(pr) {
-		return nil, "the record holds no merged pull request of the task of its plan that merges", nil
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
-	if err != nil {
-		return nil, "", err
-	}
-	if s.plan != nil {
-		var open []string
-		for _, task := range s.plan.Tasks {
-			if task.Task == s.walk.Task || task.State == record.TaskLeft {
-				continue
-			}
-			done, err := e.inputDone(ctx, tx, issue, s.plan, task)
-			if err != nil {
-				return nil, "", err
-			}
-			if !done {
-				open = append(open, task.Task)
-			}
-		}
-		if len(open) > 0 {
-			return nil, fmt.Sprintf("its plan holds tasks that are not done: %s", strings.Join(open, ", ")), nil
-		}
-	}
-	merge, ok := s.walk.PlaceOf(phase.Merging)
-	if !ok {
-		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: its task %s walks no merge", issue.Key, prName(pr.Repo, pr.Number), s.walk.Task)
-	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	if err != nil {
-		return nil, "", err
-	}
-	if waits {
-		return nil, "this daemon's boot has still to take the links of the running issues", nil
-	}
-	// The copy shows the status Dispatch shows, the done its architect wrote, where the record keeps
-	// its own (keepStatus), so the status write of the move observes that done and lands over it.
-	s.walk.Place, s.issue.Status = merge, issue.DispatchStatus
-	holds, err := e.takeMerge(ctx, tx, s, pr, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	if len(holds) > 0 {
-		return nil, "pull requests of its set hold its close", nil
-	}
-	moved, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, "", err
-	}
-	if moved == nil || moved.Phase != phase.Verifying {
-		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
-	}
-	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
-		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", issue.Hold.From)
-	return moved, "", nil
 }
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)

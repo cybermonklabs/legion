@@ -567,7 +567,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
-	if step.Phase == Merging && t.PullState == PullRequestMerged && t.PullMergedIntoIssueBase {
+	if step.Phase == Merging && t.PullState == PullRequestMerged && !ownMergeTakes(st.s, t) {
 		st.tellEnded(ended)
 		return
 	}
@@ -580,7 +580,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
-	if step.Phase == Merging && onMainByOwnPullRequest(t) {
+	if step.Phase == Merging && ownMergeTakes(st.s, t) {
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: t.PullRepo, Number: t.PullNumber}})
 	}
 }
@@ -640,24 +640,43 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 }
 
 // takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
-// mergeClosesAtMove): t's own pull request merged to main (onMainByOwnPullRequest), so the merge
-// taken is t's own, never that of the pull request the loader gives the state for the event's task,
-// and no link of the issue's set holds its close (CloseHeld), where the engine starts the merger and
-// the issue waits in merging. A merge into another issue's branch starts no merger and takes nothing
-// (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+// mergeClosesAtMove): t's own pull request merged where its merge takes (OwnMergeTakes), so the
+// merge taken is t's own, never that of the pull request the loader gives the state for the event's
+// task, and no link of the issue's set holds its close (CloseHeld), where the engine starts the
+// merger and the issue waits in merging. A root's merge into another issue's branch starts no merger
+// and takes nothing (the engine's startStandingStep): the task stands at its merge, as enter leaves
+// it.
 func takesMergeAtMove(s State, t Task) bool {
-	return onMainByOwnPullRequest(t) && !s.CloseHeld
+	return ownMergeTakes(s, t) && !s.CloseHeld
+}
+
+// ownMergeTakes is OwnMergeTakes of t's own pull request, in s, whose issue is a child where it is
+// not its tree's root.
+func ownMergeTakes(s State, t Task) bool {
+	return OwnMergeTakes(s.Issue != s.Tree, t.PullState == PullRequestMerged, t.PullMergedIntoIssueBase)
+}
+
+// OwnMergeTakes says whether the merge of a task's own pull request ends that task and stands its
+// issue in verifying at that merge (R22: a merge ends a task and not the issue). A merge to the
+// issue's base takes. A merge into another issue's branch (intoIssueBase) takes for a child, whose
+// close then waits for a merge out of other issues' branches that carries it on (R28; the close's
+// hold record.PullRequestHoldUncarried), so no actor writes done on its merged work; for a tree's root
+// it is no merge of its own, and a person closes the root. The engine's take of a merge
+// (mergeClosesAtMove, merged, the boot's sweep, a stopped child's merge) reads this rule, as
+// takesMergeAtMove does.
+func OwnMergeTakes(child, merged, intoIssueBase bool) bool {
+	return merged && (!intoIssueBase || child)
 }
 
 // takesMergeNow says whether the move into t's merge takes a merge already made (takeMerge): the
-// task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
-// while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
-// passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
-// LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not bound to
-// yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and a
-// replacement's is taken once its reset's stale steps passed (resetForReplacement).
+// task's own pull request merged where its merge takes and no close is held (takesMergeAtMove). Since
+// S3 it waits while a stale step of t still has to pass again (t.Reruns): the merge holds until every
+// owed rerun passed (A8; R24's "in order, so that no step starts before the steps before it passed
+// again"; LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not
+// bound to yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and
+// a replacement's is taken once its reset's stale steps passed (resetForReplacement).
 func takesMergeNow(s State, t Task) bool {
-	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(t)
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(s, t)
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:

@@ -513,8 +513,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
 // it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
-// owning architect's done (stoppedMergeVerifies).
+// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's take of its
+// merge where its task stands (takeStoppedMerge).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
@@ -685,7 +685,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
+	return e.openChecksInVerifying(ctx, tx, ended, after)
 }
 
 // changeMerged ends the issue's open next change at its merge and records the receipt on the
@@ -724,6 +724,11 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
+	if ownMergeTakes(issue, pr) {
+		if err := e.store.KeepOwnMerge(ctx, tx, issue.Key, pr.Repo, pr.Number, issue.Generation); err != nil {
+			return nil, err
+		}
+	}
 	at := issue.Merge.MergedAt
 	if at.IsZero() {
 		at = now

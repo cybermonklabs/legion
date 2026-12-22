@@ -1357,7 +1357,8 @@ type CloseWaitIssueView struct {
 
 // CloseWaitPullRequestView is a pull request of the issue's set that holds its close: its
 // repository and number, as the issue's link names them, why it holds the close (`open`, `unread`,
-// `unserved` or `unreadable`, record.PullRequestHold) and since when (record.WaitPullRequest).
+// `unserved`, `unreadable` or `uncarried`, record.PullRequestHold) and since when
+// (record.WaitPullRequest).
 type CloseWaitPullRequestView struct {
 	Repo   string    `json:"repo"`
 	Number int       `json:"number"`

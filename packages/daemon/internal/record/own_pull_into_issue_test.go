@@ -2,9 +2,9 @@ package record
 
 import "testing"
 
-// An into-issue merge (MergedIntoIssueBase) is not a merge of the task: MergedAsOwn is false and
-// followsMerge skips it, so ownPullRequest picks a newer open pull request of the task's branch to
-// its base over the merged one. After a merge to main (with or without MergedAsOwn), #42 stays own.
+// A root's merge into another issue's branch does not end its task. With MergedAsOwn false,
+// ownPullRequest picks a newer open pull request of the task's branch to its base. A merge
+// to main stays own, with or without MergedAsOwn.
 func TestAnIntoIssueMergeLeavesTheOwnPlaceToANewPullRequest(t *testing.T) {
 	t.Parallel()
 	rowOf := func(number int, state PullRequestState, base string, intoIssue, asOwn bool) pullRequestRow {

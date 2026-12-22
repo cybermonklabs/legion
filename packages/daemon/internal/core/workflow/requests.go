@@ -256,7 +256,7 @@ func backwardWorker(s State, t Task, role string) string {
 // backwardGuard is the guard of a move back of the task at ti to target, two the two nearest earlier
 // places that run as step where to is step and is no one place, in the engine's order: a target
 // named; two earlier steps that run as step; an earlier place that serves the move; the requester
-// running the task's step; the task's work not on main; the tree not lingering; a worker's move of
+// running the task's step; work whose own merge does not take and is not on main; the tree not lingering; a worker's move of
 // the entry its role stands on, by the claim that works the step.
 func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backwardJudged {
 	t := taskAtIndex(s.Tasks, ti)
@@ -278,7 +278,7 @@ func backwardGuard(s State, b Backward, ti int, target int64, two []int64) backw
 			owners = theRoles(roles) + "'s"
 		}
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardNotTheRoleWords(stands, s.Issue, owners, b.Role, b.To))
-	case onMain(t):
+	case onMain(t) || ownMergeTakes(s, t):
 		return backwardRefused(409, "BACKWARD_REFUSED", backwardMergedWords(b.Role, s.Issue, b.To))
 	case s.Lingers:
 		return backwardRefused(409, "TREE_LINGERING", backwardLingeringWords(s.Tree, b.Role, b.To, s.Issue))
@@ -505,11 +505,31 @@ func stepWorker(s State, t Task, role string) string {
 }
 
 // retryOwe is the entry t's step of the retry's role stands on, owed again to its worker, with the
-// retry's reason and Fresh.
-func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
+// retry's reason (restartWhy) and Fresh.
+func retryOwe(s State, t Task, step LineStep, r Retry, at core.Time) Owe {
 	run, _ := entryRun(s.Runs, t.ID, t.At, r.Role)
 	return Owe{Claim: stepWorker(s, t, r.Role), Role: r.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		Entry: run.Entry, MovedBack: run.MovedBack, Reason: r.Reason, Fresh: r.Fresh}
+		Entry: run.Entry, MovedBack: run.MovedBack, Reason: restartWhy(s, t.ID, r.Role, r.Reason, at), Fresh: r.Fresh}
+}
+
+// restartWhy is the reason the entry of task's step of role is owed again with, by a retry or after
+// its worker was lost: why, the retry's own reason ("" for a lost worker), and for the reviewer,
+// joined after it, why its review round stands stuck (StuckReason), so the restarted reviewer
+// submits the decision its round lacks rather than reviewing afresh, as the engine's retry of a held
+// round tells it (workflow's retryPhaseAs). The owner was told that reason once, at the round's
+// completion, and is told nothing again.
+func restartWhy(s State, task, role, why string, at core.Time) string {
+	if role != Reviewer {
+		return why
+	}
+	switch stuck := StuckReason(s, task, at); {
+	case stuck == "":
+		return why
+	case why == "":
+		return stuck
+	default:
+		return why + ": " + stuck
+	}
 }
 
 // retryJudge is what the one restart of the worker of a step decides. The role must work the task's
@@ -562,9 +582,9 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 		return restart{kind: restartEnter, ti: ti, fresh: r.Fresh, reason: r.Reason}
 	}
 	if owes(s.Owed, worker, run) {
-		return restart{kind: restartResend, owe: retryOwe(s, t, step, r)}
+		return restart{kind: restartResend, owe: retryOwe(s, t, step, r, at)}
 	}
-	return restart{kind: restartReowe, owe: retryOwe(s, t, step, r)}
+	return restart{kind: restartReowe, owe: retryOwe(s, t, step, r, at)}
 }
 
 // retry is the one restart of a step's worker (retryJudge, restartOut).
@@ -620,7 +640,8 @@ func (st *stepping) keepLost(p *LostWorker) {
 // where its claim's run is the one the step stands on, at a place of that role where the task runs
 // free, and the core owes no task for that entry, the entry is owed again to the claim with its
 // open, so the obligation of a task owed to a desired worker with no running session stands, told
-// to the issue's architect. Each such end is a point the core keeps (State.LostWorkers): once
+// to the issue's architect; a reviewer's entry owed again is told why its round stands stuck, where
+// it does (restartWhy). Each such end is a point the core keeps (State.LostWorkers): once
 // w.Limit of them, this one counted, fall at that claim's run, whenever each fell, the entry is not
 // owed again, and the architect is told that the restarts stopped. A retry, a ready agent or a
 // delivered start clears no point; a new run of the step counts from none. A limit of 0 bounds nothing.
@@ -647,6 +668,7 @@ func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	if w.Limit > 0 && lostAtRun(s, *point)+1 >= w.Limit {
 		return restart{kind: restartStopped, owe: owe, lost: point, limit: w.Limit}
 	}
+	owe.Reason = restartWhy(s, run.Task, w.Role, "", at)
 	return restart{kind: restartReowe, owe: owe, lost: point}
 }
 

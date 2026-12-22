@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
-# The live proof that the owning architect's done on a merged child held with its task stopped
-# stands that child in verifying at its merge, and that nothing else changes. Seven scenarios, each
-# a subtest of its own on a child of its own under one root, in one booted daemon: (a) a child held
-# from admitted for its stopped task, whose own pull request merged, stands in verifying at status
-# testing and generation 1, with its stored wait, in the move its architect's done makes, as GET
-# /legion/v1/state shows; (b) such a child whose one check has a pass then closes on its checks and
-# reaches done, written by the daemon alone; (c) one whose check has no result stays in verifying,
-# and the close-wait.md the daemon uploads names that check; (e) after Dispatch's echo of each
-# status write the daemon posted for such a child it still stands in verifying at generation 1,
-# with no re-entry, and Dispatch shows testing; (g) where Dispatch refuses the first status write
-# the daemon posts for such a child after the done once, 409 ISSUE_CHANGED, as it does where an
-# event that changes no status lands between the write's read and the write, after the daemon's
-# retry and Dispatch's echoes Dispatch shows the child at testing, not done, and it stands in
-# verifying at generation 1, the refusal made; (d) a held child whose pull request merges with no
-# done stays held at its phase, status and generation, and the daemon posts no status for it; and
-# (f) a running child whose pull request merged before it reached merging has its architect's done
-# set back: the daemon writes its earlier status back, and it stays implementing, never in
-# verifying, after Dispatch's echoes too. The whole daemon is booted by the function `legion start`
+# The live proof that the merge of a child held with its task stopped stands that child in
+# verifying at its merge, that no actor's done moves it, and that nothing else changes. Seven
+# scenarios, each a subtest of its own on a child of its own under one root, in one booted daemon:
+# (a) a child held from admitted for its stopped task, whose own pull request merges, stands in
+# verifying at status testing and generation 1, with its stored wait, as GET /legion/v1/state shows,
+# and its architect's done is set back there; (b) such a child whose one check has a pass then closes
+# on its checks and reaches done, written by the daemon alone; (c) one whose check has no result
+# stays in verifying, and the close-wait.md the daemon uploads names that check; (e) after
+# Dispatch's echo of each status write the daemon posted for such a child it still stands in
+# verifying at generation 1, with no re-entry, and Dispatch shows testing; (g) where Dispatch refuses
+# the first status write the daemon posts for such a child after its architect's done once, 409
+# ISSUE_CHANGED, as it does where an event that changes no status lands between the write's read and
+# the write, after the daemon's retry and Dispatch's echoes Dispatch shows the child at testing, not
+# done, and it stands in verifying at generation 1, the refusal made; (d) a held child whose pull
+# request merges with no done stands in verifying at testing and generation 1, with one check
+# still owing, and the daemon posts no done for it; and (f) a running child whose pull request
+# merged before it reached merging has its architect's done set back: the daemon writes its earlier
+# status back, and it stays implementing, never in verifying,
+# after Dispatch's echoes too. The whole daemon is booted by the function `legion start`
 # calls, over a real PostgreSQL and a real nats-server, and driven only through Dispatch's and
 # GitHub's envelopes on the ENVOY_NOTIFICATIONS stream and the daemon's own HTTP routes; every
 # scenario is read back from GET /legion/v1/state and from what the daemon wrote to the Dispatch
@@ -41,15 +42,13 @@
 # Legion pod, in CI and on a devbox alike.
 #
 # Its negative controls run this script, with the same driver, at a pushed scratch commit whose
-# daemon files other than tests are another commit's. At the merge base's daemon code, which sets
-# the done back over a child its merge moved nowhere, (a), (b), (c), (e) and (g) each fail at an
-# assertion of their own, and (d) and (f) pass. At the daemon code whose set-back of the done is
-# queued at the held child's todo ahead of the move into verifying, (e) fails at
-# e-verifying-after-the-echoes: Dispatch's echo of that todo runs the child again at a new
-# generation. At the daemon code whose status write, refused ISSUE_CHANGED and read again at the
-# done it observed, finishes without writing, (g) fails at g-dispatch-shows-testing: Dispatch is
-# left at the done. With a plant that lets the owning architect's done stand on a merged child that
-# is not held with its task stopped, (f) fails at f-set-back. The run around the driver is
+# daemon files other than tests are another commit's. At the merge base's daemon code, whose merge
+# moves a held child nowhere until its owning architect's done, (a), (b), (c), (d), (e) and (g)
+# each fail at an assertion of their own, and (f) passes. At the daemon code whose status write,
+# refused ISSUE_CHANGED and read again at the done it observed, finishes without writing, (g) fails
+# at g-dispatch-shows-testing: Dispatch is left at the done. With a plant that lets the owning
+# architect's done stand on a merged child that is not held with its task stopped, (f) fails at
+# f-set-back. The run around the driver is
 # lib/live-daemon-proof.sh's.
 set -euo pipefail
 

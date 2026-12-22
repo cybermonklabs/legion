@@ -739,8 +739,9 @@
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
-// request merged to main (PullState merged, not PullMergedIntoIssueBase), never the pull request
-// PullRequest holds, and CloseHeld is false (the engine's
+// request merged where its merge takes (OwnMergeTakes: PullState merged, and not
+// PullMergedIntoIssueBase unless the issue is a child, Issue other than Tree), never the pull
+// request PullRequest holds, and CloseHeld is false (the engine's
 // mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
 // engine's closeMerged does through tellHolds): its role's row there loses its completion; no
@@ -748,9 +749,10 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
-// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
-// its completion,
+// merge. A child's merge into another issue's branch so ends its task, and its close waits for a
+// merge out of other issues' branches that carries it on (R28). Where a root's own pull request merged into
+// another issue's branch, a merging place starts no merger and takes nothing (the engine's
+// startStandingStep): the row loses its completion,
 // a task still owed there is mooted, T stands running at its merge with no entry raised and no task
 // owed, and the move's phase-finished notice follows.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the

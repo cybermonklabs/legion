@@ -387,7 +387,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		text = retroAfterCloseTask(stood, at, topic)
 	case plan.linkHolds:
 		text = retroBesideMergeTask(stood, at)
-	case mergeClosesAtMove(pr, phase.Merging):
+	case mergeClosesAtMove(issue, pr, phase.Merging):
 		text = retroMergedTask(stood, at)
 	case record.MergedIntoIssueBranch(pr):
 		topic, err := rootArchitectTopic(issue)
@@ -567,30 +567,25 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 }
 
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
-// pull request already merged, into no other issue's branch, before the move into merging
-// (mergeClosesAtMove): no merger starts, the move takes the merge (closeMerged), so the issue is
-// not closed and waits in verifying until the terms of its close are met (record.CloseWait), and
-// the retro moves the issue nowhere and holds no close.
+// pull request already merged, where its merge takes (mergeClosesAtMove: to its base, or a child's
+// into another issue's branch), before the move into merging: no merger starts, the move takes the
+// merge (closeMerged), so the issue is not closed and waits in verifying until the terms of its
+// close are met (record.CloseWait), and the retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing) string {
 	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase): no merger starts, the issue is
-// not closed and stays in merging until a person writes done, for a root (claim.IsTreeRoot), whose
-// close `close_root` refuses once its phase has started, as otherIssueBaseReason tells its
-// architect, or until a person or its architect writes done, for a child; and the retro moves it
-// nowhere. The issue never reaches a next change, so the retro sends its findings to the tree's
-// root architect on topic (findingsClause).
+// where it is a tree's root whose pull request already merged into another Legion issue's branch
+// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase), which takes no merge of the
+// root (mergeClosesAtMove): no merger starts, the root is not closed and stays in merging until a
+// person writes done, whose close `close_root` refuses once its phase has started, as
+// otherIssueBaseReason tells its architect; and the retro moves it nowhere. The root never reaches
+// a next change, so the retro sends its findings to its architect on topic (findingsClause).
 func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
-	closer := "a person or its architect writes done."
-	if claim.IsTreeRoot(stood.Key, stood.Tree) {
-		closer = "a person writes done: `close_root` refuses it once its phase has started."
-	}
 	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
-		"and it stays in merging until "+closer+" The retro moves the issue nowhere.")
+		"and it stays in merging until a person writes done: `close_root` refuses it once its phase has started. The retro moves the issue nowhere.")
 }
 
 // retroTask is the task of a retro of no phase, after the close of stood's issue or beside its

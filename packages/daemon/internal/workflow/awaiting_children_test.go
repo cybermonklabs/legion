@@ -929,25 +929,32 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 	})
 }
 
-// The children a return names as merged during the wait are those whose own merge the record holds
-// (mergedChildren). A child whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) has no merge of its own, so the held implementing of a
-// parent whose two children merged, one into main and one into another issue's branch, comes back
-// on a task that names the first and its pull request alone. The control is the same two children
-// both merged into main, whose return names both, each with its pull request, in the order the
-// wait recorded them.
-func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesBranch(t *testing.T) {
+// The children a return names as merged during the wait are those whose own merge takes
+// (mergedChildren, ownMergeTakes). A child whose pull request merged into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase) has merged too, since that merge is its own, so the held
+// implementing of a parent whose two children merged, one into main and one into its sibling's
+// branch, comes back on a task that names both, each with its pull request, in the order the wait
+// recorded them, as the control does where both merged into main. A child whose pull request did
+// not merge is named by neither.
+//
+// The fault it catches is a return that reads record.IssueMerged, a merge to the base alone, under
+// which the child whose own merge went into its sibling's branch is left out.
+func TestAReturnFromChildrenNamesAChildWhoseOwnMergeWentIntoAnotherIssuesBranch(t *testing.T) {
 	t.Parallel()
 	const sibling = "LEGION-210"
 	for _, tc := range []struct {
 		name    string
 		stacked bool
+		// closed is a sibling whose pull request closed with no merge.
+		closed bool
 		// named is each name the task holds, in that order, and unnamed each name it holds none of.
 		named, unnamed []string
 	}{
 		{name: "one merged into main and one into another issue's branch", stacked: true,
-			named: []string{cwChild, "sjawhar/legion#43"}, unnamed: []string{sibling, "sjawhar/legion#44"}},
+			named: []string{cwChild, "sjawhar/legion#43", sibling, "sjawhar/legion#44"}},
 		{name: "both merged into main", named: []string{cwChild, "sjawhar/legion#43", sibling, "sjawhar/legion#44"}},
+		{name: "one merged and one closed with no merge", closed: true,
+			named: []string{cwChild, "sjawhar/legion#43"}, unnamed: []string{sibling, "sjawhar/legion#44"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -966,6 +973,9 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 				Branch: "legion/" + sibling, Base: "main", HeadSHA: "head-44", MergeSHA: "merge-44", Failing: []string{}}
 			if tc.stacked {
 				pr.Base, pr.MergedIntoIssueBase = "legion/"+cwChild, true
+			}
+			if tc.closed {
+				pr.State, pr.MergeSHA = record.PullRequestClosed, ""
 			}
 			seedPR(t, pool, pr)
 

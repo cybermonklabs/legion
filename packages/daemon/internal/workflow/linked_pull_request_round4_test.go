@@ -15,20 +15,19 @@ import (
 )
 
 // The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
-// TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
-// linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
-// task's own: the merge of the task's own pull request is the task's merge, linked or not, as
+// another issue's open pull request is the child's merge, as it is without the link
+// (TestAChildsMergeIntoAStackedBaseWaitsForItsCarrier): the child waits in verifying, and the
+// architect is told that the merge is the child's and to write no status. The rule of a linked pull
+// request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the task's own: the
+// merge of the task's own pull request is the task's merge, linked or not, as
 // TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge's "a merge of the task's own pull request the
 // issue links" closes the issue at it.
 //
 // The fault it catches: a merge handler that takes every linked pull request merged into another
 // issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
-// alone), under which the architect is told that the close "is judged again" and the prompt tells
-// it to end nothing by hand, the judge closes nothing (closeAwaitingMerge returns on
-// MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
-func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
+// alone), under which the architect is told that the close "is judged again" and the child is not
+// taken into verifying at its own merge.
+func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsTheChildsMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	const repo, base = "acme/widgets", "legion/ACME-0"
@@ -59,13 +58,14 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 
 	apply("github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: base,
 		MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)})
-	if got := storedIssue(t, pool, child); got.Phase != phase.Merging || got.Status != "retro" {
-		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
+	if got := storedIssue(t, pool, child); got.Phase != phase.Verifying || got.Status != "testing" || got.Merge.Number != 43 {
+		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s with merge %+v, want verifying at testing on #43: the merge is the child's",
+			child, base, got.Phase, got.Status, got.Merge)
 	}
 	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
+	for _, want := range []string{"#43", base, "It is the merge of " + child, "Write no status on " + child} {
 		if !strings.Contains(notice.Reason, want) {
-			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
+			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link",
 				child, base, notice.Reason, want)
 		}
 	}

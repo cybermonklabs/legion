@@ -131,10 +131,10 @@ func TestRigDaemon(t *testing.T) {
 	})
 
 	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
-	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
-	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
-	// which stays in merging with no Dispatch status written. An architect is told once, through a
-	// redelivery of the merge and a restart.
+	// ACME-0's open pull request (newStackedRigDaemon), which is ACME-1's own merge. The store
+	// records the pull request merged with that decision and the merge snapshot of ACME-1, which
+	// stands in verifying at status testing, where its close waits for a merge that carries it on.
+	// An architect is told once, through a redelivery of the merge and a restart.
 	t.Run("the stacked merge", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -143,9 +143,9 @@ func TestRigDaemon(t *testing.T) {
 		recordOutboxWrites(t, r.st.Pool())
 
 		commit := r.merge()
-		r.wantPhaseAfter("the stacked merge", phase.Merging)
-		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
+		r.wantPhaseAfter("the stacked merge", phase.Verifying)
+		if got := r.issueRow(r.key).Status; got != "testing" {
+			t.Fatalf("after the stacked merge %s stands at status %q, want testing", r.key, got)
 		}
 		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
@@ -155,15 +155,15 @@ func TestRigDaemon(t *testing.T) {
 		r.wantStackedMergeNotice()
 
 		r.restart()
-		r.wantPhaseAfter("the boot sweep", phase.Merging)
+		r.wantPhaseAfter("the boot sweep", phase.Verifying)
 		r.wantStackedMerge(commit)
 		r.wantStackedMergeNotice()
 	})
 
 	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
-	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
-	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
-	// architect is told once.
+	// phase. ACME-1 then walks its remaining steps and its retro, whose completion moves it into
+	// merging, which takes that merge: it stands in verifying with the merge snapshot of its own
+	// merge, and an architect is told once.
 	t.Run("the stacked merge before merging", func(t *testing.T) {
 		t.Parallel()
 		r := newStackedRigDaemon(t)
@@ -174,7 +174,8 @@ func TestRigDaemon(t *testing.T) {
 		r.mergeFact(r.number)
 		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
 		r.passSteps(1, len(rigDaemonSteps))
-		r.retro()
+		rating := stepRecordsRating
+		r.work(claim.RoleImplementer, "", r.retroCompletion(&rating), phase.Verifying)
 		r.wantStackedMerge(doneByChecksMergeCommit)
 		r.wantStackedMergeNotice()
 	})
@@ -435,8 +436,8 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 
 // wantStackedMerge fails unless the store records the issue's pull request merged at commit into
 // the world's base with the merge's decision that this base is another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), and the issue holds no merge snapshot: a merge into
-// another issue's branch is no merge of the issue (workflow's Engine.merged).
+// (record.PullRequest.MergedIntoIssueBase), and the issue's merge snapshot names that merge: a
+// child's merge into another issue's branch is its own merge (workflow's ownMergeTakes).
 func (r *rigDaemon) wantStackedMerge(commit string) {
 	r.t.Helper()
 	pr := recordedPull(r.t, r.st.Pool(), r.key)
@@ -444,8 +445,8 @@ func (r *rigDaemon) wantStackedMerge(commit string) {
 		r.t.Fatalf("%s's pull request is #%d %s at %q into %q, merged into another issue's branch %t; want #%d merged at %s into %s, merged into another issue's branch",
 			r.key, pr.Number, pr.State, pr.MergeSHA, pr.Base, pr.MergedIntoIssueBase, r.number, commit, r.world.base)
 	}
-	if got := r.issueRow(r.key).Merge; got.Merged() {
-		r.t.Fatalf("%s's merge snapshot = %+v, want none: a merge into another issue's branch is no merge of the issue", r.key, got)
+	if got := r.issueRow(r.key).Merge; got.Number != r.number || got.SHA != commit {
+		r.t.Fatalf("%s's merge snapshot = %+v, want #%d at %s: the child's merge into another issue's branch is its own", r.key, got, r.number, commit)
 	}
 }
 

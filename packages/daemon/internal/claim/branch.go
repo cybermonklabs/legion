@@ -40,6 +40,14 @@ func MadeBranchIssue(branch string) (string, bool) {
 	return BranchIssue(JoinedBranch(branch))
 }
 
+// JoinBranchOf returns the join branch of an issue or task branch, or "" for another branch.
+func JoinBranchOf(branch string) string {
+	if _, named := BranchIssue(branch); named {
+		return branch + JoinBranchSuffix
+	}
+	return ""
+}
+
 // JoinedBranch is the branch a join branch was made of: for the join branch of an issue's or a
 // task's branch (JoinBranchSuffix), that branch, which the task_branch row merges the join into
 // (daemon's joinBranchAt). Any other branch is itself. Nothing Legion records merges the join into

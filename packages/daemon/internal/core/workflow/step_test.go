@@ -567,6 +567,11 @@ func intoIssueBase(s *State) {
 	s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true
 }
 
+// asRoot makes s's issue its tree's root.
+func asRoot(s *State) {
+	s.Tree = s.Issue
+}
+
 // retroOwesMerger is start once the rated retro's completion at 300 moved the task into merging and
 // owed the merger its task.
 func retroOwesMerger(start State) State {
@@ -1654,12 +1659,13 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
-			control: "a merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
-			start:   with(mergedAtRetro(), intoIssueBase),
+			name:    "a root's move into merging over a merge into another issue's branch starts no merger and takes nothing: the task stands at its merge",
+			control: "a root's merge into another issue's branch is taken as the issue's own; or a move into merging over a merge into another issue's branch owes the merger",
+			start:   with(mergedAtRetro(), func(s *State) { intoIssueBase(s); asRoot(s) }),
 			steps: []step{
 				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
 					intoIssueBase(s)
+					asRoot(s)
 					s.Applied = []Applied{{Key: "retro"}}
 					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
 						Completed: 300, Rating: 4, Reason: "fit"})
@@ -1669,6 +1675,26 @@ func sequences() []sequence {
 				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
 					stepEnd(2, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
 					{ID: 3, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
+						Rating: 4, Reason: "fit"}}}},
+			},
+		},
+		{
+			name:    "a child's move into merging over its merge into another issue's branch takes that merge: no merger starts, and the task stands verifying at its merge",
+			control: "a child's merge into another issue's branch is no merge of its own (OwnMergeTakes reading every merge into another issue's branch as none), under which it stands at its merge with nobody to move it",
+			start:   with(mergedAtRetro(), intoIssueBase),
+			steps: []step{
+				{NewReport(300, retroReport(4, "fit")), with(mergedAtRetro(), func(s *State) {
+					intoIssueBase(s)
+					s.Applied = []Applied{{Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Commit: "h2", Summary: "retro",
+						Completed: 300, Rating: 4, Reason: "fit"})
+					s.MovedAt = 300
+					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.LastEffect = 4
+				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
+					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+					stepEnd(3, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
+					{ID: 4, Kind: EffectRateRetro, Step: StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2,
 						Rating: 4, Reason: "fit"}}}},
 			},
 		},

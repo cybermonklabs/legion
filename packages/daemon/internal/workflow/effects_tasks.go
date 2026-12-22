@@ -255,17 +255,19 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 
 // pullRequestNotes is what a start of issue's task at phase at is told of its own pull request
 // after the line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
-// A stacked retro sends findings to the root architect; a topic that cannot be built is returned
-// to standingPart rather than silently omitting those findings.
+// A retro after a merge that takes (ownMergeTakes) reports an unmet requirement as the issue's next
+// change; a root's merge into another issue's branch, which takes nothing, sends findings to the
+// root architect, and a topic that cannot be built is returned to standingPart rather than silently
+// omitting those findings.
 func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
 	if pr == nil {
 		return "", nil
 	}
 	var text string
-	if at == phase.Retro && record.IssueMerged(pr) {
+	switch {
+	case at == phase.Retro && ownMergeTakes(issue, pr):
 		text += openMergedFindingsClause
-	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
+	case at == phase.Retro && record.MergedIntoIssueBranch(pr):
 		topic, err := rootArchitectTopic(issue)
 		if err != nil {
 			return "", err

@@ -263,8 +263,8 @@ func aTaskVerifies(tasks []Task) bool {
 // onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
 // to main, whoever merged it: merged (PullState), and not into another issue's branch
 // (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
-// one of the two ways work reaches main (onMain), and the one the move into a merge reads
-// (takesMergeAtMove), since that move takes the task's own pull request's merge.
+// one of the two ways work reaches main (onMain). A child's merge into another issue's branch puts
+// no work on main, though it ends the task at the move into a merge (OwnMergeTakes).
 func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }

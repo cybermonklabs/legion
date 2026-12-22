@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -119,37 +117,11 @@ func (e *Engine) pullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, b
 }
 
 // pullRequestRowsOnBranchInEveryState reads repo's branch under both names of its configured
-// rename pair, not the first name that answers (ghrepo.Under): an issue that keeps the old name
-// and one that took the new name can each hold a pull request on one branch, and the judge of
-// another issue's branch and the carrier walk must see both. The rows of the two names merge in
-// the store's order, open ones first, then the newest merge first, then by number, and each passes
-// ownPullRequest.
+// rename pair (record.PullRequestRowsOnBranchUnder), and each row passes ownPullRequest.
 func (e *Engine) pullRequestRowsOnBranchInEveryState(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, error) {
-	rows, err := e.store.PullRequestRowsOnBranch(ctx, tx, repo, branch)
+	rows, err := record.PullRequestRowsOnBranchUnder(ctx, e.store, e.cfg.RepositoryRenames, tx, repo, branch)
 	if err != nil {
 		return nil, err
-	}
-	if partner, paired := e.cfg.RepositoryRenames.Partner(repo); paired {
-		also, err := e.store.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, also...)
-		slices.SortStableFunc(rows, func(a, b record.PullRequest) int {
-			if aOpen, bOpen := a.State == record.PullRequestOpen, b.State == record.PullRequestOpen; aOpen != bOpen {
-				if aOpen {
-					return -1
-				}
-				return 1
-			}
-			if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
-				if bNone {
-					return -1
-				}
-				return 1
-			}
-			return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
-		})
 	}
 	return e.ownPullRequests(ctx, tx, rows, repo)
 }
