@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
-	"github.com/sjawhar/envoy/internal/cipher/ghselect"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -37,7 +37,9 @@ type Inputs struct {
 	Repositories       func(ctx context.Context, credential, owner string) (RepositorySample, error)
 	Convert            func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
 	controlCredential  string
-	controlSelection   policy.Action
+	changeMint         func(mintAsk) mintAsk
+	omitRequestCase    func(Case) bool
+	skipLegacyRelease  bool
 }
 
 type RepositorySample struct {
@@ -48,16 +50,15 @@ type RepositorySample struct {
 type Count int
 
 type Case struct {
-	Principal  string           `json:"principal"`
-	Credential string           `json:"credential,omitempty"`
-	Profile    string           `json:"profile,omitempty"`
-	Operation  string           `json:"operation,omitempty"`
-	Repository string           `json:"repository,omitempty"`
-	Request    ghselect.Request `json:"request,omitempty,omitzero"`
-	Apps       []string         `json:"apps,omitempty"`
-	Before     string           `json:"before,omitempty"`
-	After      string           `json:"after,omitempty"`
-	Variant    string           `json:"variant,omitempty"`
+	Principal  string            `json:"principal"`
+	Credential string            `json:"credential,omitempty"`
+	Profile    string            `json:"profile,omitempty"`
+	Operation  string            `json:"operation,omitempty"`
+	Repository string            `json:"repository,omitempty"`
+	Request    ghrequest.Request `json:"request,omitempty,omitzero"`
+	Before     string            `json:"before,omitempty"`
+	After      string            `json:"after,omitempty"`
+	Variant    string            `json:"variant,omitempty"`
 }
 
 type Difference struct {
@@ -77,6 +78,7 @@ type ControlResult struct {
 	Name        string       `json:"name"`
 	Caught      bool         `json:"caught"`
 	Fixture     bool         `json:"fixture,omitempty"`
+	Unknown     []string     `json:"unknown,omitempty"`
 	Differences []Difference `json:"differences"`
 }
 
@@ -115,7 +117,8 @@ type Report struct {
 	ExpectedDifferences      []Difference         `json:"expected_differences"`
 	Unserved                 []Case               `json:"unserved"`
 	NotCompared              []ComparisonRefusal  `json:"not_compared"`
-	Multiple                 []Case               `json:"multiple"`
+	ProfileCases             map[string]Count     `json:"profile_cases"`
+	ExpectedCases            map[string]Count     `json:"expected_cases"`
 	Controls                 []ControlResult      `json:"controls"`
 	OwnerControls            []OwnerControlResult `json:"owner_controls,omitempty"`
 	Tokens                   Tokens               `json:"tokens"`
@@ -158,7 +161,8 @@ func (r Report) Summary() ([]byte, error) {
 	return policy.CanonicalJSON(map[string]any{
 		"revision": r.Revision, "sources": r.Sources, "differences": len(r.Differences),
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
-		"not_compared": len(r.NotCompared), "multiple": len(r.Multiple), "controls": len(r.Controls),
+		"not_compared": len(r.NotCompared), "controls": len(r.Controls),
+		"profile_cases": r.ProfileCases, "expected_cases": r.ExpectedCases,
 		"controls_caught": caught,
 		"owner_controls":  r.OwnerControls,
 		"tokens":          r.Tokens,
@@ -173,8 +177,8 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 		Revision: strconv.FormatInt(in.Revision, 10), Sources: make(map[string]Count),
 		Differences: []Difference{}, ExpectedDifferences: []Difference{}, Unserved: []Case{},
 		NotCompared: make([]ComparisonRefusal, 0, len(in.NotCompared)),
-		Multiple:    []Case{}, Controls: []ControlResult{},
-		Unknown: append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
+		Controls:    []ControlResult{},
+		Unknown:     append([]string{}, in.Unknown...), AllowUnknown: in.AllowUnknown,
 	}
 	defer func() {
 		report.Duration = time.Since(started)
@@ -226,7 +230,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	}
 	in.Persons = append(slices.Clone(in.Persons), readGroups(ctx, in, snapshot.Groups(), &report)...)
 	principals := gatePrincipals(ctx, in, change.Put, &report)
-	for _, gate := range []comparison{compareSelection, compareReach, compareDecisions} {
+	for _, gate := range []comparison{compareRequests, compareAppOperations, compareDecisions} {
 		if err := gate(ctx, in, snapshot, principals, &report); err != nil {
 			return report, err
 		}
@@ -234,6 +238,8 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 			return report, err
 		}
 	}
+	report.Sources["decisions"] = report.Sources["by-name cases"] + report.Sources["authority cases"]
+	report.checkCounts()
 	if len(in.Unserved) != 0 {
 		blocking := make(map[string]bool)
 		credentialOnly := make(map[string]bool, len(in.Unserved))
@@ -263,7 +269,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 			reason := in.Unserved[name]
 			if !credentialOnly[name] {
 				report.Differences = append(report.Differences, Difference{Gate: "unserved", Case: Case{Credential: name},
-					Before: reason, After: "unserved credential-only row missing or selectable"})
+					Before: reason, After: "unserved credential-only row missing or invalid"})
 				continue
 			}
 			differences, err := unservedApprovals(ctx, compiled, in.Groups, principals, name, reason)
@@ -299,7 +305,7 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 		if principal.Restricted {
 			continue
 		}
-		for _, kind := range []string{"person", "judge"} {
+		for _, kind := range []string{"automatic", "person", "judge"} {
 			for _, life := range []policy.Lifetime{{Seconds: 1}, {Session: true}} {
 				answer := compiled.Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: name, ResourceType: "Credential",
 					Requester: principal, Groups: groups, Lifetime: life, Decision: kind})
@@ -319,3 +325,41 @@ func unservedApprovals(ctx context.Context, compiled *cedarpolicy.Compiled, grou
 }
 
 type comparison func(context.Context, Inputs, *cedarpolicy.Snapshot, []policy.Requester, *Report) error
+
+func (r *Report) missingPopulation(reason string) {
+	r.AllowUnknown = false
+	r.Unknown = append(r.Unknown, reason)
+}
+
+func (r *Report) expect(route, profile string, n int) {
+	if r.ExpectedCases == nil {
+		r.ExpectedCases = make(map[string]Count)
+	}
+	r.ExpectedCases[route] += Count(n)
+	if profile != "" {
+		r.ExpectedCases[route+"/"+profile] += Count(n)
+	}
+}
+
+func (r *Report) count(route, profile string) {
+	r.Sources[route]++
+	if profile != "" {
+		if r.ProfileCases == nil {
+			r.ProfileCases = make(map[string]Count)
+		}
+		r.ProfileCases[route+"/"+profile]++
+	}
+}
+
+func (r *Report) checkCounts() {
+	for _, key := range slices.Sorted(maps.Keys(r.ExpectedCases)) {
+		want := r.ExpectedCases[key]
+		got := r.Sources[key] + r.ProfileCases[key]
+		if got != want {
+			r.Differences = append(r.Differences, Difference{
+				Gate: "case-census", Case: Case{Profile: key},
+				Before: fmt.Sprint(want), After: fmt.Sprint(got),
+			})
+		}
+	}
+}

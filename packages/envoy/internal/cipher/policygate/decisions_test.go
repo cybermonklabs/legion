@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -23,6 +24,7 @@ const (
 	decisionGroup        = "eng@example.com"
 	decisionProfile      = `{"name":"EXAMPLE_READ","source":"EXAMPLE_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}`
 	decisionHumanProfile = `{"name":"EXAMPLE_REVIEW","source":"EXAMPLE_APP","tier":"human","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}`
+	decisionAccount      = "google:fixture@example.iam.gserviceaccount.com"
 )
 
 func decisionFixture(t *testing.T, owner, tier string, tags map[string]string, file string) Inputs {
@@ -329,6 +331,12 @@ func TestConversionRulesHoldInGate(t *testing.T) {
 	}
 }
 
+func bindDecisionAppOperation(in *Inputs) {
+	in.Legacy.AppOperations = map[string]config.AppOperationBinding{decisionService: {Source: decisionApp, AppID: "123456"}}
+	in.APIAccounts = map[string][]string{decisionService: {decisionAccount}}
+	in.Legacy.Repositories = map[string][]string{decisionAccount: {"acme/widgets"}}
+}
+
 func TestAccountPrincipalNeedsNoProjectStates(t *testing.T) {
 	in := decisionFixture(t, decisionOwner, policy.TierAgent, map[string]string{policy.TagProject: "PRIVATE"}, policytest.ProfilesFile(decisionProfile))
 	bindDecisionAppOperation(&in)
@@ -336,11 +344,9 @@ func TestAccountPrincipalNeedsNoProjectStates(t *testing.T) {
 	in.Legacy.FieldRequesters = []string{decisionService}
 	snap := decisionSnapshot(t, decisionRows(t, in))
 	requester := policy.Requester{Holder: decisionAccount}
-	for _, resource := range []string{decisionApp, decisionApp + ".app-operations." + decisionService} {
-		answer, err := snap.Decide(policy.ActionAppOperation, resource, requester, policy.Lifetime{}, policy.Target{Repository: "acme/widgets"}, false, in.Groups)
-		if err != nil || answer.Kind != policy.Automatic {
-			t.Fatalf("%s: %+v (%v)", resource, answer, err)
-		}
+	profile := decisionApp + ".app-operations." + decisionService
+	if answer, err := snap.Decide(policy.ActionAppOperation, profile, requester, policy.Lifetime{}, policy.Target{Repository: "acme/widgets"}, false, in.Groups); err != nil || answer.Kind != policy.Automatic {
+		t.Fatalf("%s: %+v (%v)", profile, answer, err)
 	}
 	for _, action := range []policy.Action{policy.ActionAppField, "administer"} {
 		owner := policy.Requester{Holder: decisionAccount, Operator: decisionOwner}

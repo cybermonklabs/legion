@@ -39,19 +39,16 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 		change  func(string, string) string
 		compare comparison
 	}
-	selection := func(s string) bool {
-		return strings.Contains(s, `action == Action::"use", resource == Credential::`)
-	}
 	byName := func(s string) bool {
 		return strings.Contains(s, `action == Action::"use", resource == Profile::`)
 	}
 	appOperation := func(s string) bool {
-		return strings.Contains(s, `action == Action::"app-operation", resource == Credential::`)
+		return strings.Contains(s, `action == Action::"app-operation", resource == Profile::`)
 	}
 	faults := []fault{
-		{"widen-repository", appOperation, widenRepository, compareSelection},
-		{"raise-permission", selection, raisePermission, compareSelection},
-		{"widen-principal-reach", selection, admitControlOutsider, compareReach},
+		{"widen-repository", appOperation, widenRepository, compareAppOperations},
+		{"widen-account", appOperation, widenAccount, compareAppOperations},
+		{"use-target", byName, requireTargetRepository, compareRequests},
 		{"change-requester", byName, changeRequester, compareDecisions},
 		{"admit-unseen-outsider", byName, admitControlOutsider, compareDecisions},
 		{"automatic-to-owner-approval", nil, nil, compareDecisions},
@@ -109,6 +106,9 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 		}
 		control := ControlResult{Name: f.name}
 		for _, witness := range []bool{false, true} {
+			if f.name == "widen-account" && !witness {
+				continue
+			}
 			input, original, baseline, names, tested := in, rows, snapshot, originalNames, principals
 			if witness {
 				if err := prepare(); err != nil {
@@ -134,11 +134,16 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 						continue
 					}
 					if witness && !slices.Contains(p.Credentials, witnessApp) &&
-						!(f.name == "widen-repository" && strings.Contains(p.Text, "Workload::"+strconv.Quote(witnessAccount))) {
+						!((f.name == "widen-repository" || f.name == "widen-account") && (strings.Contains(p.Text, "Workload::"+strconv.Quote(witnessAccount)) ||
+							strings.Contains(p.Text, "Workload::"+strconv.Quote(strings.Replace(witnessAccount, "@", "-peer@", 1))))) {
 						continue
 					}
 					if len(p.Credentials) == 1 {
-						if text := f.change(p.Text, outsider); text != p.Text {
+						principal := outsider
+						if f.name == "widen-account" {
+							principal = witnessAccount
+						}
+						if text := f.change(p.Text, principal); text != p.Text {
 							mutated.Policies[i].Text = text
 							credential = p.Credentials[0]
 							break
@@ -150,12 +155,6 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 				continue
 			}
 			input.controlCredential = credential
-			switch f.name {
-			case "widen-repository":
-				input.controlSelection = policy.ActionAppOperation
-			case "raise-permission":
-				input.controlSelection = policy.ActionUse
-			}
 			existing := len(tested)
 			tested = addMutatedPrincipals(tested, names, census(mutated), projectStates)
 			before := report.Differences
@@ -183,7 +182,7 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 				return fmt.Errorf("control %s: %w", f.name, err)
 			}
 			differences := newControlDifferences(before, after)
-			if f.name == "admit-unseen-outsider" || f.name == "widen-principal-reach" {
+			if f.name == "admit-unseen-outsider" {
 				differences = slices.DeleteFunc(differences, func(d Difference) bool {
 					return d.Case.Principal != "person:"+outsider
 				})
@@ -213,6 +212,23 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 		}
 		report.Controls = append(report.Controls, control)
 	}
+	if err := prepare(); err != nil {
+		return err
+	}
+	skipped := augmented
+	skipped.controlCredential, skipped.skipLegacyRelease = witnessApp, true
+	witness := Report{Sources: make(map[string]Count)}
+	if err := compareRequests(ctx, skipped, augmentedSnapshot, []policy.Requester{{Operator: controlPerson, Person: true}}, &witness); err != nil {
+		return fmt.Errorf("control for pre-conversion grant: %w", err)
+	}
+	report.Controls = append(report.Controls, ControlResult{
+		Name: "skip-pre-conversion-evaluation", Fixture: true,
+		Caught:  witness.ExitCode() == 3 && slices.Contains(witness.Unknown, "legacy release answer for pre-conversion grant "+witnessApp),
+		Unknown: witness.Unknown,
+	})
+	if err := requestFaultControls(ctx, in, rows, principals, augmented, augmentedRows, augmentedSnapshot, witnessApp, report); err != nil {
+		return err
+	}
 	ownerInput, ownerRows := in, rows
 	ownerWitness := len(rows.Credentials) == 0
 	if ownerWitness {
@@ -222,6 +238,82 @@ func runControlsWithCensus(ctx context.Context, in Inputs, rows policyrev.Rows, 
 		ownerInput, ownerRows = augmented, augmentedRows
 	}
 	report.OwnerControls = ownerTableControls(ownerInput, ownerRows, ownerWitness)
+	return nil
+}
+
+func requestFaultControls(ctx context.Context, in Inputs, rows policyrev.Rows, principals []policy.Requester, witness Inputs, witnessRows policyrev.Rows, witnessSnapshot *cedarpolicy.Snapshot, witnessName string, report *Report) error {
+	witness.controlCredential = witnessName
+	people := []policy.Requester{{Operator: controlPerson, Person: true}}
+	missingInput, missingRows, missingPeople, missingName, fixture := witness, witnessRows, people, witnessName, true
+	for _, key := range slices.Sorted(maps.Keys(report.ProfileCases)) {
+		name, ok := strings.CutPrefix(key, requestsRoute+"/")
+		if !ok || report.ProfileCases[key] == 0 {
+			continue
+		}
+		secret, ok := in.Set.Secrets[name]
+		if !ok || secret.Profile == nil {
+			continue
+		}
+		missingInput, missingRows, missingPeople, missingName, fixture = in, rows, principals, name, false
+		missingInput.controlCredential = secret.Profile.Source
+		break
+	}
+	missingRows.Profiles = slices.DeleteFunc(slices.Clone(missingRows.Profiles), func(p policyrev.ProfileRow) bool { return p.Name == missingName })
+	missingSnapshot, err := cedarpolicy.NewSnapshot(in.Revision, missingRows)
+	if err != nil {
+		return err
+	}
+	missing := Report{Sources: map[string]Count{}}
+	if err := compareRequests(ctx, missingInput, missingSnapshot, missingPeople, &missing); err != nil {
+		return err
+	}
+	missing.checkCounts()
+	report.Controls = append(report.Controls, ControlResult{Name: "omit-request-profile", Fixture: fixture,
+		Caught: missing.ExitCode() == 1 && slices.ContainsFunc(missing.Differences, func(d Difference) bool {
+			return d.Gate == "case-census" && d.Case.Profile == requestsRoute+"/"+missingName
+		}), Differences: missing.Differences})
+	baseline, err := controlDifferences(ctx, compareRequests, witness, witnessSnapshot, people)
+	if err != nil {
+		return err
+	}
+	for _, fault := range []struct {
+		name   string
+		change func(mintAsk) mintAsk
+	}{
+		{"change-installation", func(m mintAsk) mintAsk { m.Installation += "-wrong-slot"; return m }},
+		{"change-mint-permission", func(m mintAsk) mintAsk {
+			m.Scope.Permissions = maps.Clone(m.Scope.Permissions)
+			m.Scope.Permissions["pull_requests"] = "write"
+			return m
+		}},
+	} {
+		mutated := witness
+		mutated.changeMint = fault.change
+		after, err := controlDifferences(ctx, compareRequests, mutated, witnessSnapshot, people)
+		if err != nil {
+			return err
+		}
+		diffs := newControlDifferences(baseline, after)
+		report.Controls = append(report.Controls, ControlResult{Name: fault.name, Fixture: true, Differences: diffs,
+			Caught: slices.ContainsFunc(diffs, func(d Difference) bool {
+				return d.Case.Profile == witnessName && d.Case.Request.Path != "" && strings.HasPrefix(d.Before, "allow ") && strings.HasPrefix(d.After, "allow ")
+			})})
+	}
+	readable := witnessRows
+	readable.Policies = append(slices.Clone(readable.Policies), policyrev.PolicyRow{
+		ID: "control/refuse-readable-pair", Effect: "forbid", Text: `forbid (principal, action == Action::"use", resource == Profile::` + strconv.Quote(witnessName) + `) when { context.target has path && context.target.path like "*/pulls/1" };`,
+	})
+	changed, err := cedarpolicy.NewSnapshot(in.Revision, readable)
+	if err != nil {
+		return err
+	}
+	after, err := controlDifferences(ctx, compareRequests, witness, changed, people)
+	if err != nil {
+		return err
+	}
+	diffs := newControlDifferences(baseline, after)
+	report.Controls = append(report.Controls, ControlResult{Name: "refuse-readable-pair", Fixture: true, Differences: diffs,
+		Caught: slices.ContainsFunc(diffs, func(d Difference) bool { return d.Case.Profile == witnessName && d.Case.Variant == "readable-path" })})
 	return nil
 }
 
@@ -363,13 +455,22 @@ func widenRepository(text, _ string) string {
 	return strings.Replace(text, m[0], `context.target.repository in GitHubAccount::`+strconv.Quote(owner), 1)
 }
 
-func raisePermission(text, _ string) string {
-	head, tail, ok := strings.Cut(text, "permit (")
-	if !ok || strings.Contains(tail, `"pull_requests:write"`) || !strings.Contains(tail, `"pull_requests:read"`) {
+func widenAccount(text, primary string) string {
+	return widenOperationPrincipal(text, strings.Replace(primary, "@", "-peer@", 1), primary)
+}
+
+func widenOperationPrincipal(text, from, added string) string {
+	original := "Workload::" + strconv.Quote(from)
+	scope := "principal == " + original + ","
+	if !strings.Contains(text, scope) {
 		return text
 	}
-	return strings.Replace(head, "pull_requests:read", "pull_requests:write", 1) + "permit (" +
-		strings.Replace(tail, `"pull_requests:read"`, `"pull_requests:read", "pull_requests:write"`, 1)
+	text = strings.Replace(text, scope, "principal,", 1)
+	return strings.Replace(text, "when { ", "when { (principal == "+original+" || principal == Workload::"+strconv.Quote(added)+") && ", 1)
+}
+
+func requireTargetRepository(text, _ string) string {
+	return strings.TrimSuffix(text, ";") + " when { context.target has repository };"
 }
 
 func admitControlOutsider(text, outsider string) string {
@@ -409,7 +510,7 @@ func withControlEntry[K comparable, V any](original map[K]V, key K, value V) map
 // deployment's other credentials, profiles, principals and existing bindings.
 func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev.CredentialRow) (Inputs, string, string, error) {
 	const prefix = "policy-gate/agent-secrets/"
-	name := strings.ReplaceAll(freshSelectionName("POLICY_GATE_CONTROL_APP", func(name string) bool {
+	name := strings.ReplaceAll(freshProbeName("POLICY_GATE_CONTROL_APP", func(name string) bool {
 		name = strings.ReplaceAll(name, "-", "_")
 		_, stored := base.Sources[name]
 		if stored || base.Set == nil {
@@ -418,7 +519,7 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 		_, served := base.Set.Secrets[name]
 		return served || base.Profiles.Lookup(name) != nil
 	}), "-", "_")
-	owner := freshSelectionName("policy-gate-example", func(owner string) bool {
+	owner := freshProbeName("policy-gate-example", func(owner string) bool {
 		for _, source := range base.Sources {
 			if slices.Contains(source.GitHubOwnerLogins(), owner) {
 				return true
@@ -464,10 +565,10 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 		copy.Secrets = withControlEntry(copy.Secrets, name, applied.Secrets[name])
 		out.Set = &copy
 	}
-	address := freshSelectionName("policy-gate-control", func(local string) bool {
+	address := freshProbeName("policy-gate-control", func(local string) bool {
 		account := "google:" + local + "@fixture-project.iam.gserviceaccount.com"
 		for _, accounts := range base.APIAccounts {
-			if slices.Contains(accounts, account) {
+			if slices.Contains(accounts, account) || slices.Contains(accounts, strings.Replace(account, "@", "-peer@", 1)) {
 				return true
 			}
 		}
@@ -478,8 +579,10 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	if caller == "" {
 		return out, name, "", nil
 	}
-	out.APIAccounts = withControlEntry(base.APIAccounts, caller, append(slices.Clone(base.APIAccounts[caller]), account))
+	peer := strings.Replace(account, "@", "-peer@", 1)
+	out.APIAccounts = withControlEntry(base.APIAccounts, caller, append(slices.Clone(base.APIAccounts[caller]), account, peer))
 	out.Legacy.Repositories = withControlEntry(base.Legacy.Repositories, account, []string{boundOwner + "/widgets"})
+	out.Legacy.Repositories[peer] = []string{boundOwner + "/gadgets"}
 	return out, name, account, nil
 }
 

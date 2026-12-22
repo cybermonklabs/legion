@@ -137,7 +137,7 @@ func TestPolicyGateRejectsOwnerlessAppSources(t *testing.T) {
 	if !slices.Equal(names, []string{decisionApp, missingApp, sharedApp}) {
 		t.Fatalf("owner refusals = %v, want %s, %s, and %s", report.Unknown, decisionApp, missingApp, sharedApp)
 	}
-	if len(report.Sources) != 0 || len(report.Owners) != 0 || len(report.Differences) != 0 || len(report.Multiple) != 0 || len(report.Controls) != 0 {
+	if len(report.Sources) != 0 || len(report.Owners) != 0 || len(report.Differences) != 0 || len(report.Controls) != 0 {
 		t.Fatalf("the gate counted or compared cases after refusing owners: %+v", report)
 	}
 }
@@ -182,7 +182,7 @@ func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing
 	}
 	mutated, err = Run(t.Context(), control, false)
 	if err != nil || mutated.ExitCode() != 1 || len(mutated.Unserved) != 0 || !slices.ContainsFunc(mutated.Differences, func(d Difference) bool {
-		return d.Gate == "reach" && d.Case.Credential == name && d.Before == "deny" && d.After == "automatic"
+		return d.Gate == "unserved" && d.Case.Credential == name && d.Before == reason && d.After == "automatic"
 	}) {
 		t.Fatalf("the App gained an automatic use policy without a blocking difference: %+v (%v)", mutated, err)
 	}
@@ -219,7 +219,7 @@ func TestPolicyGateReportsLegacyUnservedAppAndChecksItsAdministration(t *testing
 	}
 
 	report, err := Run(t.Context(), in, false)
-	if err != nil || report.ExitCode() != 0 || report.Sources["credentials"] != 1 || report.Sources["profiles"] != 0 {
+	if err != nil || report.ExitCode() != 3 || !slices.Contains(report.Unknown, "GitHub profiles and access words") || report.Sources["credentials"] != 1 || report.Sources["profiles"] != 0 {
 		t.Fatalf("converted legacy-unserved App: %+v (%v)", report, err)
 	}
 	if len(report.Unserved) != 1 || report.Unserved[0].Credential != name ||
@@ -236,4 +236,22 @@ func asIndex(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func TestValueRefusedCredentialUnservedOnBothSides(t *testing.T) {
+	in := requestFixture(t, "FIRST_APP", "SECOND_APP")
+	in.Served = func(name string) bool { return name == "FIRST_APP" }
+	r := requestGateReport(t, in, func(rows *policyrev.Rows) {
+		changeProfile(t, rows, "SECOND_APP_READ", func(row *policyrev.ProfileRow) { row.GitHub = json.RawMessage(`null`) })
+	}, requestPrincipal)
+	if r.ExitCode() != 0 || r.ProfileCases["requests/SECOND_APP_READ"] != 0 {
+		t.Fatalf("unserved credential leaked into request parity: %+v", r)
+	}
+	in.Served = func(string) bool { return true }
+	r = requestGateReport(t, in, func(rows *policyrev.Rows) {
+		changeProfile(t, rows, "SECOND_APP_READ", func(row *policyrev.ProfileRow) { row.GitHub = json.RawMessage(`null`) })
+	}, requestPrincipal)
+	if r.ExitCode() != 1 || !slices.ContainsFunc(r.Differences, func(d Difference) bool { return d.Case.Profile == "SECOND_APP_READ" }) {
+		t.Fatalf("the same fault was not detected when served: %+v", r)
+	}
 }

@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/cedarconvert"
 	"github.com/sjawhar/envoy/internal/cipher/cedarpolicy"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/ghselect"
+	"github.com/sjawhar/envoy/internal/cipher/ghrequest"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -472,8 +472,8 @@ func TestPolicyGateEquivalentControlsAndCanonicalReport(t *testing.T) {
 	}
 	full, err := os.ReadFile(report)
 	var receipt policygate.Report
-	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 6 {
-		t.Fatalf("report = %s, %v; want all six controls", full, err)
+	if err != nil || json.Unmarshal(full, &receipt) != nil || len(receipt.Controls) != 11 {
+		t.Fatalf("report = %s, %v; want all eleven controls", full, err)
 	}
 	if !strings.Contains(line, `"not_compared":0`) {
 		t.Fatalf("summary did not count zero skipped comparisons: %s", line)
@@ -511,7 +511,7 @@ func TestPolicyGateBinaryEvaluatesFixture(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &summary) != nil || summary.Differences != 0 {
 		t.Fatalf("binary did not report equivalence: exit %d, stdout %s, stderr %s", code, out, errs)
 	}
-	for _, source := range []string{"GitHub transport cases", "App operation cases", "by-name cases", "reach cases", "authority cases"} {
+	for _, source := range []string{"requests", "app-operations", "decisions", "by-name cases", "authority cases"} {
 		if summary.Sources[source] == 0 {
 			t.Errorf("binary compared no %s: %s", source, out)
 		}
@@ -745,8 +745,8 @@ func TestPolicyGateReportsKMSAppsNotComparedWithoutChangingConversion(t *testing
 			if len(report.Differences) != 0 || len(report.Unserved) != 0 || report.Sources["credentials"] != 2 || report.Sources["profiles"] < 2 {
 				t.Fatalf("gate did not keep both Apps in the conversion without changing the verdict: %s", out)
 			}
-			if compared := report.Sources["reach cases"] > 0; compared != (tc.reason == "") {
-				t.Errorf("reach compared = %t, want %t", compared, tc.reason == "")
+			if compared := report.Sources["requests"] > 0; compared != (tc.reason == "") {
+				t.Errorf("requests compared = %t, want %t", compared, tc.reason == "")
 			}
 		})
 	}
@@ -787,6 +787,12 @@ func TestPolicyGateComparesJudgeCapOnlyWhenServingJudgeIsEnabled(t *testing.T) {
 		}
 		return dec
 	}
+	// The short cap leaves no unsigned grant when the judge is off.
+	if out := f.run(t, 3); !strings.Contains(out, "admitted principals for GitHub profile WIDGETS_APP") {
+		t.Fatalf("empty unsigned-grant population was not named: %s", out)
+	}
+	app.Tags[policy.TagMaxGrant] = "12h"
+	f.secrets(t, app)
 	checkJudgeSummary(f.run(t, 0), 0)
 	f.env["BROKER_JUDGE_MODEL_URL"] = "https://model.example"
 	summaryAndReport := checkJudgeSummary(f.run(t, 1), 1)
@@ -1070,36 +1076,42 @@ func TestPolicyGateStartsWithoutNATSFiles(t *testing.T) {
 
 func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 	t.Parallel()
-	sources, served, values := map[string]policy.Secret{}, map[string]policy.Secret{}, map[string]string{}
-	owners := make(map[string]string, 2)
-	var want []string
-	for _, char := range []string{"A", "B"} {
-		name := strings.Repeat(char, 200)
-		source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture-"+char), Owner: "ada@example.com", Tier: policy.TierAgent, GitHubOwners: "acme"}
-		entry := source
-		entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
-		sources[name], served[name], values[name] = source, entry, policytest.TypeValue(policy.TypeGitHubApp)
-		owners[name] = "ada@example.com"
-		id := "converted/" + name + "/select/" + name + "/1"
-		want = append(want, fmt.Sprintf("%s:%x", id[:190], sha256.Sum256([]byte(id))))
-	}
-	change, err := cedarconvert.Convert(cedarconvert.Inputs{Set: policy.NewSet(served), Sources: sources, Values: values, Owners: owners})
+	name := strings.Repeat("A", 200)
+	caller := strings.Repeat("caller", 12)
+	source := policy.Secret{Name: name, Source: policy.TypeSource(policy.TypeGitHubApp, "fixture"), Owner: "ada@example.com", Tier: policy.TierAgent, GitHubOwners: "acme"}
+	entry := source
+	entry.Profile = &policy.Profile{Name: name, Source: name, GitHub: &policy.GitHubBlock{Accounts: []string{"acme"}, Permissions: map[string]string{"pull_requests": "read"}}}
+	change, err := cedarconvert.Convert(cedarconvert.Inputs{
+		Set: policy.NewSet(map[string]policy.Secret{name: entry}), Sources: map[string]policy.Secret{name: source},
+		Values: map[string]string{name: policytest.TypeValue(policy.TypeGitHubApp)}, Owners: map[string]string{name: "ada@example.com"},
+		Legacy:      config.LegacyGitHubInputs{AppOperations: map[string]config.AppOperationBinding{caller: {Source: name, AppID: "123456"}}},
+		APIAccounts: map[string][]string{caller: {gateFixtureAccount}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	fullID := "converted/" + name + "/app-operation/" + caller + "/1"
+	shortID := fmt.Sprintf("%s:%x", fullID[:190], sha256.Sum256([]byte(fullID)))
+	i := slices.IndexFunc(change.Put.Policies, func(row policyrev.PolicyRow) bool { return row.ID == shortID })
+	if i < 0 {
+		t.Fatalf("converted binding permit did not get its shortened id %s", shortID)
+	}
+	row := &change.Put.Policies[i]
+	row.Effect = "forbid"
+	row.Text = "forbid" + strings.TrimPrefix(row.Text, "permit")
 	snapshot, err := cedarpolicy.NewSnapshot(1, change.Put)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ans := ghselect.Decide(snapshot, policy.Requester{Operator: "ada@example.com", Person: true}, nil, ghselect.Request{Resolved: true, Repositories: []string{"acme/widgets"}, Host: "api.github.com", Method: "GET", Path: "/repos/acme/widgets/pulls"})
-	if ans.Refusal == nil || ans.Refusal.Reason != "several" {
-		t.Fatalf("selection = %+v; want a refusal for two Apps", ans)
+	ans := ghrequest.DecideAppOperation(snapshot, policy.Requester{Holder: gateFixtureAccount}, nil, name+".app-operations."+caller, "getRepositoryInstallation", "acme/widgets")
+	if ans.Refusal == nil || ans.Refusal.Reason != "forbid" {
+		t.Fatalf("binding decision = %+v; want refusal for its deciding forbid", ans)
 	}
 	res := httptest.NewRecorder()
-	ans.Refusal.WriteHTTP(res, "GITHUB_APP_NOT_SELECTED")
+	ans.Refusal.WriteHTTP(res, "APP_REPOSITORY_NOT_PERMITTED")
 	var body struct{ Policies []string }
-	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusForbidden || !slices.Equal(body.Policies, want) {
-		t.Fatalf("refusal = %d %s, %v; want %v", res.Code, res.Body, err, want)
+	if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || res.Code != http.StatusForbidden || !slices.Equal(body.Policies, []string{shortID}) {
+		t.Fatalf("refusal = %d %s, %v; want %s", res.Code, res.Body, err, shortID)
 	}
 }
 

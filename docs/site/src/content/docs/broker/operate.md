@@ -3133,7 +3133,8 @@ Before converting GitHub App credentials to Cedar, run the gate from the release
 It does not change the database or the secret store, apply migrations, or start a listener.
 For a profile with no repository list, it samples repositories with a metadata-only GitHub installation token and revokes the token after the read.
 It samples up to two repositories per installation and reports the reason if it cannot read the sample.
-Its report compares which Apps would serve requests, which Apps each principal can reach, and how policy decides requests for named profiles.
+The gate compares each GitHub request on its grant's profile, each App operation on the caller's binding, and each by-name credential decision.
+It does not choose among Apps.
 
 ```sh
 BROKER_POLICY_GATE_PERSONS=group:people@example.com \
@@ -3156,8 +3157,9 @@ Local runs can proceed without a writable termination log.
 With `--report`, the gate writes the full report before it prints the summary.
 The report path must not refer to the termination log.
 Without `--report`, the full report follows the summary on standard output.
-The full report lists cases where more than one App can serve a request.
-An unchanged ambiguous answer is not a grant change.
+The report counts the cases by route and profile, apart from the fault controls.
+It compares which requests can go, their App and installation slot, and the permissions and repositories requested from the minter.
+It compares the release evaluation of a pre-conversion grant without creating or releasing a live grant.
 The full report names credentials the broker could not compare because it refused their stored value or binding.
 It reports pending or malformed App values as unknown, not as unchanged refusals.
 Both the summary and full report count installation tokens minted and revoked.
@@ -3186,7 +3188,8 @@ The full gate exits 3 if the owner table is unset, unreadable, or not valid JSON
 It also exits 3 if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App.
 No such failure produces conversion rows, even on an empty database.
 Do not re-tag the stored credentials for conversion.
-The report lists shared credentials whose approval moves from anyone to the table owner; any other change in credential use blocks conversion.
+The report lists two allowed differences: approval moving from anyone to the table owner on a shared credential, and Cedar refusing an unreadable request that the legacy proxy would forward.
+Other changes in credential use block conversion.
 The report names each App's owner and whether it came from its tag or from the table.
 An App the legacy broker refused stays refused and receives a credential row with no use permit.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.

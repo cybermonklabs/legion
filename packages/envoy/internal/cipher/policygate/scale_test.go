@@ -29,7 +29,7 @@ func productionShapeInputs(t testing.TB, recordedProjects bool) Inputs {
 			owner = fmt.Sprintf("person%d@example.invalid", 100+i)
 			tableOwner = owner
 		}
-		value := strings.Replace(selectionAppValue, `"321"`, fmt.Sprintf(`"%d"`, 321+i), 1)
+		value := strings.Replace(requestAppValue, `"321"`, fmt.Sprintf(`"%d"`, 321+i), 1)
 		secret := policytest.TypeSecret(name, owner, policy.TierAgent, policy.TypeGitHubAppKMS, value)
 		secret.Tags[policy.TagGitHubOwners] = account
 		secret.Tags[policy.TagJudge] = "300"
@@ -98,7 +98,7 @@ func TestPolicyGateProductionShapeFixture(t *testing.T) {
 			}
 			report := Report{Sources: make(map[string]Count)}
 			principals := gatePrincipals(t.Context(), in, change.Put, &report)
-			classes, _ := snapshot.Compiled().SelectionPrincipalClasses(principals, nil)
+			classes, _ := snapshot.Compiled().PrincipalClasses(principals, nil)
 			if len(principals) < 300 || len(classes) >= len(principals)/10 {
 				t.Fatalf("production-shaped fixture did not combine equivalent Cedar principals: %d classes for %d principals", len(classes), len(principals))
 			}
@@ -119,11 +119,10 @@ func benchmarkPolicyGateProductionShape(b *testing.B, in Inputs) {
 	for b.Loop() {
 		report, err := Run(b.Context(), in, true)
 		if err != nil || report.ExitCode() != 0 || len(report.Differences) != 0 || report.Sources["principals"] < 300 ||
-			report.Sources["GitHub transport cases"] == 0 || len(report.Controls) != 6 || len(report.OwnerControls) != 2 {
+			report.Sources[requestsRoute] == 0 || len(report.Controls) != 11 || len(report.OwnerControls) != 2 {
 			b.Fatalf("gate exit %d, unknown %v, %d differences, %d controls, err %v", report.ExitCode(), report.Unknown, len(report.Differences), len(report.Controls), err)
 		}
 		b.ReportMetric(float64(report.Sources["principals"]), "principals/op")
-		b.ReportMetric(float64(report.Sources["Cedar transport principal classes"]), "principal-classes/op")
-		b.ReportMetric(float64(report.Sources["GitHub transport cases"]), "transport-cases/op")
+		b.ReportMetric(float64(report.Sources[requestsRoute]), "requests/op")
 	}
 }

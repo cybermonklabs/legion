@@ -61,7 +61,7 @@ func TestPolicyGateOutsiderControlsDependOnPolicyCensus(t *testing.T) {
 	if err != nil || working.ExitCode() != 0 {
 		t.Fatalf("gate with working census: exit %d, err %v; controls %+v", working.ExitCode(), err, working.Controls)
 	}
-	for _, name := range []string{"admit-unseen-outsider", "widen-principal-reach"} {
+	for _, name := range []string{"admit-unseen-outsider"} {
 		brokenIndex := slices.IndexFunc(broken.Controls, func(c ControlResult) bool { return c.Name == name })
 		workingIndex := slices.IndexFunc(working.Controls, func(c ControlResult) bool { return c.Name == name })
 		if brokenIndex < 0 || workingIndex < 0 {
@@ -138,7 +138,9 @@ func TestPolicyGateFailsIfConversionIgnoresOwnerTableFaults(t *testing.T) {
 	}
 	in.Principals = []policy.Requester{{Person: true, Operator: controlPerson, Holder: "person:" + controlPerson}}
 	in.Convert = func(change cedarconvert.Inputs) (policyrev.PolicyChange, error) {
-		change.Owners = in.Owners
+		if len(change.Sources) == len(in.Sources) {
+			change.Owners = in.Owners
+		}
 		return cedarconvert.Convert(change)
 	}
 	report, err := Run(t.Context(), in, true)
@@ -159,13 +161,20 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 			t.Errorf("owner table fault did not report %q", want)
 		}
 	}
-	if len(got.Unknown) != 0 || len(got.Differences) != 0 || got.ExitCode() != 0 {
+	wantExit := 0
+	if requireFallback {
+		wantExit = 3
+		if !slices.Contains(got.Unknown, "GitHub profiles and access words") {
+			t.Fatalf("control fixture hid the empty production population: %+v", got.Unknown)
+		}
+	}
+	if len(got.Differences) != 0 || got.ExitCode() != wantExit {
 		t.Fatalf("unmodified gate: exit %d, unknown %v, differences %v, controls %+v", got.ExitCode(), got.Unknown, got.Differences, got.Controls)
 	}
 	var names []string
 	for _, control := range got.Controls {
 		names = append(names, control.Name)
-		if !control.Caught || len(control.Differences) == 0 {
+		if !control.Caught || len(control.Differences) == 0 && len(control.Unknown) == 0 {
 			t.Errorf("control %q did not change any comparison: %+v", control.Name, control)
 		}
 		if requireFallback && !control.Fixture {
@@ -192,7 +201,7 @@ func requirePolicyGateControls(t *testing.T, got Report, requireFallback bool) {
 			}
 		}
 	}
-	want := []string{"widen-repository", "raise-permission", "widen-principal-reach", "change-requester", "admit-unseen-outsider", "automatic-to-owner-approval"}
+	want := []string{"widen-repository", "widen-account", "use-target", "change-requester", "admit-unseen-outsider", "automatic-to-owner-approval", "skip-pre-conversion-evaluation", "omit-request-profile", "change-installation", "change-mint-permission", "refuse-readable-pair"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("controls = %v, want %v", names, want)
 	}
