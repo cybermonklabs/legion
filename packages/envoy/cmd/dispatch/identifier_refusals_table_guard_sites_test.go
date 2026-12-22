@@ -1872,7 +1872,7 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // message_delivery.go:774 at W, :780 at B, :781 at H, open their attempts claimed, and a mention
 // sender writes its claim again while the send waits on its lane), and one a write opened with no
 // claim within the lease, which its worker has yet to claim (messages.go:681 at W, :684 at B, :685
-// at H; broadcasts.go:564 at W, :571 at B, :575 at H). Any other pending attempt, free of a claim past
+// at H; broadcasts.go:564 at W, :572 at B, :576 at H). Any other pending attempt, free of a claim past
 // the lease, is the delivery sweep's alone (owedMessageAttempt, delivery_sweep.go:118 at W, B and
 // H), which the maintenance sweep runs once a day on a comparing stack
 // (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside

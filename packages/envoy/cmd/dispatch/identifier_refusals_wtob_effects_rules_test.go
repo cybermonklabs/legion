@@ -838,7 +838,7 @@ func wtobFxTestWB11b(t *testing.T) {
 			}
 			f.bProbes = map[string]int64{"nats_stream_head": 1, "listener_requests": 3}
 			// The removal publishes subscription.removed alone; its request event goes unpublished
-			// (unsubscribeSession, api/subscribers.go:695-706 at B), so the case predicts the one.
+			// (unsubscribeSession, api/subscribers.go:664-675 at B), so the case predicts the one.
 			f.fixture = identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("subscription.removed"))}}
 			return f
 		}
