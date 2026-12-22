@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -1907,7 +1908,7 @@ func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
 	}
 	close(resumeForget)
 
-	wantRefusal(t, <-response, http.StatusConflict,
+	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusConflict,
 		"forget-session refused: legion-legion-legion-208-architect records session ses_replacement; pass --session ses_replacement to start fresh")
 	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_replacement" || got.SessionFile != "/sessions/ses_replacement.jsonl" {
 		t.Fatalf("paused forget changed the replacement claim to %+v", got)
@@ -1953,7 +1954,7 @@ func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
 	beginStop()
 	close(resumeForget)
 
-	wantRefusal(t, <-response, http.StatusServiceUnavailable, "forget-session refused: the daemon is stopping; ask again once it is back")
+	wantRefusal(t, testwait.Receive(t, "the forget-session answer", response), http.StatusServiceUnavailable, "forget-session refused: the daemon is stopping; ask again once it is back")
 	if got := h.stored(architectToken); got.State != supervise.StateSuspended || got.Session != "ses_architect" || got.SessionFile != "/sessions/ses_architect.jsonl" {
 		t.Fatalf("stopped forget changed the claim to %+v", got)
 	}

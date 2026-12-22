@@ -363,11 +363,12 @@ func (f *fullCheckoutRun) overrides() overrides {
 	o.orphanSweep = fullCheckoutSweep
 	o.runtime = func(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
-		_ func() bool) (runtime.Runtime, error) {
+		held func() bool) (runtime.Runtime, error) {
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, f.rc, listener, f.leakAPI, slog.New(r.daemon), fullCheckoutRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = f.streamURL
 				opts.GitBaseURL, opts.GitCA = f.origin.base, f.gitCA
 			})

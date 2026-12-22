@@ -1135,7 +1135,7 @@ func TestPodDriftTellsTheRoundsOwnReplacementFromALaunchs(t *testing.T) {
 			g.eventually("the pod the replacement is waiting out to end", func() bool {
 				return g.pod(sandboxName) == nil
 			})
-			if err := <-replaced; err != nil {
+			if err := testwait.Receive(t, "the replacement", replaced); err != nil {
 				t.Fatalf("the replacement: %v", err)
 			}
 		})

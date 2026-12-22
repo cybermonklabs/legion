@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue by session, two "+
 			"sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+

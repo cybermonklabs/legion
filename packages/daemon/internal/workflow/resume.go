@@ -596,8 +596,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
 // row a restart stopped runs again as the durable row it is. Recovery queues a read where none
 // waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
-// could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
-// told again of a wait that stood in verifying before the boot.
+// could not complete fills the fields that row lacks from GitHub (daemon's closeRead).
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {

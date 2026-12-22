@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1476,6 +1478,12 @@ type Store interface {
 	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
+
+// LaunchCaller is the caller kind (githubrate.WithCaller) of every GitHub call a launch makes
+// (Machine.start): its spec's reads, a reviewer's base among them, and the runtime's mints of the
+// launch's credentials. The daemon's rate reading counts a launch's calls on each installation by
+// it; a read inside the launch that names a narrower kind (the role file's) keeps that one.
+const LaunchCaller = "launch"
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its
 // secrets, its prompt, its workspace. The machine fills in who the launch is for: the claim's
@@ -6212,6 +6220,7 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {

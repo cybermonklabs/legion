@@ -293,6 +293,14 @@ type Runtime struct {
 	// the process is let go or the claim's next launch begins (forget, forgetIf). Kept under
 	// dispatch_token_broker alone (keepDispatchToken), the one setting it is read under.
 	dispatchTokenClaims map[claim.Token]string
+	// dispatchTokenUnread is, by claim, the incarnation a reconciliation adopted whose generation no
+	// observation has yet read running (adopt, observeDispatchToken): until it is read, its claim's
+	// entry of dispatchTokenClaims is unknown. A launch's join, forget and forgetIf drop it with the
+	// rest of the claim's entries. dispatchTokensReconciled is whether a reconciliation has adopted
+	// every known claim that names a process (ReconcileOrphans). Both say whether LiveLaunches is
+	// complete (DispatchTokens' Complete), under dispatch_token_broker alone.
+	dispatchTokenUnread      map[claim.Token]string
+	dispatchTokensReconciled bool
 	// transitionLaunches counts the launches since this runtime was built whose start carried the
 	// transition token, and lastTransitionLaunch is when the latest was sent, zero before the first
 	// (launchedDispatchToken). Memory only: they count this daemon's own boot.
@@ -628,8 +636,9 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
-		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
+		dispatchTokenUnread: map[claim.Token]string{},
+		slotFences:          map[slotKey]*slotFence{},
+		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
@@ -1714,7 +1723,7 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 		}
 		located = append(located, *k.Locator)
 	}
-	r.adopt(located)
+	r.adopt(located, len(errs) == 0)
 	var retirementCandidates []*unstructured.Unstructured
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
