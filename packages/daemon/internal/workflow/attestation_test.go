@@ -1061,12 +1061,12 @@ func readMergeGateAfterAttesterReplan(t *testing.T, keep, second bool) {
 	}
 	replanned := []plan.Task{
 		block("a", ""),
-		keyed(t, "c", "Do C again.", cSteps, "a"),
-		keyed(t, "b", "Do b.", bSteps, needs...),
-		keyed(t, "m", "Do m.", mSteps, "a", "b"),
+		keyed(t, "c", " Again.", cSteps, "a"),
+		keyed(t, "b", "", bSteps, needs...),
+		keyed(t, "m", "", mSteps, "a", "b"),
 	}
 	if second {
-		replanned = append(replanned, keyed(t, "k", "Do k.", []string{"tester:k"}, "a"))
+		replanned = append(replanned, keyed(t, "k", "", []string{"tester:k"}, "a"))
 	}
 	result := apply("plan-2", laterVersion(t, key, 1, 2, replanned...))
 	if !second && result.Refusal != nil && result.Refusal.Code == "PLAN_REFUSED" &&
