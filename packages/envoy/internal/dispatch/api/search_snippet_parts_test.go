@@ -52,8 +52,7 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 // search on a test database a busy machine shares can outlast production's 4.5 s bound.
 func snippetServer(t *testing.T, embedder embed.Embedder) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
-	r3RoutesUnbounded(served)
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	return handler, database
 }
 
