@@ -139,8 +139,10 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // that task stands at its merge with no merge run open, its merger's start is owed and waits, for
 // the merger's agent while another task's merge holds it, and the row waits for that start: the
 // message is for the merger of that task's merge, never for the session that works another task's
-// merge on the same claim. What follows - a claim that failed or retired, the design gate and the
-// news the merger is owed, the wake and the publish - is deliverHeld's.
+// merge on the same claim. A run with no plan rows has one merge, so its message reaches the
+// claim of its open merge run, else the merger's own claim (workflow.MergeAt.Merger). What
+// follows - a claim that failed or retired, the design gate and the news the merger is owed, the
+// wake and the publish - is deliverHeld's.
 //
 // A merger the design gate holds may not know the gate closed, and woken by this message it could
 // enqueue the pull request again against the gate, which holds the merge; a merger woken before
@@ -412,7 +414,7 @@ func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRep
 	var at workflow.MergeAt
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		at, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
+		at, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, r.repositories.same, number, head)
 		return err
 	}); err != nil {
 		return workflow.MergeAt{}, fmt.Errorf("read the merge of %s's pull request %d: %w", key, number, err)
