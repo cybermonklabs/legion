@@ -4,7 +4,7 @@
  *
  *  It builds on the fixtures that already exist rather than writing a second corpus:
  *  `seedWorkspace` fills the Inbox, the Agents page, a broadcast, the answers, the projects and
- *  the issue tree, and the delivery fixtures fill `/delivery`. What it adds is
+ *  the issue tree, and the delivery fixture fills `/delivery`. What it adds is
  *  the four documents the issue tabs need, the priorities the two priority pages are read
  *  against - `seedWorkspace` writes none, and both of those pages draw a sentence instead of a
  *  row for a deployment that has written no priority - the work under them and beside them,
@@ -27,7 +27,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliveryFixture, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -709,23 +709,16 @@ export async function seedReviewRoutes({
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
-  // `seedPipelineFixture()` is `seedDeliveryFixture()`'s settings row written a second time and
-  // then the pipeline route's own rows, and `delivery_settings` holds one row, so the two fixtures
-  // are seeded as their halves: the settings and the timeline's rows, then `seedPipelineRows()`,
-  // which only updates that one row's job names, which the Settings page's delivery form shows,
-  // before writing the pipeline runs.
   await seedDeliveryFixture();
-  await seedPipelineRows();
 
-  // The freshness row of the Delivery page, pinned to the verdict a
-  // reconcile pass reaches here. Nothing seeds a GitHub App for `acme/widgets`, so every pass
-  // this server runs against the corpus fails with exactly the error written below, and a
-  // failed pass leaves `last_reconcile_at` null and overwrites `last_error` with it
-  // (`delivery/reconcile.go`, `store.go`'s `RecordReconcileError`). What is not fixed is
-  // WHETHER a pass has run: the first tick is jittered across the five-minute interval
-  // (`delivery.ReconcileInterval`), so one run of these pages read "PRs never checked" and the
-  // next, ninety seconds later, read "PRs never checked: the GitHub App is not installed on
-  // acme/widgets" - eight lines of difference across the two pages, and two labels of
+  // The Delivery page's freshness row, pinned to the verdict a reconcile pass reaches here.
+  // Nothing seeds a GitHub App for `acme/widgets`, so every pass this server runs against the
+  // corpus fails with exactly the error written below, and a failed pass leaves
+  // `last_reconcile_at` null and overwrites `last_error` with it (`delivery/reconcile.go`,
+  // `store.go`'s `RecordReconcileError`). What is not fixed is WHETHER a pass has run: the first
+  // tick is jittered across the five-minute interval (`delivery.ReconcileInterval`), so one run of
+  // the page read "PRs never checked" and the next, ninety seconds later, read "PRs never checked:
+  // the GitHub App is not installed on acme/widgets" - lines of difference, and labels of
   // different widths, which no mask can cover and no wait can settle inside a row. Writing the
   // verdict here makes both reads the same whether a pass has run or not, as
   // `e2e/delivery.e2e.ts` writes it for the same reason.

@@ -401,12 +401,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The two leased woken loops bring those loops' names to sixteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
-//   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
-//     one PassRetry after a pass that failed and one soon after a pass whose safe horizon held an
-//     event back.
 //
 // The other leased names are:
 //   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
@@ -466,15 +463,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
-// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more and the HNSW freeze one more. The startup parent status repair uses issue owner locks
-// instead of a lease. HNSW freeze also opens one direct work connection (HNSWFreezeConnections),
-// so a serving process opens at most 127 connections (ConnectionsPerProcess). With three reserved
-// slots, a tier with max_connections=500 admits three processes, not four (508 of 497);
-// a tier with 800 admits six (762 of 797), not seven. Count serving, surge and terminating pods
-// and other clients together, and read SHOW max_connections before changing replica or roll limits.
+// hold two more, the CI verify loop one more, the reference forms drain one more, the merge window
+// reconcile one more, the merge window's evaluator one more, the search items fill one more, the
+// meaning vector fill one more, the check states settler one more and the HNSW freeze one more.
+// The startup parent status repair uses issue owner locks instead of a lease. HNSW freeze also
+// opens one direct work connection (HNSWFreezeConnections), so a serving process opens at most 126
+// connections (ConnectionsPerProcess). With three reserved slots, a tier with max_connections=500
+// admits three processes, not four (504 of 497); a tier with 800 admits six (756 of 797), not
+// seven. Count serving, surge and terminating pods and other clients together, and read SHOW
+// max_connections before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -488,7 +485,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

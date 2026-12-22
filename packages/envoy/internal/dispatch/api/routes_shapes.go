@@ -215,8 +215,8 @@ type projectPlansQuery struct {
 	Limit int `query:"limit"`
 }
 
-// deliveryWindowQuery is the query GET /delivery/timeline and GET /delivery/measures share, at
-// /api/v1 and /api/v2 alike (OfINFRA979): the window, the search and the repeatable facets.
+// deliveryWindowQuery is GET /delivery/timeline's query, at /api/v1 and /api/v2 alike
+// (OfINFRA979): the window, the search and the repeatable facets.
 // The `session` facet is read by the same code (deliveryFacets) and named here by no field, since
 // `session` is the whole API's parameter.
 type deliveryWindowQuery struct {
@@ -258,14 +258,6 @@ type issueResultsQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery). With At it is 400 AS_OF_NOT_SERVED:
 	// At reads GitHub now, and a read at a cut reads nothing from GitHub.
 	AsOf string `query:"as_of"`
-}
-
-// deliveryPipelineQuery is GET /api/v1/delivery/pipeline's and GET /api/v2/delivery/pipeline's
-// query.
-type deliveryPipelineQuery struct {
-	// At fixes the day the seven-day Pipeline window ends on, RFC3339; absent it is now.
-	// A malformed value is 400 INVALID_QUERY.
-	At string `query:"at"`
 }
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.

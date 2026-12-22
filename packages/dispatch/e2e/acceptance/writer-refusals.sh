@@ -3419,7 +3419,6 @@ run_text() {
     packages/envoy/internal/dispatch/legion/cursor.go
     packages/envoy/internal/dispatch/legion/intake.go
     packages/envoy/internal/dispatch/legion/whole_read.go
-    packages/envoy/internal/dispatch/legionfacts/consumer.go
     packages/envoy/internal/dispatch/pmdoc/elements.go
     packages/envoy/internal/dispatch/pmdoc/schemanodes/install.go
     packages/envoy/internal/dispatch/redeliver/sweep.go

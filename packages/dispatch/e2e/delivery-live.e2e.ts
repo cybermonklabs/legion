@@ -24,7 +24,7 @@ interface LiveSocket {
   readonly opened: Promise<void>;
 }
 
-const deliveryGet = /\/api\/v1\/delivery\/(timeline|measures|pipeline)(?:\?|$)/;
+const deliveryGet = /\/api\/v1\/delivery\/timeline(?:\?|$)/;
 
 /** Stores review screenshots outside Playwright's success-cleaned output when a caller requests it. */
 function screenshotPath(testInfo: TestInfo, name: string): string {

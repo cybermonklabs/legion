@@ -179,9 +179,8 @@ func timeColumnsOf(ctx context.Context, database *store.Store) ([]timeColumn, er
 // of a value tuple that holds an ask's resolution), of every column of the public schema's
 // tables except those checksums leaves out (sampledColumns). A row dated after its run is a row
 // from the future, and a Dispatch server that reads its clock over a seeded time must find it in
-// its past, as it finds every row of production: legionfacts' legionProjects yields to a
-// whole-read record of another build written after its process started, rather than reading the
-// project whole, and an age read off a time in its future is negative. It fails naming each
+// its past, as it finds every row of production: an age read off a time in its future is
+// negative. It fails naming each
 // column whose newest time is after the read. Of the tables checksums samples, whose times are
 // each the seed's choice, since checksums leaves out every column the clock fills, it refuses a
 // read that found no time at the span's end (the seed dates rows there at every scale, so such a

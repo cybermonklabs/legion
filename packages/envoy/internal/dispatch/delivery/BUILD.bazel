@@ -322,7 +322,6 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/delivery/distinct",
-        "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",

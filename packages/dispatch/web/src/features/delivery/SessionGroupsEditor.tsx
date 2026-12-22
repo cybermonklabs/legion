@@ -3,7 +3,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 
 import { api, type WriteBounds, type WriteMethod } from "../../api/client";
 import { isLiveQuery } from "../../api/query-refresh";
-import type { DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
+import type { DeliverySessionGroup, DeliveryTimelineResponse } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
@@ -80,7 +80,7 @@ function laterGroup(
 /** Writes `group`, a Rename's answer, into each groups read that holds an older version of it, as
  *  Dispatch's delta for the rename will (`applyDelta`): in that one's place, in Dispatch's order. */
 function writeGroup(queryClient: QueryClient, group: DeliverySessionGroup): void {
-  queryClient.setQueriesData<DeliveryTimelineWithMeasures>(GROUP_READS, (body) => {
+  queryClient.setQueriesData<DeliveryTimelineResponse>(GROUP_READS, (body) => {
     const held = body?.session_groups?.find((each) => each.id === group.id);
     if (body === undefined || held === undefined || laterGroup(held, group) === held) return body;
     // The delta as `applyDelta` reads it: the list's change alone. Its place in the change log

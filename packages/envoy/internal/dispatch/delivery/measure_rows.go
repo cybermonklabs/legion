@@ -120,67 +120,55 @@ func ReadApplyRows(ctx context.Context, q store.Queryer, settings DeliverySettin
 	return ApplyRows{from: from, Runs: runs, Jobs: jobs}, nil
 }
 
-// ReadWindowRows is a delivery route's read of [from, to): MergedRows, with failedJobs each apply
+// ReadWindowRows is the timeline's read of [from, to): MergedRows, with failedJobs each apply
 // run's failed jobs beside its production jobs, which the timeline lists each deploy run with (its
 // failed jobs and the job that failed first, FailedJobs and RootFailingJob, can be any job, and
-// keep the failed ones alone), and with deploys the window's Deploys, as ReadDeploys reads them.
-// The two lists of runs are nearly one, the runs of the window, so they are read in one statement
-// (listWindowRuns) and the production jobs of both in one more, where reading each list and its
-// jobs apart read the window's production jobs twice, three times the window's for the measures
-// of a compare range, whose apply runs reached to the present (dispatch://INFRA-2916, R8). The apply
-// runs stop at windowApplyRunsCreated's bound, and no pull request's deploy is read from them
-// (DeliveryPullRequest.Deploy is the stored attribution). The pull requests are read side by side
-// with the runs and their jobs.
-func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
+// keep the failed ones alone). The apply runs stop at windowApplyRunsCreated's bound, and no pull
+// request's deploy is read from them (DeliveryPullRequest.Deploy is the stored attribution). The
+// pull requests are read side by side with the runs and their jobs.
+func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs bool) (MergedRows, error) {
 	var rows MergedRows
-	var window Deploys
 	err := poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) (err error) {
 			rows.PullRequests, err = ListPullRequestsInWindow(ctx, pool, from, to)
 			return err
 		},
 		func(ctx context.Context) error {
-			applies, started, err := readWindowRuns(ctx, pool, settings, from, to, failedJobs, deploys)
+			applies, err := readWindowRuns(ctx, pool, settings, from, to, failedJobs)
 			rows.ApplyRuns, rows.ApplyJobs = applies.Runs, applies.Jobs
-			if err != nil || !deploys {
-				return err
-			}
-			window, err = deploysOf(ctx, pool, settings, from, started)
 			return err
 		})
 	if err != nil {
-		return MergedRows{}, Deploys{}, err
+		return MergedRows{}, err
 	}
-	return rows, window, nil
+	return rows, nil
 }
 
-// readWindowRuns reads ReadWindowRows' runs with their jobs: the apply runs, and with deploys the
-// deploys of the window, each with its production jobs, read for both lists in one statement, and
-// with failedJobs the apply runs' failed jobs too, in another beside it.
-func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (applies, started RunsWithJobs, err error) {
+// readWindowRuns reads ReadWindowRows' apply runs, each with its production jobs, and with
+// failedJobs its failed jobs too, in a read beside them.
+func readWindowRuns(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs bool) (RunsWithJobs, error) {
 	production := settings.Production()
-	listed, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to, deploys)
+	applies, err := listWindowRuns(ctx, pool, settings.DeployRepo, production, from, to)
 	if err != nil {
-		return RunsWithJobs{}, RunsWithJobs{}, err
+		return RunsWithJobs{}, err
 	}
 	names := production.JudgedJobNames()
+	ids := runIDsOf(applies)
 	var named, failed map[int64][]DeliveryRunJob
 	reads := []func(ctx context.Context) error{func(ctx context.Context) (err error) {
-		named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, listed.ids, names)
+		named, err = ListRunJobsForRuns(ctx, pool, settings.DeployRepo, ids, names)
 		return err
 	}}
 	if failedJobs {
-		applyIDs := runIDsOf(listed.apply)
 		reads = append(reads, func(ctx context.Context) (err error) {
-			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, applyIDs, names)
+			failed, err = listRunJobsFailedForRuns(ctx, pool, settings.DeployRepo, ids, names)
 			return err
 		})
 	}
 	if err := poolguard.ReadSideBySide(ctx, reads...); err != nil {
-		return RunsWithJobs{}, RunsWithJobs{}, err
+		return RunsWithJobs{}, err
 	}
-	return RunsWithJobs{Runs: listed.apply, Jobs: namedAndFailedJobs(listed.apply, named, failed)},
-		RunsWithJobs{Runs: listed.started, Jobs: namedAndFailedJobs(listed.started, named, nil)}, nil
+	return RunsWithJobs{Runs: applies, Jobs: namedAndFailedJobs(applies, named, failed)}, nil
 }
 
 // Since is the apply rows of a window from from, taken from a, read from from or earlier: the runs

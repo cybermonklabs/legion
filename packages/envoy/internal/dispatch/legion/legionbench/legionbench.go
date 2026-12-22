@@ -1,9 +1,8 @@
 // Package legionbench loads INFRA's history at root R14's size (dispatch://INFRA-979/spec#b-r14)
 // into a database a Dispatch server has migrated, and stands in for INFRA's Legion daemon, for the
-// two Jobs of dispatch://INFRA-5577 that measure on the build farm: R8's (k14), the recompute time
-// of an open `legion` view at ten times the stated run rate against `main`'s tip, and R7's (k27),
-// the hold of the change log's lock by each of its writers during a first whole read of INFRA's
-// facts (r8.sh and r7.sh say what each Job runs).
+// Job of dispatch://INFRA-5577 that measures on the build farm: R8's (k14), the recompute time of
+// an open `legion` view at ten times the stated run rate against `main`'s tip (r8.sh says what the
+// Job runs).
 //
 // Load writes, into a database the server has migrated and nothing has written, from one seed:
 //
@@ -18,9 +17,8 @@
 //     rework, and over the last 200 days 20 deploy runs a day of 8 jobs and 60 pull-request runs
 //     a day of 40 jobs, ten times as many runs under TenTimes (delivery.go).
 //
-// It writes no other project, and of the consumer tables it resets (resetConsumers) it touches
-// only those the database holds (existingTables), so it loads a database `main`'s tip migrated as
-// it loads one this head migrated.
+// It writes no other project, and of the tables it counts it reads only those the database holds
+// (existingTables).
 //
 // Scale multiplies every count (issues, events, pull requests, runs a day) and keeps every span
 // of days and the shape of each row, so a small load in a pod exercises every table and every
@@ -79,9 +77,8 @@ var repos = []string{"acme/infra-platform", "acme/infra-api", "acme/infra-web"}
 // actor is the actor every row this package writes that records one names.
 var actor = model.Actor{Kind: "system", ID: "legionbench"}
 
-// Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate,
-// the daemon INFRA's setting names, and whether the load must leave the facts for the server's
-// first whole read.
+// Spec is one load: the moment the history ends, the seed of every draw, the scale, the run rate
+// and the daemon INFRA's setting names.
 type Spec struct {
 	// Now is the moment every history ends at. Every time is relative to it, so two loads with
 	// one Now and one Seed hold the same history at the same times.
@@ -96,11 +93,6 @@ type Spec struct {
 	// (StandIn), which the server's Legion state intake reads whole as it starts, where the
 	// server has NATS. Required.
 	StateURL string
-	// FirstRead holds the load to what R7's Job measures: a database whose issue_facts holds no
-	// row and whose issue_facts_computed records no build, so the server that boots on it makes
-	// its first whole read of INFRA's facts. Load refuses to finish otherwise, and refuses a
-	// database that has no issue_facts.
-	FirstRead bool
 }
 
 // scaled is count at the spec's scale, at least floor.
@@ -111,32 +103,20 @@ func (s Spec) scaled(count float64, floor int) int {
 // Counts is what one load wrote, by table, read back from the database once it is done.
 type Counts map[string]int64
 
-// countedTables are the tables Counts reads, in the order it prints them; `main`'s tip lacks the
-// last three, and a build before migration 20261204124950 lacks issue_sessions. issue_sessions
-// holds each (issue, session) pair a session event names (store migration 20261204124950): the COPY
-// of the events writes it through the events' insert trigger (20261204124951), and a database the
-// server migrated on an empty log owes no fill of it (20261204124952), so its count is the pairs
-// of the loaded log.
+// countedTables are the tables Counts reads, in the order it prints them; a build before
+// migration 20261204124950 lacks issue_sessions. issue_sessions holds each (issue, session) pair a
+// session event names (store migration 20261204124950): the COPY of the events writes it through
+// the events' insert trigger (20261204124951), and a database the server migrated on an empty log
+// owes no fill of it (20261204124952), so its count is the pairs of the loaded log.
 var countedTables = []string{
-	"projects", "issues", "events", "handoffs", "legion_observations", "legion_settings",
+	"projects", "issues", "events", "handoffs", "legion_current", "legion_settings",
 	"delivery_pull_requests", "delivery_runs", "delivery_run_jobs", "session_titles", "issue_sessions",
-	"issue_facts", "issue_facts_computed", "delivery_changes_pending",
 }
-
-// consumerTables are the tables of the Legion facts consumer: its rows, its filings, its cursors,
-// its record of each project's whole read, and the outbox its triggers record their changes in.
-// `main`'s tip has none of them; resetConsumers and the FirstRead check touch only those the
-// database holds.
-var consumerTables = []string{"issue_facts", "issue_filings", "issue_facts_cursor", "issue_facts_computed", "delivery_changes_pending"}
 
 // Load writes the history spec names into the database, which the server must have migrated and
 // nothing else written, and answers the counts it then holds. logf reports each step as it ends.
 //
-// The server's facts consumer committed its cursors over the empty store when the server that
-// migrated it booted (at this head; `main`'s tip has none); Load deletes them last, so the next
-// server to boot starts the consumer at the heads of the feeds and reads INFRA whole, as on a
-// store a seeder wrote before any pass ran, rather than paging through the history as a stream of
-// new changes. It then writes the keyword fill's cursor as caught up with the loaded log
+// Load then writes the keyword fill's cursor as caught up with the loaded log
 // (keywordFillCaughtUp), on a database that has the fill.
 func Load(ctx context.Context, database *store.Store, spec Spec, logf func(format string, args ...any)) (Counts, error) {
 	switch {
@@ -149,15 +129,6 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	}
 	spec.Now = spec.Now.UTC()
 	pool := database.Pool
-	if spec.FirstRead {
-		held, err := existingTables(ctx, pool, []string{"issue_facts", "issue_facts_computed"})
-		if err != nil {
-			return nil, err
-		}
-		if len(held) != 2 {
-			return nil, fmt.Errorf("a FirstRead load is for the server's first whole read of the Legion facts, and this database holds only %v of issue_facts and issue_facts_computed", held)
-		}
-	}
 	if err := checkEmpty(ctx, pool); err != nil {
 		return nil, err
 	}
@@ -169,7 +140,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err != nil {
 		return nil, err
 	}
-	step("INFRA's issues, events, handoffs and observations")
+	step("INFRA's issues, events, handoffs and daemon state")
 	if err := writeDelivery(ctx, pool, spec, history); err != nil {
 		return nil, err
 	}
@@ -177,7 +148,7 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err := settleNumbers(ctx, pool, []string{Project}); err != nil {
 		return nil, err
 	}
-	if err := resetConsumers(ctx, pool); err != nil {
+	if err := keywordFillCaughtUp(ctx, pool); err != nil {
 		return nil, err
 	}
 	// Autovacuum would analyze the loaded tables in its own time; the measurements read plans,
@@ -190,16 +161,11 @@ func Load(ctx context.Context, database *store.Store, spec Spec, logf func(forma
 	if err != nil {
 		return nil, err
 	}
-	if spec.FirstRead && (counts["issue_facts"] != 0 || counts["issue_facts_computed"] != 0) {
-		return nil, fmt.Errorf("a FirstRead load leaves issue_facts empty and no build in issue_facts_computed, and the load ends with %d and %d rows",
-			counts["issue_facts"], counts["issue_facts_computed"])
-	}
 	return counts, nil
 }
 
 // checkEmpty refuses a database that holds a project, an issue or a delivery row: the load's
-// counts are the history's only where nothing else is there, and its consumer reset is right only
-// for a store no consumer has read.
+// counts are the history's only where nothing else is there.
 func checkEmpty(ctx context.Context, pool *store.Pool) error {
 	var projects, issues, pullRequests, runs int64
 	if err := pool.QueryRow(ctx, `
@@ -212,23 +178,6 @@ func checkEmpty(ctx context.Context, pool *store.Pool) error {
 		return fmt.Errorf("the database holds %d projects, %d issues, %d pull requests and %d runs: load into a database the server migrated and nothing wrote", projects, issues, pullRequests, runs)
 	}
 	return nil
-}
-
-// resetConsumers empties what the Legion facts consumer wrote over the empty store (Load), in the
-// tables of consumerTables the database holds: `truncate`, which fires no row trigger, so the
-// reset logs no change of its own. It then writes the keyword fill's cursor as caught up with the
-// loaded log (keywordFillCaughtUp).
-func resetConsumers(ctx context.Context, pool *store.Pool) error {
-	held, err := existingTables(ctx, pool, consumerTables)
-	if err != nil {
-		return err
-	}
-	if len(held) > 0 {
-		if _, err := pool.Exec(ctx, `truncate `+strings.Join(held, ", ")); err != nil {
-			return fmt.Errorf("reset the Legion facts consumer (%s): %w", strings.Join(held, ", "), err)
-		}
-	}
-	return keywordFillCaughtUp(ctx, pool)
 }
 
 // keywordFillCaughtUp writes the keyword fill's one cursor row as production's stands once its one
@@ -320,8 +269,8 @@ func (c Counts) Lines() []string {
 	return lines
 }
 
-// ServerBuild is the build the server at url says it is (/healthz's commit), which its Legion facts
-// consumer records against the project it reads whole.
+// ServerBuild is the build the server at url says it is (/healthz's commit), which each arm's
+// summary names.
 func ServerBuild(ctx context.Context, url string) (string, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
 	if err != nil {

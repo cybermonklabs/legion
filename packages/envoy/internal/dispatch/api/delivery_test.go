@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -240,12 +239,6 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if len(waiting) != 1 || waiting[0].Deploy == nil || waiting[0].Deploy.RunID == nil || *waiting[0].Deploy.RunID != run.RunID || !waiting[0].Deploy.DeployedAt.Equal(appliedAt) {
 		t.Fatalf("SQL waiting result = %+v, want run %d at %s", waiting, run.RunID, appliedAt)
 	}
-	timing := measures.DeployJobs([]delivery.DeliveryRun{run}, map[int64][]delivery.DeliveryRunJob{run.RunID: jobs}, []measures.DeployJobCard{{
-		CardID: "production_apply", Production: production,
-	}}, measures.ShownDays(appliedAt))["production_apply"]
-	if timing.Total.N != 1 || timing.Total.Success != 1 {
-		t.Fatalf("Pipeline production timing = %+v, want one applied job", timing.Total)
-	}
 	body := getDeliveryTimeline(t, handler, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+appliedAt.Add(time.Hour).Format(time.RFC3339))
 	if len(body.Runs) != 1 || body.Runs[0].Production == nil || body.Runs[0].Production.Conclusion == nil ||
 		*body.Runs[0].Production.Conclusion != jobSuccess || body.Runs[0].Production.CompletedAt == nil || !body.Runs[0].Production.CompletedAt.Equal(appliedAt) {
@@ -351,11 +344,11 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 // after it. Run 701, a later push, has its head after the merge. Run 699, a re-run whose start
 // moved past #1's merge, was created before it and holds nothing of it. Run 700's commit is the
 // first to hold #1's merge, so the attribution step stores #1 as shipped by run 700's deploy
-// (deliverytest.ShipAsALinearHistory stands for it here), which the view and the lead time read.
+// (deliverytest.ShipAsALinearHistory stands for it here), which the view reads.
 // The window starts after run 700's head commit and before its creation, so the run read must
 // select by creation to hold the run that shipped #1 at all. A deploy from the route an hour
 // before the merge (recordDeployBefore) is the repository's first, since run 699's production job
-// ends after the merge, so #1 counts its lead time.
+// ends after the merge, so #1 is lead-timed.
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -407,8 +400,9 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 		body.PRs[0].DeployedAt == nil || !body.PRs[0].DeployedAt.Equal(merged.Add(30*time.Minute)) {
 		t.Fatalf("prs = %+v, want #1 shipped by run 700 at %s", body.PRs, merged.Add(30*time.Minute))
 	}
-	measured := getDeliveryMeasures(t, handler, window)
-	assertMeasuresSpread(t, "merge_to_production", measured.Measures.LeadTime.MergeToProduction, 30, 30, 30)
+	if body.PRs[0].LeadTimed == nil || !*body.PRs[0].LeadTimed {
+		t.Fatalf("#1's lead_timed = %v, want true: a deploy before its merge is the repository's first", body.PRs[0].LeadTimed)
+	}
 }
 
 // seedDeliveryIssueFacts seeds what the timeline joins a pull request's issue against: project
@@ -726,9 +720,9 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 	}
 }
 
-// TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob: both reads that judge deploy runs, the
-// timeline and the measures, warn about a successfully concluded run on main that holds none of
-// the configured production job names, and only once for it however often they read it. A dev-only
+// TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob: the timeline's read, which judges deploy
+// runs, warns about a successfully concluded run on main that holds none of the configured
+// production job names, and only once for it however often it reads it. A dev-only
 // run is no deploy and draws no warning, whether it ran off main (neither read judges it) or on
 // main beside a deploy: dev-only-run-jobs.json is GitHub's job list for a main run whose dispatch
 // applied dev alone, where a configured production job is skipped and so listed under its calling
@@ -781,7 +775,6 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 	const window = "from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
 	for range 2 {
 		getDeliveryTimeline(t, handler, window)
-		getDeliveryMeasures(t, handler, window)
 	}
 
 	warned := map[string]int{}

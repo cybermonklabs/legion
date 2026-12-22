@@ -3382,7 +3382,7 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   ).toEqual(PILL_CLASSES_AT_THE_BASE);
 });
 
-// SLOW(>=2s): eleven tables across five pages, each seeded and read.
+// SLOW(>=2s): eight tables across three pages, each seeded and read.
 test("every table with no controls draws its rows in the shared markup and offers no search, filter or sort", async ({
   page,
 }) => {

@@ -3,11 +3,9 @@ package api
 import (
 	"encoding/json"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -20,9 +18,9 @@ import (
 // Dispatch's own database holds back for as long as it stays open, and neither the worker's
 // answers nor the change log depend on it, so it is taken on a goroutine of its own (seedEvents)
 // and handed to this one (applyFeed). Until it is, the hub acts on no event; the subscription's
-// head, read before the open P0 issues it arrives with, is what leaves no gap: every event at or
-// below the head was committed and is final before the reads that follow it (those P0 issues,
-// each view's recompute) run, and every event above it arrives on the feed. The listener's
+// head is what leaves no gap: every event at or below the head was committed and is final before
+// the reads that follow it (each view's recompute) run, and every event above it arrives on the
+// feed. The listener's
 // connection (onConnected) catches the change log up after its LISTEN for the same reason, marks
 // every Legion view, which a notification lost before that LISTEN would otherwise leave stale
 // until the next one came, with no bound (dirtyLegionViews), and reads the freshness row again,
@@ -56,7 +54,7 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 			if held {
 				feed.cancel()
 			}
-			feed, held, open = taken.feed, true, true
+			feed, held, open = taken, true, true
 			h.applyFeed(g, taken)
 		case <-g.wakeChanges:
 			h.catchUp(g)
@@ -73,9 +71,8 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case relayed, more := <-events:
 			if !more {
 				// The feed fell its buffer behind, or the relay's generation ended (a reset of the
-				// event log): events may have gone by unapplied. Subscribe again, then read the
-				// open P0 issues afresh and recompute every view, which reads what the missed
-				// events changed (applyFeed).
+				// event log): events may have gone by unapplied. Subscribe again, then recompute
+				// every view, which reads what the missed events changed (applyFeed).
 				open = false
 				h.note(deliveryHubNote{what: "feed closed"})
 				h.seedEvents(g)
@@ -86,13 +83,6 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 	}
 }
 
-// hubEventFeed is a relay subscription seedEvents took for the intake, with the open P0 issues as
-// they stood once it had.
-type hubEventFeed struct {
-	feed relaySubscription
-	p0   map[string]struct{}
-}
-
 // seedEvents subscribes g to the relay's feed on a goroutine of its own, run on g's context, and
 // hands it to the intake on g.feeds; until the intake takes it the hub acts on no event. It is
 // the generation's first subscription and the one after a feed closed.
@@ -100,30 +90,23 @@ type hubEventFeed struct {
 // The subscribe waits for the relay's first cursor when it starts a generation, which an open
 // event write of this database can hold back, which is why it does not run on the intake's
 // goroutine: the hub's ready, its delivery changes and its views' answers do not wait for the
-// event horizon. The open P0 issues are read after the subscription stands, so they hold every
-// event at or below its head, none of which arrives on the feed.
+// event horizon.
 //
-// A subscribe or a read that fails is tried again after the listener's redial backoff, on the
-// server's poll clock (Deps.PollClock). The hand over waits for the intake to take the feed
-// (g.feeds has no slot) and gives up when g ends, cancelling the feed, so a feed the intake will
-// never take leaves no goroutine behind for running to wait on, and no subscription the relay
-// would keep its generation running for. The "feed ready" note is made as the hand-over begins.
-// Once the hub's wait has stopped its count, a reseed starts no goroutine: the hub is stopping.
+// A subscribe that fails is tried again after the listener's redial backoff, on the server's poll
+// clock (Deps.PollClock). The hand over waits for the intake to take the feed (g.feeds has no
+// slot) and gives up when g ends, cancelling the feed, so a feed the intake will never take leaves
+// no goroutine behind for running to wait on, and no subscription the relay would keep its
+// generation running for. The "feed ready" note is made as the hand-over begins. Once the hub's
+// wait has stopped its count, a reseed starts no goroutine: the hub is stopping.
 func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	h.running.Go(func() {
 		polls := h.server.pollClock()
 		for attempt := 1; ; attempt++ {
 			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
-			var p0 map[string]struct{}
-			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
-					feed.cancel()
-				}
-			}
 			if err == nil {
 				h.note(deliveryHubNote{what: "feed ready", eventID: feed.head})
 				select {
-				case g.feeds <- hubEventFeed{feed: feed, p0: p0}:
+				case g.feeds <- feed:
 				case <-g.ctx.Done():
 					feed.cancel()
 				}
@@ -140,19 +123,15 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	})
 }
 
-// applyFeed takes the feed seedEvents stood up, with the open P0 issues read with it, and marks
-// every view dirty: a view computed before it read the database at a moment the hub cannot place
-// against the feed's head, so it may have missed an event at or below it, which no feed will carry.
-// For the same reason it drops the P0 state recorded for a recompute's read under way (p0Heard),
-// so that recompute installs nothing over the set read here: its read may have missed an event of
-// the gap between the two feeds, which neither carried, and the mark recomputes it again anyway.
-func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
+// applyFeed takes the feed seedEvents stood up and marks every view dirty: a view computed before
+// it read the database at a moment the hub cannot place against the feed's head, so it may have
+// missed an event at or below it, which no feed will carry.
+func (h *deliveryHub) applyFeed(g *hubGeneration, feed relaySubscription) {
 	now := h.clock.Now()
 	h.mu.Lock()
-	g.p0, g.p0Heard = taken.p0, nil
 	h.dirtyAllLocked(g, now, deliveryMarkFeed)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.head})
+	h.note(deliveryHubNote{what: "events seeded", eventID: feed.head})
 }
 
 // readChangeCursor moves the cursor to the head of the delivery change log, a read of the log to
@@ -184,12 +163,8 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 }
 
 // catchUpChanges reads every delivery change after the cursor, marking the views each can touch.
-// It first moves the change log's pending rows into the log (delivery.DrainPending): a Legion
-// facts or filings write's change rows wait there until a drain moves them, their notification wakes this
-// hub at the write's commit, and the write's own drain may not have run, its process killed
-// between the two. Before each read it checks for a lost cursor by the log's one rule
-// (delivery.CursorLost), on the hub's own clock; a lost cursor moves to the newest row and marks
-// every view dirty.
+// Before each read it checks for a lost cursor by the log's one rule (delivery.CursorLost), on the
+// hub's own clock; a lost cursor moves to the newest row and marks every view dirty.
 //
 // The clock is read once before each page, for the check and for the cursor's ReadAt: a page
 // shorter than its limit and a move to the newest row read the log to its end and take that
@@ -197,9 +172,6 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 // (delivery.ChangeCursor and its Through).
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
-	if _, err := delivery.DrainPending(ctx, pool); err != nil {
-		return err
-	}
 	for {
 		h.mu.Lock()
 		cursor := g.change
@@ -250,8 +222,7 @@ func (h *deliveryHub) receive(g *hubGeneration, event model.Event) {
 }
 
 // applyEventLocked marks the views one event can touch: an issue write or claim the views whose
-// issues or their ancestors hold the issue, and every timeline and measures view when the issue is
-// a P0 before or after it (the measures' unowned P0 list); an architecture import every view; and
+// issues or their ancestors hold the issue; an architecture import every view; and
 // a session's titled write every view that shows the session under another title than the one it
 // wrote under, while a write carrying no title takes no name away and marks nothing. Those are
 // every writer of a field the Delivery page shows (Task 0 Step 18: route has one writer, PATCH
@@ -273,31 +244,19 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		var issue issueEventP0
-		// An issue event's payload is the JSON the log holds (readEventRows).
+		// An issue event's payload is the JSON the log holds (readEventRows), the issue
+		// (model.Issue) after its write.
+		var issue struct {
+			Key string `json:"key"`
+		}
 		payload, _ := event.Payload.(json.RawMessage)
 		key := issueKey
 		if err := json.Unmarshal(payload, &issue); err == nil && issue.Key != "" {
 			key = issue.Key
 		}
-		_, before := g.p0[key]
-		after, decided := issue.openP0()
-		if !decided {
-			after = before
-		}
-		if after {
-			g.p0[key] = struct{}{}
-		} else {
-			delete(g.p0, key)
-		}
-		if decided && g.p0Heard != nil {
-			g.p0Heard[key] = after
-		}
-		h.dirtyIssueLocked(g, key, before || after, now)
+		h.dirtyIssueLocked(g, key, now)
 	case "issue.claimed", "issue.released":
-		// A claim carries no priority (IssueClaimEventPayload), so p0 answers for it.
-		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
+		h.dirtyIssueLocked(g, issueKey, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
 	}
@@ -325,70 +284,16 @@ func (h *deliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 	}
 }
 
-// issueEventP0 is what the hub reads of an issue event's payload, the issue (model.Issue) cut to
-// what decides whether it is an open P0. ResolvedPriority is kept raw, so a payload with no
-// resolved_priority key, which a build before dispatch://INFRA-5793 writes while a release rolls,
-// is told from one whose resolved_priority is null, an issue that resolves no priority at all.
-type issueEventP0 struct {
-	Key              string          `json:"key"`
-	Status           string          `json:"status"`
-	Priority         *int            `json:"priority"`
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-}
-
-// openP0 is whether the payload's issue is an open P0 after its event, and whether the payload
-// decides that at all (the plan's state table "The hub's P0 set"): a done issue is none, whatever
-// its priority; else its resolved_priority is 0; else, with no resolved_priority key, its own
-// priority is 0 where it has one. A payload with no resolved_priority key and no own priority
-// decides nothing: the issue takes a priority from above that the build which wrote it does not
-// say, so the hub keeps what it knew, and an older build's edit of an issue that takes P0 from
-// above does not take it out.
-func (issue issueEventP0) openP0() (p0, decided bool) {
-	switch {
-	case issue.Status == "done":
-		return false, true
-	case issue.ResolvedPriority != nil:
-		var resolved *int
-		if err := json.Unmarshal(issue.ResolvedPriority, &resolved); err != nil {
-			return false, false
-		}
-		return isPriorityZero(resolved), true
-	case issue.Priority != nil:
-		return *issue.Priority == 0, true
-	default:
-		return false, false
-	}
-}
-
-// installP0Locked installs open, the open P0 issues a recompute's read found, as g's set, with the
-// P0 state each issue event heard since that read took its change position decided applied over
-// it (p0Heard): the event may have committed after the read passed its issue's row, and an
-// event's state stands over the read's where both speak of one issue. Once a feed was taken during
-// the read (applyFeed), p0Heard is nil and the set read with that feed stands.
-func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
-	if g.p0Heard == nil {
-		return
-	}
-	for key, p0 := range g.p0Heard {
-		if p0 {
-			open[key] = struct{}{}
-		} else {
-			delete(open, key)
-		}
-	}
-	g.p0 = open
-}
-
-func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
+func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, now time.Time) {
 	for _, view := range g.views {
-		if view.showsIssue(key, p0) {
+		if view.showsIssue(key) {
 			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 		}
 		if view.reading {
 			if view.heardIssues == nil {
-				view.heardIssues = map[string]bool{}
+				view.heardIssues = map[string]struct{}{}
 			}
-			view.heardIssues[key] = view.heardIssues[key] || p0
+			view.heardIssues[key] = struct{}{}
 		}
 	}
 }
@@ -397,8 +302,8 @@ func (h *deliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, no
 // touches the answer recompute has just installed, by the rules applyEventLocked marks with, and
 // clears the record.
 func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	for key, p0 := range view.heardIssues {
-		if view.showsIssue(key, p0) {
+	for key := range view.heardIssues {
+		if view.showsIssue(key) {
 			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
 			break
 		}
@@ -412,14 +317,13 @@ func (h *deliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
 }
 
-// showsIssue is whether a write to the issue key, a P0 before or after it when p0, can move the
-// view's answer: the view's population, or its ancestors, names the issue, or the view shows the
-// unowned P0 list and the issue is a P0. A Legion board names its own issues and shows no P0
-// list, so only the first rule reaches it; a legion_issue view names no issue, so none does.
-func (view *deliveryView) showsIssue(key string, p0 bool) bool {
+// showsIssue is whether a write to the issue key can move the view's answer: the view's
+// population, or its ancestors, names the issue. A Legion board names its own issues; a
+// legion_issue view names no issue, so no issue write reaches it.
+func (view *deliveryView) showsIssue(key string) bool {
 	_, named := view.issues[key]
 	_, ancestor := view.ancestors[key]
-	return named || ancestor || (p0 && view.spec.classes().unownedP0)
+	return named || ancestor
 }
 
 // showsSessionRetitled is whether the view shows session under another title than title.
@@ -477,105 +381,57 @@ func (view *deliveryView) countMark(mark string) {
 }
 
 // touchedBy is whether a delivery change can move the view's answer (plan v4 Task 7 Step 7's
-// table), by the change's kind: a write of the stored facts or of a filing is answered by its own
-// arm, and every other kind is a delivery row, which moves only a view that reads the delivery
-// rows (touchedByDeliveryRow, behind that test).
+// table), by the change's kind. Each kind this build declares is a delivery row, which moves only
+// a view that reads the delivery rows (touchedByDeliveryRow, behind that test). A kind it declares
+// none of moves no view: the log holds such rows only while a release rolls, the previous
+// release's Legion kinds, which its builds still log and no view of this build reads.
 func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
 	switch change.Kind {
-	case delivery.ChangeKindIssueFacts:
-		// One issue's stored Legion facts, which the facts consumer still writes and no answer
-		// reads: the Legion board shows the event store's numbers. The change still marks the board
-		// of its project, which the trigger carries in the change's repo (migration
-		// 20261117100002), as the one view the change log's outbox wakes while that consumer runs
-		// (delivery_changes_pending, which only the facts and filings write); the recompute reads
-		// the board again and sends nothing where nothing it shows moved. No other kind of view is
-		// marked: a build's whole read rewrites every row of a project whose values or writer
-		// moved, and a timeline, measures or pipeline answer cannot move when one does.
-		return view.spec.kind == legionBoardView && view.spec.project == change.Repo
-	case delivery.ChangeKindIssueFilings:
-		// One filing of a Legion session. No view reads a filing: the Legion board reads the
-		// daemon's state and the event store's numbers, a legion_issue view its project's daemon
-		// and its runs, and the delivery views read the delivery rows alone.
-		return false
-	default:
-		// A delivery row. A view that reads none moves by other things: a Legion board by a read
-		// of its daemon (legion.StateChannel) or a write of one of its issues (dirtyIssueLocked),
+	case delivery.ChangeKindPullRequest, delivery.ChangeKindRun, delivery.ChangeKindRunJob,
+		delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
+		// A view that reads no delivery row moves by other things: a Legion board by a read of
+		// its daemon (legion.StateChannel) or a write of one of its issues (dirtyIssueLocked),
 		// and a legion_issue view by a read of its project's daemon or a write of one of its runs
 		// (workflowstore.RunsChannel).
 		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
+	default:
+		return false
 	}
 }
 
-// touchedByDeliveryRow is whether a change of a delivery row can move the answer of a view that
-// reads the delivery rows. The view's window is the one its last answer resolved, a preset's end
-// the present; a change whose rows carry no time at all (a pull request never merged, a job of a
-// run not stored) is taken as touching timeline and measures views. Pipeline lead times read only
-// merged pull requests (ListPullRequestsInWindow), so an unmerged pull request cannot move a
-// Pipeline view. A kind no arm names is taken as touching every such view.
+// touchedByDeliveryRow is whether a change of a delivery row can move the answer of a timeline
+// view. The view's window is the one its last answer resolved, a preset's end the present; a
+// change whose rows carry no time at all (a pull request never merged, a job of a run not stored)
+// is taken as touching it. The timeline reads no PR-checks run. A run of no kind it knows is taken
+// as touching it.
 func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
-	var times []time.Time
-	for _, t := range []*time.Time{change.TOld, change.TNew} {
-		if t != nil {
-			times = append(times, *t)
-		}
-	}
-	from, to := view.window(now)
-	some := func(in func(time.Time) bool) bool { return slices.ContainsFunc(times, in) }
-	atOrAfterFrom := func(t time.Time) bool { return !t.Before(from) }
 	switch change.Kind {
 	case delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
 		return true
 	case delivery.ChangeKindPullRequest:
-		switch view.spec.kind {
-		case deliveryLiveTimeline, deliveryLiveMeasures:
-			// The timeline's waiting line reads merges before the window, and the measures'
-			// deploys_with_prs counts a deploy of the window that ships a pull request merged before
-			// it (delivery.Deploys.ShippedBy), so every merge before the window's end can move either.
-			return len(times) == 0 || some(func(t time.Time) bool { return t.Before(to) })
-		default:
-			return some(atOrAfterFrom)
-		}
+		// The timeline's waiting line reads merges before the window, so every merge before the
+		// window's end can move it.
+		_, to := view.window(now)
+		before := func(t *time.Time) bool { return t != nil && t.Before(to) }
+		return (change.TOld == nil && change.TNew == nil) || before(change.TOld) || before(change.TNew)
 	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
-		switch change.RunKind {
-		case string(delivery.DeliveryRunKindPRChecks):
-			return view.spec.kind == deliveryLivePipeline && (len(times) == 0 || some(atOrAfterFrom))
-		case string(delivery.DeliveryRunKindDeploy):
-			switch view.spec.kind {
-			case deliveryLiveTimeline, deliveryLiveMeasures:
-				// A change of a deploy run or of one of its jobs can move the deploy
-				// delivery.RecordProductionDeploys records of the run, whenever GitHub created it: a
-				// new row, which the attribution step may then store as pull requests' deploy (each
-				// store logs a change of its pull request, which the arm above takes), or a new
-				// deployed_at of the row it holds. A deploys row logs no change of its own, so the
-				// run's change, dated by the run, is all a view is told of it. Each pull request
-				// attributed to that deploy reads its ship time from the row: the timeline's waiting
-				// line at the window's start holds a pull request merged before the window until
-				// then, whenever its deploy's run was created. The measures read the ship times of
-				// the window's own pull requests, and a run started before the window is the deploy
-				// of one of them only where GitHub created the run before it recorded a merge the
-				// run's commit holds; nothing Dispatch reads rules that out, so it marks them too.
-				return true
-			default:
-				return len(times) == 0 || some(atOrAfterFrom)
-			}
-		}
+		// A change of a deploy run or of one of its jobs can move the deploy
+		// delivery.RecordProductionDeploys records of the run, whenever GitHub created it: a new
+		// row, which the attribution step may then store as pull requests' deploy (each store
+		// logs a change of its pull request, which the arm above takes), or a new deployed_at of
+		// the row it holds. A deploys row logs no change of its own, so the run's change, dated by
+		// the run, is all a view is told of it. Each pull request attributed to that deploy reads
+		// its ship time from the row: the timeline's waiting line at the window's start holds a
+		// pull request merged before the window until then, whenever its deploy's run was created.
+		return change.RunKind != string(delivery.DeliveryRunKindPRChecks)
 	}
 	return true
 }
 
-// window is the view's window as its last answer resolved it: a custom range as named, a preset
-// from its last start (or its length before now, before its first answer) to the present, and a
-// pipeline view from the first shown day of its pinned at or of its last answer's.
+// window is the view's window as its last answer resolved it: a custom range as named, and a
+// preset from its last start (or its length before now, before its first answer) to the present.
 func (view *deliveryView) window(now time.Time) (from, to time.Time) {
 	switch {
-	case view.spec.kind == deliveryLivePipeline:
-		at := now
-		if view.spec.at != nil {
-			at = *view.spec.at
-		} else if !view.at.IsZero() {
-			at = view.at
-		}
-		return measures.WindowStart(at), time.Time{}
 	case view.spec.preset > 0:
 		if view.from.IsZero() {
 			return now.Add(-view.spec.days()), now

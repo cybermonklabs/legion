@@ -1,7 +1,7 @@
 /** `bun e2e/delivery-live-probe.ts`: an agent's client for `GET /ws/live`, the websocket the
- * Delivery and Pipeline pages keep themselves current over. It subscribes one view under a bearer
- * token and writes one JSON line per frame Dispatch sends, applying each to the body it holds with
- * the page's own `applyDelta` and `applyRevs`. It reconnects as the page does, and each new
+ * Delivery page keeps itself current over. It subscribes one view under a bearer token and writes
+ * one JSON line per frame Dispatch sends, applying each to the body it holds with the page's own
+ * `applyDelta` and `applyRevs`. It reconnects as the page does, and each new
  * connection resumes from the last change it applied. What bounds each wait of the probe:
  *
  *  - Before the first open, `--open-within` seconds from the first dial; without that flag, the
@@ -27,8 +27,7 @@
  *    flag, the page's own deadline on a GET's silence, `REQUEST_DEADLINE_MS` (30 s). The time
  *    starts at the request and starts over as the headers arrive and as each piece of the body
  *    does, so a read that keeps sending goes on however slowly, and one that sends nothing for
- *    that long fails the probe. The reads run one after another, two for a timeline view and one
- *    for any other.
+ *    that long fails the probe. Each view takes one read.
  *
  *  No flag takes a time longer than the longest delay a timer keeps, 2^31-1 ms (about 24.9 days).
  *  Reading `--token-file` and writing `--body-file` wait as long as the named file makes them, as
@@ -37,10 +36,10 @@
  *
  *  Ctrl-C or SIGTERM ends the watch at any time. Then `--body-file` writes the body it holds, and
  *  `--compare` reads the matching GET routes for the last window it applied and writes, for each,
- *  whether the pull request ids, run ids and every measure are equal (for a legion view, the
- *  board's every field but `computed_at` and `telemetry.window`, which move with each read).
- *  Dispatch refusing the view ends the watch at once and the probe exits 1 with
- *  neither: no body is written and no route is read.
+ *  whether the pull request ids and run ids are equal (for a legion view, whether the board's
+ *  every field but `computed_at` and `telemetry.window`, which move with each read, is). Dispatch
+ *  refusing the view ends the watch at once and the probe exits 1 with neither: no body is written
+ *  and no route is read.
  *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
  *      --view '{"kind":"timeline","window":{"preset":28},"query":""}' --minutes 10 --compare
@@ -69,9 +68,7 @@ import type {
   DeliveryLiveMap,
   DeliveryLiveRevs,
   DeliveryLiveView,
-  DeliveryMeasuresResponse,
-  DeliveryPipelineResponse,
-  DeliveryTimelineWithMeasures,
+  DeliveryTimelineResponse,
   LiveServerFrame,
   LiveSubscribe,
 } from "../web/src/api/types";
@@ -112,7 +109,7 @@ export interface ProbeFrameLine {
   readonly set: readonly string[] | null;
   readonly code?: string;
   readonly message?: string;
-  readonly freshness?: DeliveryTimelineWithMeasures["freshness"];
+  readonly freshness?: DeliveryTimelineResponse["freshness"];
   readonly stale?: readonly string[];
 }
 
@@ -150,8 +147,9 @@ export interface ProbeIdsComparison {
 }
 
 /** One GET route read for the last window the probe applied, against the body it holds. `prs`
- *  and `runs` are null for a route that answers neither; `measures` lists the JSON path of every
- *  measure (every card, for the pipeline) whose value differs. A refused read carries its error. */
+ *  and `runs` are null for a route that answers neither; `fields` lists the JSON path of every
+ *  field whose value differs for a route whose whole body is compared (a legion view's board),
+ *  and is null for the timeline's. A refused read carries its error. */
 export interface ProbeCompareLine {
   readonly at: string;
   readonly type: "compare";
@@ -160,7 +158,7 @@ export interface ProbeCompareLine {
   readonly equal: boolean;
   readonly prs: ProbeIdsComparison | null;
   readonly runs: ProbeIdsComparison | null;
-  readonly measures: { readonly equal: boolean; readonly differ: readonly string[] } | null;
+  readonly fields: { readonly equal: boolean; readonly differ: readonly string[] } | null;
   readonly error?: { readonly code: string; readonly message: string };
 }
 
@@ -207,31 +205,6 @@ const MAPS = [
   "components",
 ] as const satisfies readonly DeliveryLiveMap[];
 const COUNTS = ["facet_counts", "color_counts"] as const satisfies readonly DeliveryLiveCounts[];
-
-type MeasureField = Exclude<keyof DeliveryMeasuresResponse, "window" | "computed_at" | "freshness">;
-type PipelineField = Exclude<keyof DeliveryPipelineResponse, "computed_at" | "freshness">;
-
-/** The measures every comparison holds equal: each field but the window, computed_at and
- *  freshness, which a live body keeps as they were last sent. A record, so a field the response
- *  gains fails the type check until it is named here. */
-const MEASURE_FIELDS: Readonly<Record<MeasureField, true>> = {
-  flags_source: true,
-  measures: true,
-  status: true,
-  targets: true,
-  unowned_p0: true,
-};
-/** The pipeline's days and cards, every field but computed_at and freshness. */
-const PIPELINE_FIELDS: Readonly<Record<PipelineField, true>> = {
-  days: true,
-  merge_to_production: true,
-  opened_to_merge: true,
-  pr_checks: true,
-  production_apply: true,
-  staging_apply: true,
-  staging_e2e: true,
-  targets: true,
-};
 
 const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
   delta: true,
@@ -281,10 +254,7 @@ function isServerFrame(value: unknown): value is DeliveryServerFrame {
   );
 }
 
-const isTimeline = (body: DeliveryLiveBody): body is DeliveryTimelineWithMeasures => "prs" in body;
-const isMeasures = (body: DeliveryLiveBody): body is DeliveryMeasuresResponse =>
-  "flags_source" in body;
-const isPipeline = (body: DeliveryLiveBody): body is DeliveryPipelineResponse => "days" in body;
+const isTimeline = (body: DeliveryLiveBody): body is DeliveryTimelineResponse => "prs" in body;
 const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
   "columns" in body && "header" in body;
 
@@ -360,9 +330,9 @@ function duration(flag: string, raw: string, unit: "minutes" | "seconds"): numbe
   return ms;
 }
 
-/** The view `--view` names. The probe checks what it reads itself (the kind, a timeline or
- *  measures view's window and query, a pipeline view's `at`, a legion view's project); Dispatch
- *  judges the rest and answers a view it refuses with an error frame. */
+/** The view `--view` names. The probe checks what it reads itself (the kind, a timeline view's
+ *  window and query, a legion view's project); Dispatch judges the rest and answers a view it
+ *  refuses with an error frame. */
 function parseView(text: string): DeliveryLiveView {
   let value: unknown;
   try {
@@ -374,21 +344,17 @@ function parseView(text: string): DeliveryLiveView {
     throw new UsageError("--view is a JSON object");
   }
   const kind = "kind" in value ? value.kind : undefined;
-  if (kind === "timeline" || kind === "measures") {
+  if (kind === "timeline") {
     const window = "window" in value ? value.window : undefined;
     if (typeof window !== "object" || window === null) {
       throw new UsageError(
-        `a ${kind} view's "window" is {"preset": 7 | 14 | 28 | 84} or {"from": ..., "to": ...}`
+        `a timeline view's "window" is {"preset": 7 | 14 | 28 | 84} or {"from": ..., "to": ...}`
       );
     }
     if (!("query" in value) || typeof value.query !== "string") {
       throw new UsageError(
-        `a ${kind} view's "query" is the GET route's query string without from and to ("" for none)`
+        `a timeline view's "query" is the GET route's query string without from and to ("" for none)`
       );
-    }
-  } else if (kind === "pipeline") {
-    if ("at" in value && typeof value.at !== "string") {
-      throw new UsageError(`a pipeline view's "at" is an RFC 3339 time`);
     }
   } else if (kind === "legion") {
     if (!("project" in value) || typeof value.project !== "string" || value.project === "") {
@@ -397,9 +363,7 @@ function parseView(text: string): DeliveryLiveView {
       );
     }
   } else {
-    throw new UsageError(
-      `--view's "kind" is timeline, measures, pipeline or legion, not ${String(kind)}`
-    );
+    throw new UsageError(`--view's "kind" is timeline or legion, not ${String(kind)}`);
   }
   // Checked above as far as the probe reads it; Dispatch refuses the rest of a malformed view.
   const view = value as DeliveryLiveView;
@@ -733,7 +697,7 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
 }
 
 /** The comparison of one route's answer with the body the probe holds. */
-type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "measures">;
+type Checked = Pick<ProbeCompareLine, "prs" | "runs" | "fields">;
 
 interface Read {
   readonly route: string;
@@ -757,17 +721,13 @@ function compareIds(
 }
 
 /** The JSON paths at or below `path` where `a` and `b` differ; an array whose length differs is
- *  one difference, at its own path, and two numbers within `tolerance` of each other are the
- *  same. At the default tolerance of 0 two numbers are the same only where they are `===`, so NaN
+ *  one difference, at its own path. Two numbers are the same only where they are `===`, so NaN
  *  differs from NaN, 0 and -0 are the same, and an infinity is the same as itself alone. */
-function differences(a: unknown, b: unknown, path: string, tolerance = 0): string[] {
+function differences(a: unknown, b: unknown, path: string): string[] {
   if (a === b) return [];
-  if (typeof a === "number" && typeof b === "number") {
-    return Math.abs(a - b) <= tolerance ? [] : [path];
-  }
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return [path];
-    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`, tolerance));
+    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`));
   }
   if (
     typeof a === "object" &&
@@ -780,22 +740,9 @@ function differences(a: unknown, b: unknown, path: string, tolerance = 0): strin
     const left = new Map<string, unknown>(Object.entries(a));
     const right = new Map<string, unknown>(Object.entries(b));
     const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
-    return keys.flatMap((key) =>
-      differences(left.get(key), right.get(key), `${path}.${key}`, tolerance)
-    );
+    return keys.flatMap((key) => differences(left.get(key), right.get(key), `${path}.${key}`));
   }
   return [path];
-}
-
-function compareFields<F extends string>(
-  held: Readonly<Record<F, unknown>>,
-  answer: Readonly<Record<F, unknown>>,
-  fields: Readonly<Record<F, true>>
-): NonNullable<Checked["measures"]> {
-  // Object.keys of a literal record holds exactly the keys its type names.
-  const names = Object.keys(fields) as F[];
-  const differ = names.flatMap((field) => differences(held[field], answer[field], field));
-  return { differ, equal: differ.length === 0 };
 }
 
 /** A Legion board held from the live view against the board the GET answers: every field but
@@ -805,7 +752,7 @@ function compareFields<F extends string>(
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
-): NonNullable<Checked["measures"]> {
+): NonNullable<Checked["fields"]> {
   const without = (board: LegionBoardResponse) => {
     const { computed_at: _computed, telemetry, ...rest } = board;
     const { window: _window, ...kept } = telemetry;
@@ -817,7 +764,7 @@ export function compareLegionBoards(
 
 /** The GET routes that answer the figures `body` holds, for the window it last applied. */
 function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
-  const query = (base: string, window: DeliveryTimelineWithMeasures["window"]) => {
+  const query = (base: string, window: DeliveryTimelineResponse["window"]) => {
     const params = new URLSearchParams(base);
     params.set("from", window.from);
     params.set("to", window.to);
@@ -826,51 +773,21 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
   switch (view.kind) {
     case "timeline": {
       if (!isTimeline(body)) throw new Error("the timeline view's snapshot is not a timeline body");
-      const params = query(view.query, body.window);
       return [
-        read<DeliveryTimelineWithMeasures>(`/api/v1/delivery/timeline?${params}`, (answer) => ({
-          measures: compareFields(body.measures, answer.measures, MEASURE_FIELDS),
-          prs: compareIds(
-            (body.prs ?? []).map((pr) => pr.id),
-            (answer.prs ?? []).map((pr) => pr.id)
-          ),
-          runs: compareIds(
-            (body.runs ?? []).map((run) => run.id),
-            (answer.runs ?? []).map((run) => run.id)
-          ),
-        })),
-        read<DeliveryMeasuresResponse>(`/api/v1/delivery/measures?${params}`, (answer) => ({
-          measures: compareFields(body.measures, answer, MEASURE_FIELDS),
-          prs: null,
-          runs: null,
-        })),
-      ];
-    }
-    case "measures": {
-      if (!isMeasures(body)) throw new Error("the measures view's snapshot is not a measures body");
-      return [
-        read<DeliveryMeasuresResponse>(
-          `/api/v1/delivery/measures?${query(view.query, body.window)}`,
+        read<DeliveryTimelineResponse>(
+          `/api/v1/delivery/timeline?${query(view.query, body.window)}`,
           (answer) => ({
-            measures: compareFields(body, answer, MEASURE_FIELDS),
-            prs: null,
-            runs: null,
+            fields: null,
+            prs: compareIds(
+              (body.prs ?? []).map((pr) => pr.id),
+              (answer.prs ?? []).map((pr) => pr.id)
+            ),
+            runs: compareIds(
+              (body.runs ?? []).map((run) => run.id),
+              (answer.runs ?? []).map((run) => run.id)
+            ),
           })
         ),
-      ];
-    }
-    case "pipeline": {
-      if (!isPipeline(body)) throw new Error("the pipeline view's snapshot is not a pipeline body");
-      const route =
-        view.at === undefined
-          ? "/api/v1/delivery/pipeline"
-          : `/api/v1/delivery/pipeline?${new URLSearchParams({ at: view.at })}`;
-      return [
-        read<DeliveryPipelineResponse>(route, (answer) => ({
-          measures: compareFields(body, answer, PIPELINE_FIELDS),
-          prs: null,
-          runs: null,
-        })),
       ];
     }
     case "legion": {
@@ -878,13 +795,13 @@ function readsFor(view: DeliveryLiveView, body: DeliveryLiveBody): Read[] {
       return [
         read<LegionBoardResponse>(
           `/api/v1/projects/${encodeURIComponent(view.project)}/legion/board`,
-          (answer) => ({ measures: compareLegionBoards(body, answer), prs: null, runs: null })
+          (answer) => ({ fields: compareLegionBoards(body, answer), prs: null, runs: null })
         ),
       ];
     }
     default:
-      // The probe drives the timeline, measures, pipeline and legion views; the `/ws/live`
-      // `legion_issue` view is read by no probe row.
+      // The probe drives the timeline and legion views; the `/ws/live` `legion_issue` view is
+      // read by no probe row.
       throw new Error(`the delivery-live probe drives no ${view.kind} view`);
   }
 }
@@ -911,7 +828,7 @@ async function compareRead(
     at: now(),
     equal: false,
     error: { code, message: reason },
-    measures: null,
+    fields: null,
     prs: null,
     route: route.route,
     runs: null,
@@ -934,7 +851,7 @@ async function compareRead(
     );
   }
   const checked = route.check(answer);
-  const equal = [checked.prs, checked.runs, checked.measures].every(
+  const equal = [checked.prs, checked.runs, checked.fields].every(
     (part) => part === null || part.equal
   );
   return {

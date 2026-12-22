@@ -130,16 +130,13 @@ func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store
 		}
 		for _, failedJobs := range []bool{false, true} {
 			label := label + ", failed jobs " + strconv.FormatBool(failedJobs)
-			merged, deploys, err := ReadWindowRows(ctx, pool, settings, from, to, failedJobs, true)
+			merged, err := ReadWindowRows(ctx, pool, settings, from, to, failedJobs)
 			if err != nil {
 				t.Fatalf("%s: ReadWindowRows: %v", label, err)
 			}
 			counts.windows++
 			if !reflect.DeepEqual(merged.PullRequests, wantMerged.PullRequests) {
 				t.Fatalf("%s: the pull requests differ from ReadMergedRows'", label)
-			}
-			if !reflect.DeepEqual(deploys, wantDeploys) {
-				t.Fatalf("%s: the deploys differ from ReadDeploys':\n got:  %+v\n want: %+v", label, deploys, wantDeploys)
 			}
 			cut := len(merged.ApplyRuns)
 			if cut > len(wantMerged.ApplyRuns) || !reflect.DeepEqual(merged.ApplyRuns, wantMerged.ApplyRuns[:cut]) {
@@ -162,22 +159,7 @@ func checkWindowReadsOverAHistory(t *testing.T, ctx context.Context, pool *store
 					t.Fatalf("%s: apply run %d's jobs = %v, want %v", label, run.RunID, jobNames(got), jobNames(want))
 				}
 			}
-			if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), shippedIDs(wantDeploys.ShippedBy(wantMerged.PullRequests)); !reflect.DeepEqual(got, want) {
-				t.Fatalf("%s: by the stored attribution (Deploys.ShippedBy) the deploys ship %v, and the two reads' deploys ship %v", label, got, want)
-			}
-			counts.shippedAfterEnd += int64(truth.check(t, label, settings, from, to, merged, deploys))
-
-			bare, none, err := ReadWindowRows(ctx, pool, settings, from, to, failedJobs, false)
-			if err != nil {
-				t.Fatalf("%s: ReadWindowRows without deploys: %v", label, err)
-			}
-			if !reflect.DeepEqual(none, Deploys{}) {
-				t.Fatalf("%s: the read without deploys answers the deploys %+v, want none", label, none)
-			}
-			if !reflect.DeepEqual(bare, merged) {
-				t.Fatalf("%s: the read without deploys answers %d pull requests and the apply runs %v, want the read with them's %d and %v",
-					label, len(bare.PullRequests), runIDsOf(bare.ApplyRuns), len(merged.PullRequests), runIDsOf(merged.ApplyRuns))
-			}
+			counts.shippedAfterEnd += int64(truth.check(t, label, settings, from, to, merged, wantDeploys))
 		}
 	}
 	return counts
@@ -337,8 +319,6 @@ func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 	}{
 		{"window_apply_runs", windowApplyRunsQuery, window.parameters, window.literals, "$2",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}}},
-		{"window_runs", windowRunsQuery, window.parameters, window.literals, "$2",
-			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
 		{"days_runs", daysRunsQuery, days.parameters, days.literals, "from_at",
 			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
 	} {
@@ -539,9 +519,13 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 	}
 	attributeToRun(t, ctx, pool, "acme/other", 1, 2)
 
-	merged, deploys, err := ReadWindowRows(ctx, pool, settings, from, to, false, true)
+	merged, err := ReadWindowRows(ctx, pool, settings, from, to, false)
 	if err != nil {
 		t.Fatalf("ReadWindowRows: %v", err)
+	}
+	deploys, err := ReadDeploys(ctx, pool, settings, from, to)
+	if err != nil {
+		t.Fatalf("ReadDeploys: %v", err)
 	}
 	if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 2 {
 		t.Fatalf("the window's deploys = %+v, want run 2 alone", deploys.Applies)
@@ -553,13 +537,6 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 	}
 	if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), map[int64][]string{2: {waitingRepo + "#4", waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the deploys ship %v, want %v", got, want)
-	}
-	own, err := ReadDeploys(ctx, pool, settings, from, to)
-	if err != nil {
-		t.Fatalf("ReadDeploys: %v", err)
-	}
-	if !reflect.DeepEqual(own, deploys) {
-		t.Fatalf("ReadDeploys answers %+v, want the window's read's %+v", own, deploys)
 	}
 	day, err := ReadDaysDeploys(ctx, pool, settings, []time.Time{from}, true)
 	if err != nil {
@@ -579,8 +556,8 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysThatTheWindowsDeploysShipp
 // history is not linear, or whose deploy runs were not created in push order). Earlier was read
 // before from the latest creation among the deploy runs that succeeded before the window's first
 // deploy completed, run 1's, so it left #1 out, and run 2 counted as a deploy that shipped no pull
-// request (the deploy-frequency measure's with_prs). The window's read (ReadWindowRows), its own
-// read (ReadDeploys) and the read of its day (ReadDaysDeploys) each answer #1 with run 2.
+// request (the deploy-frequency measure's with_prs). The window's deploys (ReadDeploys) and the
+// read of its day (ReadDaysDeploys) each answer #1 with run 2.
 func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -611,14 +588,13 @@ func TestAPullRequestMergedLongBeforeAWindowIsInItsEarlierWhenItsDeployIsThere(t
 			t.Fatalf("%s: the deploys ship %v, want %v", read, got, want)
 		}
 	}
-	merged, window, err := ReadWindowRows(ctx, pool, settings, from, to, false, true)
+	merged, err := ReadWindowRows(ctx, pool, settings, from, to, false)
 	if err != nil {
 		t.Fatalf("ReadWindowRows: %v", err)
 	}
 	if len(merged.PullRequests) != 0 {
 		t.Fatalf("the window's pull requests are %v, want none", pullRequestIDs(merged.PullRequests))
 	}
-	shipsOne(t, "ReadWindowRows", window, merged.PullRequests)
 	own, err := ReadDeploys(ctx, pool, settings, from, to)
 	if err != nil {
 		t.Fatalf("ReadDeploys: %v", err)

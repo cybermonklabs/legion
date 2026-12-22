@@ -66,43 +66,7 @@ The completion barrier requires all of these facts:
   The seed copies its vectors into the partitions as it writes them, so the fill is done from the start, and the first server builds each partition's graph on its own.
   A graph built while a control runs would add an HNSW heap to the set the control compares.
 
-- `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
-
-- `legion_facts_quiet` is true and `legion_facts_owed` names no debt.
-
-  - Each Warm tick reads `/healthz` once for its nullable commit and decisions counter.
-    It resolves the server's identity once from the unique live `processes.Live` row matching that health commit.
-    Missing or ambiguous identity, or an unavailable registry start, is an error.
-    That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.
-    Registry `StartedAt` is not the facts loop's private `schedule.started`, and neither registration nor private startup is assumed to happen first.
-    Warm captures the first complete actual `dispatch: Legion facts pass started` row from that process's own `Process.Logs` once.
-    It parses the `started` field, not the header's `time`, and adds one millisecond because the real text handler floors time values to milliseconds.
-    It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`; it stops reading the growing log after capture.
-    The pass is logged after the loop captures its private start, so the result bounds that private start from above rather than revealing it exactly.
-    Until a complete first pass appears, Warm records not-quiet evidence with `facts_loop_start_missing`, no facts snapshot, and every other completion probe, then keeps polling.
-    A malformed first pass errors; missing or malformed evidence never falls back to registry time, zero or observation time.
-
-  - A project is eligible when it has a Legion setting, a recorded observation or a stored facts row, the consumer's own membership rule.
-    Eligible projects require a nonempty health commit, recorded as `health_commit`.
-    A database with no eligible project needs no stamp, but still needs its registry identity and first-pass bound.
-    The facts observation uses the real consumer's private helpers in one repeatable-read, read-only transaction.
-    Every bounded tick records a structured `legion_facts` observation with its registry identity/start, retained raw pass field and bound, observation time and projects keyed by name.
-    Each project records its whole-read mark's build, time and row count, or a null mark, together with `whole` and `yielded` standing.
-    Standing applies the consumer's strict `computed_at < start` rule with the loop-start upper bound only.
-    This conservative comparison can add potential whole debt, never erase it; `whole` under the bound does not prove a whole computation occurred.
-    A foreign mark in the uncertainty window can remain not quiet even if the actual loop yields; the proof does not bypass that result or claim a recomputation.
-    The debt list and project map are recorded even when empty.
-
-  - It requires recorded cursors, no lost delivery cursor, no project owed a whole read and no unrecorded stamped-build roll.
-    A yielded standing alone is quiet: a mark another build wrote after the observed loop-start bound.
-    The unmodified seed dates its `dispatch-seed` mark at the end of its span, before any server starts, so the server owes that project one whole read and the barrier waits until the consumer has computed it.
-    The observer does not require a yielded mark to name the running build.
-    It still requires no applicable rows or filings from another build and no workflow plan/run comparison debt.
-    The events cursor must cover the maximum committed event id.
-    The observations cursor must read through the observations head, not merely ahead to it.
-    The delivery cursor must cover the change head, and `delivery_changes_pending` must be empty.
-    The proof runs the seeder at its measured head and records the actual yielded or whole standing; it forces neither.
-    Empty debt means no committed debt was observed, not that this build recomputed the project whole.
+- `/healthz` answers 200 with a non-null numeric `decisions_step_owed` equal to zero; each Warm tick reads it once and records its nullable commit as `health_commit`.
 
 The warm process builds the meaning-vector graphs, so a partition can join the HNSW heaps after its first pass logged its inventory.
 Each startup inventory check therefore takes the population that pass could read: the line must name, once and with its age, every HNSW heap present before the process started, and nothing the catalog lacks at the check.
@@ -110,11 +74,7 @@ After the warm process stops, the driver holds ordinary autovacuum off every HNS
 
 The main-build control and a fresh high-threshold head control then run serially.
 Each rechecks every completion probe, emits no freeze run line, and leaves the frozen xid of every HNSW heap unchanged.
-After the high control stops gracefully and passes its unchanged-frozen-XID check, the driver takes a new facts snapshot with that server's retained registry identity, health commit, raw first-pass field and loop-start upper bound.
-It neither resolves the stopped server's identity again nor invents a new bound from registry time or the fence time.
-The structured `seed-pre-low-facts` record must have empty debt before `seed-low` starts.
-Any debt fails `seed_pre_low_facts` immediately, rather than waiting after the low process could already freeze.
-The low-threshold head then starts and rechecks every Warm probe after restart as well.
+After the high control stops gracefully and passes its unchanged-frozen-XID check, the low-threshold head (`seed-low`) starts and rechecks every Warm probe after restart as well.
 It freezes each HNSW heap, and each completed log is checked against `pg_class`, the heap's VERBOSE report and zero index scans.
 The proof disables ordinary autovacuum only on the HNSW heaps, on the migrated database before seeding and again before the baseline, so it cannot invalidate the controls; it never cancels a backend or changes an instance flag.
 
@@ -130,9 +90,7 @@ High-threshold and main-control JSON records preserve before/after frozen xids.
 The [shared helper's checkpoint contract](lib/hnsw-freeze.md) uses only a supplied optional `RT_STORE` to retain closed stage records, small JSON evidence, the closed seed report and produced verdicts before final artifact packing.
 Live probes keep their existing one-second cadence; only their last closed-stage sample is checkpointed.
 The barrier observes persisted debt and catalog index readiness at the existing one-second cadence.
-Its facts transaction observes one committed snapshot, not a guarantee against writers that commit later.
 It starts no consumer, issues no search request, drains no work and writes no completion marker.
-Handler-only regression fixtures supply explicitly labelled canonical pass evidence produced by a real `slog.TextHandler`; live Warm fixtures and proof processes supply their own actual `Process.Logs`.
 High-threshold head processes use a one-second duty period; the low-threshold head uses one hour.
 The proof uses both controls and the unmodified scale-1 corpus.
 The direct CLI default is four hours.

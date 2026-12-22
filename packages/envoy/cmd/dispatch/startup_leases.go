@@ -99,9 +99,6 @@ func (startup *startupState) reserveLeases() {
 	// The check states settler (Background.RunCheckStates): each settle holds its issue's lease on
 	// this connection while it computes through the shared pool, so it reserves one like a loop.
 	leases.checkStates = reserve("check states")
-	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
-	// that this process's count is the same whatever work it finds.
-	leases.legionFacts = reserve("Legion facts")
 	// The delivery intakes' six callers - a consumer lease, a hold and the hold's renewal per
 	// durable - whether or not this configuration starts them (delivery.ReserveIntakeLeases).
 	var err error

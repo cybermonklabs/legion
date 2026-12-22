@@ -76,9 +76,8 @@ type RoleClaim struct {
 // field the newest good read no longer carries (recordObservations), so it clears the slot, the
 // wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
-// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
-// write to it again.
+// slot is decoded by the one decode of the field (ParseSlot). The wait keeps value's own bytes, so
+// a caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -161,8 +160,7 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 // not decode as one. The board and one issue's read both take the project's `admission` row
 // through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics and the stored
-// per-issue facts read it by too.
+// rather than trusting it. It is the one decode of the block.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -184,12 +182,19 @@ func (a *Admission) HoldReasonOf(key string) string {
 }
 
 // ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+// The daemon's side is the issue's `phase`: legion_current's row, as the intake keeps it now, and
+// the rows legion_observations holds from before the intake stopped writing that table, so a phase
+// the issue left before then still counts. A phase the issue took and left after then counts only
+// through the issue's own status events.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
 	err = q.QueryRow(ctx, `select exists (
 		select from events where issue_key = $1 and type in ('issue.created', 'issue.updated', 'issue.closed')
 		and (payload->>'status' = any($3) or payload->>'status' = 'done')
+	) or exists (
+		select from legion_current where project = $2 and issue_key = $1 and field = $4
+		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
 	) or exists (
 		select from legion_observations where project = $2 and issue_key = $1 and field = $4
 		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
@@ -243,14 +248,13 @@ type IssueCurrent struct {
 	Recorded bool
 	// State is the issue's newest observations, each taken through IssueState.Observe.
 	State IssueState
-	// PhaseStartSeen is whether Dispatch saw the issue enter the phase it is in: its `phase` row's
-	// changed_at is set, which it is where Dispatch stored a `phase` row of the issue older than
-	// the newest one whose value is distinct from the one after it, a `null` counting as a value
-	// (the migration 20261222063004_legion_current_changed_at fills it so, and the trigger on
-	// legion_observations keeps it). Where it is false, the phase is the first value Dispatch
-	// stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it started;
-	// after planning, `null`, planning, the current planning is not the first value stored, so it
-	// is seen, and PhaseSince is when the issue came back.
+	// PhaseStartSeen is whether Dispatch saw the issue enter the phase it is in: the `phase` row's
+	// changed_at is set, which a write sets only where it moved the field from a value the row held,
+	// a `null` counting as a value (upsertCurrent). Where it is false, the phase is the first value
+	// Dispatch stored for the issue, so PhaseSince is when Dispatch first saw it there, not when it
+	// started; after planning, `null`, planning, the current planning is not the first value
+	// stored, so it is seen, and PhaseSince is when the issue came back (dispatch://INFRA-4869's
+	// plan, decision 5).
 	PhaseStartSeen bool
 	// Admission is the project's admission block as the newest read recorded it, nil while no read
 	// has recorded one: before the first read of a daemon, for a daemon that sends none, and for a
@@ -264,8 +268,7 @@ type IssueCurrent struct {
 // `null` is a field the newest good read no longer carries, so it is observed as absent, and an
 // issue whose newest `phase` row is `null` is not recorded (IssueCurrent.Recorded). Each field is
 // observed at the moment it took its value (coalesce(changed_at, observed_at), as ReadCurrent
-// reads it), and the `phase` row's changed_at answers IssueCurrent.PhaseStartSeen, so the read
-// takes no row of legion_observations.
+// reads it), and the `phase` row's changed_at answers IssueCurrent.PhaseStartSeen.
 //
 // A caller that reads it beside another table of the intake does so in one repeatable-read
 // transaction (Queryer), as the board reads ReadCurrent, so the answer is one moment's.

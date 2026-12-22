@@ -43,20 +43,22 @@ export interface LegionStateSeed {
 }
 
 /**
- * Writes `key`'s Legion state as one read of its project's daemon that `legion.RecordRead`
+ * Writes `key`'s Legion state as one read of its project's daemon that the intake's `recordRead`
  * records (`packages/envoy/internal/dispatch/legion/store.go`):
  *
  * - the project's daemon setting in `legion_settings`, named with an address nothing answers,
  *   where `configured` is not false and the project names none yet;
- * - one `legion_observations` row for each field that moved against `legion_current`, which the
- *   trigger `legion_observations_current` keeps: the issue's `phase`, `slot`, `waiting_on` and
- *   `claim.<role>`, each the JSON the sampler stores (`legion.State.Observations`), and the
- *   project's `admission` under the empty issue key; a `null` row for each field whose newest row
- *   holds a value and that this state does not carry, a claim gone among them
- *   (`recordObservations`). A phase stored over another is one Dispatch saw start, so a row seeds
- *   the phase before first where its block reads "since" rather than "since before";
+ * - the newest value of each field that moved, written into `legion_current` as
+ *   `recordObservations` writes it: the issue's `phase`, `slot`, `waiting_on` and `claim.<role>`,
+ *   each the JSON the intake stores (`legion.State.Observations`), and the project's `admission`
+ *   under the empty issue key; `null` for each field whose row holds a value and that this state
+ *   does not carry, a claim gone among them. A field's first row leaves `changed_at` null, since
+ *   Dispatch found the value there rather than saw it taken, and a write that moves a row's value
+ *   sets `changed_at` to its moment (`upsertCurrent`). So a phase stored over another is one
+ *   Dispatch saw start, and a row seeds the phase before first where its block reads "since"
+ *   rather than "since before";
  * - a `legion_reads` row that says how the read went, in the same statement, so the two commit
- *   together as `RecordRead`'s transaction makes them, dated `READ_AHEAD` on;
+ *   together as `recordRead`'s transaction makes them, dated `READ_AHEAD` on;
  * - and `select pg_notify('dispatch_legion_state', '<PROJECT>')` (`legion.NotifyRead`), which
  *   wakes every open live view of the project's issues.
  */
@@ -95,12 +97,17 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
         WHERE project = ${projectLiteral}
           AND (issue_key = ${sqlLiteral(key)} OR (issue_key = '' AND field = 'admission'))
      ), written AS (
-       INSERT INTO legion_observations (project, issue_key, field, value, observed_at)
+       -- Only a field whose value moved is written: its first row leaves changed_at null, and a
+       -- row this updates always takes a new value, so its changed_at is the write's moment.
+       INSERT INTO legion_current (project, issue_key, field, value, observed_at)
        SELECT ${projectLiteral}, coalesce(found.issue_key, newest.issue_key),
               coalesce(found.field, newest.field), coalesce(found.value, 'null'::jsonb), now()
          FROM found
          FULL JOIN newest ON newest.issue_key = found.issue_key AND newest.field = found.field
         WHERE coalesce(newest.value, 'null'::jsonb) IS DISTINCT FROM coalesce(found.value, 'null'::jsonb)
+       ON CONFLICT (project, issue_key, field) DO UPDATE
+         SET value = excluded.value, observed_at = excluded.observed_at,
+             changed_at = excluded.observed_at
        RETURNING 1
      )
      INSERT INTO legion_reads (project, read_at, ok, error, bytes)

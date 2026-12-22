@@ -15,20 +15,20 @@ import (
 // answers the error frame refusing it: INVALID_FRAME for a view of no known shape, and for one the
 // route would refuse, the code that route answers. What each kind reads of a view is its own
 // entry's `parse` (live_frames.go), so the only things decided here are what every kind shares:
-// that the kind is one of the five, and that only a kind that reads a project's daemon
+// that the kind is one of the three, and that only a kind that reads a project's daemon
 // (viewReadsLegion) is given a project; a legion_issue view, the one such kind that names no
 // project, refuses one itself (parseLegionIssueLiveView).
 //
 // An issue is refused by nothing here. The socket's decode (decodeSocketClientFrame, a plain
 // json.Unmarshal, which type-checks every member its struct declares) accepts an `issue` member
 // of any JSON type, since DeliveryLiveView holds it raw, and only legion_issue's parse reads it
-// (parseLegionIssueLiveView). The timeline, measures, pipeline and legion kinds ignore it whatever
+// (parseLegionIssueLiveView). The timeline and legion kinds ignore it whatever
 // its type, as they did before any kind read one, so a frame a deployed page sends with one is
 // answered exactly as it was and never becomes INVALID_FRAME.
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *LiveError) {
 	classes, known := deliveryLiveKinds[view.Kind]
 	if !known {
-		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, measures, pipeline, legion or legion_issue")
+		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "view.kind must be timeline, legion or legion_issue")
 	}
 	if view.Project != nil && classes.reads != viewReadsLegion {
 		return deliveryLiveSpec{}, invalidLiveView("INVALID_FRAME", "only a legion view names a project")
@@ -46,12 +46,9 @@ func invalidLiveView(code, message string) *LiveError {
 	return &refusal
 }
 
-// parseDeliveryWindowView reads a timeline or measures view: its window, and the query the
-// matching GET route reads everything but the window from.
+// parseDeliveryWindowView reads a timeline view: its window, and the query the matching GET route
+// reads everything but the window from.
 func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.At != nil {
-		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names a window, not an at")
-	}
 	if view.Window == nil {
 		return invalidLiveView("INVALID_FRAME", "a "+view.Kind+" view names its window")
 	}
@@ -74,32 +71,12 @@ func parseDeliveryWindowView(spec *deliveryLiveSpec, view DeliveryLiveView) *Liv
 	return nil
 }
 
-// parsePipelineLiveView reads a pipeline view: it names at most an at, which is the seven days
-// ending on that day; with none it is the seven days ending at the present. It reads no window
-// and no query, since the Pipeline page follows neither the timeline's window nor its facets.
-func parsePipelineLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Window != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a pipeline view names at most an at")
-	}
-	spec.key = "pipeline|now|"
-	if view.At != nil {
-		at, err := parseOptionalRFC3339(url.Values{"at": {*view.At}}, "at", time.Time{})
-		if err != nil {
-			return invalidLiveView(apicode.InvalidQuery.V1Name(), err.Error())
-		}
-		at = at.UTC()
-		spec.at = &at
-		spec.key = "pipeline|" + at.Format(time.RFC3339Nano) + "|"
-	}
-	return nil
-}
-
 // parseLegionLiveView reads a legion view: it names the project whose board it shows and nothing
 // else, since the board has no window and the project is all GET
 // /api/v1/projects/{key}/legion/board and GET /api/v2/projects/{key}/legion/board read.
 func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window, an at or a query")
+	if view.Window != nil || view.Query != nil {
+		return invalidLiveView("INVALID_FRAME", "a legion view names a project, not a window or a query")
 	}
 	if view.Project == nil {
 		return invalidLiveView("INVALID_FRAME", "a legion view names its project")
@@ -133,8 +110,8 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // path, unchecked: one Dispatch holds no issue of is the read's to refuse, NOT_FOUND in the
 // route's words (readLegionIssueView).
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError {
-	if view.Project != nil || view.Window != nil || view.At != nil || view.Query != nil {
-		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window, an at or a query")
+	if view.Project != nil || view.Window != nil || view.Query != nil {
+		return invalidLiveView("INVALID_FRAME", "a legion_issue view names an issue, not a project, a window or a query")
 	}
 	// A null member decodes as no string, and so as the empty key, which is refused with the rest.
 	var issue string
@@ -163,7 +140,7 @@ func (spec *deliveryLiveSpec) readWindow(window *DeliveryLiveWindow) (string, *L
 		spec.preset = *window.Preset
 		return "preset:" + strconv.Itoa(spec.preset), nil
 	case window.Preset == nil && window.From != nil && window.To != nil:
-		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}})
+		from, to, err := parseDeliveryWindow(url.Values{"from": {*window.From}, "to": {*window.To}}, time.Now().UTC())
 		if err != nil {
 			return refuse(apicode.InvalidQuery.V1Name(), err.Error())
 		}

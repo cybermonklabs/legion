@@ -93,44 +93,6 @@ func RunWoken(ctx context.Context, loop WokenLoop) {
 	loop.run(ctx, Exclusive)
 }
 
-// MergeWakes is the one wake a WokenLoop reads, signalled by any of wakes: a loop woken by more
-// than one channel (legionfacts.Run). It keeps the shape a pglisten.Hub
-// wake has: a buffer of one and a send that never blocks, so any number of changes collapse into
-// one signal and a change that arrives while a pass runs earns a pass after it. A nil wake is left out,
-// and only nil wakes answer nil, which is a loop that runs at start and at each due time alone.
-// The goroutines that forward the wakes end when ctx is done.
-func MergeWakes(ctx context.Context, wakes ...<-chan struct{}) <-chan struct{} {
-	live := make([]<-chan struct{}, 0, len(wakes))
-	for _, wake := range wakes {
-		if wake != nil {
-			live = append(live, wake)
-		}
-	}
-	switch len(live) {
-	case 0:
-		return nil
-	case 1:
-		return live[0]
-	}
-	merged := make(chan struct{}, 1)
-	for _, wake := range live {
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-wake:
-					select {
-					case merged <- struct{}{}:
-					default:
-					}
-				}
-			}
-		}()
-	}
-	return merged
-}
-
 func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 	if l.Lease != "" && l.Retry <= 0 {
 		panic("duty: a leased WokenLoop needs a positive Retry")
@@ -254,7 +216,7 @@ func later(a, b time.Time) time.Time {
 
 // Backoff is a retry's wait that begins at First and doubles each time it is taken, up to Max,
 // until it is Reset: the retry of a pass that met something whose end no wake announces
-// (legionfacts.Run's pass whose safe horizon held an event back),
+// (delivery's CI record watch, a try that could not attach),
 // so a brief one is retried soon after it ends and a long one costs one retry per Max once the
 // waits have grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
 // doubling is Dispatch's one (retry.Backoff), which reads a Max below First as First.

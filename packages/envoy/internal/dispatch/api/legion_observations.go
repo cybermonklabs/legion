@@ -2,7 +2,8 @@
 // /api/v2/projects/{key}/legion/observations, one both-version Legion row (OfINFRA979):
 // the recorded changes of one project's Legion fields within one or two time
 // windows, paged by SQL. The common /api/v2 decoder reads neither mount, so the handler validates
-// its own query.
+// its own query. The Legion state intake stopped writing legion_observations in this release, so
+// the route answers the history recorded up to this release's deploy and nothing after it.
 package api
 
 import (

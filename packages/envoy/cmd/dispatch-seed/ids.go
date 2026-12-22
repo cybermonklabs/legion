@@ -24,13 +24,12 @@ const randomSeed = 20260325
 // legionLife), a document's versions are versionStep apart (writeDocument: the documents of 28
 // versions are the first ones, dated in the span's first tenth, and no other document's last
 // version is more than nine days past the span's end at any scale), an edited comment is indexed
-// again an hour after it (writeComments) and a facts row's started_at is an hour after its issue's
-// creation (legionFactsRow); and each time held inside a value (a workflow attribute, a value
-// tuple's to_id, a waiting observation's since, an ask's answer and resolution, an event's
-// payload) is a copy of one of those. So the newest time the seed writes is at most seedSpan and a
-// tenth of it after baseTime, 2026-02-06T12:00:00Z: before every run of the command, so no row is
-// dated after its run, and a server that reads its clock over the seeded rows (legionfacts'
-// legionProjects) finds each in its past. TestSeedAtASmallScale's "no row the seed wrote holds a
+// again an hour after it (writeComments); and each time held inside a value (a workflow
+// attribute, a value tuple's to_id, a waiting observation's since, an ask's answer and
+// resolution, an event's payload) is a copy of one of those. So the newest time the seed writes
+// is at most seedSpan and a tenth of it after baseTime, 2026-02-06T12:00:00Z: before every run of
+// the command, so no row is dated after its run, and a server that reads its clock over the
+// seeded rows finds each in its past. TestSeedAtASmallScale's "no row the seed wrote holds a
 // time after its run" holds it (assertNoSeededTimeAfterTheRead).
 var baseTime = time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
 

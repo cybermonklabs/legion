@@ -197,7 +197,7 @@ func (in *proofInventory) roleProofRows() []roleProofRow {
 	libShort, libLong := pair(claimPath("text"), claimPath("texttrees"), "lib", "documents", func(short, long tables.ModuleClaim) bool {
 		return claimStarts(short, long)
 	})
-	graphBelow := below(claimPath("legion/metrics"), "legion")
+	graphBelow := below(claimPath("legion/statetoken"), "legion")
 	issuesBelow := below(claimPath("pmdoc/heavybodies"), "lib")
 	storetest := support(claimPath("store/storetest"), "platform")
 	explaintest := support(tables.EnvoyTree+"/internal/explaintest", "")

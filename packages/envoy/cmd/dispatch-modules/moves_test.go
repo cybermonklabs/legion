@@ -181,7 +181,7 @@ func renameFiles() map[string]string {
 		claimPath("delivery/delivery.go"):             "package delivery\n",
 		claimPath("legion/legion.go"):                 "package legion\n",
 		claimPath("legion/legionbench/bench.go"):      "package legionbench" + imports("model"),
-		claimPath("legion/metrics/metrics.go"):        "package metrics" + imports("delivery"),
+		claimPath("legion/readers/metrics.go"):        "package metrics" + imports("delivery"),
 		claimPath("evals/independent/independent.go"): "package independent\n",
 		claimPath("answerswindow/window.go"):          "package answerswindow" + imports("model"),
 		claimPath("usecases/zza/zzb/zzb.go"):          "package zzb\n",
@@ -194,7 +194,7 @@ func renameFiles() map[string]string {
 			"internal/dispatch/answerswindow internal/dispatch/model dispatch-module-order-asks INFRA-7506",
 			"internal/dispatch/benchtime internal/dispatch/answerswindow dispatch-module-order-platform INFRA-7487",
 			"internal/dispatch/legion/legionbench internal/dispatch/model dispatch-module-order-legion INFRA-7504",
-			"internal/dispatch/legion/metrics internal/dispatch/delivery dispatch-module-order-legion INFRA-7505",
+			"internal/dispatch/legion/readers internal/dispatch/delivery dispatch-module-order-legion INFRA-7505",
 		}, "\n") + "\n",
 	}
 }
@@ -262,7 +262,7 @@ func namedRowFiles() map[string]string {
 		claimPath("retry"), claimPath("text"), claimPath("pmdoc"), claimPath("pmdoc/heavybodies"), claimPath("pmdoc/schemanodes"),
 		claimPath("accesslog"), claimPath("api/apicode"), claimPath("outbox"), claimPath("store"), claimPath("store/storetest"),
 		claimPath("access"), claimPath("githubapi"), claimPath("identity"), claimPath("graphstore"), claimPath("texttrees"),
-		claimPath("asks"), claimPath("legion"), claimPath("legion/metrics"), claimPath("usecases"), claimPath("model"),
+		claimPath("asks"), claimPath("legion"), claimPath("legion/readers"), claimPath("usecases"), claimPath("model"),
 		claimPath("api"), claimPath("app"), claimPath("api/apitest"), tables.EnvoyTree + "/going",
 		tables.EnvoyTree + "/internal/clock", tables.EnvoyTree + "/internal/weborigin", tables.EnvoyTree + "/internal/contracts",
 		tables.EnvoyTree + "/internal/pglisten", tables.EnvoyTree + "/internal/cipher/oauthwire", tables.EnvoyTree + "/internal/explaintest",
@@ -323,7 +323,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	const (
 		apicode    = "internal/dispatch/api/apicode"
 		specgraph  = "internal/dispatch/specgraph"
-		metrics    = "internal/dispatch/legion/metrics"
+		metrics    = "internal/dispatch/legion/readers"
 		zzwidget   = "internal/dispatch/zzwidget"
 		bench      = "internal/dispatch/legion/legionbench"
 		movedBench = "internal/dispatch/legion/zzbench"
@@ -420,7 +420,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	t.Run("row 8, a package below a claim of a directory above it, renamed out after the preparation that claims its own path", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
-		prepareClaim(t, root, "legion", claimPath("legion/metrics"))
+		prepareClaim(t, root, "legion", claimPath("legion/readers"))
 		_, exact := checkBoth(t, root)
 		requirePasses(t, exact)
 		renameMap(t, root, metrics, "internal/legionmetrics")

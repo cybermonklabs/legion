@@ -18,7 +18,7 @@ import (
 )
 
 // A live socket's subscriptions. Each subscribe frame names its subscription by a sub id of the
-// page's own and dispatches on its view's kind: a delivery view (timeline, measures, pipeline)
+// page's own and dispatches on its view's kind: a delivery view (timeline, legion, legion_issue)
 // goes to the delivery hub, which holds the subscription and sends its frames through the socket's
 // queue; any other kind the server serves (liveKinds: the events view, an agent view) starts a
 // liveSubscription, which runs on a goroutine of its own and waits for room in the socket's stream

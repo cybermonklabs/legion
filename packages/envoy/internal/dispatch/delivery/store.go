@@ -8,7 +8,6 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1241,11 +1240,8 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 // r: at $2, the window's start, or later, and no later than firstShipCompletion's bound of the
 // deploy runs created at or after $3, the window's end. The timeline lists the runs started in the
 // window, and a run created after the window's end started after it too, so a run past the bound
-// shows on no route; and the measures of a window in the past read every run from its start to the
-// present without it, twice the window's own for the 84-day compare range, which cost 37 to 49 ms
-// of its first paint at INFRA's size (dispatch://INFRA-2916, R8). A window ending at the present
-// holds no run created after it, so nothing bounds it. $4 and $5 are Production.JobNames and
-// Production.ApplyStep.
+// shows on no route. A window ending at the present holds no run created after it, so nothing
+// bounds it. $4 and $5 are Production.JobNames and Production.ApplyStep.
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
 // applyRunsCreated is windowApplyRunsCreated of the window from start to end, two SQL expressions:
@@ -1259,75 +1255,24 @@ func applyRunsCreated(start, end string) string {
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
 
+// windowApplyRunsQuery is listWindowRuns' read of a window's apply runs, oldest creation first.
 var windowApplyRunsQuery = `
-		select ` + RunColumns + `, true, false
+		select ` + RunColumns + `
 		from delivery_runs r
 		where ` + windowApplyRunsWhere + `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-// windowRunsQuery is listWindowRuns' read of a window's apply runs and of its deploys, the deploy
-// runs on main started in [$2, $3), as one list oldest creation first, each run flagged by which of
-// the two it is: the apply runs, then each run started in the window that is not one of them.
-// Nearly every deploy of a window is one of its apply runs, so the second part reads the window's
-// runs through delivery_runs_kind_started_at and answers the few GitHub created before its start.
-var windowRunsQuery = `
-		select ` + RunColumns + `, applies, started from (
-			select ` + RunColumns + `, true as applies, r.started_at >= $2 and r.started_at < $3 as started
-			from delivery_runs r
-			where ` + windowApplyRunsWhere + `
-			union all
-			select ` + RunColumns + `, ` + runCreatedAt + ` >= $2, true
-			from delivery_runs r
-			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and r.started_at >= $2 and r.started_at < $3
-				and not (` + windowApplyRunsCreated + `)
-		) r
-		order by ` + runCreatedAt + `, r.run_id
-		limit $6`
-
 // listWindowRuns lists the apply runs of [from, to) of the deploy repository repo, oldest creation
 // first (windowApplyRunsCreated): the runs listRuns lists from from, but for those created after
-// the bound. With started it lists the window's deploys too, the runs listRunsStartedIn lists of
-// it on main, oldest start first and those started in one instant by run id: one read of both,
-// whose runs are nearly all one list's and the other's, rather than two. production is the rule
-// the bound judges a deploy by. Bounded by maxRunsPerWindow, as listRuns is.
-func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
-	query := windowApplyRunsQuery
-	if started {
-		query = windowRunsQuery
-	}
-	rows, err := pool.Query(ctx, query, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
+// the bound. production is the rule the bound judges a deploy by. Bounded by maxRunsPerWindow, as
+// listRuns is.
+func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time) ([]DeliveryRun, error) {
+	rows, err := pool.Query(ctx, windowApplyRunsQuery, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
 	if err != nil {
-		return windowRuns{}, err
+		return nil, err
 	}
-	defer rows.Close()
-	listed := windowRuns{apply: []DeliveryRun{}, started: []DeliveryRun{}}
-	for rows.Next() {
-		var applies, inWindow bool
-		run, err := scanRun(rows, &applies, &inWindow)
-		if err != nil {
-			return windowRuns{}, err
-		}
-		listed.ids = append(listed.ids, run.RunID)
-		if applies {
-			listed.apply = append(listed.apply, run)
-		}
-		if inWindow {
-			listed.started = append(listed.started, run)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return windowRuns{}, err
-	}
-	slices.SortFunc(listed.started, func(a, b DeliveryRun) int {
-		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.RunID, b.RunID))
-	})
-	return listed, nil
-}
-
-type windowRuns struct {
-	apply, started []DeliveryRun
-	ids            []int64
+	return collectRuns(rows)
 }
 
 // listRunsStartedIn lists every run of kind on repo with started_at in [from, to), oldest start

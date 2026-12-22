@@ -736,8 +736,7 @@ func (p *legionBoardPopulation) issueKeys() map[string]struct{} {
 }
 
 // treeRoot is the issue's tree root, by the one walk that places an issue in a tree
-// (legion.TreeRoot), which the metrics walk too. Where that walk stops, and why, is stated once
-// in legion.TreeChain's doc.
+// (legion.TreeRoot). Where that walk stops, and why, is stated once in legion.TreeChain's doc.
 //
 // The walk knows every issue of the project (parents) and every issue the daemon reports
 // (reported), each Legion's or not by legion.TreeNode's rule (treeNode), so a chain climbs
@@ -793,9 +792,8 @@ func (p *legionBoardPopulation) lineIssue(key string) (legion.LineIssue, bool) {
 // (legion.QueuedUnread), over Dispatch's rank order, which is the order the daemon's own line
 // follows once a root's wait is answered.
 //
-// Every one of those answers is the waiting line's (legion.WaitingLine), which the stored
-// per-issue facts read as well: the card and the stored row of one issue cannot disagree about
-// the column it stands in or about why it waits.
+// Every one of those answers is the waiting line's (legion.WaitingLine): the card and an issue's
+// own Legion read cannot disagree about the column it stands in or about why it waits.
 func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
 	cards := map[string][]legionBoardCard{}
 	placed := map[string]bool{}
@@ -937,9 +935,9 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 		Tree: p.treeRoot(issue.key), Children: children,
 	}
 	// The wait the Legion intake recorded is the daemon's object as the issue's state holds it. The
-	// card decodes it with legion.ParseWait, as the stored facts do, into the rule's own shape, and
-	// nil where it names no kind or is not the shape it is read as; the body carries it as the view
-	// reads it, the same three fields, and the waiting rule reads it back from there (cardWaiting).
+	// card decodes it with legion.ParseWait into the rule's own shape, and nil where it names no
+	// kind or is not the shape it is read as; the body carries it as the view reads it, the same
+	// three fields, and the waiting rule reads it back from there (cardWaiting).
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
@@ -952,9 +950,8 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 }
 
 // cardWaiting is why one card's issue waits, in the shape the body carries. The rule is the
-// legion package's, which reads plain values because the per-issue facts answer it with no card
-// to hand (legion.CardWaiting); this is its one wire mapping. The wait it reads is the one the
-// card was made from, never a second read of the issue.
+// legion package's, which reads plain values (legion.CardWaiting); this is its one wire mapping.
+// The wait it reads is the one the card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
 	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,

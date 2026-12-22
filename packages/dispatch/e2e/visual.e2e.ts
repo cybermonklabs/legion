@@ -286,7 +286,7 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         // make, are the same on every run.
         //
         // Every mask in the list below stands where the page shows the whole of it - a page's
-        // own header row, the rail's link, the top bar's badge, a measures card's line - and
+        // own header row, the rail's link, the top bar's badge - and
         // none in a box that scrolls, so a mask paints nothing there the page does not show. A
         // `<time>` stands in rows a box scrolls, which is why it is painted instead.
         //
@@ -305,7 +305,6 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
             .locator("header")
             .filter({ has: page.getByText(/^Generated /) })
             .last(),
-          page.getByText(/, as of /),
           railInboxLink(page),
           topBarInboxBadge(page),
         ],

@@ -1,15 +1,10 @@
 package legion
 
 // tree.go holds the one step every tree walk takes (TreeAbove) and the one rule that places an
-// issue in a tree (TreeChain and TreeRoot, dispatch://INFRA-1077). The Legion board and the four
-// metrics both place an issue in a tree — the board to tell a root from a child and to count a
-// root's unstarted children, the metrics to scope a filing and a root's wait on its children —
-// and one rule stated twice is two rules: a board that puts an issue in one tree while the
-// metrics put it in another is a board and a metric that disagree about the same issue.
-//
-// A walk that states which rows a computation must read takes the same step under a stopping
-// rule of its own, written in that walk's own doc. That is a second rule with a name and a
-// reason of its own, and not a copy of this one.
+// issue in a tree (TreeChain and TreeRoot, dispatch://INFRA-1077). The Legion board places an
+// issue in a tree to tell a root from a child and to count a root's unstarted children, and a
+// second reader that placed issues by a rule of its own would put an issue in another tree than
+// the board does.
 
 // TreeNode is what the walk reads of one issue: the tree root the daemon named for it, the parent
 // Dispatch records, and whether the walk may climb through it from a child below.
@@ -22,20 +17,16 @@ package legion
 // Legion is one rule, the same for every reader, and IsLegionIssue is its code: an issue is a
 // Legion issue when the daemon reports it (ReadCurrent's Reported) or when it carries Legion phase
 // work, a worker event or a handoff (dispatch://INFRA-1077's spec, "The top issue of a tree"). A
-// population answers it for the issues it holds and false for the rest. It is not the rule that
-// picks which finished issues a metric counts, which needs phase work. An issue that left the
+// population answers it for the issues it holds and false for the rest. An issue that left the
 // daemon's state is still a Legion issue, so a child of it still climbs through it. TreeChain is
 // the one walk that reads this field, and where the reading makes that walk stop is stated once,
 // in TreeChain's own words.
 //
-// Both halves are facts of the project and not of any window, so neither reader reads them for a
-// window: the daemon's half is ReadCurrent's, and the phase work the metrics' whole read of a
-// project reads in one read of every handoff and every Legion role session's event
-// (PhaseWorkKeys), while their narrow read of some issues reads it only for the issues its
-// computation can place, and the board only for the issues its walk can climb onto that the
-// daemon reports nothing of, each from all of those issues' own rows (PhaseWorkOf), which is the
-// whole log's answer for each of them. A window narrows which issues a metric measures, never
-// which issues are Legion's.
+// Both halves are facts of the project and not of any window: the daemon's half is ReadCurrent's,
+// and the phase work is read over the whole log of every handoff and every Legion role session's
+// event (PhaseWorkKeys), or only for some issues, as the board reads it for the issues its walk can
+// climb onto that the daemon reports nothing of, each from all of those issues' own rows
+// (PhaseWorkOf), which is the whole log's answer for each of them.
 type TreeNode struct {
 	Tree   string
 	Parent string
@@ -76,18 +67,10 @@ func TreeRoot(key string, lookup func(key string) (TreeNode, bool)) string {
 // fields a second time, so the order the step reads them in is stated here alone.
 //
 // The step carries no stopping rule beyond "no issue stands above this one". Where a walk stops
-// is the walk's own rule, because the two walks over this step stop at different issues and for
-// different reasons:
-//
-//   - TreeChain places an issue in one tree, and it stops below a parent that is not a Legion
-//     issue. The rule and the reason for it are in TreeChain's doc below.
-//   - The scope walks state which rows a computation must read, and they climb through a parent
-//     that is not a Legion issue. The rule and the reason for it are in the doc of each walk
-//     that holds it, in legion/metrics (treeScopeKeys and placedKeys).
-//
-// Each of the two rules is written once, where it holds. A caller that needs another stopping
-// rule writes a third rule with a name and a reason of its own, and never a copy of one of these
-// two.
+// is the walk's own rule: TreeChain places an issue in one tree, and it stops below a parent that
+// is not a Legion issue; the rule and the reason for it are in TreeChain's doc below. A caller
+// that needs another stopping rule writes a rule with a name and a reason of its own, and never a
+// copy of that one.
 func TreeAbove(key string, node TreeNode) (above string, fromParent bool) {
 	if node.Tree != "" {
 		if node.Tree == key {

@@ -79,11 +79,11 @@ const tables = [
   // so issue_sessions is emptied with events whatever this list says; the entry is a second guard
   // beside that trigger.
   "issue_sessions",
-  // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
-  // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
-  // the closure below does not find them: a row a scenario stored would show its issue's facts on
-  // the board of a later scenario whose issue takes the same key. Each Legion filing
-  // (20261117100007) goes with its project too; it is named here beside them.
+  // The Legion facts tables (migrations 20261117100000 and 20261117100003) and the Legion filings
+  // (20261117100007), which this build no longer writes or reads and a later release drops. A
+  // previous build still writes them during a rolling release, and no foreign key reaches them,
+  // so the closure below does not find them: they are named here so a scenario leaves none of
+  // their rows to the next.
   "issue_facts",
   "issue_facts_cursor",
   "issue_facts_computed",

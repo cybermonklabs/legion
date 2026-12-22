@@ -117,7 +117,7 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	pfInner, pfOuter := pl.nestTargets(dispatch("pmdoc/schemanodes"), dispatch("pmdoc"), "graph", "lib")
 	// graph imports a package below a directory claim of legion, and issues one below a directory
 	// claim of lib.
-	graphBelow := pl.belowTarget(dispatch("legion/metrics"), "legion", "graph")
+	graphBelow := pl.belowTarget(dispatch("legion/statetoken"), "legion", "graph")
 	issuesBelow := pl.belowTarget(dispatch("pmdoc/heavybodies"), "lib", "issues")
 	// platform imports the package of a directory that it claims, and that of a directory that
 	// projects claims whose path starts the first's.

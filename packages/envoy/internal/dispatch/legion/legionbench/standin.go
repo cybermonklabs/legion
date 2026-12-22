@@ -43,7 +43,7 @@ import (
 const DefaultCards = 1000
 
 // standInSlots is the admission cap the stand-in reports: the slot indexes the loaded
-// observations give (copyObservations' number mod standInSlots).
+// observations give (copyCurrent's number mod standInSlots).
 const standInSlots = 8
 
 // The stand-in's daemon block and settings: what makes a whole read of it a good one (the comment

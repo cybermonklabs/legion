@@ -96,8 +96,7 @@ func newAnalyzer(census Census) *analysis.Analyzer {
 // are test helpers although no element of its import path ends in "test", by its directory relative
 // to packages/envoy, with the reason: the rule reads its non-test files as it reads a test file. A
 // package that a non-test file of a package outside the tests imports stays out, as testlimits
-// (store/cmd/connections), answerswindow (cmd/dispatch-seed) and legionfacts/independent (its cmd,
-// run against production) do.
+// (store/cmd/connections) and answerswindow (cmd/dispatch-seed) do.
 var HelperPackages = map[string]string{
 	"internal/dispatch/benchtime":             "the harness that times the server's statements in its tests: a test helper, since only test files import it",
 	"internal/dispatch/delivery/deliveryseed": "the delivery history a test writes: a test helper, since only test files and deliverytest import it",

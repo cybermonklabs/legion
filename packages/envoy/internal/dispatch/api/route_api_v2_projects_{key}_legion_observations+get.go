@@ -7,6 +7,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/projects/{key}/legion/observations", Auth: authAny,
 		Read: readNoHistory,
 		Description: "Recorded Legion field changes, without calling a daemon or writing state. Stored history stays readable without a configured daemon. " +
+			"The Legion state intake no longer records changes here, so the route answers the history recorded before that stopped and nothing after it. " +
 			"Required RFC3339 from and to select [from,to): from is inclusive, to exclusive, equal bounds select nothing, and reversed bounds are refused. " +
 			"Stored times have microsecond precision: each bound is rounded upward to a microsecond for comparison, preserving exact half-open boundaries with finer fractional seconds. " +
 			"Optional compare_from and compare_to must be paired and select the union of both half-open windows, with overlapping rows returned once. " +
