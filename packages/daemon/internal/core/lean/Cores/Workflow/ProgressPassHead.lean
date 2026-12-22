@@ -487,6 +487,24 @@ theorem ph_forIn_put {l : List Attestation} {x : Stepping} {f : Attestation → 
   rw [hf a b]
   exact good_put hb (hl a ha)
 
+/-- The stamp a fail with no receipt takes as it is written (`stampFail`) writes the receipt alone: its verdict and
+read head, which the rule reads, stand. -/
+theorem good_stampFail {ts : List Task} {a : Attestation} (h : Good a) : Good (stampFail ts a) := by
+  unfold Good
+  rw [stampFail_verdict, stampFail_readHead]
+  exact h
+
+/-- `ph_forIn_put` for a loop that stamps each attestation as it puts it (`stampFail`). -/
+theorem ph_forIn_putStamped {l : List Attestation} {x : Stepping}
+    {f : Attestation → Stepping → Id (ForInStep Stepping)}
+    (hf : ∀ a b, (Id.run (f a b)).value.s.evidence = putAttestation b.s.evidence (stampFail b.s.tasks a))
+    (hl : ∀ a ∈ l, Good a) (h : Ph x) : Ph (Id.run (forIn l x f)) := by
+  refine forIn_inv Ph h ?_
+  intro a ha b hb
+  show ∀ y ∈ (Id.run (f a b)).value.s.evidence, Good y
+  rw [hf a b]
+  exact good_put hb (good_stampFail (hl a ha))
+
 /-- Every row `attestationsKept` builds records the report's commit as its read head (`Attest.lean:421-422`). -/
 theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
     ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit := by
@@ -757,7 +775,7 @@ theorem Ph.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List
     (hk : ∀ a ∈ kept, Good a) (h : Ph st) : Ph (keepAttestations st ti r kept) := by
   ok_unfold [Workflow.keepAttestations]
   repeat' ph_step
-  all_goals first | exact hk _ ‹_› | skip
+  all_goals first | exact good_stampFail (hk _ ‹_›) | exact hk _ ‹_› | skip
 
 theorem Ph.tellLateReview {st : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row} (h : Ph st) :
     Ph (tellLateReview st ti entry c row) := by
@@ -876,7 +894,7 @@ theorem Ph.approveAttestation {st : Stepping} {t : Task} {row : Row} (h : Ph st)
     split
     · exact hy1 _ ‹_›
     · apply phP_bind
-      · exact ph_forIn_put (fun _ _ => rfl) hy2 h
+      · exact ph_forIn_putStamped (fun _ _ => rfl) hy2 h
       · intro z hz
         exact hz
 
@@ -979,6 +997,7 @@ theorem Ph.recordReport {st : Stepping} {t : Task} {row : Row} {entry : Run} {r 
 private theorem Ph.returnInput0 {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
+  try simp only [Bool.false_eq_true, ↓reduceIte]
   repeat' ph_step
 
 /-- The receipt a return writes (`markReturned`) changes the found fail's receipt alone, so its verdict and read head,
@@ -1158,6 +1177,7 @@ theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} {named : 
     opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ph
+    all_goals exact good_markReturned hb
   · exact opt_pure hz
 
 theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} {named : List String} (h : Ph st) :

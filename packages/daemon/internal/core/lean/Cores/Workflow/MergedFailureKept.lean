@@ -858,17 +858,23 @@ theorem evidence_kept {s : State} {t : Core.Time} {r : Report} (h : MergedFailur
         (Case.task s r).«at»).map (stampFail (taken1 s t r).s.tasks ∘ A)))
         id (Case.task s r).id (Case.task s r).«at» =
       keptAt a0 (evidenceOf s.evidence id (Case.task s r).id (Case.task s r).«at») := by
-    have hh := fold_hit a0 _ _ h.evidence ?_ (List.mem_map.mpr ⟨id, hin, rfl⟩)
-    · simpa only [a0, stampFail_task, stampFail_attester, stampFail_position] using hh
+    have hh := fold_hit a0 ((attestedInputs s (Case.task s r) (Case.task s r).«at»).map
+        (stampFail (taken1 s t r).s.tasks ∘ A)) s.evidence h.evidence ?_ (List.mem_map.mpr ⟨id, hin, rfl⟩)
+    · rwa [show a0.task = id from stampFail_task _ _, show a0.attester = (Case.task s r).id from stampFail_attester _ _,
+        show a0.position = (Case.task s r).«at» from stampFail_position _ _] at hh
     · intro b hb h1 _ _
       obtain ⟨id', -, rfl⟩ := List.mem_map.mp hb
-      simp only [Function.comp_apply, a0, stampFail_task] at h1
-      have e : id' = id := h1
-      simp only [Function.comp_apply, a0, e]
+      have e : id' = id := by
+        have h2 : (A id').task = a0.task := (stampFail_task _ _).symm.trans h1
+        rw [show a0.task = id from stampFail_task _ _] at h2
+        exact h2
+      rw [e]
+  have hat : a0.attempt = (A id).attempt := stampFail_attempt _ _
+  have hen : a0.entry = (A id).entry := stampFail_entry _ _
   refine ⟨fun hc => ?_, fun hc => ?_⟩
   · rw [hfold]
-    exact keptAt_old (a := a0) hc.1 (by simpa only [a0, stampFail_attempt, stampFail_entry] using hc.2)
-  · rw [hfold, keptAt_new (a := a0) (by simpa only [a0, stampFail_attempt, stampFail_entry] using hc)]
+    exact keptAt_old (a := a0) hc.1 (by rw [hat, hen]; exact hc.2)
+  · rw [hfold, keptAt_new (a := a0) (by rw [hat, hen]; exact hc)]
     exact ⟨rfl, (stampFail_verdict _ _).trans hver, (stampFail_readHead _ _).trans rfl,
       (stampFail_report _ _).trans rfl⟩
 

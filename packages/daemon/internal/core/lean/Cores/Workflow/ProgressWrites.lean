@@ -1676,6 +1676,30 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
   · rw [getD_ge (by simp; omega)]
     rfl
 
+/-- `moves_return` with the receipt the return writes between the task's write and its entry (`markReturned`, any
+evidence `ev`): the evidence alone. -/
+theorem moves_return_marked {s : State} {b : Stepping} {ii : Nat} {ev : List Attestation} (h : Moves s b.s)
+    (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+    (h0 : ¬ (lastImplementation (b.s.tasks.getD ii default) == 0) = true) :
+    Moves s (engineEnter (arrived { { b with s.tasks := (putTask b.s.tasks ii
+      { b.s.tasks.getD ii default with
+        «at» := lastImplementation (b.s.tasks.getD ii default)
+        state := TaskRunning
+        wait := ""
+        pass := (b.s.tasks.getD ii default).pass + 1 }) } with s.evidence := ev }) ii).s :=
+  moves_return (b := { b with s.evidence := ev }) (h.congr (by frame_rfl) rfl) hB h0
+
+/-- `return_task_ne` with the receipt the return writes between the task's write and its entry. -/
+theorem return_task_ne_marked {b : Stepping} {ii k : Nat} {ev : List Attestation} (h : k ≠ ii) :
+    (engineEnter (arrived { { b with s.tasks := (putTask b.s.tasks ii
+      { b.s.tasks.getD ii default with
+        «at» := lastImplementation (b.s.tasks.getD ii default)
+        state := TaskRunning
+        wait := ""
+        pass := (b.s.tasks.getD ii default).pass + 1 }) } with s.evidence := ev }) ii).s.tasks.getD k default =
+      b.s.tasks.getD k default :=
+  return_task_ne (b := { b with s.evidence := ev }) h
+
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
 nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
 last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
@@ -1718,14 +1742,14 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
     split
     · exact opt_failure_bind
     · rename_i h0
-      -- The return writes its receipt (`markReturned`) between the task's write and its entry, the evidence alone: the
-      -- task's write and the entry are those of `b` with that evidence (`moves_return`, `return_task_ne`).
-      refine opt_pure ⟨moves_return (b := { b with s.evidence := _ }) (hb.1.congr (by frame_rfl) rfl) hB h0, ?_⟩
+      -- The return writes its receipt (`markReturned`) between the task's write and its entry, the evidence alone
+      -- (`moves_return_marked`, `return_task_ne_marked`).
+      refine opt_pure ⟨moves_return_marked hb.1 hB h0, ?_⟩
       have hne : ti ≠ (taskIndex b.s.tasks id).1 := by
         intro he
         rw [← he, hb.2, hxr] at hnp
         exact absurd hnp (by decide)
-      exact (return_task_ne (b := { b with s.evidence := _ }) hne).trans hb.2
+      exact (return_task_ne_marked hne).trans hb.2
   · exact opt_pure hw.1
 
 /-- The place a return of a task's own step sends it to is a step of its line. -/
