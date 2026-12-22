@@ -13,8 +13,8 @@ const (
 	planTaskNeedsVersion = 20261222135742
 	// planTaskWorkspaceMigration is the migration that reads plan_task's workspace at block
 	// schema 22, by its file name without the direction.
-	planTaskWorkspaceMigration = "20261222140804_graph_supertags_plan_task_workspace"
-	planTaskWorkspaceVersion   = 20261222140804
+	planTaskWorkspaceMigration = "20261222142100_graph_supertags_plan_task_workspace"
+	planTaskWorkspaceVersion   = 20261222142100
 )
 
 // The way back of the workspace migration, its .down.sql, leaves the block schema's nodes and

@@ -44,6 +44,7 @@ go_library(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
