@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A task subagent can subscribe to Envoy topics and receive matching events in its own conversation. Its parent receives those events only if it also subscribes. The subagent's subscriptions end when it shuts down.
+time: 2026-12-22T00:09:21Z
+custom:
+    Issue: INFRA-9369

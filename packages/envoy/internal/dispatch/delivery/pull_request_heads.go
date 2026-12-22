@@ -1248,6 +1248,8 @@ type AttributedHead struct {
 	Number  int
 	HeadSHA string
 	HeadRef string
+	// InRepo is false when a claim or merge-window read found the head outside Repo.
+	InRepo bool
 	// Open is whether the pull request is open; a merged one's head is its final head.
 	Open            bool
 	CheckedAt       *time.Time
@@ -1261,6 +1263,14 @@ type AttributedHead struct {
 	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
 	// among the rows on a check's branches.
 	MergeRank int
+}
+
+// ApplicabilityBranch is the branch a check can name in the pull request's repository.
+func (head AttributedHead) ApplicabilityBranch() string {
+	if !head.InRepo {
+		return ""
+	}
+	return head.HeadRef
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1787,7 +1797,8 @@ func (a HeadAnswers) args() []any {
 // the pull request's writes keep current.
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank,
+		pull_request_head_in_repo(repo, number) as in_repo from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1860,7 +1871,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -2509,13 +2520,14 @@ func commitReadRefusedForGood(err error) bool {
 // are text any account that can open one writes, this row is written for any author and any
 // repository the App watches, and an attributed row is exactly what a `before_merge` result's
 // commit stands at (HeadAttributedTo), which is the reviewer's approval condition. So a pull
-// request whose first source that names an issue names none that resolves here attributes
-// nobody, rather than an issue a weaker source mentions; and neither does a pull request whose
-// head is not in this repository, since on a public repository anyone may open one from a fork at
-// any commit of their choosing — including an earlier one that already carries a recorded pass —
-// and title it after an issue, which would make that commit a basis the recorded pass stands at
-// again. Either way the row is still written, since the reconcile and the head itself are wanted
-// either way, but with no issue and the source "none".
+// request whose link or trailer names no issue that resolves here attributes nobody, rather than
+// an issue a weaker source mentions, and a branch's or a mention's key of another issue names
+// nothing; and neither does a pull request whose head is not in this repository, since on a
+// public repository anyone may open one from a fork at any commit of their choosing — including
+// an earlier one that already carries a recorded pass — and title it after an issue, which would
+// make that commit a basis the recorded pass stands at again. Either way the row is still written,
+// since the reconcile and the head itself are wanted either way, but with no issue and the source
+// "none".
 //
 // The head is tested before any candidate is taken, since a fork's head attributes nobody
 // whatever the title names. The verdict, the issue, its source and the reason, comes from the two
@@ -2588,10 +2600,11 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 
 // attributeHead reads the commit messages when their trailers can still decide: no source above
 // commit trailers has named an issue, even when title or body prose already mentions one. The
-// read costs one GitHub call per page of 100 commits. Links, a cited issue, the branch or a body
-// trailer end the walk without that read, even when they credit nobody. A pull request whose
-// head is not this repository's is not read at all: it attributes nobody whatever its commits
-// say, which is headAttribution's own ownHead and not a second test here.
+// read costs one GitHub call per page of 100 commits. A link or a body trailer ends the walk
+// without that read, even where it credits nobody, and so do a cited issue and the branch that
+// name an issue of the pull request's repository. A pull request whose head is not this
+// repository's is not read at all: it attributes nobody whatever its commits say, which is
+// headAttribution's own ownHead and not a second test here.
 //
 // A commit read GitHub refuses answers nobody with source "none", incomplete and marked as
 // refused so leaveUnreadIfOvertaken applies the same rule, and marked as unanswered where GitHub

@@ -111,6 +111,13 @@ func (startup *startupState) reserveLeases() {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
 		os.Exit(1)
 	}
+	// The CI intake's two callers - its hold and the hold's renewal - whether or not this
+	// configuration starts it (delivery.ReserveCIIntakeLeases). It takes no consumer lease: it
+	// creates its durable when the hub holds none, and never deletes or changes it.
+	if leases.ciIntake, err = delivery.ReserveCIIntakeLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the CI intake", "error", err)
+		os.Exit(1)
+	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
 	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
 	if leases.legionIntake, err = legion.ReserveLeases(leaseCallers); err != nil {
