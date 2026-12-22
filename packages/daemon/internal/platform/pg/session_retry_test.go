@@ -17,6 +17,7 @@ import (
 // real server, a try that met a session the server ended reopens it and commits on the new one.
 //
 // Control: let the loop run a fifth try: the four-failure case runs five and fails.
+// Returning the first error after four tries must also fail.
 func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the connection cannot be repaired")
@@ -32,13 +33,27 @@ func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 		t.Fatalf("a try that passes after three repairs: %v, %d tries; want nil, 4", err, tries)
 	}
 
+	failures := [...]error{
+		errors.New("first repair failed"),
+		errors.New("second repair failed"),
+		errors.New("third repair failed"),
+		errors.New("fourth repair failed"),
+	}
 	tries = 0
 	err = UntilCommitted(context.Background(), RetrySessionStore, nil, func(context.Context, int) error {
 		tries++
-		return &TryAgainError{Err: fmt.Errorf("try %d: %w", tries, failure)}
+		if tries > len(failures) {
+			t.Fatalf("a repair ran for try %d, want at most %d", tries, len(failures))
+		}
+		return &TryAgainError{Err: failures[tries-1]}
 	})
-	if !errors.Is(err, ErrTriesSpent) || !errors.Is(err, failure) || tries != 4 {
+	if tries != len(failures) || !errors.Is(err, ErrTriesSpent) || !errors.Is(err, failures[len(failures)-1]) {
 		t.Fatalf("four repairs that each fail: %v, %d tries; want ErrTriesSpent wrapping the last failure after 4", err, tries)
+	}
+	for _, earlier := range failures[:len(failures)-1] {
+		if errors.Is(err, earlier) {
+			t.Errorf("retry exhaustion wraps %v as well as the last failure", earlier)
+		}
 	}
 
 	tries = 0

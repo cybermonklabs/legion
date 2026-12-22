@@ -297,8 +297,8 @@ database_created=1
 . "$root/scripts/e2e/lib/daemon-rig.sh"
 daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project" "$contract"
 export LEGION_OMP_PATH="$work/omp"
-# Pass PATH explicitly through held-port.py so a Python shim cannot outrank the real tmux.
-# Each daemon's own launcher directory must come first; the daemon writes it on first boot.
+# Boot requires the launcher directory to lead each daemon's PATH. Pass it explicitly through
+# held-port.py so a Python shim on a direct run cannot put the operator's tools ahead of it.
 pane_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/state")")
 retry_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/retry-state")")
 second_home=(env -u OMP_PROFILE -u PI_PROFILE HOME="$work/home" PATH="$(legion_path "$work/second-state")")

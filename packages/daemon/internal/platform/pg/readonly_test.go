@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
@@ -107,8 +108,7 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	if n, lines := count(), strings.Count(log.String(), message); n != 3 || lines != 2 {
 		t.Fatalf("after a run from a second stack: count %d, lines %d; want 3 and 2", n, lines)
 	}
-	// Controls: a write that writes, a write whose declared first statement writes, a write that
-	// joins an open one, and a read are none of them.
+	// Direct, declared and joined writes all count as writes. A read cannot add to either counter.
 	if err := pool.Write(ctx, insertProbeRow(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +116,46 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 		t.Fatal(err)
 	}
 	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
-		if _, err := tx.Exec(ctx, Write("insert into statement_probe values (3)")); err != nil {
+		if _, err := tx.Exec(ctx, Read("select 1")); err != nil {
+			return err
+		}
+		return pool.Write(ctx, insertProbeRow(3))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowsOf(t, dsn, 3); n != 1 {
+		t.Fatalf("joined write committed %d rows, want 1", n)
+	}
+	if n, lines := count(), strings.Count(log.String(), message); n != 3 || lines != 2 {
+		t.Fatalf("after the joined write: count %d, lines %d; want 3 and 2", n, lines)
+	}
+	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		if _, err := tx.Exec(ctx, Read("select 1")); err != nil {
+			return err
+		}
+		return TransactRaw(ctx, begins{pool}, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "insert into statement_probe values (4)")
+			return err
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := rowsOf(t, dsn, 4); n != 1 {
+		t.Fatalf("joined raw write committed %d rows, want 1", n)
+	}
+	if n, lines := count(), strings.Count(log.String(), message); n != 3 || lines != 2 {
+		t.Fatalf("after the joined raw write: count %d, lines %d; want 3 and 2", n, lines)
+	}
+	if err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		if err := insertProbeRow(5)(ctx, tx); err != nil {
 			return err
 		}
 		return wroteNothing(ctx, pool)
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if n := rowsOf(t, dsn, 5); n != 1 {
+		t.Fatalf("outer write with a joined read committed %d rows, want 1", n)
 	}
 	if err := pool.Read(ctx, ReadCommitted, func(ctx context.Context, tx Tx) error {
 		_, err := tx.Exec(ctx, Read("select 1"))

@@ -53,11 +53,11 @@ func transactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 	if pg.FirstDeclared(ctx) {
 		return pg.ErrFirstUnsent
 	}
-	if joinedMode := pg.JoinedAccessMode(ctx); joinedMode != "" {
-		if mode == pgx.ReadOnly {
-			mode = joinedMode
+	if options, joining := pg.CommitOptions(ctx); joining {
+		if mode != pgx.ReadOnly {
+			options = pgx.TxOptions{}
 		}
-		return pg.TransactRaw(ctx, pool, pgx.TxOptions{AccessMode: mode}, scopedWrite(what, scope, body, nil, nil))
+		return pg.TransactRaw(ctx, pool, options, scopedWrite(what, scope, body, nil, nil))
 	}
 	ctx = pg.InClass(ctx, pg.ClassFacts)
 	// The fact this write applies counts here alone: a write its handlers open is no fact.

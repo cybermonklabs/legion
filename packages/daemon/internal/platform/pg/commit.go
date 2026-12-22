@@ -351,13 +351,13 @@ func CommitScoped(ctx context.Context) bool {
 	return scope != nil && scope.writing.Load()
 }
 
-// JoinedAccessMode reports the access mode a join on ctx must use, or "" when no transaction
-// body is active.
-func JoinedAccessMode(ctx context.Context) pgx.TxAccessMode {
+// CommitOptions gives the options of the open transaction whose body still runs on ctx.
+// A nested read uses these options to join without changing the transaction's access or isolation.
+func CommitOptions(ctx context.Context) (pgx.TxOptions, bool) {
 	if scope := scopeOf(ctx); scope != nil && scope.writing.Load() {
-		return access(scope.options)
+		return scope.options, true
 	}
-	return ""
+	return pgx.TxOptions{}, false
 }
 
 // LoggerOf returns the logger of the transaction scoped to ctx, or the default logger.
@@ -540,6 +540,12 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	if isolation(options) != isolation(s.options) || access(options) != access(s.options) {
 		return ErrJoinOfOtherOptions
 	}
+	// A raw join can send statements the typed opener cannot classify.
+	if own, _ := s.tx.(*storeTx); own != nil && own.writeTracker != nil {
+		if _, typed := pool.(typedBegins); !typed {
+			*own.writeTracker = true
+		}
+	}
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
@@ -640,8 +646,8 @@ func layerOf(pool BeginPool) *Pool {
 	return nil
 }
 
-// ProjectNamer is a pool that names the project whose barrier its transactions take
-// (store.Pool.UseProject). A wrapper of such a pool names the project of the pool it wraps.
+// ProjectNamer is a pool that names the project whose barrier its transactions take.
+// A wrapper of such a pool names the project of the pool it wraps.
 type ProjectNamer interface{ Project() string }
 
 // ProjectOf is the project pool names (ProjectNamer), or "" for a pool that names none, on which

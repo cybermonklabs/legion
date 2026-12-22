@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,46 @@ func TestScopedWriteRefusesAnOpeningStatementBeforeTheBarrier(t *testing.T) {
 	})
 	if !errors.Is(err, pg.ErrFirstUnsent) || len(sent.statements()) != 0 {
 		t.Fatalf("scoped write = %v; sent %q; want ErrFirstUnsent before any SQL", err, sent.statements())
+	}
+}
+
+func TestAReadScopedJoinsAnOuterReadScopedTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := migratedStore(t)
+	project := base.Pool().Project()
+	sent := &sentStatements{}
+	s, err := OpenGated(ctx, base.Pool().Config().ConnString(), pg.Gate{Project: project}, sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.Pool().UseProject("DIFFERENT")
+	err = ReadScoped(ctx, s.Pool(), "outer read", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+		if got := treelock.HeldOf(ctx).Project(); got != project {
+			t.Errorf("held project = %q, want the gate project %q", got, project)
+		}
+		return ReadScoped(ctx, s.Pool(), "inner read", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			var mode string
+			if err := tx.QueryRow(ctx, "show transaction_read_only").Scan(&mode); err != nil {
+				return err
+			}
+			if mode != "on" {
+				t.Errorf("inner transaction_read_only = %q, want on", mode)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if begins, readOnly, ids, barriers := sent.opened(); begins != 1 || readOnly != 1 || ids != 0 || barriers != 1 {
+		t.Fatalf("begins=%d read-only=%d ID reads=%d project barriers=%d; want 1,1,0,1", begins, readOnly, ids, barriers)
+	}
+	for _, sql := range sent.statements() {
+		if strings.Contains(sql, "pg_advisory_xact_lock_shared(1208002") || strings.Contains(sql, "from leader") {
+			t.Errorf("a scoped read before the epoch take sent %q", sql)
+		}
 	}
 }
 
