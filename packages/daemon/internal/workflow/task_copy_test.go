@@ -156,13 +156,14 @@ func TestPlanAddsDefaultBesideALegacyTaskOnTheBareBranch(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Testing)
 			seedTasks(t, pool, root.Key, root.Generation,
-				planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "test-a"},
+					state: record.TaskRunning, place: stepPlace(2)},
 				planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"a"}, state: record.TaskWaiting})
 			if tc.branch != "" {
 				seedTaskBranch(t, pool, root.Key, "a", tc.branch)
 			}
 			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
-				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "a", "", []string{"implementer:a", "tester:a"}),
 				keyed(t, "default", "", []string{"implementer:default"}),
 				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default")))
 			mustTake(t, "version 2 adds default beside a", result)
@@ -205,7 +206,7 @@ func TestPlanAddsDefaultBesideAReadmittedTaskOnTheBareBranch(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
-			legacy := planTask{id: "a", steps: []string{"tester:a"}, agents: []claim.Agent{"test-a"}, state: record.TaskRunning, place: stepPlace(1)}
+			legacy := planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)}
 			seedTasks(t, pool, root.Key, 1, legacy)
 			if !tc.unwritten {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -223,7 +224,7 @@ func TestPlanAddsDefaultBesideAReadmittedTaskOnTheBareBranch(t *testing.T) {
 				execSQL(t, pool, `update issues set readmitted_generation = 2, readmitted_seq = 10 where key = $1`, root.Key)
 			}
 			tasks := []plan.Task{
-				keyed(t, "a", "", []string{"tester:a"}),
+				keyed(t, "a", "", []string{"implementer:a"}),
 				keyed(t, "default", "", []string{"implementer:default"}),
 				keyed(t, "z", "", []string{"reviewer:z"}, "a", "default"),
 			}

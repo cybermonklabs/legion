@@ -266,6 +266,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictFail:
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
+	case stands == Reviewing && reportDecidesReview(s, t) && row.Record != "" &&
+		(row.Verdict == VerdictPass || row.Verdict == VerdictFail):
+		if row.Verdict == VerdictFail && !noWork(s.Tasks, t) {
+			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+		} else {
+			if row.Verdict == VerdictFail {
+				worked.Result = ResultFailed
+			}
+			st.moveOn(ti, carried, ended, worked)
+		}
 	case stands == Reviewing:
 		st.settleRound(ti, row, before, at, carried, ended, worked)
 	}

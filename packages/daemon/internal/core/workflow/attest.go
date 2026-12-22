@@ -792,9 +792,10 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		}
 	}
 	var kept []Attestation
+	branchReviewPass := r.Role == Reviewer && r.Verdict == VerdictPass && r.Record != "" && reportDecidesReview(s, t)
 	for _, id := range inputs {
 		verdict := VerdictPass
-		if r.Role == Reviewer && !fails {
+		if r.Role == Reviewer && !fails && !branchReviewPass {
 			verdict = VerdictRead
 		}
 		if slices.Contains(failed, id) {
@@ -1254,9 +1255,20 @@ func (st *stepping) verifyUnmerged() {
 	if st.s.OwnState != "" || st.s.Lingers || len(st.s.Tasks) == 0 {
 		return
 	}
+	explicit := false
 	for _, t := range st.s.Tasks {
 		if t.ID == "" || t.State != TaskDone || Merges(t) {
 			return
+		}
+		explicit = explicit || t.SkipsMerge
+	}
+	if !explicit {
+		// An omitted merge place does not prove that a working plan declined to merge.
+		work := workGraph(st.s.Tasks)
+		for i := range st.s.Tasks {
+			if work.HasWork(&st.s.Tasks[i]) {
+				return
+			}
 		}
 	}
 	st.s.OwnState = ownStateVerifying

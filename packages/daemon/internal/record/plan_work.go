@@ -62,3 +62,13 @@ func (p *StoredPlan) NoWork(id string) bool {
 	work := p.workGraph()
 	return !work.HasWork(&task)
 }
+
+// CanReviewWithoutPullRequest is used only when the review has no real pull request.
+func (p *StoredPlan) CanReviewWithoutPullRequest(id string) bool {
+	task, ok := p.TaskOf(id)
+	if !ok {
+		return false
+	}
+	work := p.workGraph()
+	return task.SkipsMerge || !work.HasWork(&task)
+}

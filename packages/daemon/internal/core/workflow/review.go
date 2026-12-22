@@ -320,21 +320,16 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 	return pr.State == PullRequestOpen && conflictRound(pr) && row.Record != "" && row.Commit == pr.Head && row.Decision.State == ""
 }
 
+func reportDecidesReview(s State, t Task) bool {
+	return s.PullRequest.State == "" && s.PullRequest.Head == "" && (t.SkipsMerge || noWork(s.Tasks, t))
+}
+
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
 // completion, row being the reviewer's row as the completion wrote it and before the round as the
 // completion found it; a move it makes tells ended and ends the reviewer's run (worked). Every exit
 // that moves nothing asks for the round's obligation (openRound), which the runner drops.
 func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
-	if st.s.PullRequest.State == "" && st.s.PullRequest.Head == "" && noWork(st.s.Tasks, t) &&
-		row.Record != "" && (row.Verdict == VerdictPass || row.Verdict == VerdictFail) {
-		// The verdict describes the review. With no implementation, even a fail moves forward.
-		if row.Verdict == VerdictFail {
-			worked.Result = ResultFailed
-		}
-		st.moveOn(ti, carried, ended, worked)
-		return
-	}
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:

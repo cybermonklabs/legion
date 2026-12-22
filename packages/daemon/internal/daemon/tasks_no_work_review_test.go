@@ -41,7 +41,7 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with a saved handoff", row, tc.verdict)
 			}
 			notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
-			if _, task := decodeNotice(t, notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: "+tc.verdict) {
+			if task := string(notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: "+tc.verdict) {
 				t.Fatalf("the owner's acceptance task = %q, want the reviewer's %s verdict and report %q", task, tc.verdict, report)
 			}
 

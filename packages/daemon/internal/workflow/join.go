@@ -345,7 +345,10 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			if err != nil {
 				return err
 			}
-			r := e.reviewRound(s.roundAt(), row, pulls)
+			r, fromReport := reportReviewRound(s, &steps[i].row, pulls)
+			if !fromReport {
+				r = e.reviewRound(s.roundAt(), row, pulls)
+			}
 			steps[i].review, steps[i].reason, steps[i].rejected = r.outcome, r.body, r.other
 			steps[i].invalidated = r.invalidated
 			steps[i].waiting = r.waitsOnMergeState && !r.invalidated

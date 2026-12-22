@@ -626,10 +626,12 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect). A tester, a role of the issue's plan, or a reviewer of a task with no work and no pull request gives `verdict` pass|fail. A retro gives no verdict. " +
-    "A reviewer of a task with no work sends its report to the next step with either verdict. Do not give `return_to` or `failed_tasks` for this review. " +
+    "architect). A tester or a role of the issue's plan gives `verdict` pass|fail. A retro gives no verdict. " +
+    "A built-in reviewer gives its own verdict when it has no pull request and the task has no work or explicitly skips merging. " +
+    "A task with no work sends the review report to the next step with either verdict. Do not give `return_to` or `failed_tasks` for that review. " +
+    "For a task that skips merging and has work, review the pushed commit named in your task. Report that commit and your verdict. A pass attests the commit. A fail returns the work that needs a fix. " +
     "A production check report gives pass, pending, or fail. Use pending if the merge is not in production, or if a requirement can only be checked after deployment and has not been observed. Pending at the last look closes the check as not run. " +
-    "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
+    "A fail that returns work may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +

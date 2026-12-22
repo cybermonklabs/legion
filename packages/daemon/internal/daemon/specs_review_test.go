@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,6 +339,131 @@ func TestAReviewerWithImplementationStillNeedsAPullRequest(t *testing.T) {
 	}
 }
 
+func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
+	t.Parallel()
+	const (
+		issue          = "CAPTURE-1"
+		branch         = "legion/CAPTURE-1.a"
+		retainedBranch = "legion/CAPTURE-1.kept-a"
+		defaultBase    = "release/next"
+		branchHead     = "ab123456789abcdef0123456789abcdef0123456"
+		movedHead      = "cb123456789abcdef0123456789abcdef0123456"
+		branchBase     = "bb123456789abcdef0123456789abcdef0123456"
+	)
+	for _, tc := range []struct {
+		name           string
+		own            record.PullRequestState
+		assigned       bool
+		branchMissing  bool
+		wantHead, base string
+	}{
+		{name: "pushed task branch", wantHead: branchHead, base: branchBase},
+		{name: "missing task branch", branchMissing: true},
+		{name: "own open pull request", own: record.PullRequestOpen, assigned: true, wantHead: ownHead, base: ownBase},
+		{name: "own merged pull request", own: record.PullRequestMerged, wantHead: ownHead, base: ownBase},
+		{name: "assigned pull request", assigned: true, wantHead: assignedHead, base: assignedBase},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			pulls := []record.PullRequest{openOn(87, "legion/CAPTURE-1.b", "sibling-head")}
+			if tc.own != "" {
+				own := openOn(ownPullRequest, branch, ownHead)
+				own.State = tc.own
+				if tc.own == record.PullRequestMerged {
+					own.MergeSHA = strings.Repeat("e", 40)
+				}
+				pulls = append(pulls, own)
+			}
+			seedTasks(t, pool, []string{"a", "b"}, "a", pulls...)
+			writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if _, err := tx.Exec(ctx, `update plan_tasks set skips_merge = true where issue = $1 and generation = 1 and task = 'a'`, issue); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `update issues set default_branch = $2 where key = $1`, issue, defaultBase); err != nil {
+					return err
+				}
+				if tc.assigned {
+					return assignReview(issue, 42, assignedHead)(ctx, tx, records)
+				}
+				if tc.own == "" {
+					if _, err := tx.Exec(ctx, `update plan_tasks set branch = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, retainedBranch); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `update step_starts set branch = $2 where issue = $1 and generation = 1 and task = 'a'`, issue, retainedBranch)
+					return err
+				}
+				return nil
+			})
+
+			var moved atomic.Bool
+			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				switch {
+				case r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+retainedBranch && tc.own == "" && !tc.assigned:
+					if tc.branchMissing {
+						http.NotFound(w, r)
+						return
+					}
+					if moved.Load() {
+						fmt.Fprintf(w, `{"object":{"sha":%q}}`, movedHead)
+						return
+					}
+					fmt.Fprintf(w, `{"object":{"sha":%q}}`, branchHead)
+				case r.URL.Path == "/repos/acme/widgets/git/ref/heads/"+defaultBase && tc.wantHead == branchHead && !moved.Load():
+					fmt.Fprintf(w, `{"object":{"sha":%q}}`, branchBase)
+				case r.URL.Path == "/repos/acme/widgets/pulls/86" && tc.own != "":
+					fmt.Fprintf(w, `{"number":86,"head":{"sha":%q},"base":{"sha":%q}}`, ownHead, ownBase)
+				case r.URL.Path == "/repos/acme/widgets/pulls/42" && tc.own == "" && tc.assigned:
+					fmt.Fprintf(w, `{"number":42,"head":{"sha":%q},"base":{"sha":%q}}`, assignedHead, assignedBase)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			w := readRuntime(pool, github, quietLogger())
+			var prepared []string
+			builder := planCriticSpecs(t, "capture", issue, planwords.TypeReview, "unused", w.reviewCommits, &prepared)
+			builder.repository = func(ctx context.Context, key string) (launchRepository, error) {
+				repo, base, err := w.issueRepository(ctx, key)
+				return launchRepository{Repo: repo, DefaultBranch: base}, err
+			}
+			ctx := t.Context()
+			c := supervise.Claim{Token: captureReviewClaim, Project: "capture", Tree: issue, Issue: issue, Role: claim.RoleReviewer}
+			spec, err := builder.SpawnSpec(ctx, c)
+			if tc.branchMissing {
+				if err == nil || errors.Is(err, supervise.ErrNoReviewPullRequest) || !strings.Contains(err.Error(), retainedBranch) || len(prepared) != 0 {
+					t.Errorf("launch with unreadable branch %s = %+v, %v; prepared %q, want a branch refusal and no preparation", retainedBranch, spec, err, prepared)
+				}
+				if head, err := w.reviewHead(ctx, issue, c.Role, c.Token); err == nil || head != "" {
+					t.Errorf("delivery head for missing branch %s = %q, %v, want no head and an error", retainedBranch, head, err)
+				}
+				return
+			}
+			if err != nil || spec.ReviewHead != tc.wantHead || spec.ReviewBase != tc.base {
+				t.Fatalf("review launch = %s..%s, %v, want %s..%s", spec.ReviewBase, spec.ReviewHead, err, tc.base, tc.wantHead)
+			}
+			if spec.Env[workspace.ReviewHeadEnv] != tc.wantHead || spec.Env[workspace.ReviewBaseEnv] != tc.base {
+				t.Errorf("launch environment = %s..%s, want %s..%s", spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv], tc.base, tc.wantHead)
+			}
+			if want := []string{issue + " " + tc.base + ".." + tc.wantHead}; !slices.Equal(prepared, want) {
+				t.Errorf("launch prepared %q, want %q", prepared, want)
+			}
+			if head, err := w.reviewHead(ctx, issue, c.Role, c.Token); err != nil || head != tc.wantHead {
+				t.Errorf("delivery head = %q, %v, want %s", head, err, tc.wantHead)
+			}
+			if tc.wantHead == branchHead {
+				moved.Store(true)
+				if head, err := w.reviewHead(ctx, issue, c.Role, c.Token); err != nil || head != movedHead {
+					t.Errorf("delivery head after the branch moved = %q, %v, want %s", head, err, movedHead)
+				}
+			}
+		})
+	}
+}
+
 // A custom review before implementation may finish without a PR. Its idle launch follows the PR
 // subsequently opened for its own task, never a sibling's. Later review runs retain their binding.
 func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *testing.T) {
@@ -405,7 +531,7 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 //
 // The fault it catches is the reviewer of one task relaunched at the merging task's head, or an
 // ended run late-bound to a pull request recorded after it ended.
-// The control is recordedReviewPR taking its MergePullRequestRow fallback when RunOfClaim
+// The control is runReviewPR taking its MergePullRequestRow fallback when RunOfClaim
 // found an ended run (gate its run branch on run.Mark == record.RunOpen):
 // reviewer-2 then reads a's head-a in both cases instead of none and head-b.
 func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
@@ -1045,9 +1171,8 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	}
 }
 
-// commitsBetweenReads is a record store that, once, after the launch read's read of the issue's
-// merge pull request and before its read of the assignment, commits writes on another connection
-// of pool.
+// A write between the assignment read and the merge pull request read distinguishes one snapshot
+// from two: the later open pull request would suppress an assignment seen by the first read.
 type commitsBetweenReads struct {
 	record.Store
 	t      *testing.T
@@ -1056,19 +1181,15 @@ type commitsBetweenReads struct {
 	done   bool
 }
 
-func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*record.PullRequest, error) {
-	pr, err := c.Store.MergePullRequestRow(ctx, tx, issue, task)
+func (c *commitsBetweenReads) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*record.ReviewAssignment, error) {
+	assignment, err := c.Store.ReviewAssignmentOf(ctx, tx, issue)
 	if !c.done && len(c.writes) > 0 {
 		c.done = true
 		writeRecords(c.t, c.pool, c.writes...)
 	}
-	return pr, err
+	return assignment, err
 }
 
-// The launch read is one snapshot of the record: the issue's own open pull request and an
-// assignment, both committed between its two reads, give neither, the state before them, and the
-// next read gives the own pull request. Read at two snapshots, the first read answered the
-// assignment, a state no snapshot held. The control commits nothing between the reads.
 func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -1080,14 +1201,13 @@ func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 		writes        []recordWrite
 		first, second string
 	}{
-		{name: "control: nothing commits between the reads"},
-		{name: "the own pull request and an assignment commit between the reads", writes: []recordWrite{ownOpen, assignReview("CAPTURE-1", 42, assignedHead)},
-			second: ownHead},
+		{name: "control: nothing commits between the reads", first: assignedHead, second: assignedHead},
+		{name: "the own pull request opens between the reads", writes: []recordWrite{ownOpen}, first: assignedHead, second: ownHead},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := isolatedOutboxPool(t)
-			seedAssignedReview(t, pool)
+			seedAssignedReview(t, pool, assignReview("CAPTURE-1", 42, assignedHead))
 			w := readRuntime(pool, assignedReviewGitHub(t, assignedHead), quietLogger())
 			w.records = &commitsBetweenReads{Store: w.records, t: t, pool: pool, writes: tc.writes}
 			first, err := w.reviewHead(t.Context(), "CAPTURE-1", claim.RoleReviewer, captureReviewClaim)

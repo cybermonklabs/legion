@@ -27,7 +27,7 @@ The service on main answers requests.
 Write a.txt on its task branch.
 :::
 
-:::plan_task{#b steps="implementer tester" merges="false"}
+:::plan_task{#b steps="implementer reviewer" merges="false"}
 Write b.txt on its task branch.
 :::
 `)
@@ -60,10 +60,25 @@ Write b.txt on its task branch.
 			t.Fatalf("implementation handoff for %s without a pull request = %d %s, want 200", task, status, body)
 		}
 		start.agent.endTurn()
-		tester, testingStep := r.stepWhere("tester of "+task, func(s taskStep) bool {
-			return s.task == task && s.phase == string(phase.Testing)
+		if task == "a" {
+			tester, testingStep := r.stepWhere("tester of "+task, func(s taskStep) bool {
+				return s.task == task && s.phase == string(phase.Testing)
+			})
+			r.test(tester, testingStep)
+			continue
+		}
+		reviewer, reviewStep := r.stepWhere("reviewer of "+task, func(s taskStep) bool {
+			return s.task == task && s.phase == string(phase.Reviewing)
 		})
-		r.test(tester, testingStep)
+		if reviewer.role != claim.RoleReviewer || reviewStep.branch != step.branch {
+			t.Fatalf("review of %s went to %s on %q, want reviewer on %q", task, reviewer.role, reviewStep.branch, step.branch)
+		}
+		if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+			Summary: "Reviewed the branch", Commit: head, Verdict: "pass", Report: r.report(reviewer.session, "review"),
+		}); status != http.StatusOK {
+			t.Fatalf("review of %s without a pull request = %d %s, want 200", task, status, body)
+		}
+		reviewer.endTurn()
 	}
 
 	r.waitPhase(phase.Verifying)

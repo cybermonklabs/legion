@@ -319,25 +319,19 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 	}
 }
 
-// A task that needs the task the sign-off pass moved is joined again in the same settle (CHECK's
-// S4OnMain witness of 2026-12-20 11:55Z, Witnesses/SignOffSettleUnfixed; Main's ruling: the settle
-// runs the attestation settle and the sign-off pass until the pass moves nothing). On a plan that
-// attests, a implements nothing and needs nothing, its line a review then the owner's acceptance; it
-// runs at its acceptance, its review approved at h2, and the owner signed it off. b implements
-// nothing, needs a, its line one review; it passed, its join holding a at h1. The settle's first
-// attestation pass leaves b, since a still runs; the sign-off pass then passes a at h2, the accepted
-// review's head, so b's join no longer holds a's head, and b is joined again in the same settle. The
-// targeted re-settle of the moved tasks alone left b passed with a stale join until the next settle.
-// Its control: b's join already holds a at h2, so b stays passed, its join current.
+// Signing off the task that integrates u can stale b's join during the settle.
+// The settle must rejoin b in that same event without rejoining an already current input.
 func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 	t.Parallel()
 	start := func(aHead string) State {
 		return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
 			Tasks: []Task{
 				{ID: "a", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
-					At: 2, State: TaskRunning},
+					At: 2, State: TaskRunning, Needs: []string{"u"}, JoinedHead: "h1", JoinedInputs: []Input{{Key: "u", Head: "u0"}}},
 				{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
-					PassedHead: aHead, JoinedHead: aHead, JoinedInputs: []Input{{Key: "a", Head: aHead}}, JoinAttempt: 1},
+					PassedHead: aHead, JoinedHead: aHead, JoinedInputs: []Input{{Key: "a", Head: aHead}, {Key: "u", Head: "u0"}}, JoinAttempt: 1},
+				{ID: "u", Line: []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}, At: 1,
+					State: TaskDone, PassedHead: "u0", JoinedHead: "u0"},
 			},
 			Runs: []Run{
 				{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true},
@@ -382,9 +376,11 @@ func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
 	s := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100, RunningAgentsKnown: true,
 		Tasks: []Task{
 			{ID: "a", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}, {Phase: Accepting, Role: Architect, Claim: owner, Owner: true}},
-				At: 2, State: TaskPassed, PassedHead: "h2", JoinedHead: "h2"},
+				At: 2, State: TaskPassed, Needs: []string{"u"}, PassedHead: "h2", JoinedHead: "h2", JoinedInputs: []Input{{Key: "u", Head: "u0"}}},
 			{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
-				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}}, JoinAttempt: 1},
+				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}, {Key: "u", Head: "u0"}}, JoinAttempt: 1},
+			{ID: "u", Line: []LineStep{{Phase: Implementing, Role: Implementer, Implements: true}}, At: 1,
+				State: TaskDone, PassedHead: "u0", JoinedHead: "u0"},
 		}}
 	if joinedCurrent(s.Tasks, s.Tasks[1]) {
 		t.Fatalf("b's join is current before the event; the state is not the one the targeted re-settle left")

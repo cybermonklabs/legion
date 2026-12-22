@@ -4,6 +4,8 @@
 
 When your task has no implementation work of its own or from another task, and you have no pull request to review, review what the task text names. Do not open a pull request or submit a GitHub review. Call `handoff_complete` with your `review` report and `verdict` set to `pass` or `fail`. Include your findings in the report. Do not name `return_to` or `failed_tasks`. The next step gets your verdict and report even on `fail`, because there is no implementation to return.
 
+When your task says `merges="false"` and has work but no pull request, review the pushed commit named in your task. Do not open a pull request. Report that commit and your `pass` or `fail` verdict with `handoff_complete`. A pass attests the commit you read. A fail returns the work that needs a fix.
+
 The instructions below apply when you review a pull request.
 
 ## Principles

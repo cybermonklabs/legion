@@ -4,6 +4,7 @@ body: |-
     A reviewer of a task with no work and no pull request finishes on its own verdict. The next step receives the report even on a failed verdict, because there is no implementation to return. A review of a pull request still needs the normal pull request decision.
     An architect can use a custom role of type implementation in place of `implementer`. That role handles the retro where the task merges. A completed implementation that still needs a pull request names its actual worker in the architect's missing-pull-request notice.
     A task can explicitly decline a merge with `merges: false`. Once all tasks finish and no task merges, the issue enters verifying and closes on its goal's checks. Legion starts no merger, retro, or production check for a merge that did not happen.
+    A reviewer of working code in a task marked `merges: false` reviews the pushed branch head without a pull request. Its pass attests that head. Its fail returns the work. A dependent merge still requires a current pass.
 time: 2026-12-22T04:45:20Z
 custom:
     Issue: INFRA-3570

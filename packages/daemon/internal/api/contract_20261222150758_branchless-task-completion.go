@@ -8,7 +8,9 @@ package api
 // It refuses a missing verdict with 400 REVIEWER_VERDICT_REQUIRED. A pull request review still
 // does not accept the reviewer's verdict in place of GitHub's decision.
 // A task that explicitly opts out of merging can complete implementation at its pushed commit
-// without a pull request. No request key, answer shape, or contract floor changes.
+// without a pull request. A built-in reviewer of its work reports pass or fail at the launch head,
+// which must still equal the task's pushed branch head. A pass attests that head. A fail returns
+// the work as an ordinary failed attestation. No request key, answer shape, or floor changes.
 const branchlessTaskCompletionContract = 20261222150758
 
 func init() {

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -404,10 +405,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
-	noWorkReview := !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing &&
-		position.pullRequest == nil && position.plan.NoWork(position.task)
-	if noWorkReview && !passOrFail {
+	branchReview := !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing &&
+		position.pullRequest == nil && !position.assignedReview && position.plan.CanReviewWithoutPullRequest(position.task)
+	noWorkReview := branchReview && position.plan.NoWork(position.task)
+	if branchReview && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", "A review with no pull request requires a verdict of pass or fail.")
+		return
+	}
+	if branchReview && !noWorkReview && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
 	if role == claim.RoleTester && !passOrFail {
@@ -418,7 +423,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !customStep && !auxiliary && !noWorkReview && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && !auxiliary && !branchReview && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
 			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
 		return
@@ -618,6 +623,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	var proof *intake.AttestationRead
 	githubUnread := false
 	if works {
+		if branchReview && !noWorkReview {
+			if c.ReviewLaunchGeneration != issue.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
+				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
+				return
+			}
+			if !s.readReviewBranch(w, r, position, req.Commit) {
+				return
+			}
+		}
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
@@ -932,6 +946,44 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 			stale, current, pending.ID)
 	}
 	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
+}
+
+func (s *server) readReviewBranch(w http.ResponseWriter, r *http.Request, position completionPosition, commit string) bool {
+	task, _ := position.plan.TaskOf(position.task)
+	if task.Branch == "" {
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "This task has no assigned branch to review.")
+		return false
+	}
+	head, err := s.reviewBranchHead(r.Context(), *position.issue, task.Branch)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the branch of a review without a pull request", "issue", position.issue.Key)
+		s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", "The daemon could not read the task's branch. Nothing was recorded. Retry the completion.")
+	case head != commit:
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD",
+			fmt.Sprintf("The task's branch %s is at %s, not %s. Review the current branch head and send its commit.", task.Branch, head, commit))
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *server) reviewBranchHead(ctx context.Context, issue record.Issue, branch string) (string, error) {
+	if s.tokens == nil {
+		return "", errors.New("GitHub token source is unavailable")
+	}
+	repo, err := issue.Repository()
+	if err != nil {
+		return "", err
+	}
+	repo = s.serving(repo)
+	ctx = githubrate.WithCaller(ctx, handoffPullRequestCaller)
+	lease, err := s.tokens.Token(ctx, appauth.Review, repo.Owner())
+	if err != nil {
+		return "", err
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repo)}
+	return ghbranch.Head(ctx, client, repo, branch)
 }
 
 // implementationPullRequest is the implementer's completion's read of GitHub: in implementing, a

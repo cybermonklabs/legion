@@ -35,8 +35,8 @@ func TestFinishedWorkingTasksWithoutAMergeEnterVerifying(t *testing.T) {
 	implementation := LineStep{Phase: Implementing, Role: Implementer, Implements: true, Type: TypeImplementation}
 	for _, merges := range []bool{false, true} {
 		s := State{Issue: issueKey, Tree: treeKey, Tasks: []Task{
-			{ID: "a", Line: []LineStep{implementation}, At: 1, State: TaskDone},
-			{ID: "b", Line: []LineStep{implementation}, At: 1, State: TaskDone},
+			{ID: "a", Line: []LineStep{implementation}, At: 1, State: TaskDone, SkipsMerge: true},
+			{ID: "b", Line: []LineStep{implementation}, At: 1, State: TaskDone, SkipsMerge: !merges},
 		}}
 		wantState, wantEffects := ownStateVerifying, 1
 		if merges {
