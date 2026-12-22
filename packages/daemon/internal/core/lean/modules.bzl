@@ -1791,6 +1791,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.SettleAgain": [
         "Cores.Workflow.SettleFixpoint",
     ],
+    "Cores.Workflow.Witnesses.SettleKept": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
     ],
@@ -2024,6 +2027,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.MergedGateEvents",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
+            "Cores.Workflow.Witnesses.SettleKept",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

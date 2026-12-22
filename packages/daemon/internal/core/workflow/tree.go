@@ -123,7 +123,7 @@ func heldBefore(t Task) (string, bool) {
 // told the hold once for each hold and each run of the retro, since a later fact that finds the
 // same hold tells nothing new.
 func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
-	t.State = TaskHeldForChildren
+	t.State, t.Wait = TaskHeldForChildren, ""
 	tells := !slices.Contains(t.RetroHeldTold, hold.code)
 	if tells {
 		t.RetroHeldTold = append(slices.Clone(t.RetroHeldTold), hold.code)

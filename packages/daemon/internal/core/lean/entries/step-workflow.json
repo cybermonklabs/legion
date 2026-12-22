@@ -153,7 +153,8 @@
       "Cores.Workflow.Faults.StaleAgentReservations",
       "Cores.Workflow.Witnesses.EndHoldMember",
       "Cores.Workflow.Witnesses.GroupEntryRetirement",
-      "Cores.Workflow.Witnesses.MergedGateEvents"
+      "Cores.Workflow.Witnesses.MergedGateEvents",
+      "Cores.Workflow.Witnesses.SettleKept"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8529,6 +8530,26 @@
       "name": "Workflow.Witnesses.SettleAgain.ids_distinct",
       "module": "Cores.Workflow.Witnesses.SettleAgain",
       "test": "TestLean_Witnesses_SettleAgain_ids_distinct"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.entry_witness",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_Witnesses_SettleKept_entry_witness"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.entry_control",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_Witnesses_SettleKept_entry_control"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.settle_witness",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_Witnesses_SettleKept_settle_witness"
+    },
+    {
+      "name": "Workflow.Witnesses.SettleKept.settle_control",
+      "module": "Cores.Workflow.Witnesses.SettleKept",
+      "test": "TestLean_Witnesses_SettleKept_settle_control"
     },
     {
       "name": "Workflow.Faults.FinishOwed.facts",

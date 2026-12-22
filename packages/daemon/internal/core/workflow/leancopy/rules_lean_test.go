@@ -2917,6 +2917,26 @@ func TestLean_Witnesses_SettleAgain_ids_distinct(t *testing.T) {
 	witnessesSettleAgain.Check(t, "Workflow.Witnesses.SettleAgain.ids_distinct")
 }
 
+var witnessesSettleKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.SettleKept",
+	"Workflow.Witnesses.SettleKept.entry_witness", "Workflow.Witnesses.SettleKept.entry_control",
+	"Workflow.Witnesses.SettleKept.settle_witness", "Workflow.Witnesses.SettleKept.settle_control")
+
+func TestLean_Witnesses_SettleKept_entry_witness(t *testing.T) {
+	witnessesSettleKept.Check(t, "Workflow.Witnesses.SettleKept.entry_witness")
+}
+
+func TestLean_Witnesses_SettleKept_entry_control(t *testing.T) {
+	witnessesSettleKept.Check(t, "Workflow.Witnesses.SettleKept.entry_control")
+}
+
+func TestLean_Witnesses_SettleKept_settle_witness(t *testing.T) {
+	witnessesSettleKept.Check(t, "Workflow.Witnesses.SettleKept.settle_witness")
+}
+
+func TestLean_Witnesses_SettleKept_settle_control(t *testing.T) {
+	witnessesSettleKept.Check(t, "Workflow.Witnesses.SettleKept.settle_control")
+}
+
 var faultsFinishOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FinishOwed",
 	"Workflow.Faults.FinishOwed.facts",
 	"Workflow.Faults.FinishOwed.owed_differs",

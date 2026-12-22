@@ -37,15 +37,16 @@ instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (WantsWait s t w) 
 
 /-- The word the held start `w` is stale by in `s` (doc.go 382-383), `""` where it is not stale: a prior
 generation's by `RunEnd`; else, of the task with its id, none by `TaskWithdrawn`; one that neither waits for an agent at
-its place nor stands at a group of joined steps with that place an active member (`memberStanding`: a member's own
-wait, R25, holds while its task waits for nothing) by `EntrySuperseded`; and one whose step there no longer wants it
-by `NoLongerWanted`. -/
+its place nor stands at a group of joined steps with that place an active member (`memberStanding`), or whose
+report at that place was already taken, by `EntrySuperseded`; and one whose step there no longer wants it by
+`NoLongerWanted`. -/
 def staleWait (s : State) (w : AgentWaiter) : Core.Withdrawal :=
   if w.generation ≠ s.generation then Core.RunEnd
   else match taskWithId s w.task with
     | none => Core.TaskWithdrawn
     | some t =>
-      if ¬ (KeepsWaitAt t w.place ∨ memberStanding t w.place = true) then Core.EntrySuperseded
+      if tookReport t w.place = true ∨ ¬ (KeepsWaitAt t w.place ∨ memberStanding t w.place = true) then
+        Core.EntrySuperseded
       else if ¬ WantsWait s t w then Core.NoLongerWanted
       else ""
 
@@ -251,7 +252,11 @@ theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgen
   by_cases hg : w.generation = s.generation
   · cases found
     · simp [hg]
-    · by_cases hm : memberStanding t w.place = true
+    · by_cases hTaken : tookReport t w.place = true
+      · simp [hg, hTaken]
+      have hUntaken := Bool.eq_false_iff.mpr hTaken
+      simp only [hg, hTaken, hUntaken, Bool.false_eq_true, Bool.false_or, false_or, not_true_eq_false, ↓reduceIte]
+      by_cases hm : memberStanding t w.place = true
       · -- A member's own wait (R25): the copy's place test passes for a standing member, as the rule's does.
         have hst : t.state = TaskRunning ∨ t.state = TaskHeld := by
           have h := hm
@@ -594,3 +599,208 @@ theorem retro_place_waits_for_its_own_busy_agent :
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow
+
+namespace Workflow.HeldRelease
+
+/-- Both the running projection and the task's line read the logical agent of the same planned member
+(`pods/pods.go:468–484`, `record/record_running.go:155–173,181–199`, `workflowcore/line.go:187–205`).
+The core's only insertion also takes the member's planned agent (`core/workflow/agent_wait.go:93–101`). -/
+def MemberAgentsMatch (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList,
+    memberStanding t o.place = true → o.agent = (stepAt t o.place).1.agent
+
+instance (s : State) : Decidable (MemberAgentsMatch s) := by unfold MemberAgentsMatch; infer_instance
+
+/-- Planned running rows require an empty `step_wait` (`pods/pods.go:388–398`, `record/store.go:631,644–649`).
+`RunningOf` preserves the row's task; its unplanned branch uses the default task (`record/record_running.go:109–133,155–173`).
+The attestation, join and ordinary agent wait writers remove the old occupants before setting the wait
+(`core/workflow/attest.go:829–837,1194–1198`, `core/workflow/step.go:444–470`, `agent_wait.go:397–400`).
+The workflow loader copies those task ids and reads `step_wait` only for planned tasks (`workflowcore/load.go:105–112,267–276`). -/
+def OccupantTasksWaitEmpty (s : State) : Prop :=
+  ∀ o ∈ s.runningAgents, ∀ t ∈ (taskWithId s o.task).toList, t.wait = ""
+
+instance (s : State) : Decidable (OccupantTasksWaitEmpty s) := by unfold OccupantTasksWaitEmpty; infer_instance
+
+/-- A children wait that holds a planned task's start also changes the task's projected state.
+The flag and the state read the same `WaitHolds` test (`workflowcore/load.go:91–100`,
+`record/record_holds.go:162–165`, `workflowcore/line.go:231–252`). -/
+def ChildrenHeldTaskNotRunning (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.agentHeldByChildren = true → t.state ≠ TaskRunning
+
+instance (s : State) : Decidable (ChildrenHeldTaskNotRunning s) := by unfold ChildrenHeldTaskNotRunning; infer_instance
+
+/-- Busy entry withdraws owes by task and place before queueing, and release removes the wait before owing
+(`core/workflow/group.go:232–243,286–296`). A ready move also withdraws the member's wait before owing
+(`core/workflow/step.go:480–486,499–519`).
+Grouped hand-off skips a current owned wait or an owed start at the same key (`group.go:307–322,387–398`).
+Rule 8c checks for an existing wait before re-owing (`step.go:169–181,1102–1113`).
+Stopping a task ends its unrun owes (`workflow/plan_stop.go:74–78`, `corerun/workflowcore/events.go:148–188`).
+The composed runner retires older abandoned owes before applying the incoming event
+(`corerun/workflowcore/owed.go:65–100`, `load.go:150–156`, `composed.go:145–155`). -/
+def MemberWaitsUnowed (s : State) : Prop :=
+  ∀ w ∈ s.agentWaiters, invalidAgentWait s w = "" →
+    ∀ t ∈ (taskWithId s w.task).toList, memberStanding t w.place = true →
+      ∀ o ∈ s.owed, o.task = w.task → o.place ≠ w.place
+
+instance (s : State) : Decidable (MemberWaitsUnowed s) := by unfold MemberWaitsUnowed; infer_instance
+
+def validMemberWait (s : State) (w : AgentWaiter) : Bool :=
+  invalidAgentWait s w == "" && (taskWithId s w.task).any (fun t => memberStanding t w.place)
+
+def SameWaitKey (a b : AgentWaiter) : Prop :=
+  a.task = b.task ∧ a.place = b.place ∧ a.role = b.role
+
+theorem pairwise_filter_iff {α : Type} (p : α → Bool) (R : α → α → Prop) (xs : List α) :
+    (xs.filter p).Pairwise R ↔ xs.Pairwise (fun a b => p a = true → p b = true → R a b) := by
+  induction xs with
+  | nil => simp
+  | cons a as ih =>
+    cases hp : p a
+    · simp [List.filter_cons, hp, List.pairwise_cons, ih]
+    · simp only [List.filter_cons, hp, ↓reduceIte, List.pairwise_cons, ih]
+      constructor
+      · rintro ⟨ha, hs⟩
+        exact ⟨fun b hb _ hpb => ha b (List.mem_filter.mpr ⟨hb, hpb⟩), hs⟩
+      · rintro ⟨ha, hs⟩
+        exact ⟨fun b hb => ha b (List.mem_filter.mp hb).1 trivial (List.mem_filter.mp hb).2, hs⟩
+
+/-- A start point removes one episode, so another valid wait at that member's key cannot remain to start again.
+`waitMember` withdraws previous waits by task and place before inserting one (`core/workflow/group.go:252–267`);
+`waitAgent` does the same by task (`agent_wait.go:131–148,207–209`).
+The loader reconstructs the waits from open start obligations and keeps their episodes
+(`corerun/workflowcore/settle_inputs.go:147–178,228–240`). -/
+def MemberWaitsUnique (s : State) : Prop :=
+  (s.agentWaiters.filter (validMemberWait s)).Pairwise (fun a b => ¬ SameWaitKey a b)
+
+instance (s : State) : Decidable (MemberWaitsUnique s) := by unfold MemberWaitsUnique SameWaitKey; infer_instance
+
+theorem memberWaitsUnique_iff (s : State) :
+    MemberWaitsUnique s ↔ s.agentWaiters.Pairwise (fun a b =>
+      validMemberWait s a = true → validMemberWait s b = true → ¬ SameWaitKey a b) :=
+  pairwise_filter_iff (validMemberWait s) (fun a b => ¬ SameWaitKey a b) s.agentWaiters
+
+/-- Removing the selected index leaves no second valid wait for the same step. -/
+theorem removeUniqueMemberWait {s : State} {i : Nat} (hi : i < s.agentWaiters.length)
+    (hU : MemberWaitsUnique s) (hSel : validMemberWait s (s.agentWaiters.getD i default) = true) :
+    ∀ w ∈ s.agentWaiters.eraseIdx i, validMemberWait s w = true →
+      ¬ SameWaitKey w (s.agentWaiters.getD i default) := by
+  have he : s.agentWaiters.getD i default = s.agentWaiters[i] := by
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+  rw [he] at hSel ⊢
+  intro w hw hv hk
+  obtain ⟨j, hj, hji, rfl⟩ := List.mem_eraseIdx_iff_getElem.1 hw
+  have hRel := List.pairwise_iff_getElem.1 ((memberWaitsUnique_iff s).1 hU)
+  rcases Nat.lt_or_gt_of_ne hji with h | h
+  · exact hRel _ _ hj hi h hv hSel hk
+  · exact hRel _ _ hi hj h hSel hv ⟨hk.1.symm, hk.2.1.symm, hk.2.2.symm⟩
+
+/-- A task-wide wait can hide a current member start from the queue's validity check. -/
+def RevivableAfterTaskWaitClear (s : State) (w : AgentWaiter) : Prop :=
+  w.generation = s.generation ∧ w.episode ≠ 0 ∧
+    ∃ t ∈ (taskWithId s w.task).toList, t.wait ≠ "" ∧
+      invalidAgentWait { s with tasks := putTask s.tasks (taskIndex s.tasks w.task).1 { t with wait := "" } } w = ""
+
+instance (s : State) (w : AgentWaiter) : Decidable (RevivableAfterTaskWaitClear s w) := by
+  unfold RevivableAfterTaskWaitClear
+  infer_instance
+
+theorem revivableAfterTaskWaitClear_iff {s : State} {w : AgentWaiter} {t : Task}
+    (hLookup : taskWithId s w.task = some t) :
+    RevivableAfterTaskWaitClear s w ↔
+      w.generation = s.generation ∧ w.episode ≠ 0 ∧ t.wait ≠ "" ∧ tookReport t w.place = false ∧
+        memberStanding { t with wait := "" } w.place = true ∧ WantsWait s t w := by
+  let i := (taskIndex s.tasks w.task).1
+  let u : Task := { t with wait := "" }
+  let cleared := { s with tasks := putTask s.tasks i u }
+  have index (l : List Task) : taskIndex l w.task =
+      match l.findIdx? (fun v => v.id == w.task) with
+      | some j => (j, true)
+      | none => (0, false) := by
+    have h := AgentWaitRules.findIdx_loop w.task l 0
+    unfold taskIndex
+    simp only [Id.run_bind] at h ⊢
+    rw [h]
+    cases l.findIdx? (fun v => v.id == w.task) <;> simp
+  have hFound : (taskIndex s.tasks w.task).2 = true := by
+    rw [taskWithId_eq] at hLookup
+    split at hLookup
+    · assumption
+    · contradiction
+  have hIdx : s.tasks.findIdx? (fun v => v.id == w.task) = some i := by
+    cases he : s.tasks.findIdx? (fun v => v.id == w.task) with
+    | none => simp [index s.tasks, he] at hFound
+    | some j => simp [i, index s.tasks, he]
+  obtain ⟨hi, hKey, hEarlier⟩ := List.findIdx?_eq_some_iff_getElem.1 hIdx
+  have he : s.tasks[i] = t := by
+    rw [taskWithId_eq, if_pos hFound] at hLookup
+    have he := Option.some.inj hLookup
+    rwa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] at he
+  have hNewIdx : cleared.tasks.findIdx? (fun v => v.id == w.task) = some i := by
+    rw [List.findIdx?_eq_some_iff_getElem]
+    have hj : i < cleared.tasks.length := by simpa only [cleared, putTask, List.length_set] using hi
+    refine ⟨hj, ?_, ?_⟩
+    · simpa only [cleared, putTask, List.getElem_set_self, u, he] using hKey
+    · intro j hj' hp
+      have hn : j ≠ i := Nat.ne_of_lt hj'
+      have hSame : (s.tasks.set i u)[j]'(by rw [List.length_set]; exact Nat.lt_trans hj' hi) =
+          s.tasks[j]'(Nat.lt_trans hj' hi) := by simp [hn, Ne.symm hn]
+      apply hEarlier j hj'
+      change (((s.tasks.set i u)[j]'(by rw [List.length_set]; exact Nat.lt_trans hj' hi)).id == w.task) = true at hp
+      rwa [hSame] at hp
+  have hCleared : taskWithId cleared w.task = some u := by
+    rw [taskWithId_eq, index cleared.tasks, hNewIdx]
+    simp [cleared, putTask, List.getD_eq_getElem?_getD, hi]
+  have hValid (hg : w.generation = s.generation) :
+      invalidAgentWait cleared w = "" ↔
+        tookReport t w.place = false ∧ memberStanding u w.place = true ∧ WantsWait s t w := by
+    have hgen : w.generation = cleared.generation := hg
+    have hNo : ¬ KeepsWaitAt u w.place := by simp [u, KeepsWaitAt, WaitAgent]
+    have hWant : WantsWait cleared u w ↔ WantsWait s t w := Iff.rfl
+    have hReport : tookReport u w.place = tookReport t w.place := rfl
+    rw [← staleWait_eq]
+    unfold staleWait
+    rw [if_neg (not_not_intro hgen), hCleared]
+    cases hr : tookReport t w.place <;> by_cases hs : memberStanding u w.place = true <;>
+      by_cases hw : WantsWait s t w <;>
+      simp [hReport, hr, hNo, hWant, hs, hw, Core.EntrySuperseded, Core.NoLongerWanted]
+  constructor
+  · rintro ⟨hg, he, v, hV, hw, hvalid⟩
+    rw [hLookup, Option.toList_some, List.mem_singleton] at hV
+    subst v
+    exact ⟨hg, he, hw, (hValid hg).1 hvalid⟩
+  · rintro ⟨hg, he, hw, hs⟩
+    exact ⟨hg, he, t, by simp [hLookup], hw, (hValid hg).2 hs⟩
+
+/-- The same key cannot be owed while a task-wide wait hides its member's held start. Entering an
+attestation wait adds neither a wait nor an owe (`core/workflow/attest.go:829–837`), and the grouped
+hand-off skips even a dormant owned wait at that key (`core/workflow/group.go:307–322,387–398`). -/
+def MemberWaitsUnowedOnClear (s : State) : Prop :=
+  ∀ w ∈ s.agentWaiters, RevivableAfterTaskWaitClear s w →
+    ∀ o ∈ s.owed, o.task = w.task → o.place ≠ w.place
+
+instance (s : State) : Decidable (MemberWaitsUnowedOnClear s) := by
+  unfold MemberWaitsUnowedOnClear
+  infer_instance
+
+/-- Clearing a task wait adds no queue element (`core/workflow/agent_wait.go:404–412`).
+The only two queue writers withdraw older waits before inserting a new one, by task or by task and
+place (`agent_wait.go:131–148,207–215`, `core/workflow/group.go:252–267`). -/
+def MemberWaitsUniqueOnClear (s : State) : Prop :=
+  (s.agentWaiters.filter fun w => decide (RevivableAfterTaskWaitClear s w)).Pairwise
+    (fun a b => ¬ (a.task = b.task ∧ a.place = b.place))
+
+instance (s : State) : Decidable (MemberWaitsUniqueOnClear s) := by
+  unfold MemberWaitsUniqueOnClear
+  infer_instance
+
+/-- A joined task uses member waits: the group branch runs before the ordinary `waitAgent` can set a task-wide wait
+(`core/workflow/step.go:444–474`, `agent_wait.go:380–400`).
+The carrier does not set `step_wait = agent` for a member (`corerun/workflowcore/carry.go:128–149,526–536`).
+Running edits preserve the task's line; a stop, a change of place, or a new generation does not carry an ordinary wait
+(`record/plan.go:1622–1625,1732–1737,1765–1786`). -/
+def NoGroupedTaskAgentWait (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.wait = WaitAgent → grouped t = false
+
+instance (s : State) : Decidable (NoGroupedTaskAgentWait s) := by unfold NoGroupedTaskAgentWait; infer_instance
+
+end Workflow.HeldRelease

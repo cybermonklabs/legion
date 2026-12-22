@@ -199,7 +199,7 @@ def retroHoldOf (s : State) (t : Task) : RetroHold × Bool :=
 
 def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : Notice) : Stepping := Id.run do
   let mut st := st
-  let mut t := { t with state := TaskHeldForChildren }
+  let mut t := { t with state := TaskHeldForChildren, wait := "" }
   let tells := !t.retroHeldTold.contains hold.code
   if tells then
     t := { t with retroHeldTold := sortStrings (t.retroHeldTold ++ [hold.code]) }

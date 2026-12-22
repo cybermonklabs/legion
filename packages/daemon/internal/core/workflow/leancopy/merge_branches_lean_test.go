@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/leancopy"
 )
 
-func TestStageTwoJoinedBranchesAgreeWithLean(t *testing.T) {
+func TestMergedJoinedBranchesAgreeWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
 	for _, tc := range joinedBranchCases() {
@@ -140,6 +140,51 @@ func joinedBranchCases() []stepCase {
 				})
 				if owes != tc.reowes || !refused {
 					t.Fatalf("stale joined report with backed claim %t and wait generation %d took the wrong branch: %+v", tc.backed, tc.waitGeneration, effects[0])
+				}
+			}})
+	}
+	busy := caseAt(2, false)
+	busy.Tasks[0].Line[2].Agent = "lead"
+	busy.Tasks[0].Line[3].Agent, busy.Tasks[0].Line[3].Together = "shared", true
+	busy.RunningAgentsKnown = true
+	busy.RunningAgents = []workflow.AgentOccupant{{Task: "b", Place: 4, Agent: "shared", ClaimAgent: genClaim(workflow.Reviewer)}}
+	former := workflow.Owed{Effect: 1, Task: "a", Place: 4, Role: workflow.Tester, Claim: "LEG-7/former-tester", Entry: 1}
+	outside := workflow.Owed{Effect: 2, Task: "a", Place: 5, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer), Entry: 1}
+	busy.Owed, busy.LastEffect = []workflow.Owed{former, outside}, 2
+	implReport := caseReport("implementation-1", workflow.Implementer, 1, workflow.VerdictPass, "implemented", caseImplBody)
+	cases = append(cases, stepCase{name: "busy_joined_place_withdraws_an_owe_from_an_old_role", start: busy,
+		events: []workflow.Event{workflow.NewReport(200, implReport)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			s := states[0]
+			mooted := slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectMoot && f.Moot.Episode == int64(former.Effect) && f.Moot.By == core.EntrySuperseded
+			})
+			if !mooted || !slices.Contains(s.Owed, outside) || len(s.AgentWaiters) != 1 ||
+				s.AgentWaiters[0].Task != "a" || s.AgentWaiters[0].Place != 4 {
+				t.Fatalf("busy place did not withdraw its old-role owe before waiting: owes %+v, waits %+v, effects %+v", s.Owed, s.AgentWaiters, effects[0])
+			}
+		}})
+
+	for _, taken := range []bool{false, true} {
+		s := start(1, step(workflow.Tester, workflow.Testing, false), step(workflow.Reviewer, workflow.Reviewing, true))
+		s.RunningAgentsKnown = true
+		claim := genClaim(workflow.Reviewer)
+		s.AgentWaiters = []workflow.AgentWaiter{{Task: "a", Place: 2, Role: workflow.Reviewer, Claim: claim,
+			ClaimAgent: claim, Episode: 10, Generation: 3,
+			Start: workflow.Owe{Task: "a", Place: 2, Role: workflow.Reviewer, Phase: workflow.Reviewing, Claim: claim}}}
+		name := "available_member_with_no_taken_report_starts"
+		if taken {
+			name = "available_member_with_taken_report_withdraws_its_wait"
+			s.Tasks[0].GroupTaken = []int64{2}
+		}
+		cases = append(cases, stepCase{name: name, start: s, events: []workflow.Event{workflow.NewAgentAvailable(200, 3)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				mooted := slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectMoot && f.Moot.Episode == 10 && f.Moot.By == core.EntrySuperseded
+				})
+				started := slices.ContainsFunc(effects[0], func(f workflow.Effect) bool { return f.Kind == workflow.EffectOweTask && f.Owe.Place == 2 })
+				if len(states[0].AgentWaiters) != 0 || mooted != taken || started == taken {
+					t.Fatalf("agent available with a taken report %t: wait %+v, effects %+v", taken, states[0].AgentWaiters, effects[0])
 				}
 			}})
 	}

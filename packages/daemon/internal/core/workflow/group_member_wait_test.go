@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // sharedAgentGroup is task a at its implementing step on its open pull request at h2, whose tester
@@ -61,6 +63,54 @@ func TestAMemberWhoseAgentIsBusyWaitsInTheAgentQueue(t *testing.T) {
 	}
 	if len(freed.AgentWaiters) != 0 {
 		t.Fatalf("the agent queue after the reviewer started = %+v, want it empty", freed.AgentWaiters)
+	}
+}
+
+func TestBusyJoinedMemberWithdrawsAllOwesAtItsPlace(t *testing.T) {
+	t.Parallel()
+	const place = 4
+	reviewer := Owed{Effect: 1, Claim: cReviewer, Task: "a", Place: place, Role: Reviewer, Entry: 1}
+	older := Owed{Effect: 2, Claim: "LEG-7/former-tester", Task: "a", Place: place, Role: Tester, Entry: 2}
+	otherMember := Owed{Effect: 3, Claim: cReviewer, Task: "a", Place: 5, Role: Reviewer, Entry: 3}
+	otherTask := Owed{Effect: 4, Claim: cReviewer, Task: "b", Place: place, Role: Reviewer, Entry: 4}
+	for _, tc := range []struct {
+		name    string
+		old     []Owed
+		subject []string
+	}{
+		{name: "same role", old: []Owed{reviewer}, subject: []string{"LEG-7/a/4/reviewer/1"}},
+		{name: "both roles", old: []Owed{reviewer, older}, subject: []string{"LEG-7/a/4/reviewer/1", "LEG-7/a/4/tester/2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := sharedAgentGroup()
+			s.Tasks[0].Line[2].Agent = "lead"
+			s.RunningAgentsKnown = true
+			s.RunningAgents = []AgentOccupant{{Task: "b", Place: place, Agent: "shared", ClaimAgent: cReviewer}}
+			s.Owed = append(slices.Clone(tc.old), otherMember, otherTask)
+			s.LastEffect = 4
+			next, effects := Step(s, NewReport(200, implementerReport()))
+			if len(next.AgentWaiters) != 1 {
+				t.Fatalf("agent queue = %+v, want one valid wait at a/4", next.AgentWaiters)
+			}
+			w := next.AgentWaiters[0]
+			if w.Task != "a" || w.Place != place || w.Role != Reviewer || invalidAgentWait(next, w) != "" {
+				t.Fatalf("agent queue = %+v, want a valid reviewer wait at a/4", next.AgentWaiters)
+			}
+			if slices.ContainsFunc(next.Owed, func(o Owed) bool { return o.Task == "a" && o.Place == place }) {
+				t.Fatalf("the busy reviewer still has an owe beside its wait: %+v", next.Owed)
+			}
+			if !slices.Contains(next.Owed, otherMember) || !slices.Contains(next.Owed, otherTask) {
+				t.Fatalf("the busy reviewer withdrew an owe outside a/4: %+v", next.Owed)
+			}
+			wait := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectAwaitAgent && f.ID == w.Episode })
+			for i, owed := range tc.old {
+				want := core.Moot{Kind: ObligationStep, Subject: tc.subject[i], Episode: int64(owed.Effect), By: core.EntrySuperseded}
+				withdrawn := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectMoot && f.Moot == want })
+				if withdrawn < 0 || withdrawn >= wait {
+					t.Fatalf("effects = %s, want withdrawal of %+v before the wait", encoded(effects), want)
+				}
+			}
+		})
 	}
 }
 
