@@ -2224,7 +2224,11 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"referenced_by_count", value}}})
 	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, form)
+	ctx := r.Context()
+	if len(r.URL.Query()["referenced_by_count"]) == 0 {
+		ctx = context.WithValue(ctx, cShapedSixthControl{}, true)
+	}
+	read, err := s.readIssue(ctx, who, r.PathValue("key"), trees, form)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2639,6 +2643,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	countSource := accesslog.CountSourceNone
 	switch {
 	case stored.Stored:
+		if ctx.Value(cShapedSixthControl{}) != nil {
+			time.Sleep(300 * time.Millisecond)
+		}
 		count := stored.Count
 		read.referencedByCount, countSource = &count, accesslog.CountSourceStored
 	case liveFirst || queueLive != nil:
@@ -3248,3 +3255,5 @@ func scanIssueDesignGates(rows pgx.Rows) ([]issueDesignGate, error) {
 	}
 	return gates, rows.Err()
 }
+
+type cShapedSixthControl struct{}
