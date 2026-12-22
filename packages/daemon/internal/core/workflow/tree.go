@@ -201,20 +201,24 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 }
 
 // childrenReturnPlace is the place the return out of the wait takes the start held at t's place
-// where its pull request has not merged: a held testing, reviewing, step or accepting after the
-// implementer's step comes back as the first step after it, whose round reads the children's
-// merges; every other held start comes back as itself.
+// where its pull request has not merged (the engine's Walk.returnPlace): a held testing, reviewing,
+// step or accepting comes back as the step right after the last step of the type implementation at
+// or before its place (ImplementationBefore, read backward), whose round reads the children's
+// merges. A held step of that type, a held start with no such step before it, and every other held
+// start come back as themselves.
 func childrenReturnPlace(t Task) int64 {
 	switch t.Line[t.At-1].Phase {
 	case Testing, Reviewing, StepPhase, Accepting:
 	default:
 		return t.At
 	}
-	implementing := int64(slices.IndexFunc(t.Line[:stepCount(t)], func(step LineStep) bool { return step.Phase == Implementing }))
-	if implementing < 0 || t.At-1 <= implementing {
+	implemented := int64(ImplementationBefore(int(t.At), true, func(place int) bool {
+		return t.Line[place-1].Implements && isStepPlace(t, int64(place))
+	}))
+	if implemented == 0 || implemented == t.At {
 		return t.At
 	}
-	return implementing + 2
+	return implemented + 1
 }
 
 // claimOf is the claim a start of t's step at place runs on: the line step's, but at the retro of a

@@ -3,9 +3,6 @@ package workflow
 import (
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A sign-off's refusal over children names the step a held acceptance goes back to from the
@@ -16,7 +13,6 @@ import (
 func TestASignOffRefusalOverChildrenNamesTheReturnOfTheAcceptanceItsTaskStandsAt(t *testing.T) {
 	t.Parallel()
 	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
-	line := []phase.Phase{phase.Accepting, phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}
 	for _, tc := range []struct {
 		name  string
 		place int
@@ -27,8 +23,7 @@ func TestASignOffRefusalOverChildrenNamesTheReturnOfTheAcceptanceItsTaskStandsAt
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := Walk{Stored: true, Task: "a", Line: line, Merges: true, State: record.TaskRunning,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: tc.place}}
+			w := heldOn(tc.place, "acceptance:owner", "implementer", "reviewer", "acceptance:owner")
 			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(w))
 			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
 				t.Fatalf("the sign-off's refusal at the acceptance at place %d = %t, %+v; want it to say %q", tc.place, refuses, result.Refusal, tc.says)

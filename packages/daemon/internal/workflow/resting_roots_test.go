@@ -581,9 +581,9 @@ func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
 		says string
 	}{
 		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
+		{name: "implementer reviewer acceptance", w: heldOn(3, "implementer", "reviewer", "acceptance:owner"),
 			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
+		{name: "implementer acceptance", w: heldOn(2, "implementer", "acceptance:owner"),
 			says: "goes back by itself to the start it held; otherwise sign off again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

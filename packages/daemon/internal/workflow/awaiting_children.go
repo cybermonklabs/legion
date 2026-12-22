@@ -9,8 +9,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -824,14 +826,14 @@ func undeliveredStart(issue record.Issue, at phase.Phase, role claim.Role, owed 
 // any longer. An issue in any other phase, or one that holds no start, is left as it stands.
 //
 //   - A held start of planning or implementing starts that phase, with the task the start held,
-//     which carries the reason its transition wrote. A held start of testing, reviewing or
-//     accepting starts the first step of the issue's walk after the implementer's, where the held
-//     start's place stands after it (Walk.returnPlace): testing on today's line, and reviewing on
-//     a walk of an implementer, a reviewer and the owner's acceptance, since no round before the
-//     wait ran on a base that carries the children's merges. That step's worker, read on its
-//     task's walk at the place the return moved it to (Walk.endingRole), gets a task of its own that
-//     carries the Handoff line of the implementer's last handoff and names the held start and its
-//     reason (returnTask).
+//     which carries the reason its transition wrote. A held start of testing, reviewing, step or
+//     accepting starts the step of the issue's walk right after the last step of the type
+//     implementation at or before the held start's place (Walk.returnPlace): testing on today's
+//     line, and reviewing on a walk of an implementer, a reviewer and the owner's acceptance, since
+//     no round after that step ran on a base that carries the children's merges; a held step of
+//     that type starts itself. That step's worker, read on its task's walk at the place the return
+//     moved it to (Walk.endingRole), gets a task of its own that carries the Handoff line of the
+//     implementer's last handoff and names the held start and its reason (returnTask).
 //   - A return onto a step whose role's model the engine's deployment no longer lists (Walk.lostAt)
 //     starts no role: the task moves to that step as the return moves it (goBack). The return
 //     then writes the issue once, as for every return, where its tasks put it with that task at
@@ -1237,24 +1239,28 @@ func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 // returnPlace is where the return out of awaiting_children takes a start held at start
 // (ReturnFromChildren), on w, the walk of the issue's run, whose task stood at the held start's
 // place through the wait (awaitChildren): the place it starts, the phase that place runs as, and
-// whether the held start comes back past the implementer's step (record.ReturnsPastImplementing).
-// A held testing, reviewing, step or accepting whose place stands after the implementer's step
-// comes back as the first step after it, so a step of a role the issue's plan defines is read by its
-// place and not by its phase, which several steps share. Every other held start comes back at its
-// own place. A walk that holds no place of start answers the zero place and start itself: a walk
-// with no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task
-// stands at no place of start is refused before it asks (noPlaceOfStart).
+// whether the held start comes back past the implementation (record.ReturnsPastImplementing). A
+// held testing, reviewing, step or accepting comes back as the step right after the last step of
+// the type implementation at or before its place (coreworkflow.ImplementationBefore, read
+// backward), since every round after that step ran on a base without the children's merges; that
+// step can be the held start's own. The core's texts of the wait read the same rule
+// (childrenReturnPlace). A held step of that type, a held start with no such step before it, as a
+// first acceptance before the implementation, and every other held start come back at their own
+// place. A walk that holds no place of start answers the zero place and start itself: a walk with
+// no plan rows moves no task (moveTask), and the return of a walk with plan rows whose task stands
+// at no place of start is refused before it asks (noPlaceOfStart).
 func (w Walk) returnPlace(start phase.Phase) (record.TaskPlace, phase.Phase, bool) {
 	held, ok := w.placeIn(start)
 	if !ok || !record.ReturnsPastImplementing(start) || held.Kind != record.PlaceStep {
 		return held, start, false
 	}
-	steps := w.steps()
-	implementing := slices.Index(steps, phase.Implementing)
-	if implementing < 0 || held.Position-1 <= implementing {
+	implemented := coreworkflow.ImplementationBefore(min(held.Position, len(w.Steps)), true, func(place int) bool {
+		return w.Steps[place-1].Type == plan.TypeImplementation
+	})
+	if implemented == 0 || implemented == held.Position {
 		return held, start, false
 	}
-	return placeAt(w.Line, implementing+1), steps[implementing+1], true
+	return placeAt(w.Line, implemented), w.steps()[implemented], true
 }
 
 // noPlaceOfStart is the error that refuses the return out of awaiting_children of w's task, the
@@ -1289,7 +1295,7 @@ func (s waitStart) named() string {
 
 // childrenReturn is the start a wait on children holds (Held) and the start the return out of
 // awaiting_children takes it to where the pull request has not merged (Back), with Past, whether
-// the held start comes back past the implementer's step (returnPlace): Walk.childrenReturn. The
+// the held start comes back past the implementation (returnPlace): Walk.childrenReturn. The
 // move's notice (awaitingChildrenNotice), the refusals over the wait (goesBack) and the return's
 // task (returnTask) each say where the return goes by it.
 type childrenReturn struct {

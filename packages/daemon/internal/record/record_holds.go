@@ -411,11 +411,10 @@ const (
 // Reason that transition's reason, which the return names (dispatch://INFRA-3320 R12); Since when
 // the wait on the children began; and Children the children that held the wait. The daemon
 // resumes the parent from this when no open child is left (workflow's ReturnFromChildren): a held
-// planning or implementing starts that phase, and a held testing, reviewing or accepting, or a
-// held step after the implementer's, starts the first step of that task's walk after the
-// implementer's where that step stands at or before it, testing on today's line, and
-// the held start itself where the walk holds no such step or the pull request merged during the
-// wait.
+// planning or implementing starts that phase, and a held testing, reviewing, step or accepting
+// starts the step of that task's walk right after the last step of the type implementation at or
+// before it, testing on today's line, and the held start itself where it is of that type, where no
+// such step stands before it or where the pull request merged during the wait.
 // Each task the return starts names every child of Children that merged during the wait.
 type ChildrenWait struct {
 	// Owner is the task whose start the wait holds, its id at the issue's generation: the column
@@ -499,12 +498,12 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
-// R12), as the first step of the issue's walk after the implementer's rather than as itself
-// (workflow's Walk.returnPlace): a held testing, reviewing, accepting or step does where its place
-// stands after the implementer's, since each round of them before the wait ran on a base without
-// the children's merges, and a held planning or implementing comes back as that phase. Several
-// steps can run as step or as accepting, so the workflow reads that by the place the task stood at
-// through the wait, and a held start before the implementer's comes back as itself.
+// R12), as the step right after the last step of the type implementation at or before its place
+// rather than as itself (workflow's Walk.returnPlace): a held testing, reviewing, accepting or step
+// does, since each round of them after that step ran on a base without the children's merges, and
+// a held planning or implementing comes back as that phase. Several steps can run as step or as
+// accepting, so the workflow reads that by the place the task stood at through the wait; a held
+// step of that type, and a held start with no such step before it, come back as themselves.
 func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
 }
