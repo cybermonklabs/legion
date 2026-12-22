@@ -1511,8 +1511,9 @@ func TestAnAnswerOnANeverRunBacklogRootChangesNoStatus(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
 	r.boot()
-	root := r.create(asSession, "Decision before admission", map[string]any{"labels": []string{"legion"}})
+	root := r.create(asSession, "Decision before admission", nil)
 	root = r.setStatus(root.Key, "backlog")
+	root = r.addLabel(root.Key, asPerson, "legion")
 	r.quiet(root.Key)
 	if issue := readIssue(t, r.pool, root.Key); issue != nil {
 		t.Fatalf("test setup recorded %s before its first admission: %+v", root.Key, issue)
