@@ -1035,6 +1035,200 @@ func TestAKeyTheIndexDoesNotListHasNoSet(t *testing.T) {
 	}
 }
 
+// fenceCase is a stored-read case for the read's fence: context c, whose person scope lists
+// catchuptest.CopyProject (P) and which the test writer registered, a record of P's on one of P's
+// issue subjects, a replica whose pinned head reads stale answers once armed (staleHead), and each
+// classification of c the replica makes. writing, where not nil, is the replica's BucketWriting
+// hook too.
+type fenceCase struct {
+	*readCase
+	stale      *staleHead
+	classified *recorder[classifiedHead]
+	c          *contextClient
+	caller     *client
+	subject    string
+	record     uint64
+}
+
+// classifiedHead is one classification of a context: the revision of the head it classified and
+// the row that decided it (catchup.Classify).
+type classifiedHead struct {
+	revision uint64
+	row      int
+}
+
+// The rows of catchup.Classify the fence cases reach.
+const (
+	rowLost       = 2
+	rowRetired    = 7
+	rowRegistered = 8
+)
+
+func newFenceCase(t *testing.T, writing func(ctx context.Context, subject string)) *fenceCase {
+	t.Helper()
+	stale := &staleHead{}
+	classified := &recorder[classifiedHead]{}
+	contextID := catchuptest.ContextID(t, rigSession, catchuptest.CopyProject)
+	rc := newReadCase(t, catchup.Hooks{
+		BucketWriting: func(ctx context.Context, subject string) {
+			stale.writing(ctx, subject)
+			if writing != nil {
+				writing(ctx, subject)
+			}
+		},
+		EvidenceStatus: stale.status,
+		Classified: func(_ context.Context, sid, cid string, revision uint64, class catchup.Class) {
+			if sid == rigSession && cid == contextID {
+				classified.add(classifiedHead{revision: revision, row: class.Row})
+			}
+		},
+	})
+	c := rc.r.contextOf(1, rigSession, 0)
+	if c.ctx != contextID {
+		t.Fatalf("the context of the rig session that lists %s is %s, want %s", catchuptest.CopyProject, c.ctx, contextID)
+	}
+	rc.r.writer.ContextRecord(rc.registration(c.ctx, catchuptest.CopyProject))
+	subject := contracts.DispatchIssueSubject(catchuptest.CopyProject, catchuptest.CopyProject+"-1", "comment.created")
+	fc := &fenceCase{readCase: rc, stale: stale, classified: classified, c: c, caller: rc.r.client(1, c.ctx), subject: subject}
+	fc.record = rc.r.writer.Notification(subject, []byte(`{"issue":1}`))
+	if got := seqsOf(pageOf(t, "a read of P's subject under the registration", fc.read())); !slices.Equal(got, []uint64{fc.record}) {
+		t.Fatalf("a read of %s under the registration read %v, want P's record %d", subject, got, fc.record)
+	}
+	return fc
+}
+
+// read is the context's stored read of P's subject from its start.
+func (fc *fenceCase) read() listenerwire.CatchupStoredReadAnswer {
+	fc.t.Helper()
+	return fc.caller.storedRead(readAfter(fc.subject, fc.identity, 0, 10))
+}
+
+// readUnder answers the stored read of P's subject made while the replica's pinned connection
+// answers each read of the context's head key with older, the registration's head, and each read of
+// the newest record of its head subject, which the read's landing proof makes, with older's own
+// record (staleRecord), until the read sends its first fence; every read from that fence on goes to
+// the store.
+func (fc *fenceCase) readUnder(older bus.SubjectMessage) listenerwire.CatchupStoredReadAnswer {
+	fc.t.Helper()
+	answerPinnedReads(fc.t, fc.a, fc.stale.read)
+	fc.stale.arm(fc.t, fc.c, 1, staleMessage(older), staleRecord(fc.t, fc.r, fc.c, staleMessage(older)))
+	return fc.read()
+}
+
+// classifiedSince is each classification of the context from the from-th on.
+func (fc *fenceCase) classifiedSince(from int) []classifiedHead {
+	return fc.classified.all()[from:]
+}
+
+// firstClassified fails the test unless the first classification of the context from the from-th
+// on is want.
+func (fc *fenceCase) firstClassified(what string, from int, want classifiedHead) {
+	fc.t.Helper()
+	if got := fc.classifiedSince(from); len(got) == 0 || got[0] != want {
+		fc.t.Fatalf("%s first classified the heads %+v (revision and row), want %+v first", what, got, want)
+	}
+}
+
+// allClassified fails the test unless the classifications of the context from the from-th on are
+// want, in order.
+func (fc *fenceCase) allClassified(what string, from int, want ...classifiedHead) {
+	fc.t.Helper()
+	if got := fc.classifiedSince(from); !slices.Equal(got, want) {
+		fc.t.Errorf("%s classified the heads %+v (revision and row), want %+v", what, got, want)
+	}
+}
+
+// retire commits the retirement of the context, and answers the sequence its record landed at.
+func (fc *fenceCase) retire() uint64 {
+	fc.t.Helper()
+	retirement := fc.registration(fc.c.ctx, catchuptest.CopyProject)
+	retirement.Kind, retirement.Change = listenerwire.CatchupContextRetirement, newChangeID()
+	return fc.r.writer.ContextRecord(retirement)
+}
+
+// refusedRetired fails t unless answer is the retired refusal at seq and holds no page.
+func refusedRetired(t *testing.T, what string, answer listenerwire.CatchupStoredReadAnswer, seq uint64) {
+	t.Helper()
+	if answer.Result != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalRetired || answer.Refusal.RetirementSeq == nil || *answer.Refusal.RetirementSeq != seq {
+		t.Fatalf("%s was answered %s, want retired at %d and no record", what, encoded(answer), seq)
+	}
+}
+
+// A stored read under an older head proves it with its fence: the context's registered head,
+// whose scope admits P, is replaced by a head that carries lost, and the seams answer the stored
+// read's classification with the registered head (readUnder). The read classifies that head as a
+// registration in force and reads P's record under it; its fence over that head is refused and
+// counted refused under stored_read; it reads the head again, classifies the head that carries lost
+// and answers unknown once that head's own fence under unknown is acknowledged, with no record of P.
+func TestAStoredReadUnderAnOlderHeadIsRefusedThroughItsFence(t *testing.T) {
+	fc := newFenceCase(t, nil)
+	older := headMessage(t, fc.r, fc.c)
+	h := fc.r.writer.Head(fc.c.sid, fc.c.ctx)
+	lost := *h.Value
+	lost.Lost = listenerwire.CatchupLostKept
+	lostAt := fc.r.writer.WriteHead(fc.c.sid, fc.c.ctx, lost, h.Revision)
+	fc.r.writer.Landed(fc.c.sid, fc.c.ctx, lostAt)
+	stored, unknown := fenceCounts(t, fc.a.service, "stored_read"), fenceCounts(t, fc.a.service, "unknown")
+	from := len(fc.classified.all())
+
+	answer := fc.readUnder(older)
+	fc.firstClassified("the stored read under the older registered head", from, classifiedHead{older.Sequence, rowRegistered})
+	refusedWith(t, "the stored read under the older registered head", answer, listenerwire.CatchupRefusalUnknown)
+	fc.stale.fencedThenReadAgain(t)
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	requireFenceCounts(t, fc.a.service, "unknown", unknown, map[string]int64{"acknowledged": 1})
+	fc.allClassified("the stored read under the older registered head", from, classifiedHead{older.Sequence, rowRegistered}, classifiedHead{lostAt, rowLost})
+}
+
+// The same with a retirement at the current head in place of lost: the read classifies the older
+// registered head as a registration in force and reads P's record under it, its fence is refused,
+// and it reads the head again, classifies the retirement and answers retired at the retirement's
+// record, with no record of P.
+func TestAStoredReadOfAContextRetiredBehindAnOlderHeadAnswersRetired(t *testing.T) {
+	fc := newFenceCase(t, nil)
+	older := headMessage(t, fc.r, fc.c)
+	retiredAt := fc.retire()
+	retirement := fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision
+	stored := fenceCounts(t, fc.a.service, "stored_read")
+	from := len(fc.classified.all())
+
+	answer := fc.readUnder(older)
+	fc.firstClassified("the stored read under the registered head before the retirement", from, classifiedHead{older.Sequence, rowRegistered})
+	refusedRetired(t, "the stored read under the registered head before the retirement", answer, retiredAt)
+	fc.stale.fencedThenReadAgain(t)
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	fc.allClassified("the stored read under the registered head before the retirement", from, classifiedHead{older.Sequence, rowRegistered}, classifiedHead{retirement, rowRetired})
+}
+
+// A retirement committed after the stored read has read its page under the registration in force
+// and before its fence is sent refuses the fence, and the read reads the head again, classifies the
+// retirement and answers retired at the retirement's record, with no record of P.
+func TestARetirementBetweenThePageAndTheFenceAnswersRetired(t *testing.T) {
+	var armed atomic.Bool
+	var retiredAt atomic.Uint64
+	var fc *fenceCase
+	var fence string
+	fc = newFenceCase(t, func(_ context.Context, subject string) {
+		if armed.Load() && subject == fence && armed.CompareAndSwap(true, false) {
+			retiredAt.Store(fc.retire())
+		}
+	})
+	fence = fenceSubject(t, fc.c.sid)
+	registered := fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision
+	stored := fenceCounts(t, fc.a.service, "stored_read")
+	from := len(fc.classified.all())
+	armed.Store(true)
+
+	answer := fc.read()
+	fc.firstClassified("the stored read whose context retired before its fence", from, classifiedHead{registered, rowRegistered})
+	if armed.Load() || retiredAt.Load() == 0 {
+		t.Fatal("the stored read sent no fence over the head it read its page under")
+	}
+	refusedRetired(t, "the stored read whose context retired before its fence", answer, retiredAt.Load())
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	fc.allClassified("the stored read whose context retired before its fence", from, classifiedHead{registered, rowRegistered}, classifiedHead{fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision, rowRetired})
+}
+
 // For every caller kind of the closed list, a stored read is refused restricted_lane on the CI lane
 // (even of a repository whose authority would let its GitHub subjects be read), on Envoy's own
 // families, and on the daemon's agent-input family, a malformed subject under its prefix included;

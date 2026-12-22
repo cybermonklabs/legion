@@ -189,7 +189,7 @@ func (s *Service) refusedCopy(ctx context.Context, sid, cid, requestID string, s
 		if index < 0 || chain[index].State == PredecessorLive || !msg.Time.Before(chain[index].EffectiveEnd) {
 			return refusedCopy{}, notFound
 		}
-		scope, err := s.scopeOf(ctx, sid, cid)
+		_, scope, err := s.scopeOf(ctx, sid, cid)
 		if err != nil {
 			return refusedCopy{}, err
 		}

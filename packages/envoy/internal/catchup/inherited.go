@@ -58,7 +58,7 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}
-	scope, err := s.scopeOf(ctx, sid, cid)
+	_, scope, err := s.scopeOf(ctx, sid, cid)
 	if err != nil {
 		return native.InheritedReadAnswer{}, err
 	}

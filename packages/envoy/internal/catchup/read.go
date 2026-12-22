@@ -20,7 +20,9 @@ import (
 // ENVOY_NOTIFICATIONS, envoy.catchup.v1.read.<kind>.<caller>, and a Legion daemon's trusted read of
 // one mailbox of ENVOY_MAILBOXES, envoy.catchup.v1.read.daemon.<token>. Each reads its subject by
 // leader-routed message reads (bus.Client.NextBySubject, LastBySubject, MessageAt), never through a
-// consumer, and writes nothing: no session, registration, interest or position.
+// consumer, and writes no session, registration, interest or position. Past what classifying its
+// context writes (inForce), the stored read's one write is its read fence over the head that
+// decided its scope (readFence); the daemon's trusted read writes nothing.
 const (
 	// waitBound is the service's own bound on a read's wait: whatever the request's wait_ms, the
 	// wait ends within native.StoredReadMaxWaitMs of the read's start.
@@ -89,9 +91,12 @@ func badRequest() *listenerwire.CatchupRefusal {
 // holds no record unknown and one whose record in force is a retirement retired; refuses
 // subject_not_visible a subject the context's scope does not see (subjectVisible); and answers
 // every other read with a page (readPage), which holds back each GitHub copy whose own repository
-// the key's set does not list for that scope (repositoryVisible). Its bounds hold from the moment
-// it takes the request (readBounds), the reads that decide its scope and visibility included. A
-// store read that fails is answered unavailable.
+// the key's set does not list for that scope (repositoryVisible), once R7's read fence over the head
+// that decided the scope is acknowledged (readFence). A fence that a newer head refused sends the
+// read back to read the head and decide its scope, the subject's visibility and the page again,
+// and a fence with no acknowledgement answers unavailable. Its bounds hold from the moment it takes
+// the request (readBounds), the reads that decide its scope and visibility and every read again
+// included. A store read that fails is answered unavailable.
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
 		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
@@ -112,29 +117,40 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 	if restrictedLane(request.Subject) {
 		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
 	}
-	scope, err := s.scopeOf(ctx, sid, cid)
-	if err != nil {
-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	for {
+		h, scope, err := s.scopeOf(ctx, sid, cid)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{}, sid, request.Subject)
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		if !visible {
+			return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalSubjectNotVisible})
+		}
+		page, _, err := s.readPage(ctx, pageRead{
+			stream:   bus.Stream,
+			subject:  request.Subject,
+			start:    readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
+			waitEnds: waitEnds,
+			max:      int(request.Max),
+			keep:     keep,
+		})
+		if err != nil {
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
+		conn, err := s.pinned()
+		if err == nil {
+			err = s.readFence(ctx, conn, h, readFenceStoredRead)
+		}
+		switch {
+		case err == nil:
+			return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Result: &page}, true
+		case !errors.Is(err, errHeadMoved):
+			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+		}
 	}
-	visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{}, sid, request.Subject)
-	if err != nil {
-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-	}
-	if !visible {
-		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalSubjectNotVisible})
-	}
-	page, _, err := s.readPage(ctx, pageRead{
-		stream:   bus.Stream,
-		subject:  request.Subject,
-		start:    readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
-		waitEnds: waitEnds,
-		max:      int(request.Max),
-		keep:     keep,
-	})
-	if err != nil {
-		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
-	}
-	return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Result: &page}, true
 }
 
 // serveDaemonRead is a Legion daemon's trusted read, envoy.catchup.v1.read.daemon.<token>, where
@@ -204,18 +220,20 @@ func restrictedLane(subject string) bool {
 }
 
 // scopeOf is the scope of context cid of session sid, read from the authority parts of its
-// registration in force (inForce, authorityScope) on the replica's pinned connection: a context
-// with no registration in force is refused as inForce refuses it.
-func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
+// registration in force (inForce, authorityScope) on the replica's pinned connection, and the head
+// that registration was classified under, which a reader that acts on the scope fences
+// (readFence): a context with no registration in force is refused as inForce refuses it.
+func (s *Service) scopeOf(ctx context.Context, sid, cid string) (head, contextScope, error) {
 	conn, err := s.pinned()
 	if err != nil {
-		return contextScope{}, err
+		return head{}, contextScope{}, err
 	}
 	c, err := s.inForce(ctx, conn, sid, cid)
 	if err != nil {
-		return contextScope{}, err
+		return head{}, contextScope{}, err
 	}
-	return s.authorityScope(ctx, conn, c.head)
+	scope, err := s.authorityScope(ctx, conn, c.head)
+	return c.head, scope, err
 }
 
 // subjectVisible reports whether a context of session sid under scope may read subject, and which of
