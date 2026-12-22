@@ -723,7 +723,7 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 
 // RecordedVersions reads every version versionTable records; none when the table does not exist.
 // A reader that holds a database to the migrations its binary embeds reads it so (dispatch's
-// store.UnappliedMigrations).
+// store.UnappliedRequiredMigrations).
 func RecordedVersions(ctx context.Context, tx pgx.Tx, versionTable string) (map[int]bool, error) {
 	recorded := map[int]bool{}
 	var exists bool

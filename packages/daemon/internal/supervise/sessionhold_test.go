@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A session is held to the first claim that recorded it before anything records, launches or
@@ -184,7 +185,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.store.setHold(sessionID(session), claim.Token("legion-legion-LEGION-209-tester"))
 		h.restart()
 		h.helloWithIdentity()
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if got := h.conn.Enrollments(); len(got) != handed {
 			t.Fatalf("the new connection was handed enrollments %v, want none beyond the %d before: the claim does not hold %s", got[handed:], handed, session)
 		}
@@ -210,7 +211,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		for range 3 {
 			h.observe(runtime.Alive)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if enrolled := broker.enrolled(); len(enrolled) != 1 {
 			t.Fatalf("enrollments %+v, want no new one", enrolled)
 		}
@@ -248,7 +249,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.restart()
 		h.helloWithIdentity()
 		for attempt := 1; attempt <= revokeAttempts; attempt++ {
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			if revoked := broker.revocations(); len(revoked) != 0 {
 				t.Fatalf("revoked %v while the broker failed every revocation", revoked)
 			}
@@ -268,7 +269,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		} else {
 			h.observe(runtime.Alive)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if revoked := broker.revocations(); !slices.Equal(revoked, []string{enrollment.ID}) {
 			t.Fatalf("revoked %v once the broker answered, want %s", revoked, enrollment.ID)
 		}
@@ -946,7 +947,7 @@ func TestACompactionWhoseHoldTheStoreDoesNotAnswerSaysSo(t *testing.T) {
 	h.store.fail("HoldSessions", errors.New("the store is down"))
 	h.restart()
 	h.helloWithIdentity()
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	err := h.m.Compact(h.ctx, testCompactInstructions)
 

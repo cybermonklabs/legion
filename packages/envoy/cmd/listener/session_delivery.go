@@ -375,12 +375,13 @@ type sessionDelivery struct {
 	kept      map[string]keptCreate
 }
 
-// admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
+// admitHeld records the admission of r, sessionID's registration or role-claim refresh, that an
+// edge listener's relay holds the session's frames to: the projects of its broker token
 // (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. It does nothing for a request no edge listener admitted
-// (heldProjects), which every listener but an edge one is, nor for a nil delivery (a listener built
-// without one). A registration and a role-claim refresh each record the admission of their own
-// token so the relay they start here has it before the session's next registration.
+// session it admitted none of. A registration and a role-claim refresh each record the admission
+// of their own token so the relay they start here has it before the session's next registration.
+// It records nothing on every other listener, whose relay reads the session's replicated entry
+// (privateWithholds), and nothing for a nil delivery (a listener built without one).
 func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
 	if d == nil {
 		return
@@ -1952,6 +1953,24 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 	return nil
 }
 
+// refollowStrict is refollow for a registration refused for a private project's topic
+// (dropRefusedStored), whose 403 holds only if the consumer no longer filters on the topic the
+// row lost: every failure of the filter write is its error (strictFilterWrite), a lock that was not
+// free and an update the server refused among them, so the route answers the retryable 503 and the
+// client's next registration repairs the filter. A listener that holds no session consumers has no
+// filter to repair. Every other caller keeps refollow, which leaves such a failure to the session's
+// next heartbeat.
+func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, sessionID string) error {
+	entry, err := d.sessions.Get(sessionID)
+	if err != nil || entry.Delivery != session.DeliveryConsumer {
+		return nil
+	}
+	if err := m.strictFilterWrite(ctx, d.registry, sessionID, filterAfterUnsubscribe); err != nil && !errors.Is(err, errNoSessionConsumers) {
+		return fmt.Errorf("set the filter of %s's session consumer: %w", sessionID, err)
+	}
+	return nil
+}
+
 // recordFollowedTopics brings sessionID's known-session record up to date with the topics its
 // interest row now holds in the bucket (storedTopics), which is what a publish counts its
 // recipients against (session.KnownSessions): every route that changes a session's interests
@@ -1965,28 +1984,33 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
 // whose known-session bucket is not open writes nothing either. A failed write is this WARN and
-// nothing else: the route answers whatever the write did. sent is the caller's series, which the
-// record's write is passed (session.KnownSessions.RecordWithin), nil for none.
+// nothing else: the route answers whatever the write did; a route that must answer the failure
+// calls writeFollowedTopics. sent is the caller's series, which the record's write is passed
+// (session.KnownSessions.RecordWithin), nil for none.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
+	if err := writeFollowedTopics(ctx, d, sessionID, sent); err != nil {
+		logger.Warn("known-session record not written after an interest change",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+}
+
+// writeFollowedTopics is recordFollowedTopics with its failure answered, not logged: a read of the
+// session's interests or a write of its record that failed is the error.
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent) error {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
-		return
+		return nil
 	}
 	topics, _, err := storedTopics(ctx, d.registry, sessionID)
 	if err != nil {
-		logger.Warn("known-session record left unchanged: the session's interests could not be read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return
+		return fmt.Errorf("read the session's interests: %w", err)
 	}
-	if err := d.known.RecordWithin(ctx, session.KnownSession{
+	return d.known.RecordWithin(ctx, session.KnownSession{
 		SessionID:    sessionID,
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,
 		Topics:       topics,
-	}, sent); err != nil {
-		logger.Warn("known-session record not written after an interest change",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-	}
+	}, sent)
 }
 
 // sessionLocks holds one lock per session id, kept only while somebody holds or waits for it.
@@ -2142,10 +2166,11 @@ func sessionConsumerFilter(sessionID string, topics []string) []string {
 // the order of topics, then those leaveOutLeakingMerges leaves out, in the order it finds them.
 //
 // A topic of GitHub's lane whose kind token is a wildcard (notifications.github.acme.widgets.>)
-// is followed as the filters of each kind but ci (contracts.GithubTopicWithoutCI), after the rest
-// is decided, so what is left out is named as the row spells it: the CI kind's copies carry each
-// CI delivery's body whole, the busiest subjects of the lane, and a session follows the kind only
-// by naming it (notifications.github.acme.widgets.ci.>).
+// is followed as the filters of each kind but those a session gets only by naming them
+// (contracts.GithubSessionTopics), after the rest is decided, so what is left out is named as the
+// row spells it: the CI kind's copies carry each CI delivery's body whole, the busiest subjects of
+// the lane, and the Event Streams events are ones a session would not read, so a session follows
+// either kind only by naming it (notifications.github.acme.widgets.ci.>, ….stream.>).
 func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
@@ -2154,7 +2179,7 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 			expanded = append(expanded, topic)
 			continue
 		}
-		expanded = append(expanded, contracts.GithubTopicWithoutCI(topic)...)
+		expanded = append(expanded, contracts.GithubSessionTopics(topic)...)
 	}
 	return expanded, leftOut
 }
@@ -2167,13 +2192,16 @@ func sessionFilterLeftOut(sessionID string, topics []string) []filterLeftOut {
 }
 
 // sessionFilterUnexpanded is sessionFilter with its topics of GitHub's lane as the row spells
-// them, before contracts.GithubTopicWithoutCI expands their wildcard kind.
+// them, before contracts.GithubSessionTopics expands their wildcard kind.
 func sessionFilterUnexpanded(sessionID string, topics []string) ([]string, []filterLeftOut) {
 	filter := make([]string, 0, len(topics)+1)
 	filter = append(filter, contracts.LegacyAgentSubject(sessionID))
 	var leftOut []filterLeftOut
 	for _, topic := range topics {
 		if bus.CheckFilterSubject(topic) != nil || bus.RoleLane(topic) || wildcardReachesAnotherSession(sessionID, topic) {
+			continue
+		}
+		if bus.IsTaskSubagentAgentTopic(topic) && bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
 			continue
 		}
 		if !strings.HasPrefix(topic, bus.NotificationTopicPrefix) {

@@ -86,6 +86,11 @@ const (
 // waited for under replyContext.
 func dispatchAnswerWith(t *testing.T, baseURL, method, path string, body any, credential func(*http.Request)) (int, []byte) {
 	t.Helper()
+	return dispatchAnswerWithClient(t, scratchDispatchClient, baseURL, method, path, body, credential)
+}
+
+func dispatchAnswerWithClient(t *testing.T, client *http.Client, baseURL, method, path string, body any, credential func(*http.Request)) (int, []byte) {
+	t.Helper()
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -102,7 +107,7 @@ func dispatchAnswerWith(t *testing.T, baseURL, method, path string, body any, cr
 	}
 	request.Header.Set("Content-Type", "application/json")
 	credential(request)
-	response, err := scratchDispatchClient.Do(request)
+	response, err := client.Do(request)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}

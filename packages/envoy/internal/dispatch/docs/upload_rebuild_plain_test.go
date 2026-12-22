@@ -4,8 +4,7 @@
 // compile. The rebuild runs only past maxUpdateItems, a constant 1 << 20 items, so the history this
 // test builds cannot be smaller. The test starts no goroutine of its own: the refusal and the
 // rebuild run on its goroutine. The rebuild's concurrent paths stay under the detector in the
-// parallel tests of upload_rebuild_test.go. docs_norace_test, a plain build (BUILD.bazel), runs it
-// at full size.
+// parallel tests of upload_rebuild_test.go. docs_norace_rebuild_test runs it at full size.
 
 package docs
 

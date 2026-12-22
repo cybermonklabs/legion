@@ -213,17 +213,34 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it: its issue at its board rank, and, where the issue
-// inherits a higher rank from an unfinished issue that waits on it through blocked_by, that issue
-// at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
-// which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
-// the run to every reader of the repository, so it names nothing of an issue of a private project,
-// neither its key nor its board rank: "an issue of a private project, inheriting the rank of ACME-1
-// at board rank A, which waits on it through blocked_by" where the pull request's own issue is of
-// one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
-// it through blocked_by" where the issue it inherits from is.
-func rankText(r DeliveryRank) string {
+// rankText is a rank as a line prints it, private saying whether the repository is private: its
+// issue at its board rank, and, where the issue inherits a higher rank from an unfinished issue
+// that waits on it through blocked_by, that issue at its board rank, as in "ACME-3 at board rank V,
+// inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by"; "no
+// Dispatch issue"; or the fact not read. GitHub shows the run to every reader of the repository,
+// so it names nothing of an issue of a private project, neither its key nor its board rank: "an
+// issue of a private project, inheriting the rank of ACME-1 at board rank A, which waits on it
+// through blocked_by" where the pull request's own issue is of one, and "ACME-3 at board rank V,
+// inheriting a higher rank from an unfinished issue that waits on it through blocked_by" where the
+// issue it inherits from is. On a public repository, whose run anyone may read, a pull request
+// whose own issue is of a private project and one with no Dispatch issue both print
+// noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
+// (admissionRank).
+func rankText(r DeliveryRank, private bool) string {
+	if readsAsNoPublicIssue(r, private) {
+		return noPublicIssue
+	}
 	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
+}
+
+// noPublicIssue is the rank text of a public repository's pull request that has no Dispatch issue
+// a reader of the repository may see (rankText).
+const noPublicIssue = "no public Dispatch issue"
+
+// readsAsNoPublicIssue says whether rankText writes r as noPublicIssue: on a public repository, a
+// rank read with no issue or with an own issue of a private project.
+func readsAsNoPublicIssue(r DeliveryRank, private bool) bool {
+	return !private && r.Known && (!r.HasIssue || r.Ranked.Own.Private)
 }
 
 // rankWords is rankText with each place written by place, which answers false for an issue whose
@@ -253,7 +270,7 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 // ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
 // at the rank of #2 above it".
 func (w *window) effectiveRankText(i int, ranks []int) string {
-	text := rankText(w.prs[i].Rank)
+	text := rankText(w.prs[i].Rank, w.s.Private)
 	lenders := ranks[1:]
 	if len(lenders) == 0 {
 		return text
@@ -331,7 +348,10 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		notes = fmt.Sprintf(" It shares its head with %s, so the head is judged at that rank.", strings.Join(others, " and "))
 	}
 	// Naming no issue here keeps the check from disclosing a foreign issue that did not supply a rank.
-	if p.Rank.Known && !p.Rank.HasIssue {
+	// A line whose rank reads noPublicIssue gets the advice too, so on a public repository a pull
+	// request whose own issue is of a private project reads the same, byte for byte, as one with no
+	// issue, and the check does not tell a reader which of the two it is.
+	if p.Rank.Known && !p.Rank.HasIssue || readsAsNoPublicIssue(p.Rank, w.s.Private) {
 		notes += fmt.Sprintf(" If the issue belongs to a repository other than %s, add #%d's URL as an external link on the Dispatch issue. "+
 			"Use `dispatch issue-update --issue KEY --external-link URL`.", w.s.Repo, p.Number)
 	}

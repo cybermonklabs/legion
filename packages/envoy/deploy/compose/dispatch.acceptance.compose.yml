@@ -13,6 +13,7 @@ services:
   postgres-acceptance:
     image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
     network_mode: host
+    shm_size: 1g
     # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
     # The command-line settings apply to both new and existing volumes. pg_textsearch's segment
     # compression is off, as production's Cloud SQL flag sets it: 1.5.1 cannot read a compressed
