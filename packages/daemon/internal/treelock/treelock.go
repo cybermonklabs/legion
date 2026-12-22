@@ -582,7 +582,7 @@ func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool,
 		  and not exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
 			and (t.task <> 'default' or exists (
 				select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation
-				and s.task = t.task and s.role <> 'reviewer' and s.type = 'review')))`,
+				and s.task = t.task and s.role <> 'reviewer' and s.type = 'review'))))`,
 		ref.Repo, ref.Number, ref.Alias).Scan(&reviewing); err != nil {
 		return false, fmt.Errorf("read whether the approval of %s#%d owes its issue's slot: %w", ref.Repo, ref.Number, err)
 	}
