@@ -16,18 +16,11 @@ import (
 // Foreground comparisons cannot wait through the broker's policy retry budget.
 const repositoryTokenAcquisitionTimeout = 20 * time.Second
 
-// ErrInvalidRepositoryTarget identifies a repository setting the reader cannot use.
-var ErrInvalidRepositoryTarget = errors.New("invalid GitHub comparison repository")
-
 // NewRepositoryReader holds one direct installation token for repository. Building the source
 // makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
-func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile, repository string) (githubapp.RepositoryTokenSource, error) {
+func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile string, target cipherclient.GitHubRepositoryTarget) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
 		return nil, errors.New("a GitHub comparison reader needs a broker profile")
-	}
-	target, err := cipherclient.NewGitHubRepositoryTarget(repository)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidRepositoryTarget, err)
 	}
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker:     cipheraddr.New(brokerURL),

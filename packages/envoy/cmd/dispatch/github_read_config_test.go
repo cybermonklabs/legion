@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/base64"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -76,6 +78,36 @@ func TestGitHubComparisonReaderRefusesUnicodeRepositoryAliasAtBoot(t *testing.T)
 			t.Fatalf("ASCII uppercase repository: boot error = %v, reader configured = %v; want a reader", err, boot.ResultsGitHubTokenSource != nil)
 		}
 	})
+}
+
+func TestGitHubComparisonReaderCollectsConfigProblemsWithUnrelatedSettings(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	broker := releaseNetworkRecorder(t, &calls, false)
+	env := bootEnvironment(map[string]string{
+		"DISPATCH_PORT":                             "not-a-port",
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+		"DISPATCH_GITHUB_READ_REPOSITORY":           "not-a-repository",
+		"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL":                broker.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+	})
+	boot, _, problems := collectConfig(env, nil)
+	var out, errOut bytes.Buffer
+	if printConfigCheck(problems, &out, &errOut) || boot.ResultsGitHubTokenSource != nil {
+		t.Fatalf("config check accepted refused settings or installed a reader:\n%s%s", &out, &errOut)
+	}
+	for _, want := range []string{"DISPATCH_PORT: invalid\n", "DISPATCH_GITHUB_READ_REPOSITORY: invalid\n"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("config check did not report %q:\n%s", want, &errOut)
+		}
+	}
+	if boot, err := resolveBootConfig(env); boot.ResultsGitHubTokenSource != nil || err == nil || !strings.Contains(err.Error(), "DISPATCH_PORT") {
+		t.Errorf("serving boot did not stop at the port refusal: %v", err)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("config validation made %d broker connections, want none", got)
+	}
 }
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
