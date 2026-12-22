@@ -62,10 +62,10 @@ func (w *Watcher) readAgainLater(generation uint64, cause string) {
 	w.armReread(generation, w.rereadWait, cause)
 }
 
-// incompleteRetryMax is the longest wait between two reads of a run that completed nothing
-// (readIncomplete). A run's waits double from the watcher's re-read wait (RereadDelay: 5, 10, 20
-// and 40 s) and then stay at this, so a bucket whose newest record no read can read or wait for is
-// read at most once a minute, while the first reads after a blip still come within seconds.
+// incompleteRetryMax is where the doubling of a run's waits stops (readIncomplete): from
+// RereadDelay, the reads of a run that counts toward ReadErr wait 5, 10, 20 and 40 s and then this,
+// so a bucket whose newest record no read can read or wait for is read at most once a minute, while
+// the first reads after a blip still come within seconds.
 const incompleteRetryMax = time.Minute
 
 // readIncomplete is readAgainLater for a read that counts toward ReadErr's run: one whose read of
@@ -74,8 +74,8 @@ const incompleteRetryMax = time.Minute
 // one a disconnect, a stop or a replaced bucket took that right from counts for nothing - it adds
 // the read and err, its error, to the run, which a first read starts at its wait's start, or now
 // for one that never waited. It ends the read's wait either way, and reads the bucket again after
-// the re-read wait doubled once for each read of the run before this one, until a doubling reaches
-// incompleteRetryMax; a read that counts for nothing waits the re-read wait itself.
+// the re-read wait doubled once for each read of the run before this one, or incompleteRetryMax
+// once a doubling reaches it; a read that counts for nothing waits the re-read wait itself.
 func (w *Watcher) readIncomplete(generation uint64, cause string, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
