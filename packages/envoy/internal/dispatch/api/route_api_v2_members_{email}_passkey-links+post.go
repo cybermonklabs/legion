@@ -37,6 +37,25 @@ var _ = declareRow(func(s *server) routeRow {
 	}
 })
 
+// A held mint checks the invite without a key claim or ordinary replay. Leave
+// refused command runs and malformed key headers to the keyed write layer.
+func (s *server) gateHeldPasskeyLink(route apiRoute, plain, keyed http.HandlerFunc) http.HandlerFunc {
+	if s.deps.PasskeyLinksAvailable || route.Method != http.MethodPost || route.Pattern != "/api/v2"+passkeyLinkPattern {
+		return keyed
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(goingRunRefusedKey{}) != nil {
+			keyed(w, r)
+			return
+		}
+		if _, _, err := requestKeyHeader(r); err != nil {
+			keyed(w, r)
+			return
+		}
+		plain(w, r)
+	}
+}
+
 var passkeyDatabaseRefusal = apicode.Refusal{Condition: apicode.PasskeyDatabaseUnavailable, Code: apicode.DatabaseUnavailable}
 
 type passkeyLinkAnswer struct {

@@ -350,6 +350,8 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 	const email = "listed@outside.example"
 	h.createProject(t, "INVITED", passkeyAdmin)
 	h.invite(t, "INVITED", email)
+	malformed := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", "not a key")
+	requirePasskeyStatus(t, malformed, http.StatusBadRequest, "KEY_INVALID")
 	before := h.count(t, "events", "")
 	key := uuid.NewString()
 	answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", key)
