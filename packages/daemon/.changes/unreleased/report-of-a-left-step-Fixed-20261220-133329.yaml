@@ -1,16 +1,20 @@
 kind: Fixed
 body: >-
-  A completion is judged at the step of the claim's run at the entry it serves, where that run is of
-  the same task at another step of the completing role. Entry numbers count per issue and role, so a
-  claim whose task of the step its task now stands at has not reached it still serves its entry of
-  the role's other step. Before, such a completion was read against the run of the step the task
-  stands at, and one entry behind that run at the pull request's head it was taken as that step's: a
-  stale or repeated completion of the earlier step passed the later one without its work. Now it is
-  refused `HANDOFF_NOT_CURRENT_PHASE`, spent, naming its step and the step the task stands at, or
-  taken late where its run ended unreported and its role works none of the task's phase. A
-  completion of the role's later step, sent after a fail returned its task to the role's earlier
-  step, was refused `HANDOFF_STALE_ENTRY` unspent, with the entry the task stands at sent again; it
-  is now refused `HANDOFF_NOT_CURRENT_PHASE`, spent, and nothing is sent again.
+  A completion is judged at the step the completion route resolved for it, the step of the claim's
+  run whose start raised the entry the claim serves, where that is a step of the same task for the
+  completing role; else at the step of the claim's run at that entry, where the workflow core holds
+  that run; else at the step the task stands at. Entry numbers count per issue and role, so a claim
+  whose task of the step its task now stands at has not reached it still serves its entry of the
+  role's other step. Before, a completion of the earlier step whose run the core no longer held,
+  because that step was entered again, was read against the run of the step the task stands at, and
+  one entry behind that run at the pull request's head it was taken as that step's: a stale or
+  repeated completion of the earlier step passed the later one without its work. Now it is refused
+  `HANDOFF_NOT_CURRENT_STEP`, unspent, and the worker ends its turn. A completion of the role's later
+  step, sent after a fail returned its task to the role's earlier step, was refused
+  `HANDOFF_STALE_ENTRY` unspent, with the entry the task stands at sent again; it is now refused
+  `HANDOFF_NOT_CURRENT_STEP`, unspent, and nothing is sent again. A completion of a step of another
+  phase than the one its task stands at is refused `HANDOFF_NOT_CURRENT_PHASE`, spent, with words
+  that name its step and the step the task stands at, or taken late as before.
 time: 2026-12-20T13:33:29Z
 custom:
     Issue: report-of-a-left-step

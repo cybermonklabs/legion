@@ -4203,6 +4203,33 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// The copy's Faults/ReportReadAtStanding.lean refutes_without_route: a stands at its second testing place,
+			// and the state holds no run of entry 1, the tester's first run of place 1, which step 1's run of entry 2
+			// hides. The route resolved the tester's pass of entry 1 to place 1 (Place). Rule 9a refuses it
+			// HANDOFF_NOT_CURRENT_STEP, unspent. A Go that reads it at the place of its run at its entry finds none,
+			// reads it at place 2 with the claim's newest run as its own, and ends a.
+			name:   "route_resolved_earlier_step_refused",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(1, 1))},
+			check:  refusedNotCurrentStep,
+		},
+		{
+			// Its control: the tester's pass of entry 3, which the route resolved to place 2, where a stands, ends a.
+			name:   "route_resolved_earlier_step_control",
+			start:  routedEarlierTesting(),
+			events: []workflow.Event{workflow.NewReport(200, routedTesterPass(3, 2))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				for _, f := range effects[0] {
+					if f.Kind == workflow.EffectRefuse {
+						t.Fatalf("the pass of the place a stands at was refused %s: %s", f.Refuse.Code, f.Refuse.Words)
+					}
+				}
+				if a := states[0].Tasks[0]; a.State != workflow.TaskDone || a.At != 2 {
+					t.Fatalf("the tester's pass left a %s at %d, want it done at 2", a.State, a.At)
+				}
+			},
+		},
+		{
 			// The copy's no_run_role_cleared: a tester, no role of a's line, passes a on a
 			// claim that runs no run. A Go that reads current by phase alone takes it.
 			name:   "no_run_role_report_refused",
@@ -5151,6 +5178,24 @@ func testedOnceAt2() workflow.State {
 		Runs: []workflow.Run{caseRun("a", 1, workflow.Tester, 1), caseRun("a", 2, "qa", 1)},
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Commit: "h2",
 			Verdict: workflow.VerdictPass, Completed: 90}}}
+}
+
+// routedEarlierTesting is task a at place 2 of `tester tester`, the tester's run of place 1 started again at entry 2, so
+// the state holds no run of entry 1, and its run of place 2 at entry 3.
+func routedEarlierTesting() workflow.State {
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Line: []workflow.LineStep{
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}}},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Tester, 2), caseRun("a", 2, workflow.Tester, 3)}}
+}
+
+// routedTesterPass is the tester's pass on a of entry, which the route resolved to place.
+func routedTesterPass(entry, place int64) workflow.Report {
+	r := caseReport("tester-routed", workflow.Tester, entry, workflow.VerdictPass, "tests pass", caseTestBody)
+	r.Place = place
+	return r
 }
 
 // otherOnlyAt is task a at place at of its one testing step, the role other's, with that role's run of entry 1: the

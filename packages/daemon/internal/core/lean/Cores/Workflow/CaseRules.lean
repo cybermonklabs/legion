@@ -451,10 +451,25 @@ theorem runAtEntry_rule (runs : List Run) (r : Report) :
   cases hf : runs.find? (fun run => run.claim == r.claim && run.role == r.role && run.entry == r.entry) <;>
     by_cases h1 : r.claim = "" <;> by_cases h2 : r.entry ≤ 0 <;> simp [hf, h1, h2]
 
-/-- doc.go:442-451, place, where r is judged on T: the place of r's run at its entry where that run is of T at another
-place whose role is r.Role (entries count per issue and role, so the entry a claim serves can be its run of another step
-of T); else rolePlace(T, r.Role). -/
-def reportPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
+/-- doc.go, place's first reading: r names T, and the step the route resolved for r (r.Place, the step of the run whose
+start raised the entry r's claim serves) is a step place of T whose role is r.Role. Runs holds each place's run of the
+highest entry alone, so a later run of that step can hide the run of r's entry, which the route still finds. -/
+def RoutePlaced (t : Task) (r : Report) : Prop :=
+  r.task = t.id ∧
+    (stepOf t r.place).any (fun step => step.phase != Retro && step.phase != Merging && step.role == r.role) = true
+
+instance (t : Task) (r : Report) : Decidable (RoutePlaced t r) := by unfold RoutePlaced; infer_instance
+
+theorem routePlace_rule (t : Task) (r : Report) : routePlace t r = decide (RoutePlaced t r) := by
+  rw [Bool.eq_iff_iff, decide_eq_true_iff]
+  unfold routePlace RoutePlaced
+  rw [stepAt_rule]
+  cases stepOf t r.place <;> simp [and_assoc]
+
+/-- doc.go:442-451, place where the route resolved none for r: the place of r's run at its entry where that run is of T
+at another place whose role is r.Role (entries count per issue and role, so the entry a claim serves can be its run of
+another step of T); else rolePlace(T, r.Role). -/
+def entryPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
   match runAtEntryOf s.runs r with
   | some run =>
     if run.task = t.id ∧ run.place ≠ rolePlaceOf t r.role ∧
@@ -462,8 +477,8 @@ def reportPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
     else rolePlaceOf t r.role
   | none => rolePlaceOf t r.role
 
-theorem reportPlace_rule (s : State) (t : Task) (r : Report) : reportPlace s t r = reportPlaceOf s t r := by
-  unfold reportPlace reportPlaceOf
+theorem entryPlace_rule (s : State) (t : Task) (r : Report) : entryPlace s t r = entryPlaceOf s t r := by
+  unfold entryPlace entryPlaceOf
   simp only [runAtEntry_rule, rolePlace_rule, stepAt_rule]
   cases runAtEntryOf s.runs r with
   | none => simp
@@ -473,6 +488,16 @@ theorem reportPlace_rule (s : State) (t : Task) (r : Report) : reportPlace s t r
     | some step =>
       by_cases h1 : run.task = t.id <;> by_cases h2 : run.place = rolePlaceOf t r.role <;>
         by_cases h3 : step.role = r.role <;> simp [hs, h1, h2, h3]
+
+/-- doc.go:442-451, place, where r is judged on T: r.Place where it is the route's step of T (`RoutePlaced`), else the
+place of r's run at its entry (`entryPlaceOf`). -/
+def reportPlaceOf (s : State) (t : Task) (r : Report) : Int64 :=
+  if RoutePlaced t r then r.place else entryPlaceOf s t r
+
+theorem reportPlace_rule (s : State) (t : Task) (r : Report) : reportPlace s t r = reportPlaceOf s t r := by
+  unfold reportPlace reportPlaceOf
+  rw [routePlace_rule, entryPlace_rule]
+  by_cases hp : RoutePlaced t r <;> simp [hp]
 
 /-! ## Runs, rows, tasks and claims (doc.go:92-101, 416-420) -/
 

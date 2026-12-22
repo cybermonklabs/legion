@@ -757,11 +757,11 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
-/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives
-`r.role` such a place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever
-another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own
-place is no active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its
-report as before. -/
+/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `place`, where
+`report` judges `r` (`reportPlace`), is such a place, `t` runs its step there (`runsStep`: a task that waits for its agent
+has no current run, whatever another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active
+place of `t`. A task whose own place is no active place (it stands at no place of its line) is outside rule 9a, and the
+rules after it answer its report as before. -/
 def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
   !activePlace t t.id t.«at» ||
     (activePlace t t.id place && (!(stepAt t place).2 || runsStep s t place (stepAt t place).1) &&

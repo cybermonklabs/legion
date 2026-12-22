@@ -459,10 +459,14 @@
 // its step). Rule 8 reads it.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
-// role, else 0. place, where r is judged on T, is the place of r's own run, the first run in Runs'
-// order of r.Claim and r.Role at r.Entry where r.Claim is named and r.Entry is above 0, where that
-// run is of T at another place whose role is r.Role: entries count per issue and role, so the entry
-// a claim still serves can be its run of another step of T. Otherwise place is rolePlace(T, role).
+// role, else 0. place, where r is judged on T, is r.Place, the step the route resolved for r (the
+// step of the run whose start raised the entry r's claim serves), where r.Task is T and that place
+// is a step place of T whose role is r.Role: Runs holds each place's run of the highest entry alone,
+// so a later run of that step can hide the run of r's entry, which the route still finds. Else it is
+// the place of r's own run, the first run in Runs' order of r.Claim and r.Role at r.Entry where
+// r.Claim is named and r.Entry is above 0, where that run is of T at another place whose role is
+// r.Role: entries count per issue and role, so the entry a claim still serves can be its run of
+// another step of T. Otherwise place is rolePlace(T, role).
 // row is role's row at place, the zero row where none is kept, and entry the run there of role with
 // the highest Entry, the zero run where none is; where place is 0, T giving role no place, entry is
 // role's run of its highest entry on the issue, of the later task and then the later place where
@@ -988,11 +992,13 @@
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an
 // active place of T and of T's own current run there. T's active places are, today, its place on its
 // own line, never 0; a T whose own place is no active place (it stands at no place of its line) is
-// outside rule 9a, which leaves its report to the rules after it. r is Placed where rolePlace(T,
-// r.Role) is an active place, T runs the step its line has there, if any (runsStep at that place:
-// T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
-// active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
-// StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
+// outside rule 9a, which leaves its report to the rules after it. r is Placed where place, the place
+// r is judged at on T (above), is an active place, T runs the step its line has there, if any
+// (runsStep at that place: T waiting for its agent has no current run there), and r's run, where it
+// is of r.Role, is at an active place of T (ReportPlaced, which the owed route reads with rule 7a's
+// Superseded through StepStands, so a claim of a plan's task that either rule refuses owes nothing).
+// So a report of an earlier step of T that the route resolved is refused, though Runs no longer
+// holds the run of its entry and its own run reads as the claim's newest. Every place rule
 // 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
 // once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
 // Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,

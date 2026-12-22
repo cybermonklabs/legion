@@ -9307,6 +9307,16 @@
       "valid_test": "TestLean_Faults_ReportReadAtStanding_controls"
     },
     {
+      "id": "report-read-without-route",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReportReadAtStanding",
+      "refutes": "Workflow.CaseRules.reportPlace_rule",
+      "witness": "Workflow.Faults.ReportReadAtStanding.refutes_without_route",
+      "test": "TestLean_Faults_ReportReadAtStanding_refutes_without_route",
+      "valid": "Workflow.Faults.ReportReadAtStanding.controls",
+      "valid_test": "TestLean_Faults_ReportReadAtStanding_controls"
+    },
+    {
       "id": "stale-read-other-step",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.StaleReadOtherStep",

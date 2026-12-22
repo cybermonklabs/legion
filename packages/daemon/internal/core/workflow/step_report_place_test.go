@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -65,6 +66,34 @@ func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 				t.Errorf("after the report the state is\n%s\nwant\n%s", encoded(got), encoded(want))
 			}
 		})
+	}
+}
+
+// A report the route resolved to the run of an earlier step of its task (Report.Place, the step of
+// the run whose start raised the entry its claim serves) is that step's, whether or not the state
+// holds that run: the state keeps each place's run of its highest entry alone, so a later run of the
+// earlier step hides the one the claim serves. Task a stands at step 4 and the state holds no run of
+// entry 1, step 3's. Read at the role's place on the line (step 4), the report is one entry behind
+// that step's run at the head the pull request stands at, its own run the claim's newest, and it is
+// taken as step 4's. It is refused 409 HANDOFF_NOT_CURRENT_STEP, unspent: no row, no entry sent
+// again, a still at step 4.
+func TestAReportOfARouteResolvedEarlierStepIsRefusedUnspent(t *testing.T) {
+	t.Parallel()
+	start := with(twoTesterSteps(), func(s *State) {
+		s.Runs = slices.DeleteFunc(s.Runs, func(r Run) bool { return r.Place == 3 && r.Role == Tester && r.Entry == 1 })
+	})
+	r := testerReport(func(r *Report) { r.Key = "tester-step-3-routed"; r.Place = 3 })
+	if site, ok := ReportSiteOf(start, r); !ok || site.Place != 3 || site.Ran {
+		t.Errorf("the report is read at place %d (found %t, ran %t), want step 3, the step the route resolved, with no run held", site.Place, ok, site.Ran)
+	}
+	got, effects := Step(start, NewReport(300, r))
+	want := []Effect{refuse(1, 409, "HANDOFF_NOT_CURRENT_STEP", "the tester's completion is not of the run of step 4 of task a of LEG-7, where the task stands; "+
+		"this completion changed nothing: end this turn without completing; the daemon sends you any next task itself")}
+	if !reflect.DeepEqual(effects, want) {
+		t.Errorf("the report emitted\n%s\nwant\n%s", encoded(effects), encoded(want))
+	}
+	if want := refused(start, 1); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the report the state is\n%s\nwant\n%s", encoded(got), encoded(want))
 	}
 }
 

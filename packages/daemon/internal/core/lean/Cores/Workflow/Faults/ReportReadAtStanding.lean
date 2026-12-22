@@ -10,9 +10,15 @@ the tester's pass of entry 1 is of its run of step 3, and the task stands at ste
 `atStanding`'s is 4, so `reportPlace_rule` stated over `atStanding` is false (`refutes`). Read at 4, the pass of entry 1 is
 one entry behind step 4's run, at the head the pull request stands at, and rule 8 takes it as step 4's.
 
+`refutes_without_route`: `withoutRoute` reads every report at the place of its run at its entry, as the copy did before it
+read the step the route resolved (`Report.place`). On `hidden`, `twoTesterSteps` with no run of entry 1 (step 3 entered
+again, and the state keeps each place's run of its highest entry alone), the pass of entry 1 the route resolved to step 3
+finds no run at its entry: `withoutRoute` reads it at 4 and doc.go's place is 3.
+
 `controls`: the pass of entry 2, of the run of step 4, is read at 4 by both; the copy's step refuses the pass of entry 1
 `HANDOFF_NOT_CURRENT_STEP` (rule 9a: its phase is the task's, its place is not the task's), its key unspent and the state
-as it was but for the effect allocator, and takes the pass of entry 2, moving the task to step 5.
+as it was but for the effect allocator, and takes the pass of entry 2, moving the task to step 5. On `hidden` the copy
+reads the routed pass of entry 1 at step 3 and refuses it the same way.
 -/
 
 namespace Workflow.Faults.ReportReadAtStanding
@@ -21,6 +27,9 @@ open Workflow Workflow.CaseRules
 
 /-- Every report read at `rolePlace`, whatever step its own run is of. -/
 def atStanding (_ : State) (t : Task) (r : Report) : Int64 := rolePlace t r.role
+
+/-- Every report read at the place of its run at its entry, never at the step the route resolved for it. -/
+def withoutRoute (s : State) (t : Task) (r : Report) : Int64 := entryPlaceOf s t r
 
 /-- Task `a`'s line: the tester works two testing steps, 3 and 4. -/
 def line : List LineStep := [
@@ -58,6 +67,14 @@ def stepFour : Report := pass "tester-step-4" 2
 
 def task : Task := twoTesterSteps.tasks.getD 0 default
 
+/-- `twoTesterSteps` with no run of entry 1: step 3 was entered again, and the state keeps each place's run of its highest
+entry alone, so it holds no run of the entry the tester's claim serves. -/
+def hidden : State :=
+  { twoTesterSteps with runs := twoTesterSteps.runs.filter fun run => !(run.place == 3 && run.entry == 1) }
+
+/-- The pass of entry 1, which the route resolved to step 3. -/
+def stepThreeRouted : Report := { (pass "tester-step-3-routed" 1) with place := 3 }
+
 theorem controls :
     reportPlaceOf twoTesterSteps task stepThree = 3 ∧ atStanding twoTesterSteps task stepThree = 4 ∧
     reportPlaceOf twoTesterSteps task stepFour = 4 ∧ atStanding twoTesterSteps task stepFour = 4 ∧
@@ -65,7 +82,11 @@ theorem controls :
       [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords Tester "a" "LEG-7" 4 Testing)] ∧
     (step twoTesterSteps (NewReport 300 stepThree)).1 =
       { twoTesterSteps with lastEffect := twoTesterSteps.lastEffect + 1 } ∧
-    ((step twoTesterSteps (NewReport 300 stepFour)).1.tasks.getD 0 default).«at» = 5 := by
+    ((step twoTesterSteps (NewReport 300 stepFour)).1.tasks.getD 0 default).«at» = 5 ∧
+    reportPlaceOf hidden task stepThreeRouted = 3 ∧ withoutRoute hidden task stepThreeRouted = 4 ∧
+    (step hidden (NewReport 300 stepThreeRouted)).2.map (fun e => (e.kind, e.refuse.code, e.refuse.words)) =
+      [(EffectRefuse, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords Tester "a" "LEG-7" 4 Testing)] ∧
+    (step hidden (NewReport 300 stepThreeRouted)).1 = { hidden with lastEffect := hidden.lastEffect + 1 } := by
   decide +kernel
 
 theorem refutes : ¬ ∀ (s : State) (t : Task) (r : Report), atStanding s t r = reportPlaceOf s t r := by
@@ -74,9 +95,17 @@ theorem refutes : ¬ ∀ (s : State) (t : Task) (r : Report), atStanding s t r =
   revert h1
   decide +kernel
 
+theorem refutes_without_route : ¬ ∀ (s : State) (t : Task) (r : Report), withoutRoute s t r = reportPlaceOf s t r := by
+  intro h
+  have h1 := h hidden task stepThreeRouted
+  revert h1
+  decide +kernel
+
 /-- info: 'Workflow.Faults.ReportReadAtStanding.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
 /-- info: 'Workflow.Faults.ReportReadAtStanding.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
+/-- info: 'Workflow.Faults.ReportReadAtStanding.refutes_without_route' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_without_route
 
 end Workflow.Faults.ReportReadAtStanding
