@@ -77,9 +77,12 @@ export function ArtifactDocument({
   artifact,
   askId,
   commentId,
+  firstTextTiming,
+  onFirstText,
   highlightTerm,
   isClosed,
   owner,
+  onSettled,
   onToolbarChange,
   onVersionChange,
   requirementCoverage,
@@ -89,10 +92,13 @@ export function ArtifactDocument({
   artifact: Artifact;
   askId?: string;
   commentId?: string;
+  firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
   owner: MarginOwner;
   showDiff: boolean;
+  onSettled?: ProofDocumentProps["onSettled"];
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
   /** The live spec's coverage read, for the Spec panel's document alone
@@ -175,10 +181,13 @@ export function ArtifactDocument({
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        firstTextTiming={firstTextTiming}
+        onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
         insertMenus
         isClosed={isClosed}
+        onSettled={onSettled}
         onToolbarChange={onToolbarChange}
         owner={owner}
         showDiff={showDiff}

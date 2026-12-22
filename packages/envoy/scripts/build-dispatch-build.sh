@@ -2,28 +2,42 @@
 # Builds one Dispatch build from a commit of this repository into a directory: the server, its web
 # app, its `dispatch` command, and the test data the two-build test (cmd/dispatch/twobuild_*_test.go,
 # `go test -tags twobuild`) reads from it. It builds from `git archive` of the commit, so it makes
-# no worktree, branch or checkout. The server and its web app take the steps the commit's image
-# build takes (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-# Go codegen, `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs), and `go build` of ./cmd/dispatch with
-# `-X main.buildCommit`.
+# no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
+# compiles) and the web app take the steps the commit's image build takes
+# (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
+# gen:go` and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
+# builds the same web app wherever it runs). The server is `go build -tags testhooks` of
+# ./cmd/dispatch with `-X main.buildCommit`: the testhooks build every launcher of a server for a
+# test starts, which the image, a production build, is not.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
-# runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
-# commit that needs another Go toolchain gets it.
+# runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
+# caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--web-only] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
 # --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
-# bundle, or the server floor-release check. --repo <git-dir> requires --web-only and reads
-# --commit from that repository instead of this checkout, bypassing the ancestor-of-HEAD check.
-# A shallow scratch repository must fetch the requested commit before this script runs.
-# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
-# `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
-# builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
+# bundle, or the server floor-release check. --repo <git-dir> needs --web-only: it reads --commit
+# from that repository instead of this checkout, and makes neither history check below (the
+# ancestor of HEAD, the floor release), for a caller that pins the commit and fetches it alone into
+# a scratch repository before this script runs (packages/dispatch/web_build.bzl). --archive <tar>
+# reads the commit's tree from that tar (git archive's output) instead of a repository, for a build
+# with no git at all: --commit then gives the sha COMMIT records, and the history checks are skipped
+# as with --repo (dispatch_release_source in packages/envoy/scripts/defs.bzl makes the tar, and
+# refuses there a commit not of main or older than FLOOR_COMMIT of dispatch-build-pins.txt).
+# --node-modules <tar> extracts that tar of the commit's install, every node_modules directory at
+# its path from the root, into the archive in place of `bun install`, so the build reads no package
+# registry: the caller made the install before (dispatch_release_source again). go build takes
+# GOTOOLCHAIN from the caller, auto where it sets none.
+# --previous-release builds the newest legion-envoy-v* tag that is an ancestor of the merge base
+# of HEAD and origin/main: the release production ran before this branch. DISPATCH_RELEASE_BASE,
+# when set, names a commit or ref instead of origin/main; dispatch-build-prepare.sh sets it to
+# CI's pinned change base or its private main ref. --commit HEAD builds the current branch the
+# same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
 # or hold a complete build of the same commit in the requested mode, which the script leaves as it
 # is. A full build can supply --web-only, but web-only output cannot supply a full build. --resolve
 # builds nothing: it makes the same full-build refusals and prints the full sha it would build,
@@ -32,7 +46,7 @@
 #
 # It builds in <dir>/src, the commit's archive, and removes that directory once it has copied the
 # parts out of it, so a cache of <dir> holds the build alone. <dir> then holds:
-#   envoy-dispatch                    the server, built with -X main.buildCommit=<sha>
+#   envoy-dispatch                    the server, built with -tags testhooks and -X main.buildCommit=<sha>
 #   web/                              the web app (packages/dispatch/web/dist), DISPATCH_WEB_DIST
 #   dispatch.js                       the `dispatch` command bundle, run as `bun dispatch.js`
 #   pmdoc/testdata/corpus/            the commit's document corpus
@@ -56,17 +70,18 @@
 # them, and fails if it cannot write them. It creates no parent directory. Without --receipt it
 # writes neither a receipt file nor a snapshot. --resolve rejects --receipt.
 #
-# Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
-# legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
-# release carries migration 0117, from which two builds share one database, and migration
-# 20261111210103, after which a project must name a default assignee, which an older build does not
+# Full builds from this checkout refuse a commit that is not an ancestor of HEAD, and a commit
+# older than the release legion-envoy-v30.11.0, the oldest build either two-build test can run as
+# the earlier side. That release carries migration 0117, from which two builds share one database,
+# and migration 20261111210103, after which a project must name a default assignee, which an older
+# build does not
 # write when it creates one (internal/dispatch/store/README.md); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -128,6 +143,8 @@ previous_release=
 resolve=
 web_only=
 repo=
+archive=
+node_modules=
 out=
 receipt=
 while (($# > 0)); do
@@ -154,6 +171,16 @@ while (($# > 0)); do
     repo=$2
     shift 2
     ;;
+  --archive)
+    (($# >= 2)) && [[ -n "$2" ]] || usage
+    archive=$2
+    shift 2
+    ;;
+  --node-modules)
+    (($# >= 2)) && [[ -n "$2" ]] || usage
+    node_modules=$2
+    shift 2
+    ;;
   --out)
     (($# >= 2)) || usage
     out=$2
@@ -171,11 +198,18 @@ done
 [[ -n "$out" && -z "$resolve" || -z "$out" && -n "$resolve" ]] || usage
 [[ -n "$commit" && -z "$previous_release" || -z "$commit" && -n "$previous_release" ]] || usage
 [[ -z "$previous_release" || -z "$repo" ]] || usage
+[[ -z "$repo" || -z "$archive" ]] || usage
+# A full build from --repo has no caller and would skip the floor-release check; --archive is the
+# way to build a commit this checkout's history does not hold.
+[[ -z "$repo" || -n "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$receipt" ]] || usage
-[[ -z "$repo" || -n "$web_only" ]] || usage
+[[ -z "$resolve" || -z "$repo" ]] || usage
+[[ -z "$resolve" || -z "$node_modules" ]] || usage
+[[ -z "$resolve" || -z "$archive" ]] || usage
 
-required=(git)
+required=()
+[[ -n "$archive" && -n "$node_modules" ]] || required+=(git)
 if [[ -z "$resolve" ]]; then
   required+=(tar bun sha256sum)
   [[ -n "$web_only" ]] || required+=(go)
@@ -191,30 +225,35 @@ source_repo=${repo:-$root}
 readonly source_repo
 
 if [[ -n "$previous_release" ]]; then
-  git -C "$root" rev-parse --verify --quiet origin/main >/dev/null ||
-    fail "this repository has no origin/main. Fetch origin/main and its tags, then run this script again."
-  base=$(git -C "$root" merge-base HEAD origin/main) || fail "HEAD and origin/main have no merge base."
+  release_base=${DISPATCH_RELEASE_BASE:-origin/main}
+  git -C "$root" rev-parse --verify --quiet "${release_base}^{commit}" >/dev/null ||
+    fail "this repository has no release base $release_base. Fetch that base and the release tags, then run this script again."
+  base=$(git -C "$root" merge-base HEAD "$release_base") || fail "HEAD and $release_base have no merge base."
   mapfile -t tags < <(git -C "$root" tag --list 'legion-envoy-v*' --sort=-v:refname --merged "$base")
   ((${#tags[@]} > 0)) ||
-    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and origin/main. Fetch the tags, then run this script again."
+    fail "no legion-envoy-v* tag is an ancestor of the merge base $base of HEAD and $release_base. Fetch the tags, then run this script again."
   commit=${tags[0]}
   note "the previous release is $commit (the newest legion-envoy-v* tag in the history of $base)"
 fi
 
-sha=$(git -C "$source_repo" rev-parse --verify --quiet "$commit^{commit}") ||
-  fail "$commit is not a commit of $source_repo."
-if [[ -z "$repo" ]]; then
-  git -C "$root" merge-base --is-ancestor "$sha" HEAD ||
-    fail "$commit ($sha) is not an ancestor of HEAD. Give a commit in the history of HEAD."
+if [[ -n "$archive" ]]; then
+  sha=$commit
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "--archive needs --commit <sha>, a full 40-hex sha, which COMMIT records; got $commit."
+else
+  sha=$(git -C "$source_repo" rev-parse --verify --quiet "$commit^{commit}") ||
+    fail "$commit is not a commit of $source_repo."
+  if [[ -z "$repo" ]]; then
+    git -C "$root" merge-base --is-ancestor "$sha" HEAD ||
+      fail "$commit ($sha) is not an ancestor of HEAD. Give a commit in the history of HEAD."
+  fi
 fi
 
-if [[ -z "$web_only" ]]; then
+if [[ -z "$web_only" && -z "$repo" && -z "$archive" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
     fail "$commit ($sha) is older than the release $release_floor. The two-build tests need that release or later as the earlier build: it shares one database with this tree's build and writes the default assignee every project now requires (migration 20261111210103), serves on the socket the browser harness holds for it, and signs cookies with that run's shared dev sign-in key."
 fi
-
 if [[ -n "$resolve" ]]; then
   printf '%s\n' "$sha"
   exit 0
@@ -237,13 +276,22 @@ fi
 
 note "building $commit ($sha) in $out/src"
 mkdir -- "$out/src"
-git -C "$source_repo" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
+if [[ -n "$archive" ]]; then
+  tar -x -C "$out/src" -f "$archive" || fail "the source archive $archive did not extract into $out/src."
+else
+  git -C "$source_repo" archive "$sha" | tar -x -C "$out/src" || fail "the archive of $sha did not extract into $out/src."
+fi
 readonly src=$out/src
 
-# The JavaScript parts: the install, the Go contracts the server compiles (regenerated, never the
-# copy in the tree) and the contracts bundle, then the web app and the command. The install, the
-# codegen and the web app are in the order the commit's image build makes them.
-(cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
+# The JavaScript parts: the install (or the caller's tar of it, --node-modules), the Go contracts
+# the server compiles (regenerated, never the copy in the tree) and the contracts bundle, then the
+# web app and the command. The install, the codegen and the web app are in the order the commit's
+# image build makes them.
+if [[ -n "$node_modules" ]]; then
+  tar -xf "$node_modules" -C "$src" || fail "the install $node_modules did not extract into the archive of $sha."
+else
+  (cd -- "$src" && bun install --frozen-lockfile --ignore-scripts) || fail "bun install --frozen-lockfile --ignore-scripts failed in the archive of $sha."
+fi
 (cd -- "$src/packages/contracts" && bun run gen:go && bun run build) ||
   fail "the contracts build (gen:go, build) of $sha failed."
 # The web app is stamped with the commit it builds from (`__DISPATCH_BUILD__` in
@@ -260,7 +308,7 @@ if [[ -z "$web_only" ]]; then
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=auto go build -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch

@@ -8,8 +8,8 @@ import (
 // The issue's backlink count is kept in the background: each statement that writes a relation the
 // count reads (backlinkCountSQL for an issue) leaves a mark in its own transaction, and a worker
 // counts again each issue a mark names, after the write has committed. Migrations
-// 20261219120001 to 20261219120014, one for each relation of backlinkCountedRelations, make the
-// marks with the functions of 20261219120000_issue_backlink_counts: on each relation, one
+// 20261221090001 to 20261221090014, one for each relation of backlinkCountedRelations, make the
+// marks with the functions of 20261221090000_issue_backlink_counts: on each relation, one
 // statement trigger after each of insert, update and delete, which reads the statement's own
 // transition rows alone and inserts at most one issue_backlink_marks row naming what those rows
 // name, and one before truncate, which names every issue. A write so takes no lock a worker takes

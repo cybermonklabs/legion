@@ -61,7 +61,7 @@ import type { LiveSockets } from "./live-socket-watch";
 import { expandedState, settledState, settledValue } from "./settled";
 import { expectLoadSettled, type QuietWatch } from "./traffic";
 
-export const AWAITED_PROJECT = CORPUS_PROJECTS[0];
+const AWAITED_PROJECT = CORPUS_PROJECTS[0];
 /** How every saved item names the large issue. */
 export const CITATION = `dispatch://${PRIMARY_ISSUE}`;
 /** What the corpus documents an awaited save writes (`pmdoc/testdata/corpus/awaited-save-*.md`)
@@ -232,7 +232,7 @@ export const NEW_PAGE = byCss(NODE_SELECTORS.issuePage);
 /** Its header (`issue-page-p.ts`'s `issueHeader`). */
 export const NEW_HEADER = byCss("header[data-issue-header]", { within: NEW_PAGE });
 /** Its outline (`issue-page-g.ts`'s `tree`). */
-export const OUTLINE = byRole("tree", { has: CONTROL_LABELS.tree }, { within: NEW_PAGE });
+const OUTLINE = byRole("tree", { has: CONTROL_LABELS.tree }, { within: NEW_PAGE });
 /** The record opened in its Threads view (`issue-page-threads.ts`'s `openedRecord`). */
 export const OPENED_RECORD = byCss(THREAD_SELECTORS.record, {
   within: byRole("region", { exact: THREADS }, { within: NEW_PAGE }),

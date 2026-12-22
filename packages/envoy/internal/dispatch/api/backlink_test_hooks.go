@@ -217,7 +217,8 @@ const backlinkSweepHookRetry = 100 * time.Millisecond
 // which the sweep at the process's start has served, so a check reads the definition's
 // last_sweep_* fields for this sweep. While another sweep holds the lease it tries again every
 // backlinkSweepHookRetry until the request ends. It answers 204 once its sweep has ended, and 500
-// TEST_HOOK_FAILED for a sweep that stopped, whose cause the process's log names.
+// TEST_HOOK_FAILED for a sweep that stopped or that the definition's unended fill held, whose cause
+// the process's log names.
 func (s *server) sweepBacklinkCounts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

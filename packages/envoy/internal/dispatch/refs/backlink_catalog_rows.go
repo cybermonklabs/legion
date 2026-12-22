@@ -1,11 +1,12 @@
 package refs
 
-// backlinkCatalogRowsSQL renders guard G2 over the build's three dependency lists. Its oid/xmin
-// stamp is database-local, not part of the definition identity. It covers the listed relations'
-// columns, views' columns and rewrite rules, listed functions, public issue_backlink_mark_*
-// triggers and their functions, and the fingerprint function itself, without deparsing definitions.
-// It omits pg_class.xmin, which moves on changes the count does not read, but reads relnamespace to
-// scope triggers. The callers render their statements once, not on each read or identity tick.
+// backlinkCatalogRowsSQL renders the catalog-row stamp (G2) over the build's three dependency
+// lists. Its oid/xmin stamp is database-local, not part of the definition identity. It covers the
+// listed relations' columns, views' columns and rewrite rules, listed functions, public
+// issue_backlink_mark_* triggers and their functions, and the fingerprint function itself, without
+// deparsing definitions. It omits pg_class.xmin, which moves on changes the count does not read,
+// but reads relnamespace to scope triggers. The callers render their statements once, not on each
+// read or identity tick.
 func backlinkCatalogRowsSQL(relations, views, functions string) string {
 	return `select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
   (select pg_catalog.string_agg(r.rel_name || ' ' || coalesce(r.rel_oid::text || coalesce((

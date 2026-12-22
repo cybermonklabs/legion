@@ -73,6 +73,7 @@ go_test(
         "dispatch_defaults_test.go",
         "dispatch_master_secret_test.go",
         "dispatch_oracle_test.go",
+        "dispatch_scripts_test.go",
         "dispatch_seeds_test.go",
         "dispatch_tls_test.go",
         "ecsexec_test.go",

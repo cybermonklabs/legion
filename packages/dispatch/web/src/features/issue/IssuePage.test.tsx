@@ -39,6 +39,7 @@ import { issueCoverageQuery } from "../../api/queries";
 import type {
   Agent,
   ApprovalGateLine,
+  ArtifactText,
   Ask,
   IssueAskRow,
   IssueCoverage,
@@ -48,6 +49,8 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import * as conversationCards from "../conversation/ConversationCards";
+import * as conversationTurns from "../conversation/ConversationTurns";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -1465,6 +1468,110 @@ for (const fixture of [
     name: "one check name failed for one external App and passed for another",
     workflowRuns: [prTitleOnPullRequest],
   },
+  // A run of GitHub Actions whose suite the workflow listing lacks is its name and suite: with its
+  // workflow unknown, nothing says two such suites are one workflow's runs, so the newer success
+  // of one workflow does not hide the older failure of another.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 21 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older Actions workflow and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A run that names no App may be GitHub Actions', so it is keyed the same way.
+  {
+    checkRuns: [
+      { app: null, check_suite: { id: 20 }, conclusion: "failure", id: 1, status: "completed" },
+      { app: null, check_suite: { id: 21 }, conclusion: "success", id: 2, status: "completed" },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older suite of no App and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A newer run of an unlisted Actions suite, a rerun's, replaces its older run in that suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "an unlisted Actions suite's failed check its newer run in the suite passed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // Two checks of one unlisted Actions suite stay two checks: the key holds the name beside the
+  // suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        name: "build",
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        name: "test",
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "two checks of one unlisted Actions suite, the older one failed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A GitHub Actions run whose suite is listed is keyed by its workflow, not its suite, so the
+  // newer run of the same workflow and event replaces it.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 10 },
+        conclusion: "cancelled",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 11 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "a cancelled Actions check its newer run of the same listed workflow passed",
+    workflowRuns: [prTitleOnPullRequest, { ...prTitleOnPullRequest, check_suite_id: 11 }],
+  },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
     const restore = stubIssuePage(
@@ -2191,6 +2298,177 @@ test("a coverage read that finds no requirement says so once under the spec", as
   }
 });
 
+test("a coverage read that finds no requirement says so under the spec only once the spec has drawn", async () => {
+  const restore = stubIssuePage(issue);
+  const text = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
+  const reads = answerCoverageReads(coverageAnswer([]));
+  const queryClient = createQueryClient();
+  const view = renderIssuePage(
+    "/issues/CORE-1",
+    undefined,
+    "A spec with no requirement",
+    queryClient
+  );
+  const answered = {
+    markdown: "A spec with no requirement",
+    token: "sha256:spec-with-no-requirement",
+    unsettled: false,
+    version: 1,
+  };
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
+    await waitFor(() => expect(reads()).toBe(1));
+    await waitFor(() => {
+      const state = queryClient.getQueryState(COVERAGE_KEY);
+      expect(state?.status).toBe("success");
+      expect(state?.fetchStatus).toBe("idle");
+    });
+    await act(async () => {
+      const turn = Promise.withResolvers<void>();
+      setTimeout(turn.resolve, 0);
+      await turn.promise;
+    });
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+
+    text.resolve(answered);
+    await liveSpecEditor(view);
+    await within(panel).findByText("This spec marks no requirements.");
+
+    expect(liveSpec(panel)).toHaveTextContent("A spec with no requirement");
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
+  } finally {
+    view.unmount();
+    text.resolve(answered);
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("a spec whose document read fails still says under it that it marks no requirement", async () => {
+  const restore = stubIssuePage(issue);
+  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "text unavailable" })
+  );
+  answerCoverageReads(coverageAnswer([]));
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    await within(panel).findByText("This document could not load: text unavailable");
+    await within(panel).findByText("This spec marks no requirements.");
+
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("a spec whose editor never draws after its text read answers still says under it that it marks no requirement", async () => {
+  const restore = stubIssuePage(issue);
+  const text = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
+  answerCoverageReads(coverageAnswer([]));
+  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
+  // The page has not drawn the issue yet, so its document builds through this editor.
+  expect(view.container.querySelector("#issue-spec-panel")).toBeNull();
+  const failure = Promise.reject(new Error("editor unavailable"));
+  failure.catch(() => undefined);
+  view.runtime.runtime.createEditor = () => failure;
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
+    expect(view.runtime.connections).toHaveLength(0);
+    await act(async () => {
+      text.resolve({
+        markdown: "A spec with no requirement",
+        token: "sha256:spec-with-no-requirement",
+        unsettled: false,
+        version: 1,
+      });
+    });
+    await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+    await act(async () => {
+      view.syncOpenedDocuments();
+    });
+    await act(async () => {
+      await failure.catch(() => undefined);
+    });
+    await within(panel).findByText("This document could not load: editor unavailable");
+    await within(panel).findByText("This spec marks no requirements.");
+
+    expect(view.runtime.editors).toEqual([]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
+  } finally {
+    view.unmount();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("an issue with no spec document draws no Spec panel and no no-requirement line", async () => {
+  const restore = stubIssuePage({ ...issue, artifacts: [], primary_artifact_id: "" });
+  const reads = answerCoverageReads(coverageAnswer([]));
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await screen.findByText("Could not load this issue's primary document.");
+
+    expect(view.container.querySelector("#issue-spec-panel")).toBeNull();
+    expect(screen.queryByText("This spec marks no requirements.")).toBeNull();
+    expect(reads()).toBe(0);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a coverage read that finds requirements draws no no-requirement line, before or after the spec has drawn", async () => {
+  const restore = stubIssuePage(issue);
+  const text = Promise.withResolvers<ArtifactText>();
+  const getArtifactText = spyOn(api, "getArtifactText").mockReturnValue(text.promise);
+  answerCoverageReads(ANSWERED);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const answered = {
+    markdown: "",
+    token: "sha256:spec-with-requirements",
+    unsettled: false,
+    version: 1,
+  };
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    await waitFor(() => {
+      const state = queryClient.getQueryState(COVERAGE_KEY);
+      expect(state?.status).toBe("success");
+      expect(state?.fetchStatus).toBe("idle");
+    });
+    await act(async () => {
+      const turn = Promise.withResolvers<void>();
+      setTimeout(turn.resolve, 0);
+      await turn.promise;
+    });
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+
+    text.resolve(answered);
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+  } finally {
+    view.unmount();
+    text.resolve(answered);
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
 /** The words of the spec's first version, which the panel draws at that version's address. */
 const FIRST_VERSION_WORDS = "The spec as its first version held it.";
 
@@ -2285,6 +2563,109 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
     );
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+// Every event of an issue reads the issue again, and the answer moves its sequence and its time
+// at least. The header draws the issue's fields again; the Conversation shows none of these, so
+// none of its list is drawn again.
+test("a new answer of the issue read draws the header again and none of the Conversation's list", async () => {
+  const restore = stubIssuePage(issue);
+  api.listCommentThreads = async () => commentThreadPage([itemComment]);
+  const lists = spyOn(conversationTurns, "DrawnTurns");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+
+  try {
+    await screen.findByText("Anchored note.");
+    const drawn = lists.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+        ...issue,
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+        ...issue,
+        title: "Review the spec again",
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    expect(await screen.findByText("Review the spec again")).toBeTruthy();
+  } finally {
+    view.unmount();
+    lists.mockRestore();
+    restore();
+  }
+});
+
+// A comment's card reads where the document its anchor is in stands, for its link, and nothing
+// else of the document. A new version of the document moves none of that, so no card is drawn
+// again; a new address of it draws the card's link at the new address.
+test("a document's new version draws no card of the Conversation, and its new address moves the card's link", async () => {
+  const spec = issue.artifacts[0];
+  const notes = {
+    ...spec,
+    id: "artifact-notes",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes",
+    slug: "notes",
+  };
+  const withNotes: IssueDetails = { ...issue, artifacts: [spec, notes] };
+  const restore = stubIssuePage(withNotes);
+  api.listCommentThreads = async () =>
+    commentThreadPage([
+      { ...itemComment, anchor: { ...itemComment.anchor, artifact_id: notes.id } },
+    ]);
+  const cards = spyOn(conversationCards, "CommentTurn");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const documentLink = () => screen.getByRole("link", { name: "Open in document" });
+
+  try {
+    await screen.findByText("Anchored note.");
+    expect(documentLink().getAttribute("href")).toContain("/notes");
+    const drawn = cards.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+        ...withNotes,
+        artifacts: [spec, { ...notes, versions: [documentVersion(1, null)] }],
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(issuePageQueryKey("CORE-1", "stored_or_live"), {
+        ...withNotes,
+        artifacts: [
+          spec,
+          {
+            ...notes,
+            name: "meeting-notes.md",
+            slug: "meeting-notes",
+            versions: [documentVersion(1, null)],
+          },
+        ],
+        last_seq: issue.last_seq + 2,
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/meeting-notes"));
+  } finally {
+    view.unmount();
+    cards.mockRestore();
     restore();
   }
 });

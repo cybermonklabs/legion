@@ -367,10 +367,22 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 		if err := refs.MarkEveryIssue(ctx, database.Pool, "issue read cost"); err != nil {
 			t.Fatal(err)
 		}
-		refstest.SettleBacklinks(t, database.Pool, func(ctx context.Context) error {
-			_, err := worker.Pass(ctx)
-			return err
-		}, definition.ID)
+		// The test's worker is the only one that counts, so a pass that leaves a debt has taken or
+		// counted something. The loop ends on that progress and has no clock: the package's parallel
+		// tests can slow the count of more than a thousand seeded issues past any wait.
+		for {
+			pass, err := worker.Pass(ctx)
+			if err != nil {
+				t.Fatalf("a backlink pass failed: %v", err)
+			}
+			untaken, issueMarks := refstest.BacklinkOwed(t, database.Pool, definition.ID)
+			if untaken+issueMarks == 0 {
+				break
+			}
+			if pass.Taken == 0 && pass.Counted == 0 {
+				t.Fatalf("a backlink pass took and counted nothing (%+v) while definition %s owes %d raw marks and %d issue marks", pass, definition.ID, untaken, issueMarks)
+			}
+		}
 		requireCounted(true)
 	}
 	uncountEveryIssue := func() {

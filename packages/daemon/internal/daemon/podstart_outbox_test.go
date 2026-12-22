@@ -67,7 +67,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	ctx := context.Background()
 	p := podPair{loadingToken: mustClaimToken(t, pauseIssue, claim.RoleImplementer), waitingToken: mustClaimToken(t, pauseIssue, claim.RoleTester)}
 	var err error
-	p.loading, _, err = sup.Create(ctx, supervise.Claim{Token: p.loadingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
+	p.loading, _, err = createPinnedForTest(t, sup, ctx, supervise.Claim{Token: p.loadingToken, Project: "legion", Tree: pauseIssue, Issue: pauseIssue,
 		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the implementer: %v", err)
@@ -86,7 +86,7 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	case supervise.StateFailed:
 		tester.Failure = "launch failures ran out: the runtime refused the start"
 	}
-	p.waiting, _, err = sup.Create(ctx, tester, "")
+	p.waiting, _, err = createPinnedForTest(t, sup, ctx, tester, "")
 	if err != nil {
 		t.Fatalf("create the tester: %v", err)
 	}
@@ -207,7 +207,7 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	}
 	st := outboxTreeStore(t, pool, roots...)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
-		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger()}
+		project: "legion", stateDir: t.TempDir(), notices: &outboxPublisher{}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return &podStopRig{pool: pool, st: st, sup: sup, runner: runner, rt: rt, logs: logs}
 }
 
@@ -254,7 +254,7 @@ func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 // sup's.
 func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 	return &outbox{pool: p.pool, records: record.NewStore(), supervisor: sup, trees: p.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // TestAPodStartsItsRolesOneLoadAtATime is the daemon's half of the check of the same name

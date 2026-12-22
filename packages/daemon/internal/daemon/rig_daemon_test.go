@@ -360,8 +360,8 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 // The scored pane needs it both to author commits and to validate the role identities it reads on push.
 type rigAppTokens struct{ *workflowTokenRecorder }
 
-func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
-	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner, []string{"legion"})
+func (t rigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := t.workflowTokenRecorder.Token(ctx, role, owner)
 	if err != nil {
 		return lease, err
 	}
@@ -560,7 +560,9 @@ func (r *rigDaemon) passSteps(from, to int) {
 }
 
 // passStep is one passing run of step by its fake claimant, and the wait for the issue to stand
-// in next. Each completion and review that names a commit names the world's head.
+// in next. Each completion and review that names a commit names the world's head. The reviewer's
+// step on a pull request GitHub has merged is the merged round (reviewMerged), since the daemon
+// takes no review of a merged pull request.
 func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	r.t.Helper()
 	switch step {
@@ -571,7 +573,11 @@ func (r *rigDaemon) passStep(step string, next phase.Phase) {
 	case "tester":
 		r.stepOn(claim.RoleTester, "test", testCompletion(r.world.head), next)
 	case "reviewer":
-		r.reviewOf(r.key, r.number, r.world.head, next)
+		if pull, _ := r.standIn.pullRequest(r.number); pull.merged {
+			r.reviewMerged(r.world.head, next)
+		} else {
+			r.reviewOf(r.key, r.number, r.world.head, next)
+		}
 	case "acceptance:owner":
 		r.signOffTo(next)
 	default:

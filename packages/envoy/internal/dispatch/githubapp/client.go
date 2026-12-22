@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-github/v93/github"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -90,9 +91,6 @@ const (
 	mediaTypeJSON = "application/vnd.github+json"
 	mediaTypeSHA  = "application/vnd.github.sha"
 )
-
-// commitSHA is the whole of Ref's answer: one full commit SHA, lowercase hex.
-var commitSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // RequestTimeout bounds one API call -- the request and reading its body -- unless the caller's
 // own context ends sooner, which always wins. GitHub terminates a request it has spent about
@@ -1049,12 +1047,23 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 		return nil, ErrNoAppKey
 	}
 	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
-		token, err := c.Token(ctx, installationID)
-		if err != nil {
-			return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
-		}
-		return listInstallationRepositories(ctx, c, token)
+		return c.ReadInstallationRepositoriesByID(ctx, installationID)
 	})
+}
+
+// ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
+// read past the repository cache and leaving that cache as it was. The merge-state reader resolves
+// a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
+// list taken before a repository was installed or renamed would resolve that trigger without it.
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
+	}
+	return listInstallationRepositories(ctx, c, token)
 }
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
@@ -1676,7 +1685,7 @@ func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[st
 // which passes through as a read error.
 // It asks for the SHA alone (`Accept: application/vnd.github.sha`), so the
 // commit's file list, which GitHub's JSON answer carries, never counts
-// against responseLimit. An answer that is not one 40-hex SHA is an error,
+// against responseLimit. An answer that is not one whole commit id (commitid.Valid) is an error,
 // never a SHA: a Dir read at it would answer an empty model.
 func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
@@ -1695,7 +1704,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
 	}
 	sha := strings.TrimSpace(string(body))
-	if !commitSHA.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		return "", fmt.Errorf("commit for %s/%s@%s: GitHub answered no commit SHA (%d bytes)", owner, repo, branch, len(body))
 	}
 	return sha, nil
@@ -1708,7 +1717,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 // `HEAD` or `refs/heads/main` would pass it and be stored as the branch, while the exact read
 // answers 404 for every one of them and for a prefix of a branch's name. 404 (no such branch,
 // or a repository GitHub cannot find or the installation cannot see), 409 (an empty repository)
-// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no 40-hex SHA, is ErrNoBranch
+// and 422 are ErrNoBranch. A 200 naming another ref, or carrying no whole commit id, is ErrNoBranch
 // too: GitHub's exact read never answers one, but the check does not trust that it cannot.
 func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) (string, error) {
 	if c == nil {
@@ -1737,7 +1746,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	if err := json.Unmarshal(body, &ref); err != nil {
 		return "", fmt.Errorf("decode branch %s of %s/%s: %w", branch, owner, repo, ShownErr(err))
 	}
-	if ref.Ref != "refs/heads/"+branch || !commitSHA.MatchString(ref.Object.SHA) {
+	if ref.Ref != "refs/heads/"+branch || !commitid.Valid(ref.Object.SHA) {
 		return "", noBranch
 	}
 	return ref.Object.SHA, nil
@@ -1830,13 +1839,15 @@ func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string)
 	return commit.Tree, err
 }
 
-// GitCommit is a commit's root tree and its parents, as GitHub's git data names them.
+// GitCommit is a commit's root tree, its parents and its committer date, as GitHub's git data
+// names them; CommittedAt is zero where GitHub answered no date, or one that is no RFC 3339 time.
 type GitCommit struct {
-	Tree    string
-	Parents []string
+	Tree        string
+	Parents     []string
+	CommittedAt time.Time
 }
 
-// GitCommit reads the root tree and the parents of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+// GitCommit reads the root tree, the parents and the committer date of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
 func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
 		return GitCommit{}, ErrNoAppKey
@@ -1853,16 +1864,21 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 		Parents []struct {
 			SHA string `json:"sha"`
 		} `json:"parents"`
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
 		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
 	}
-	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
+	if commit.SHA != sha || !commitid.Valid(commit.Tree.SHA) {
 		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
+	// A date that is no RFC 3339 time parses as the zero time, so the commit then has no date.
+	committed, _ := time.Parse(time.RFC3339, commit.Committer.Date)
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents)), CommittedAt: committed.UTC()}
 	for i, p := range commit.Parents {
-		if !commitSHA.MatchString(p.SHA) {
+		if !commitid.Valid(p.SHA) {
 			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)
 		}
 		answer.Parents[i] = p.SHA

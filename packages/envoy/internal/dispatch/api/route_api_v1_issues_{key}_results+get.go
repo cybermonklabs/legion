@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -68,7 +69,8 @@ var _ = declareRoute(routeDecl{
 		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +
-		"absent means the head has no run of that name. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
+		"absent means the head has no run of that name, or the run is ci-ok's (named ci-ok, or ci-ok (<why>)) and started at or after " + ciOKEvidenceEndText + " or carries no started_at: from then ci-ok proves no check, whatever its conclusion, since a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, and derives as any other run. " +
+		"read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
 		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
 		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
@@ -82,7 +84,7 @@ var _ = declareRoute(routeDecl{
 		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
 		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
 		"If the check's pull requests hold no head to read at all, ci answers no_result for no_head. Neither case reads a run at the named commit. " +
-		"A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
+		"A value that is not " + commitid.Words + ", is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
 		"\n\n" +
 		"dispatch results prints every result, including its observation. The --brief option can shorten " +
 		"readings that do not stand at a compared commit.\n\n" +

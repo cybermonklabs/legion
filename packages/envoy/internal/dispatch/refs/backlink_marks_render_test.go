@@ -123,10 +123,21 @@ func backlinkMarkNamesByRelation() map[string]backlinkMarkNames {
 // insert, old_rows for a delete and both for an update, and inserts at most one
 // issue_backlink_marks row: the issues and the node pairs the rows name, each sorted in byte order
 // and given once, none when the rows name nothing. It notifies dispatch_issue_backlink_marks only
-// when it inserted one. The migration's definition of each such function also carries
-// `set plan_cache_mode = force_generic_plan`, which pg_proc.proconfig holds and prosrc does not.
-// That setting lets each parameterized insert use a generic plan from its first execution and
-// reuse it until Postgres invalidates it, as after a schema or statistics change.
+// when it inserted one.
+//
+// A statement trigger fires for a statement that changed no row, and an upsert fires both the
+// insert and the update trigger, so most runs of the function have nothing to mark. Each branch
+// returns before its insert where the statement changed nothing the count reads: an insert or a
+// delete with no transition row, or an update whose old rows, over the counted columns, leave
+// nothing once its new rows are taken away (`except all`). That one direction is enough: an
+// update hands its trigger one old row and one new row for each row it changed, so the two sides
+// are the same size, and a multiset that leaves nothing once another of its size is taken away is
+// that other one, which is exactly when moved, below, is empty.
+//
+// The insert writes the relation's name as a literal, so neither the insert nor the test before it
+// reads a plpgsql variable, and plpgsql passes them no parameter. Postgres plans a statement with
+// no parameter as a generic plan on its first execution on a connection and reuses that plan
+// until it invalidates it, as after a schema or statistics change.
 //
 // An update's marked rows are the old and the new rows of each value of the counted columns whose
 // number of rows the update changed: the multiset difference, both ways, over those columns. A
@@ -154,13 +165,22 @@ func backlinkMarkFunction(relation backlinkMarkedRelation) string {
 			"                    union all select -1 as side, " + qualified("n", columns) + " from new_rows n) w) s\n" +
 			"        where s.moved <> 0)\n"
 	}
+	exit := func(none string) string {
+		return "    if not exists (" + none + ") then\n" +
+			"      return null;\n" +
+			"    end if;\n"
+	}
 	var b strings.Builder
 	b.WriteString("\nbegin\n")
 	b.WriteString("  if tg_op = 'INSERT' then\n")
+	b.WriteString(exit("select from new_rows"))
 	b.WriteString(backlinkMarkStatement(relation, "new_rows", "insert"))
 	b.WriteString("  elsif tg_op = 'UPDATE' then\n")
+	b.WriteString(exit("select " + qualified("o", relation.counted) + " from old_rows o\n" +
+		"        except all select " + qualified("n", relation.counted) + " from new_rows n"))
 	b.WriteString(moved + backlinkMarkStatement(relation, "moved", "update"))
 	b.WriteString("  else\n")
+	b.WriteString(exit("select from old_rows"))
 	b.WriteString(backlinkMarkStatement(relation, "old_rows", "delete"))
 	b.WriteString("  end if;\n")
 	b.WriteString("  if found then\n")
@@ -212,7 +232,7 @@ func backlinkMarkStatement(relation backlinkMarkedRelation, rows, op string) str
 			"                        where n.id is not null) p)"
 	}
 	return "    insert into public.issue_backlink_marks (relation, op, issues, nodes)\n" +
-		"    select tg_table_name, '" + op + "', m.issues, m.nodes\n" +
+		"    select '" + relation.name + "', '" + op + "', m.issues, m.nodes\n" +
 		"    from (select " + issues + " as issues,\n" +
 		"                 " + nodes + " as nodes) m\n" +
 		"    where pg_catalog.cardinality(m.issues) > 0 or pg_catalog.jsonb_array_length(m.nodes) > 0;\n"

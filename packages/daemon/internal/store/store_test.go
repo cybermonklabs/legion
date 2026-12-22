@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -36,8 +35,9 @@ import (
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
-// pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
+// to test: the store has no in-memory mode by design, so a test is skipped, and on GitHub Actions,
+// whose store_test starts its server, failed (testdb.ServerDSN). A pool a test opens on it keeps
+// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
@@ -45,12 +45,9 @@ import (
 // These tests use testdb directly: internal/testpg imports this package to migrate its
 // fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
 // lifecycle while TestMain supplies this package's migration callback.
-func testDSN(t *testing.T) string {
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.ServerDSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -851,6 +848,25 @@ func applyVersion(t *testing.T, store *Store, version int) {
 		t.Fatalf("apply %s: %v", all[at].Name, err)
 	}
 }
+
+// claimStartObligationVersion is the version of 20261217084906_claim_start_obligation, which adds
+// claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
+// that reads or writes a claim through the store applies it first (applyVersion).
+const claimStartObligationVersion = 20261217084906
+
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
+
+// coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
+// plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
+// name it, so a fixture below it that reads through record applies it first (applyVersion).
+const coreAgentWaitVersion = 20261217084907
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below

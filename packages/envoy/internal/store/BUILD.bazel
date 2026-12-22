@@ -94,11 +94,15 @@ go_test(
         "topic_matcher_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/github-ci-follow.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":store"],
     race = "on",  # keep
+    # resources:memory: its processes held 1,107 MB at once (run 50601219288's test-arm64 (12),
+    # its leg's `ci-leg: machine` line at 08:32:15Z), with a tenth more (INFRA-6469).
+    tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

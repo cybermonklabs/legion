@@ -3,7 +3,7 @@
 -- of its oldest raw mark it has not taken, in the shared inbox or in its own queue, and its oldest
 -- issue mark, and 0 when it owes none. It reads no other definition's rows of the queue or of the
 -- issue marks: it reads the definition's own through issue_backlink_oldest_owed_at (migration
--- 20261219120000), which sets enable_seqscan = off for its call alone.
+-- 20261221090000), which sets enable_seqscan = off for its call alone.
 -- refs/backlink_report.go embeds it and runs it in the report's own snapshot and at the same time
 -- as its own computation of that age, with which it shares no code, and records both ages in one
 -- row of issue_backlink_count_reports, so a row whose two ages differ shows that one of them is

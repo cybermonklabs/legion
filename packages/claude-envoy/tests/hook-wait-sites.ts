@@ -689,7 +689,7 @@ export async function waitSites(
   // time can be spent before the spawn.
   const deadlineMs = Math.max(1, Math.floor(untilTheGuard(rowLimitMs)))
   const started = performance.now()
-  const scan = Bun.spawn(["bun", import.meta.path], {
+  const scan = Bun.spawn([process.execPath, import.meta.path], {
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE },
     stdin: new TextEncoder().encode(JSON.stringify({ modules, root, tsconfig, maxBoundMs })),
     stdout: "pipe",

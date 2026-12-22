@@ -207,9 +207,9 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 			t.Fatalf("alice's constraint answers visibility %q, want author", constraint.Visibility)
 		}
 		// The key the worker stores the constraint's author's part under: the author part's kind and
-		// the stored side of the author rule over the constraint's own made_by (graphstore.AuthorSQL).
+		// the stored side of the author rule over the constraint's own made_by (graphstore.AuthorKeySQL).
 		var author string
-		if err := raw.Pool.QueryRow(ctx, `select '`+refstest.BacklinkAuthorPart+`' || (`+graphstore.AuthorSQL("made_by")+`)::text from graph_nodes where kind = $1 and id = $2`,
+		if err := raw.Pool.QueryRow(ctx, `select '`+refstest.BacklinkAuthorPart+`' || (`+graphstore.AuthorKeySQL("made_by")+`)::text from graph_nodes where kind = $1 and id = $2`,
 			graphstore.KindConstraint, constraint.ID).Scan(&author); err != nil {
 			t.Fatalf("read the author key of alice's constraint %s: %v", constraint.ID, err)
 		}

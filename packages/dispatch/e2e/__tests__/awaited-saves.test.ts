@@ -215,7 +215,7 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
       countChanging: false,
       reason: "Delivering a message to a session writes deliveries, not any counted relation.",
     },
-  "features/conversation/ConversationTab.tsx#ConversationTab|request|PUT /api/v1/me/issues/{key}/state|last_read_seq":
+  "features/conversation/ConversationTab.tsx#<top-level>|request|PUT /api/v1/me/issues/{key}/state|last_read_seq":
     {
       countChanging: false,
       reason:
@@ -533,6 +533,10 @@ const WRITE_SITE_INVENTORY: Readonly<Record<string, ClassifiedWriteSite>> = {
   "features/writes/useKeyedWrite.ts#useSubjectWrites|request|builder:writes.requestOf|<dynamic>": {
     countChanging: false,
     reason: "Looks up a kept request to draw pending or refused state; it sends no request.",
+  },
+  "features/ask-body/decline-write.ts#noteOf|request|builder:writes.requestOf|<dynamic>": {
+    countChanging: false,
+    reason: "Reads a kept decline's note to draw its refused or out state; it sends no request.",
   },
   "features/conversation/held-sends.ts#<top-level>|api.send|<WriteRequest>|<none>": {
     countChanging: false,

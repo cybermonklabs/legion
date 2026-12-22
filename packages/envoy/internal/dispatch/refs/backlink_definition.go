@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/fold"
 )
@@ -38,7 +37,7 @@ import (
 //     read finds its reader's part through the same rule, so a changed rule is counted again rather
 //     than trusted.
 //   - The catalog's part: issue_backlink_count_fingerprint_of (migration
-//     20261219120000_issue_backlink_counts) over the build's own three lists, as the catalog reads
+//     20261221090000_issue_backlink_counts) over the build's own three lists, as the catalog reads
 //     it: each listed relation's kind and listed columns, each listed view's columns and query,
 //     each listed function's definition, and the text of every issue_backlink_mark_* trigger and
 //     of the function it runs.
@@ -109,15 +108,16 @@ var backlinkCountDefinitions = map[string]string{
 // backlinkCredentialFiles is every file the code that turns a reader into the credential the
 // count binds ($3, VisibilityArg) runs in, by its path in packages/envoy, with its text as the
 // build embeds it, each by a //go:embed of its own package: the author rule (provedAuthor,
-// ActingCredential), the canonical login it names a person by (model.CanonicalLogin) and the fold
-// that login takes (fold.Login, fold.ASCII). TestTheCredentialRuleFilesHoldEveryFunctionItCalls
-// walks every call from ActingCredential on and fails on one that reaches a function declared in
-// a file this does not name.
+// ActingCredential), the canonical login it names a person by (model.CanonicalLogin,
+// canonicalLoginFile) and the fold that login takes (fold.Login, fold.ASCII).
+// TestTheCredentialRuleFilesHoldEveryFunctionItCalls walks every call from ActingCredential on and
+// fails on one that reaches a function declared in a file this does not name.
 func backlinkCredentialFiles() map[string]string {
+	loginPath, loginText := canonicalLoginFile()
 	return map[string]string{
-		"internal/dispatch/graphstore/author.go":     graphstore.AuthorSource(),
-		"internal/dispatch/model/canonical_login.go": model.CanonicalLoginSource(),
-		"internal/fold/fold.go":                      fold.Source(),
+		"internal/dispatch/graphstore/author.go": graphstore.AuthorSource(),
+		loginPath:                                loginText,
+		"internal/fold/fold.go":                  fold.Source(),
 	}
 }
 
@@ -130,37 +130,6 @@ func backlinkCredentialRule(files map[string]string) string {
 		hash.Write([]byte(files[name]))
 	}
 	return hex.EncodeToString(hash.Sum(nil))
-}
-
-// backlinkCredentialActors is one actor of each branch of graphstore's author rule, in the order
-// provedAuthor takes them: a person, whose login the rule canonicalizes; a session or a personal
-// token that carries its owner; a session the broker proved and nobody owns; a session a body
-// named beside the workload a service-account token proved; a session a body named and nothing
-// proved; and no credential at all.
-var backlinkCredentialActors = map[string]model.Actor{
-	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
-	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
-	"proved-unowned-session": {Kind: "session", ID: "session-proved", Proven: true},
-	"workload":               {Kind: "session", ID: "session-named", Service: new("system:serviceaccount:acme:worker")},
-	"proves-nobody":          {Kind: "session", ID: "session-named"},
-	"no-credential":          {},
-}
-
-// backlinkCredentials is the credential VisibilityArg binds for each of backlinkCredentialActors,
-// as its JSON text, and null for one that binds none.
-func backlinkCredentials() map[string]any {
-	credentials := make(map[string]any, len(backlinkCredentialActors))
-	for name, actor := range backlinkCredentialActors {
-		switch credential := VisibilityArg(actor).(type) {
-		case nil:
-			credentials[name] = nil
-		case []byte:
-			credentials[name] = string(credential)
-		default:
-			credentials[name] = fmt.Sprint(credential)
-		}
-	}
-	return credentials
 }
 
 // backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):
@@ -420,10 +389,12 @@ func (b *backlinkBroadcast) signal() {
 // serves (Refresh) and again whenever the catalog its build reads moves (RunBacklinkIdentity).
 // It holds none while the catalog holds a listed view's or function's definition this build's
 // migrations did not make, and none before its first registration. It also carries the wakes of
-// the process's mark loop and fill: each registration of a definition the process did not hold
-// wakes both (Refresh), and each count's commit wakes a mark loop whose last pass skipped an issue
-// another worker's claim held (CountCommitted, and the end of a round of the fill that counted an
-// issue) and every pass of the fill that found no free slot (CountCommitted).
+// the process's mark loop, fill and sweep: each registration of a definition the process did not
+// hold wakes the mark loop and the fill (Refresh), each count's commit wakes a mark loop whose
+// last pass skipped an issue another worker's claim held (CountCommitted, and the end of a round
+// of the fill that counted an issue) and every pass of the fill that found no free slot
+// (CountCommitted), and each round of the fill that finds the fill ended wakes a sweep loop whose
+// last attempt the unended fill held (RunBacklinkFill).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -439,10 +410,11 @@ type BacklinkIdentity struct {
 	// marksRegistered and fillRegistered are the mark loop's (RunBacklinkMarks) and the fill's
 	// (RunBacklinkFill) wakes at each registration of a definition the process did not hold, and
 	// released the mark loop's at each commit that let go of a claim its last pass may have
-	// skipped. fillReleased is the fill's passes' at each count's commit, which may have freed a
-	// slot: up to N of them wait on it at once.
-	marksRegistered, fillRegistered, released backlinkWake
-	fillReleased                              *backlinkBroadcast
+	// skipped. filled is the sweep loop's (RunBacklinkSweep) at each round of the fill that finds
+	// the fill ended. fillReleased is the fill's passes' at each count's commit, which may have
+	// freed a slot: up to N of them wait on it at once.
+	marksRegistered, fillRegistered, released, filled backlinkWake
+	fillReleased                                      *backlinkBroadcast
 }
 
 // NewBacklinkIdentity is this build's identity in the process named process (docs.Service.ProcessID)
@@ -455,7 +427,7 @@ func NewBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger)
 func newBacklinkIdentity(pool BacklinkPool, process string, logger *slog.Logger, build *backlinkBuild) *BacklinkIdentity {
 	return &BacklinkIdentity{pool: pool, process: process, log: logger, build: build, logged: map[string]string{},
 		marksRegistered: newBacklinkWake(), fillRegistered: newBacklinkWake(), released: newBacklinkWake(),
-		fillReleased: newBacklinkBroadcast()}
+		filled: newBacklinkWake(), fillReleased: newBacklinkBroadcast()}
 }
 
 func (i *BacklinkIdentity) logger() *slog.Logger {

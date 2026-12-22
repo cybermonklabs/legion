@@ -1490,7 +1490,7 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks
 // form (docs.AskedText.Kept), which a reader that reads asks reads with the kept attributes taken
 // off. It is what the /api/v1 text routes answer and what include=text adds to a /api/v2 artifact
 // row, with the blocks where include names blocks too, and what a list reads for its page's
-// documents at once (documentTexts); include=blocks alone reads documentBlocks instead
+// documents at once (documentTexts); include=blocks alone reads documentBlockLists instead
 // (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
 // tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
 // were not computed over; nil blocks for a read that asked for none, which pays for none of that
@@ -1610,38 +1610,25 @@ func (s *server) documentTexts(ctx context.Context, artifactIDs []string, withBl
 // names at its index as the document service served it (docs.TextsWithAsks): its blocks described
 // where withBlocks (describeBlocksFrom), and the version versionOfText names beside its kept
 // markdown. One batch sends every statement, each document's in the order documentText sends
-// them - its block references (blockReferencesStatement) and its blocks' embedding states
-// (refs.QueueBlockEmbeddingStates), then its version (versionOfTextStatement) - so the batch ends
-// at the first that fails, with the error documentText answers for that statement. The batch is
-// sent in a repeatable-read read-only transaction of the shared pool, so its reads share one
-// snapshot and Postgres refuses any write in it. A rollback ends that transaction, never a commit:
-// under a keyed request a commit of a transaction of the shared pool first takes the request's
-// commit step (store.WithBeforeCommit), which writes, while a rollback takes no step, and a
-// read-only transaction has nothing to commit. A batch refused before any statement answers (no
-// connection, a BEGIN that fails, a statement it cannot prepare) answers that refusal as it is, as
-// every other batch of this package does.
+// them - its block references and its blocks' embedding states (blockDescription.queue), then its
+// version (versionOfTextStatement) - so the batch ends at the first that fails, with the error
+// documentText answers for that statement. sendReadBatch sends it.
 func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts []docs.AskedText, withBlocks bool) ([]artifactText, error) {
 	if len(texts) == 0 {
 		return nil, nil
 	}
-	// textRead is what the batch reads of one document: its block references and its blocks'
-	// embedding states where withBlocks, and the version named beside its text.
+	// textRead is what the batch reads of one document: what describes its blocks where
+	// withBlocks, and the version named beside its text.
 	type textRead struct {
-		references map[string]model.BlockReferences
-		embedding  map[string]string
-		version    *int
-		unsettled  bool
+		blockDescription
+		version   *int
+		unsettled bool
 	}
 	reads := make([]textRead, len(texts))
 	batch := &pgx.Batch{}
 	for index, artifactID := range artifactIDs {
 		if withBlocks {
-			batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
-				var err error
-				reads[index].references, err = scanBlockReferences(rows)
-				return err
-			})
-			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
+			reads[index].queue(batch, artifactID)
 		}
 		// kept for one release: stored-ask-state
 		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
@@ -1650,12 +1637,7 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.sendReadBatch(ctx, batch); err != nil {
 		return nil, err
 	}
 	answers := make([]artifactText, len(texts))
@@ -1669,6 +1651,22 @@ func (s *server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		answers[index] = answeredText(text, blocks, read.version, read.unsettled)
 	}
 	return answers, nil
+}
+
+// sendReadBatch sends batch, a batch of reads, in a repeatable-read read-only transaction of the
+// shared pool, so its reads share one snapshot and Postgres refuses any write in it. A rollback
+// ends that transaction, never a commit: under a keyed request a commit of a transaction of the
+// shared pool first takes the request's commit step (store.WithBeforeCommit), which writes, while a
+// rollback takes no step, and a read-only transaction has nothing to commit. A batch refused before
+// any statement answers (no connection, a BEGIN that fails, a statement it cannot prepare) answers
+// that refusal as it is, as every other batch of this package does.
+func (s *server) sendReadBatch(ctx context.Context, batch *pgx.Batch) error {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // documentDeleteCount is how many times the document artifactID has been deleted
@@ -1722,7 +1720,7 @@ func (s *server) getArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 }
 
 // documentBlocks is a document's blocks as GET /api/v1/artifacts/{id}/blocks reports them and as
-// the /api/v2 artifact reads carry them for include=blocks without text (artifactRowsV2), each
+// the /api/v2 artifact reads carry them for include=blocks without text (documentBlockLists), each
 // described (describeBlocks), for a read that wants the blocks without the markdown. A document
 // with no stored state answers nil.
 func (s *server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
@@ -1734,6 +1732,49 @@ func (s *server) documentBlocks(ctx context.Context, artifactID string) ([]model
 		return nil, err
 	}
 	return blocks, nil
+}
+
+// documentBlockLists is documentBlocks of each document artifactIDs names, in their order, as
+// artifactRowsV2 reads a page's documents for include=blocks without text. Three of the reads a
+// document's blocks make are sent for all of the documents at once rather than one document after
+// another: the document service reads in one batch the stamp of each document that no
+// transaction's fork and no room of this process holds (docs.BlocksOfEach), and one batch sends
+// each document's block references and its blocks' embedding states, by the statements
+// describeBlocks sends (blockDescription.queue), so each answer is documentBlocks'. The document
+// service's other reads stay one document after another: a room-held document's stored head, and
+// the history load of a document the read cache does not hold at its stamp. Its error is the one
+// documentBlocks meets first, reading the documents in turn. One document, the row of
+// GET /api/v2/artifacts/{id}, is read by documentBlocks itself: its three statements take three
+// round trips, where each of the two batches, in a transaction of its own, takes three.
+func (s *server) documentBlockLists(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
+	if len(artifactIDs) == 1 {
+		blocks, err := s.documentBlocks(ctx, artifactIDs[0])
+		if err != nil {
+			return nil, err
+		}
+		return [][]model.ArtifactBlock{blocks}, nil
+	}
+	// lists holds the blocks of the documents before the first whose read failed, if one did:
+	// documentBlocks describes their blocks before it reads that document, so a failure of theirs
+	// is the error it meets first.
+	lists, readErr := s.deps.Docs.BlocksOfEach(ctx, artifactIDs)
+	if len(lists) > 0 {
+		descriptions := make([]blockDescription, len(lists))
+		batch := &pgx.Batch{}
+		for index := range lists {
+			descriptions[index].queue(batch, artifactIDs[index])
+		}
+		if err := s.sendReadBatch(ctx, batch); err != nil {
+			return nil, err
+		}
+		for index, blocks := range lists {
+			describeBlocksFrom(blocks, descriptions[index].references, descriptions[index].embedding)
+		}
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	return lists, nil
 }
 
 // describeBlocks writes onto each block what the document's rows say about it, which its
@@ -1769,6 +1810,25 @@ func describeBlocksFrom(blocks []model.ArtifactBlock, references map[string]mode
 		blocks[index].References = counts
 		blocks[index].Embedding = blockEmbedding(embedding, blocks[index].ID)
 	}
+}
+
+// blockDescription is what describeBlocks reads of one document to write onto its blocks
+// (describeBlocksFrom): the comments and asks anchored to each (blockReferencesStatement) and where
+// meaning search stands on each (refs.QueueBlockEmbeddingStates).
+type blockDescription struct {
+	references map[string]model.BlockReferences
+	embedding  map[string]string
+}
+
+// queue queues in batch the two statements describeBlocks sends for the document artifactID, in
+// its order, which write what they read into description once the batch's results close.
+func (description *blockDescription) queue(batch *pgx.Batch, artifactID string) {
+	batch.Queue(blockReferencesStatement, artifactID).Query(func(rows pgx.Rows) error {
+		var err error
+		description.references, err = scanBlockReferences(rows)
+		return err
+	})
+	refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &description.embedding)
 }
 
 func (s *server) getArtifactBlockPath(w http.ResponseWriter, r *http.Request) {
@@ -2991,14 +3051,17 @@ func isArtifactNotFound(err error) bool {
 
 // issueDocumentReferencesSQL lists the documents of the issue $1, and projectDocumentReferencesSQL
 // those of the project $1 that no issue owns, oldest first (loadDocumentReferences). Each is named
-// so the static guards read its text where it is sent.
+// so the static guards read its text where it is sent. projectDocumentReferencesSQL names
+// `session_id is null`, which artifacts_one_owner makes true of every artifact with a project, so
+// that the planner proves the predicate of artifacts_project_documents (0091) from the statement's
+// own terms and reads the project's documents through it.
 const (
 	issueDocumentReferencesSQL = `
 		select ` + docs.ArtifactColumns + `
 		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	projectDocumentReferencesSQL = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
+			from artifacts` + docs.ArtifactDeletionJoin + ` where project_key = $1 and issue_key is null and session_id is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 )
 
 // loadDocumentReferences lists the documents of target, an issue or a project, in the order
@@ -3255,9 +3318,9 @@ func scanArtifactOrNotFound(row pgx.Row, extra ...any) (model.Artifact, error) {
 // The id is a whole one: the prefix layer resolved a short one into the path before the handler
 // saw it (resolveIDPrefixes), and parseArtifactID answers the same 404 as a row that is not
 // there for anything that is no uuid. It answers that 404 too, reading nothing, for the document
-// ctx marks as one its request's caller does not read (hidesDocument): every read of a document by
-// the id a route's path names starts here, which is how the hidden-document rule holds the
-// handler's answers (withinSeenDocument).
+// ctx marks as one its request's caller does not read (hidesID): every read of a document by the
+// id a route's path names starts here, which is how the hidden-document rule holds the handler's
+// answers (withinSeenDocument).
 func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artifact, error) {
 	return loadArtifactRowByIDWith(ctx, q, id, "")
 }
@@ -3271,7 +3334,7 @@ func loadArtifactRowByIDWith(ctx context.Context, q queryer, id, columns string,
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	if hidesDocument(ctx, parsed) {
+	if hidesID(ctx, parsed) {
 		return model.Artifact{}, artifactNotFound()
 	}
 	if columns != "" {

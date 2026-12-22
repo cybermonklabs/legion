@@ -43,7 +43,7 @@ func TestTheProjectRollbackGuardIsRefusedByTheMergeBaseAndIgnoredHere(t *testing
 	}
 
 	loader := policytest.Loader(rollbackGuardStore())
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	set, err := loader.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)

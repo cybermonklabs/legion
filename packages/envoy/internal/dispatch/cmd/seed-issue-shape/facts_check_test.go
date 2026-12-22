@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -360,6 +361,10 @@ func checkTheFacts(t *testing.T, handler http.Handler, database *store.Store) {
 			issue.DesignGates},
 		{"pull_request", issue.PullRequest != nil && issue.PullRequest.State == "merged", issue.PullRequest},
 		{"progress.tasks", issue.Progress.Tasks != nil && *issue.Progress.Tasks == model.ProgressCount{Done: 2, Total: 5}, issue.Progress.Tasks},
+		// The boot's recount takes every count without its stamp again, from the seeded document,
+		// which holds no task item; a seeded count it would take is not production's.
+		{"no task count the boot would count again", lookup(`select count(*)::text from issues i where i.tasks_total is not null and `+docs.TaskProgressDrift) == "0",
+			lookup(`select coalesce(string_agg(i.key, ' ' order by i.key), '') from issues i where i.tasks_total is not null and ` + docs.TaskProgressDrift)},
 		{"advances, one of its own that its ancestors advance too", ownAdvances == 1 && inherited == 0, issue.Advances},
 		{"components", issue.Components.Mode == "explicit" && len(issue.Components.IDs) == 2 && len(issue.Components.Unknown) == 1 &&
 			issue.Components.Reason == nil && issue.Components.InheritedFrom != nil && *issue.Components.InheritedFrom == nearest,

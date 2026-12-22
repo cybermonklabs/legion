@@ -308,7 +308,7 @@ export type ParserBuilt = z.infer<typeof ParserBuilt>;
  * cannot read (`unreadable-parent`); a `steps` word outside the grammar of `ParseSteps`
  * (`malformed-steps`); and task blocks whose parents make a cycle, `Places`
  * (`parent-cycle`). */
-export const PLAN_REFUSAL_CAUSES = [
+const PLAN_REFUSAL_CAUSES = [
   "no-id",
   "id-on-two-blocks",
   "task-id-form",
@@ -694,13 +694,13 @@ export const PlanCheckAnswer = PlanAnswer.refine(
 
 /** A line of the stand-in's request log, the run's record of what reached the daemon: one for each
  * request that reached it, whatever the route answered, so a refused request is logged too.
- * `grantId`, `sessionId`, `handoffId` and `handoffVersion` are copied from the request's body where
- * it holds them, so a completion's line carries the record it named; `mintedGrantId` is the grant a
- * grant request minted. `body` is what the line keeps of the request's body: the whole parsed body
- * of an owner's route (a sign-off, a move back, a task stop, a release, a gate's or a plan's
- * registration), and an activity report's activity, with no claim token, session id or secret. A
- * successful owner-cases registration's `dispatchWrites` is the replay's complete write-line count
- * before its answer, not a count from a later poll. */
+ * `grantId` and `sessionId` are copied from the request's body where it holds them; `report` is a
+ * completion's handoff report, the text the real daemon writes as the handoff record;
+ * `mintedGrantId` is the grant a grant request minted. `body` is what the line keeps of the
+ * request's body: the whole parsed body of an owner's route (a sign-off, a move back, a task stop,
+ * a release, a gate's or a plan's registration), and an activity report's activity, with no claim
+ * token, session id or secret. A successful owner-cases registration's `dispatchWrites` is the
+ * replay's complete write-line count before its answer, not a count from a later poll. */
 export const StandinLogLine = z.strictObject({
   at: instant,
   path: absolutePath,
@@ -708,8 +708,7 @@ export const StandinLogLine = z.strictObject({
   grantId: z.string().optional(),
   sessionId: z.string().optional(),
   mintedGrantId: z.string().optional(),
-  handoffId: z.string().optional(),
-  handoffVersion: z.number().optional(),
+  report: z.string().optional(),
   dispatchWrites: z.number().int().nonnegative().optional(),
   body: jsonObject.optional(),
 });
@@ -1107,6 +1106,9 @@ export const RigDaemonRequest = z.strictObject({
   caseRepository: absolutePath.optional(),
   dispatchUrl: z.string(),
   dispatchTokenFile: z.string(),
+  // The run's secrets broker (rig.sh's e2e/fake-broker.ts): the label daemon trades its machine
+  // identity there for its own Dispatch token, which the run's Dispatch reads back there.
+  brokerUrl: z.string(),
   envoyUrl: z.string(),
   // The run's Envoy bearer file. The run's listener takes no request without it: the label daemon
   // publishes its notices with it, and the real pane's Envoy plugin reads it as ENVOY_TOKEN_FILE.

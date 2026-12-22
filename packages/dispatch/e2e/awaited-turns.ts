@@ -54,9 +54,9 @@ export interface Turns {
   readonly abort: (error: unknown) => void;
 }
 
-/** How long a case in turns may take: every run of the schedule, both sides', which can take 30
- *  minutes, with room to spare. */
-export const TURNS_TEST_TIMEOUT_MS = 60 * 60_000;
+/** How long a case in turns may take: every run of the schedule, both sides', which takes more
+ *  than an hour where a case runs up to 100 paired timed turns, with room to spare. */
+export const TURNS_TEST_TIMEOUT_MS = 120 * 60_000;
 
 /** How long one wait lasts before it fails: no wait outlasts the whole schedule, and a wait fails
  *  within the case's own timeout (`TURNS_TEST_TIMEOUT_MS`), so its message names what it read. */

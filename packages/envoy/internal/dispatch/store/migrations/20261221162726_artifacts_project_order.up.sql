@@ -1,0 +1,30 @@
+-- pgmigrate:non-transactional
+-- 20261221162726_artifacts_project_order.up.sql
+--
+-- The index behind a page of one project's artifacts, its own and its issues' but the issues'
+-- specs, oldest first (GET /api/v2/projects/{key}/artifacts, api's answerArtifactList), and
+-- behind the count of them that the page answers beside it. Both statements name
+-- `project_key = $1 and not is_primary`, so the planner proves the predicate for either, under
+-- the generic plan a cached statement settles on as well, and the key leads with project_key.
+--
+-- The page orders by `created_at, id`, and an ORDER BY name that is also an output column's name
+-- sorts by that column: the page selects `id::text` first (docs.ArtifactColumns), so it sorts by
+-- the id's text, not the uuid. The key's last terms are the page's own order, created_at and
+-- (id::text), so the page reads the project's entries in order and stops at its limit, sorting
+-- nothing; a key of the uuid would leave every run of rows created at one instant to a sort. The
+-- count's anti-joins read artifacts.id, which `include (id)` holds, so the count reads the
+-- project's entries alone, and no row of the table on a heap page the visibility map marks
+-- all-visible.
+-- artifacts_project_documents (0091) holds only the documents no issue holds, so it serves no read
+-- of a list that holds the issues' documents too; without this index both statements read every
+-- row of artifacts, whatever the project, and the page sorted every row of its project.
+--
+-- It is built `concurrently`, outside the runner's transaction, because artifacts takes a row for
+-- every document, file and image written: a plain build holds SHARE on it for one read of the
+-- table, which blocks each of those writes until it ends. A concurrent build takes SHARE UPDATE
+-- EXCLUSIVE, which no ordinary read or write waits on, at the cost of two passes over the table
+-- and a wait for the transactions already open. A failed build leaves an INVALID index of this
+-- name on artifacts, which the runner drops with DROP INDEX CONCURRENTLY and builds again on its
+-- next attempt or boot.
+create index concurrently if not exists artifacts_project_order
+    on artifacts (project_key, created_at, (id::text)) include (id) where not is_primary;

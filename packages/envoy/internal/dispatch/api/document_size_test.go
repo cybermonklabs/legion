@@ -55,6 +55,13 @@ func (w *renderWatch) Blocks(ctx context.Context, artifactID string) ([]model.Ar
 	return w.API.Blocks(ctx, artifactID)
 }
 
+func (w *renderWatch) BlocksOfEach(ctx context.Context, artifactIDs []string) ([][]model.ArtifactBlock, error) {
+	for _, artifactID := range artifactIDs {
+		w.record("BlocksOfEach", artifactID)
+	}
+	return w.API.BlocksOfEach(ctx, artifactIDs)
+}
+
 func (w *renderWatch) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
 	w.record("TextWithBlocks", artifactID)
 	return w.API.TextWithBlocks(ctx, artifactID)

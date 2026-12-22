@@ -338,7 +338,7 @@ const CATALOG_DIFFERENCE_SQL = fileURLToPath(
 /** What the head's catalog adds or changes over the base's (`backlink-count-catalog-difference.sql`):
  *  the count's triggers, the distinct functions they run, whose `total_time` is the mark functions'
  *  time, what those call at any depth, and each failure. */
-export interface CatalogDifference {
+interface CatalogDifference {
   readonly triggers: readonly {
     readonly relation: string;
     readonly name: string;
@@ -361,7 +361,7 @@ let difference: Promise<CatalogDifference> | undefined;
 /** The catalog difference of this run's database over the base's listing, read once per process
  *  and printed once as its record. It rejects, naming them, where the difference fails, an empty
  *  difference among the failures, so no read of the mark functions times nothing. */
-export function catalogDifference(): Promise<CatalogDifference> {
+function catalogDifference(): Promise<CatalogDifference> {
   difference ??= (async () => {
     const listing = process.env.DISPATCH_E2E_BASE_CATALOG;
     if (listing === undefined || listing === "") {

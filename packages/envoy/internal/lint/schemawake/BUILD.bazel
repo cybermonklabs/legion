@@ -14,10 +14,19 @@ go_library(
 
 go_analysis_test(
     name = "schemawake_test",
-    srcs = ["schemawake_test.go"],
-    data = glob(["testdata/**"]),
+    srcs = [
+        "packages_test.go",
+        "schemawake_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The census test stats each module file or package directory the analyzer's data names:
+        # the go_files of each package that holds one (internal/lint/internal/linttest).
+        "//packages/envoy/cmd/dispatch:go_files",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes:go_files",  # keep
+    ],
+    embed = [":schemawake"],
     deps = [
-        ":schemawake",
+        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

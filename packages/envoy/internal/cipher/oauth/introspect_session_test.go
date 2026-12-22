@@ -9,9 +9,14 @@ import (
 	"authelia.com/provider/oauth2"
 	"authelia.com/provider/oauth2/compose"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
+
+// sessionTestReader is the reader this file's test reads a token back as. The library's check
+// below answers a session that records no binding, so any reader reads it.
+var sessionTestReader = identity.Account{Kind: "kubernetes", Address: "system:serviceaccount:example-ns:example-reader"}
 
 // checkedIntrospection supplies the library's successful token check with a session shape the
 // database hydrator normally repairs. The provider's HMAC check still verifies a real token.
@@ -44,7 +49,7 @@ func TestAnActiveAnswerWithoutAReadableSessionHasZeroValidity(t *testing.T) {
 			request.Client = &oauth2.DefaultClient{ID: oauthwire.ExchangeClientID}
 			request.GrantedScope = oauth2.Arguments{"example"}
 			provider := &Provider{strategy: strategy, oauth: checkedIntrospection{request: request}}
-			answer, err := provider.Introspect(t.Context(), token)
+			answer, err := provider.IntrospectAs(t.Context(), token, sessionTestReader)
 			want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Scope: "example", ValidFor: new(int64(0))}
 			if err != nil || !reflect.DeepEqual(answer, want) {
 				t.Fatalf("a successful library check with %s = %+v, %v, want %+v: no readable expiry can authorize a duration", row.name, answer, err, want)

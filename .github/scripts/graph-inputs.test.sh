@@ -3,9 +3,9 @@
 # checkout holds what the cases read: an ExecutedByCI file (a workflow, a script, a test file and a
 # data file), a file in each directory a step reads whole, the three pins, a shell pin (.omp-pin)
 # that the executed script names, REPO.bazel, go.work and bazel-diff's answer for its go line, and
-# what runs the tests the full route leaves out, beside copies of the checker, the modules it
-# imports and a stand-in bazel/tree-aggregates.sh. The stand-in Bazel answers the one query the
-# checker asks, of every rule (//...), with a graph run writes from the case's
+# what runs the tests the full route leaves out, beside copies of the checker and the modules it
+# imports. The stand-in Bazel answers the one query the checker asks, of every rule (//...), with a
+# graph run writes from the case's
 # directory: a test that holds .bazelversion and every file a step or a pin case reads but those
 # its `unread` file lists; each Bun test target its `bun` file lists, holding .bun-version and
 # .bazelversion; the two readers of whole directories, holding the files its `sources` file lists
@@ -33,14 +33,14 @@
 #   shell pin unread      a pin the executed script names that no test target holds fails, naming
 #                         the pin; a tracked pin no executed file names is not asked of the tests;
 #   answer lost a test    bazel-diff's go.work answer that no longer names its expected test fails;
-#   aggregate incomplete  bazel/tree-aggregates.sh --check failing fails, naming its writer;
-#   placed                each test the full route leaves out, beside what runs it, passes;
+#   placed                each test the full route leaves out, beside what runs it, and a test
+#                         tagged ci-excluded with the inners only it holds, passes;
 #   unplaced              each planted test no CI unit runs fails, named with why, and only that
 #                         case fails;
 #   held image            an image that a built image holds in its data passes, and fails once that
 #                         image holds it no more;
 #   query fails           a failed query, asked once, fails each case that reads the graph, naming
-#                         the query and Bazel's error; the two cases that read no graph still pass,
+#                         the query and Bazel's error; the case that reads no graph still passes,
 #                         and bazel-diff's go.work answer that lost its test still fails;
 #   query fails after     a query that prints a whole graph that passes and then fails fails each
 #     its answer          case that reads the graph, naming Bazel's error;
@@ -69,11 +69,7 @@ make_tree() {
     "$tree/scripts" "$tree/.dispatch/architecture" "$tree/pkg"
   cp "$script_dir/graph_inputs.py" "$tree/.github/scripts/"
   cp "$script_dir/ci-targets/targets.py" "$tree/.github/scripts/ci-targets/"
-  cp "$repo_root/bazel/bazel_patterns.py" "$repo_root/bazel/tree_aggregates.py" "$tree/bazel/"
-  # The stand-in bazel/tree-aggregates.sh: fails where its case's directory holds aggregates-fail.
-  printf '#!/usr/bin/env bash\n[ ! -e "$STUB_DIR/aggregates-fail" ] || { echo "the stand-in aggregates lack a package" >&2; exit 1; }\n' \
-    > "$tree/bazel/tree-aggregates.sh"
-  chmod +x "$tree/bazel/tree-aggregates.sh"
+  cp "$repo_root/bazel/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/.github/scripts/BUILD.bazel" "$tree/pkg/BUILD.bazel"
   echo 'on: push' > "$tree/.github/workflows/ci.yaml"
   cat > "$tree/.github/scripts/ci-leg.sh" <<'SH'
@@ -179,6 +175,11 @@ placement_rules() {
     "$(list_attr tags '"manual","ci-service-inner"'),$(one_attr test //pkg:t_test_run)"
   pinned_test //pkg:t_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
   pinned_test //pkg:t_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
+  # A test whose server no CI configuration starts: by hand only, with the inners only it holds.
+  pinned_test //pkg:e_test service_test '"//pkg:e_test_run","//pkg:e_test_inner"' \
+    "$(list_attr tags '"ci-excluded","manual"'),$(one_attr test //pkg:e_test_run),$(list_attr data '"//pkg:e_test_inner"')"
+  pinned_test //pkg:e_test_run sh_test '' "$(list_attr tags '"manual","ci-service-inner"')"
+  pinned_test //pkg:e_test_inner go_test '' "$(list_attr tags '"ci-inner","manual"')"
   graph_rule //pkg:rig rig_binaries '["//pkg:rig_binary"]' \
     '{"name":"binaries","labelKeyedStringDictValue":[{"key":"//pkg:rig_binary","value":"rig.test"}]}'
   pinned_test //pkg:rig_binary go_test ''
@@ -189,7 +190,7 @@ placement_rules() {
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel:test-inventory.sh"')"
   pinned_test //bazel:checkout_audit sh_test '' \
     "$(list_attr tags '"graph-audit"'),$(list_attr srcs '"//bazel/sh:checkout.sh"'),$(list_attr args '"--in","bazel","--","bash","test-inventory.sh"')"
-  for tag in manual slow merge-group-placement merge-group-excluded; do
+  for tag in manual merge-group-excluded; do
     pinned_test "//pkg:${tag//-/_}_test" sh_test '' "$(list_attr tags "\"$tag\"")"
   done
 }
@@ -245,7 +246,7 @@ echo "good"
 case_dir good > /dev/null
 run good
 check "it passes" "$(is "$(cat "$work/good.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/good.out")" 5)"
 check "it asks Bazel one query, of every rule" "$(is "$(cat "$work/good/queries")" "//...")"
 
 for read in //:.github/workflows/ci.yaml //.github/scripts:s.sh //:.github/ci-images.yaml; do
@@ -365,19 +366,11 @@ check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
 check "it names the fixture and the test its answer lost" \
   "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-work-go-line.txt: bazel-diff's answer for the change to go.work does not name //pkg:x_test")"
 
-echo "aggregate incomplete"
-touch "$(case_dir aggregates)/aggregates-fail"
-run aggregates
-check "it fails" "$(is "$(cat "$work/aggregates.status")" 1)"
-check "it names the script that writes what they lack" \
-  "$(contains "$(cat "$work/aggregates.out")" "::error::a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh")"
-check "the other cases still pass" "$(is "$(grep -c '^PASS: ' "$work/aggregates.out")" 5)"
-
 echo "placed"
 placement_rules > "$(case_dir placed)/rules"
 run placed
 check "it passes" "$(is "$(cat "$work/placed.status")" 0)"
-check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 6)"
+check "every case passes" "$(is "$(grep -c '^PASS: ' "$work/placed.out")" 5)"
 
 echo "unplaced"
 dir=$(case_dir unplaced)
@@ -460,7 +453,6 @@ run image_renamed
 check "a ci-leg.sh image label the graph lacks fails, naming the image no build_image call builds" \
   "$(contains "$(cat "$work/image_renamed.out")" "^::error:://packages/envoy:smoke_image_renamed: .* and no build_image call of .github/scripts/ci-leg.sh builds it, so no CI unit runs it$")"
 check "it names nothing else" "$(is "$(errors image_renamed)" 1)"
-check "the case after it still runs" "$(is "$(grep -c '^PASS: tree-aggregates-complete$' "$work/image_renamed.out")" 1)"
 
 echo "query fails"
 touch "$(case_dir query)/query-fails"
@@ -471,8 +463,8 @@ check "it names the query and Bazel's error" \
 check "it asks Bazel once, though four cases read the graph" "$(is "$(wc -l < "$work/query/queries")" 1)"
 check "each case that reads the graph fails" \
   "$(is "$(grep '^FAIL: ' "$work/query.out")" "$(printf 'FAIL: %s\n' every-step-file-declared step-directories-declared pin-inputs every-test-target-placed)")"
-check "the cases that read no graph still run and pass" \
-  "$(is "$(grep '^PASS: ' "$work/query.out")" "$(printf 'PASS: %s\n' ignored-directories-untracked tree-aggregates-complete)")"
+check "the case that reads no graph still runs and passes" \
+  "$(is "$(grep '^PASS: ' "$work/query.out")" "PASS: ignored-directories-untracked")"
 touch "$(case_dir query_f1)/query-fails"
 run query_f1 "$work/tree-f1"
 check "bazel-diff's go.work answer is still read, and the test it lost still fails" \
@@ -496,7 +488,7 @@ mv "$work/shared/answer.jsonl" "$work/shared/graph.jsonl"
 status=0
 (cd "$tree" && BAZEL=$work/bazel STUB_DIR=$work/shared \
   python3 .github/scripts/graph_inputs.py --execution "$work/shared/execution.json" --rules "$work/shared/graph.jsonl") > "$work/shared.out" 2>&1 || status=$?
-check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/6)"
+check "every case passes" "$(is "$status/$(grep -c '^PASS: ' "$work/shared.out")" 0/5)"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/shared/queries" ] && echo asked || echo none)" none)"
 
 echo "unreadable execution"
@@ -510,4 +502,4 @@ check "it fails" "$(is "$status" 1)"
 check "it names the file it could not read" "$(contains "$(cat "$work/missing_execution.out")" 'cannot read the ExecutedByCI JSON')"
 check "it asks Bazel nothing" "$(is "$([ -e "$work/missing_execution/queries" ] && echo asked || echo none)" none)"
 
-summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories, each test target's CI unit and the tree aggregates to the graph"
+summary "graph_inputs.py holds what CI executes, the directories steps read whole, the pins, the ignored directories and each test target's CI unit to the graph"

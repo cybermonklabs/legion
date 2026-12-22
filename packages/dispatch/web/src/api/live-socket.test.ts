@@ -18,13 +18,8 @@ import type { SocketRoundTrip } from "../lib/timing-contract";
 import { ApiError, isDeliveryNotConfigured } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
 import {
-  type AgentHandlers,
-  type BacklinkCountHandlers,
   createLiveSocket,
-  type EventsHandlers,
   LIVE_SOCKET_STUCK_MS,
-  type LiveSocket,
-  type LiveSocketState,
   liveFeedUp,
   liveSocketFor,
   onLiveFeedBack,
@@ -32,6 +27,13 @@ import {
   reconnectDelayMs,
   useLiveSocketPill,
 } from "./live-socket";
+import type {
+  AgentHandlers,
+  BacklinkCountHandlers,
+  EventsHandlers,
+  LiveSocket,
+  LiveSocketState,
+} from "./live-socket-types";
 import { refreshQueries } from "./query-refresh";
 import type {
   DeliveryLiveBody,

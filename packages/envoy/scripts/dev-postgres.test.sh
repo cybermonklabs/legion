@@ -165,7 +165,8 @@ readonly dump_command="docker exec dispatch-pg pg_dumpall -U postgres --clean --
 readonly trailer_command="grep -c -x -- '-- PostgreSQL database cluster dump complete' '$dump'"
 readonly wait_ready="docker exec dispatch-pg pg_isready -h 127.0.0.1 -U postgres"
 # The mark of every issue's backlink count in each restored database: the first psql writes a
-# \connect to each database and restore-dispatch-dump.sh's call after it, and the second runs them.
+# \connect to each database and the call of issue_backlink_mark_every_issue after it, and the
+# second runs them.
 readonly mark_each_database="(set -o pipefail && docker exec dispatch-pg psql -U postgres -Atc 'select format('\''\\connect %I'\'', datname) || chr(10) || '\''do \$\$ begin if to_regprocedure('\'''\''public.issue_backlink_mark_every_issue(text)'\'''\'') is not null then perform public.issue_backlink_mark_every_issue('\'''\''restore'\'''\''); end if; end \$\$;'\'' from pg_database where not datistemplate order by 1' | docker exec -i dispatch-pg psql -U postgres -q --set=ON_ERROR_STOP=1)"
 # The dump-and-restore sequence the refusal prints, every line in this order. The listing and the
 # count of tables and rows run twice, against the old container before the dump and the new one
@@ -624,9 +625,9 @@ EOF
   else
     printf 'PASS: a whole dump: the move replay restores its 25 rows, the dump check prints 1, and the listing and count after the restore print what they printed before the dump\n'
   fi
-  # The printed mark runs restore-dispatch-dump.sh's call in every restored database: once in the
-  # dispatch database, whose stand-in records it, and as nothing in postgres, which holds no such
-  # function, with no error to stop the run before or after it.
+  # The printed mark runs the backlink count's mark of every issue in every restored database: once
+  # in the dispatch database, whose stand-in records it, and as nothing in postgres, which holds no
+  # such function, with no error to stop the run before or after it.
   if [ "$(cat "${whole}.marks")" != restore ] || [ "$(cat "${whole}.marked")" != 'exit 0: ' ]; then
     printf 'FAIL: a whole dump: the printed mark of every issue runs once in the restored dispatch database and does nothing in postgres\n'
     show_move "$whole"

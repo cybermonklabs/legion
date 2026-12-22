@@ -38,7 +38,7 @@ func TestALaneRenewsItsRowsLeaseWhileTheRowIsInsideATransaction(t *testing.T) {
 	// test locks.
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Implementing))
 	client := &blockingDispatch{issue: dispatch.Issue{Key: issue, Status: "todo"}}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger()}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue,
 		record.HandOverStatusWrite("todo", "todo", "LEGION-1", 1), clock.Now()))
 
@@ -114,7 +114,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	}
 	status, closeCheck, idleCheck, launcherClose := rows[0], rows[1], rows[2], rows[3]
 	logs, log := watchedLog()
-	runner := &outbox{pool: pool, records: records, log: log}
+	runner := &outbox{pool: pool, records: records, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	lease := func(row record.OutboxRow, token string) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `update outbox set lease_token = $2, lease_until = now() + interval '5 minutes'
