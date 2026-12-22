@@ -105,13 +105,15 @@ func taskPlaceOf(t *testing.T, h *harness, task string) record.TaskPlace {
 
 // signOffPlaceCase is one sign-off of LEGION-208, whose task a runs steps and stands at the step at
 // place with no run of a step open: the place the request names (nil for none), and the refusal it
-// is answered, whole, or none where it is taken.
+// is answered, or none where it is taken. A refusal's words are held to message, whole, or, where
+// golden names a fixture, to that fixture, which the route's own answer writes (`-update`).
 type signOffPlaceCase struct {
 	name    string
 	place   any
 	status  int
 	code    string
 	message string
+	golden  string
 }
 
 // runSignOffPlaceCases sends each case's sign-off on a workflow of its own. A refused sign-off
@@ -138,7 +140,11 @@ func runSignOffPlaceCases(t *testing.T, steps []record.PlanStep, place int, case
 				}
 				return
 			}
-			refusedSaying(t, answer, tc.status, tc.code, tc.message)
+			if tc.golden != "" {
+				golden(t, tc.golden, Failure{Code: tc.code, Error: refused(t, answer, tc.status, tc.code)})
+			} else {
+				refusedSaying(t, answer, tc.status, tc.code, tc.message)
+			}
 			if len(statuses.writes) != 0 || len(statuses.acceptances) != 0 {
 				t.Fatalf("the refused sign-off wrote %+v (acceptances %q) in Dispatch, want nothing", statuses.writes, statuses.acceptances)
 			}
@@ -158,17 +164,17 @@ func runSignOffPlaceCases(t *testing.T, steps []record.PlanStep, place int, case
 // contract sends it and as its restart retry sends again, is refused 400 PLACE_REQUIRED naming
 // both acceptances and the one the task stands at; an explicit 0 is refused 400 INVALID_PLACE;
 // and the sign-off of the first acceptance, sent again, 409 SIGNOFF_STALE_ENTRY. The control is
-// the sign-off of the place the task stands at, which is taken.
-func TestASignOffOfATaskThatAcceptsTwiceNamesItsAcceptance(t *testing.T) {
+// the sign-off of the place the task stands at, which is taken. The words of the PLACE_REQUIRED
+// and SIGNOFF_STALE_ENTRY refusals are fixtures, written from what the route answers here:
+// packages/contracts parses each as a refusal, and the `legion` tool's restart test answers its
+// sign_off with them (packages/pi-legion/src/tools-daemon-restart.test.ts).
+func TestASignOffOfATaskThatAcceptsTwiceNamesItsAcceptanceGolden(t *testing.T) {
 	runSignOffPlaceCases(t, ownerAcceptsTwice, 4, []signOffPlaceCase{
-		{name: "no place", status: http.StatusBadRequest, code: "PLACE_REQUIRED",
-			message: "task a of LEGION-208 has more than one acceptance:owner step (steps 1, 4) and stands at step 4 now: name the step you sign off with place, " +
-				"and sign off step 4 only once you have read the evidence of the run that stands. This sign-off changed nothing."},
+		{name: "no place", status: http.StatusBadRequest, code: "PLACE_REQUIRED", golden: "signoff-place-required.json"},
 		{name: "place 0", place: 0, status: http.StatusBadRequest, code: "INVALID_PLACE",
 			message: "place is the place of the acceptance step the sign-off is of, from 1"},
 		{name: "the first acceptance's place", place: 1, status: http.StatusConflict, code: "SIGNOFF_STALE_ENTRY",
-			message: "the sign-off names step 1 of task a of LEGION-208, and LEGION-208 stands at the step at place 4 of that task now. " +
-				"Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."},
+			golden: "signoff-place-stale.json"},
 		{name: "control: the place it stands at", place: 4},
 	})
 }
