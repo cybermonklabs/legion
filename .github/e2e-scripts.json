@@ -302,6 +302,28 @@
       "jj": true
     },
     {
+      "script": "goal-context-reader.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "GOAL_CONTEXT_READER_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The reader proof builds the daemon and Dispatch, uses the runner's PostgreSQL service and an isolated NATS server, and drives the architect's tool from Bun. It needs no model or outside service.",
+      "jj": true
+    },
+    {
+      "script": "goal-context-recovery.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "GOAL_CONTEXT_RECOVERY_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "The recovery proof builds the daemon and Dispatch, uses the runner's PostgreSQL service and an isolated NATS server, and runs pinned Oh My Pi against a local model stand-in.",
+      "jj": true
+    },
+    {
       "script": "roles.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
