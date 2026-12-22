@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A boot must replay a ready or failure even if an older release removed the task named by the
@@ -55,7 +56,7 @@ func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *test
 			before := len(mergeForwardMessages(t, pool))
 			logged.Reset()
 
-			result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:2:%s", planner, tc.state),
+			result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:2:%s", planner, tc.state),
 				tc.fact(root.Key), engine, admissionStub{})
 			if err != nil || result.Refusal != nil {
 				t.Fatalf("apply the planner's %s = %+v, %v; want it applied", tc.state, result.Refusal, err)
