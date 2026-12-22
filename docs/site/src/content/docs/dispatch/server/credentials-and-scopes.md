@@ -243,10 +243,11 @@ The document socket answers a read-only broker token as `GET /ws/live` does: `40
 It reads no personal token, so a read-only personal token with no sign-in beside it is `401 DOC_SOCKET_CREDENTIAL_REFUSED`, as every personal token is there (above).
 The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token at all.
 `/healthz`, `/livez` and `/metrics` take no credential (`dispatchHandler`), so they answer a request that carries a read-only token as they answer any other caller, and none of the five makes a write for it.
-The document socket's heartbeat asks again only of the credential that opened it (`api.documentSocketStillResolves`).
-A socket that a broker token opened asks the broker, as the live socket does (above), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it (`api.signInStillReadsRoom`).
+The document socket's check, once a second, asks again only of the credential that opened it (`api.documentSocketStillResolves`).
+A socket that a broker token opened asks the broker, as the live socket does, within the same bound (`ciphertoken.ValidFor`), and a socket that a sign-in opened checks only that sign-in again, the sign-in cookie or, under `DISPATCH_IDENTITY=iap`, the IAP assertion its upgrade carried ([browser credentials](/legion/dispatch/server/identity/)), and nothing the request carries beside it.
 So a bearer sent beside a cookie, a read-only personal token among them, cannot keep that socket open once the cookie ends.
-The heartbeat also asks whether that credential still sees the project of the socket's room (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
+Every 15 seconds, beside those checks, the socket also reads whether that credential still sees the project of its room (`api.documentSocketStillReadsRoom`, `404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)): for a socket that a broker token opened, the token's caller as the upgrade decided it; for a socket that a sign-in opened, the person that sign-in names, as that person's browser.
+A check or a project read that has no answer within three seconds closes the socket with the code on which its client reopens it.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Delegated tokens

@@ -63,7 +63,8 @@ func TestAGrantOfBlankEntriesIsRefused(t *testing.T) {
 }
 
 // A grant with an empty allow list in either direction is refused by the guard every answer passes
-// (admit), naming the direction, and no user is encoded for it.
+// (admit), naming the direction, and no user is encoded for it. No grant natsgrant builds, each row
+// of natsgrant.Grants, opens either direction.
 func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -87,19 +88,12 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 		})
 	}
 	t.Run("every grant natsgrant builds closes both directions", func(t *testing.T) {
-		session, err := natsgrant.Session("ses_a")
+		grants, err := natsgrant.Grants("ses_a", []string{"example-hub"}, []string{"PRIV"})
 		require.NoError(t, err)
-		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
-		require.NoError(t, err)
-		for name, grant := range map[string]natsgrant.Permissions{
-			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),
-			"OSSVFind": natsgrant.OSSVFind(), "OSSVFindConsumers": natsgrant.OSSVFindConsumers(),
-			"Listener": natsgrant.Listener("example-hub"), "Dispatch": natsgrant.Dispatch("example-dispatch"),
-			"Host": natsgrant.Host("example-host-a"), "ListenerHost": natsgrant.ListenerHost("example-hub"),
-			"Edge": edge,
-		} {
+		require.NotEmpty(t, grants, "natsgrant.Grants lists no grant, so the walk read nothing")
+		for call, grant := range grants {
 			direction, open := natsgrant.OpenDirection(grant)
-			require.False(t, open, "%s opens its %s direction", name, direction)
+			require.False(t, open, "%s opens its %s direction", call, direction)
 		}
 	})
 }

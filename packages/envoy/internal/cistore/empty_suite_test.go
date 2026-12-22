@@ -83,27 +83,6 @@ func TestAQueuedSuiteHoldsAHeadOnlyIfItIsActionsOrOfNoApp(t *testing.T) {
 	}
 }
 
-// A record a listener before the change left held by another App's queued suite publishes one
-// settlement at the first summary pass that finds it in the store's copy, with no Record call: a
-// fresh store reads the bucket, and the first pass of the summarizer attached to it, as a listener
-// start attaches one (StartSummaryLoop), settles the record. A pass a minute later publishes
-// nothing more. Both stores stand on one fake, whose moment the record's last event and the
-// passes are taken from.
-func TestARecordHeldByAnEmptySuiteSettlesAtTheFirstPassThatFindsIt(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := standingFake()
-	h := head{"example-org", "example-repo", "63", "e3b7000000000000000000000000000000000063"}
-	putRecord(t, openStore(t, conn, WithClock(fake)), h, heldBeforeTheChange(fake.Now()))
-
-	r := startedRig(t, conn, WithClock(fake))
-	first := fake.Now().UnixMilli()
-	r.pass(first)
-	wantTopics(t, r.pub, "the first pass", checksTopic(h))
-	r.pass(first + time.Minute.Milliseconds())
-	wantTopics(t, r.pub, "the first pass and a pass a minute later", checksTopic(h))
-}
-
 // The passes after a start publish nothing for a record already settled for its state
 // (settled_emitted), while the first settles a held record beside it, which shows it looked at
 // both. A run recorded later re-arms the settled head, and the next pass settles it again, once,

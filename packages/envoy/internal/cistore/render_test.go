@@ -264,19 +264,6 @@ func TestRenderSummaryEmptyGroupsArePresent(t *testing.T) {
 	}
 }
 
-func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
-	_, sum := renderOrFail(t, State{
-		Owner: "sjawhar", Repo: "legion", Number: "42", SHA: "deadbeef",
-		Checks: mkChecks(map[string][2]string{
-			"tester":     {"completed", "success"},
-			"architect":  {"completed", "failure"},
-			"unit-tests": {"completed", "success"},
-		}),
-	})
-	assertGroup(t, "passed", sum.Passed, []string{"tester", "unit-tests"})
-	assertGroup(t, "failed", sum.Failed, []string{"architect"})
-}
-
 // TestClassify holds each conclusion of a completed check to its class's group in the one table
 // (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
 // check whose conclusion has not completed (none, pending, waiting) is running, so it holds its

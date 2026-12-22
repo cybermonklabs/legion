@@ -306,13 +306,16 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
+	// The bound is on the context rather than left to the client's Timeout: Options.HTTP may set
+	// none, and join gives this a context that no caller's deadline ends. An armed verifier's arm
+	// stands in for introspectTimeout. Either holds through the read of the body below.
+	var cancel context.CancelFunc
 	if v.arm != nil {
-		// The arm stands in for the client's own Timeout, which an armed verifier's default
-		// client leaves unset (New), so it holds through the read of the body below.
-		var cancel context.CancelFunc
 		ctx, cancel = v.arm(ctx, introspectTimeout)
-		defer cancel()
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
 	}
+	defer cancel()
 	form := url.Values{"token": []string{token}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
 	if err != nil {

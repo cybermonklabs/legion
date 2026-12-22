@@ -74,8 +74,9 @@ func TestCheckSettingsKMSKeyName(t *testing.T) {
 // a stalled refresh cannot outlast the store call it serves; the error names the account and the
 // deadline. The refresh is timed against that deadline, less the time this process was held up
 // (testwait.EndsByItsDeadline).
+//
+//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.EndsByItsDeadline).
 func TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (testwait.EndsByItsDeadline).
 	dir := t.TempDir()
 	gcloud := filepath.Join(dir, "gcloud")
 	if err := testexec.WriteFile(gcloud, []byte("#!/bin/sh\nsleep 3600\n"), 0o755); err != nil {

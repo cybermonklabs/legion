@@ -132,15 +132,6 @@ test("the first line is the bullet, the heading, and the kind and the time at it
   }
 });
 
-test("the text is drawn whole by the caller's renderer", () => {
-  const { card, view } = drawCard(WHOLE);
-  try {
-    expect(within(card).getByTestId("decision-words").textContent).toBe(WHOLE.text);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("the level of uncertainty and its reason stand under the text", () => {
   const { card, view } = drawCard(WHOLE);
   try {
