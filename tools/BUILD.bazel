@@ -17,9 +17,8 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for the tests that run go list (textcheck_go_list_test and
-# pg_source_walk_test) and for //:go_work, the go.mod the model manifest's test validates, and the
-# two the worker image's go-modules stage copies, for its image target (//packages/daemon:worker_image).
+# The workspace and the tests that run go list use these module files. The model manifest test
+# validates go.mod. The worker Dockerfile copies both files into its go-modules stage.
 # keep
 exports_files(
     [
