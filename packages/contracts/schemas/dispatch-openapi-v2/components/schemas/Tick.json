@@ -4,10 +4,7 @@
       "type": "integer"
     },
     "tick": {
-      "type": [
-        "null",
-        "boolean"
-      ]
+      "type": "boolean"
     },
     "values": {
       "additionalProperties": {},

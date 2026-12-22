@@ -12,7 +12,8 @@
         "field",
         "link",
         "claim",
-        "create_plain"
+        "create_plain",
+        "document"
       ],
       "type": "string"
     },
