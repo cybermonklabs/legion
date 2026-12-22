@@ -205,8 +205,8 @@ func TestStepSignOffOnAnAttestingPlan(t *testing.T) {
 	}
 }
 
-// An acceptance that is the task's first step accepts no step's report (the engine's acceptedReport
-// on signoff-joined-head, carried into the core): the sign-off moves the task on to its retro and
+// An acceptance that is the task's first step accepts no step's report (signoff-joined-head's rule,
+// which the core's acceptedReport carries): the sign-off moves the task on to its retro and
 // hands on an empty report, telling no notice. Its fault: the sign-off pass leaves an
 // acceptance-first task where it stands, as S4's first head did.
 func TestASignOffOfAnAcceptanceFirstTaskMovesItOnWithNoReport(t *testing.T) {
