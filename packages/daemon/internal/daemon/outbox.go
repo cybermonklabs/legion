@@ -555,7 +555,8 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // (messageRefused, refusedNoReaderEnd), a leftover read of an issue out of the workflow that kept
 // failing past its bound is finished with one ERROR line (endsLeftover), and anything else is
 // finished. A row whose finish or retry fails is logged and left leased: its lease expires and the
-// row is due again, so one row's failed transaction never stops the rows after it.
+// row is due again, so one row's failed transaction never stops the rows after it. A run whose
+// error has something to do once its retry stands (retryFollowUp) does it after the retry commits.
 //
 // A run's error is a far side's text, which can carry a relayed command's whole stderr. Every
 // line about it carries it as the row keeps it (storetext.FarSideError, record.Store.RetryOutbox),
@@ -602,8 +603,12 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		if r.endsLeftover(ctx, row, err) {
 			return
 		}
-		if err := r.retry(ctx, row, err); err != nil {
-			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		if retryErr := r.retry(ctx, row, err); retryErr != nil {
+			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", retryErr)
+			return
+		}
+		if after := retryFollowUp(nil); errors.As(err, &after) {
+			after.afterRetry(ctx)
 		}
 		return
 	}
@@ -619,6 +624,15 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
+}
+
+// retryFollowUp is a run's error that has something to do once its row's retry has committed
+// (settle): what the run read before that commit may have changed while the row was held, and a
+// word that tried to make the row due meanwhile found it held, its due moment already past, and
+// moved nothing, while the retry then wrote its own moment over it. A `pause_stop` row whose
+// claim answered in a turn reads that turn again (pauseStopInTurn).
+type retryFollowUp interface {
+	afterRetry(ctx context.Context)
 }
 
 // leftoverLinkReadAttempts and leftoverGateSeedAge bound the failures of a read of an issue out of

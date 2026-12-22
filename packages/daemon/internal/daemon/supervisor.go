@@ -84,6 +84,11 @@ type supervisor struct {
 	all atomic.Pointer[[]*supervise.Machine]
 	// loading serializes a token's store read or admission without holding mu over I/O.
 	loading map[claim.Token]chan struct{}
+	// overMoves counts the moves of an issue's over mark the supervisor took (takeOverMove), under
+	// mu. A load (acquire) reads it before its store read or admission and again as it adds its
+	// machine: a move between the two found no member to tell, and the read may hold the mark from
+	// before it, so the machine it adds rereads its mark (supervise.OverMoved).
+	overMoves uint64
 }
 
 // member is one claim's machine, its event queue, and its lookup pins.
@@ -178,6 +183,7 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 		}
 		ready := make(chan struct{})
 		s.loading[token] = ready
+		moves := s.overMoves
 		s.mu.Unlock()
 
 		var c supervise.Claim
@@ -215,6 +221,9 @@ func (s *supervisor) acquire(ctx context.Context, token claim.Token, create *sup
 			s.add(token, machine)
 			held, _ := s.supervisedMember(token)
 			release = s.pinLocked(token, held)
+			if s.overMoves != moves {
+				held.inbox.put(supervise.OverMoved{Claim: token})
+			}
 		}
 		close(ready)
 		s.mu.Unlock()
@@ -292,7 +301,14 @@ func (s *supervisor) overMoved(issue string, left bool) {
 //
 // Where the issue came back, no claim of it is over, and each gets its machine as the boot builds
 // one for every live claim (superviseLiveClaimsOf).
+//
+// Either way the move is counted (overMoves) before any machine is told, so a load whose read may
+// have come before the move, and whose machine the supervisor did not hold to tell, has its
+// machine reread the mark as it adds it (acquire).
 func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	s.mu.Lock()
+	s.overMoves++
+	s.mu.Unlock()
 	if !left {
 		s.superviseLiveClaimsOf(ctx, issue)
 		return
@@ -317,8 +333,9 @@ func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) 
 // live claim with no machine. The pin this holds through the decision keeps the machine supervised
 // until its mark is the row's, after which it is no longer over and stays.
 //
-// A failed read, build or reread is logged, and that claim's machine is built, or takes its mark,
-// on demand, as an over claim's is.
+// A failed read or build is logged, and that claim's machine is built on demand, as an over
+// claim's is. A failed reread is logged too, and leaves the machine's claim not over
+// (supervise.OverMoved), so the machine stays.
 func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
 	claims, err := s.store.IssueClaims(ctx, s.project, issue)
 	if err != nil {
@@ -340,7 +357,7 @@ func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
 			continue
 		}
 		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
-			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; it is supervised on demand",
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; its machine stays, its claim taken as not over",
 				"claim", c.Token, "issue", issue, "error", err)
 		}
 		release()

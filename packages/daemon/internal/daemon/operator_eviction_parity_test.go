@@ -95,6 +95,9 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	}
 	result := operatorParityResult{status: response.Code, body: response.Body.String(), log: logs.String(), state: stored.State,
 		session: stored.Session, sessionFile: stored.SessionFile, failure: stored.Failure, pending: stored.Pending}
+	if p := stored.Pending; p != nil {
+		result = withoutMintedPending(t, result, *p)
+	}
 	gateOnce.Do(func() { close(gate) })
 	if machine, ok := r.sup.Machine(token); ok {
 		machine.Wait()
@@ -102,11 +105,62 @@ func runOperatorParity(t *testing.T, keep bool, tc operatorParityCase) operatorP
 	return result
 }
 
+// withoutMintedPending is result with the id and the queue time of the task the request queued,
+// pending, left out of its stored task, its body and its log. Each run mints both afresh (a
+// deliver's queued task), so the runs compare every other field of the task, and the body and the
+// log with the id read as one placeholder and the body's queue time of the task as another.
+func withoutMintedPending(t *testing.T, result operatorParityResult, pending supervise.Delivery) operatorParityResult {
+	t.Helper()
+	const mintedID, mintedAt = "<the pending task's id>", "<the pending task's queue time>"
+	kept := pending
+	kept.ID, kept.QueuedAt = "", time.Time{}
+	result.pending = &kept
+	var body any
+	if err := json.Unmarshal([]byte(result.body), &body); err == nil {
+		withoutMintedPendingFields(body, mintedID, mintedAt)
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the answer's body again: %v", err)
+		}
+		result.body = string(encoded)
+	}
+	if pending.ID != "" {
+		result.body = strings.ReplaceAll(result.body, pending.ID, mintedID)
+		result.log = strings.ReplaceAll(result.log, pending.ID, mintedID)
+	}
+	return result
+}
+
+// withoutMintedPendingFields sets the id and queuedAt of every object named pending within value,
+// where it holds them, to mintedID and mintedAt.
+func withoutMintedPendingFields(value any, mintedID, mintedAt string) {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, field := range v {
+			if pending, ok := field.(map[string]any); ok && key == "pending" {
+				if _, held := pending["id"]; held {
+					pending["id"] = mintedID
+				}
+				if _, held := pending["queuedAt"]; held {
+					pending["queuedAt"] = mintedAt
+				}
+			}
+			withoutMintedPendingFields(field, mintedID, mintedAt)
+		}
+	case []any:
+		for _, item := range v {
+			withoutMintedPendingFields(item, mintedID, mintedAt)
+		}
+	}
+}
+
 // Each of the operator's requests on one claim answers an over claim (queued, its issue done) the
 // same, logs the same and leaves the same stored claim whether the daemon still holds the claim's
 // machine or has evicted it. The operator's suspend, resume and forget-session are not asked: this
 // daemon answers them 410 ROUTE_REMOVED without reading the body or the claim
-// (removedSuspensionRoute).
+// (removedSuspensionRoute). A deliver queues the task on the claim in both runs, each under an id
+// and a queue time of its own, which the runs do not compare (withoutMintedPending): each run holds
+// the pending task "fixed task", and every other field of it is compared.
 func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []operatorParityCase{
@@ -117,6 +171,13 @@ func TestOperatorRequestsMatchBeforeAndAfterEviction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			retained := runOperatorParity(t, true, tc)
 			evicted := runOperatorParity(t, false, tc)
+			if tc.name == "deliver" {
+				for name, run := range map[string]operatorParityResult{"retained": retained, "evicted": evicted} {
+					if run.pending == nil || run.pending.Task != "fixed task" {
+						t.Errorf("the deliver to the %s claim holds the pending task %+v, want \"fixed task\"", name, run.pending)
+					}
+				}
+			}
 			if !reflect.DeepEqual(retained, evicted) {
 				t.Errorf("%s differs after eviction:\nretained: %s\nevicted:  %s", tc.name, fmt.Sprintf("%+v", retained), fmt.Sprintf("%+v", evicted))
 			}

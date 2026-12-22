@@ -287,17 +287,19 @@ func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {
 	return store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
 }
 
-// turnOver is the machines' word that a claim's turn is over (supervise.Deps.TurnOver). Where the
-// project's pause holds the claim — any open pause, the controller's claim only under one that
-// holds the controller too (pausable) — the pause's `pause_stop` row of the claim, which waits on
-// its bounded retry since the claim answered its stop in that turn (supervise.ErrInTurn,
-// pauseStopWait), is made due at once (store.Store.ExpeditePauseStopOf) and its lane woken, so the
-// pause stops the role at the end of its turn, and a turn the agent starts after the pause puts
-// the stop off no later than that turn's end. A claim whose stop has run, or that the pause asked
-// no stop of, has no row waiting, and nothing moves. The row is made due by the wall clock, which
-// is the clock the outbox judges a row due by (newOutbox's now) and the one the row's wait was
-// set on. A write that fails is logged, and the row asks again at its retry.
-func (p *projectPause) turnOver(c supervise.Claim) {
+// turnOver is the machines' word that a claim's turn is over (supervise.Deps.TurnOver), told the
+// claim's identity alone. Where the project's pause holds the claim — any open pause, the
+// controller's claim only under one that holds the controller too (pausable) — the pause's
+// `pause_stop` row of the claim, which waits on its bounded retry since the claim answered its stop
+// in that turn (supervise.ErrInTurn, pauseStopWait), is made due at once
+// (store.Store.ExpeditePauseStopOf) and its lane woken, so the pause stops the role at the end of
+// its turn, and a turn the agent starts after the pause puts the stop off no later than that
+// turn's end. A claim whose stop has run, or that the pause asked no stop of, has no row waiting,
+// and nothing moves. Nor does a row whose run holds it now, its due moment already past: that run
+// reads the claim's turn again once its retry stands (pauseStopInTurn). The row is made due by
+// the wall clock, which is the clock the outbox judges a row due by (newOutbox's now) and the one
+// the row's wait was set on. A write that fails is logged, and the row asks again at its retry.
+func (p *projectPause) turnOver(c supervise.TurnOverClaim) {
 	paused := p.service.Paused
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		paused = p.service.ControllerPaused
@@ -308,7 +310,8 @@ func (p *projectPause) turnOver(c supervise.Claim) {
 	}
 	ctx, cancel := context.WithTimeout(pg.Worker(p.supervisor.ctx, pg.ClassSupervise), turnOverStopBound)
 	defer cancel()
-	moved, err := p.store.ExpeditePauseStopOf(ctx, id, pauseStopClaimOf(c), time.Now().UTC(), pause.StopRow)
+	stop := store.PauseStopClaim{Claim: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role, Generation: c.Generation}
+	moved, err := p.store.ExpeditePauseStopOf(ctx, id, stop, time.Now().UTC(), pause.StopRow)
 	if err != nil {
 		p.log.Error("pause: could not ask the stop of a claim again at the end of its turn; its row asks again at its retry",
 			"pause", id, "claim", c.Token, "error", err)
@@ -336,7 +339,8 @@ const pauseStopAskedAtTurnEndLine = "pause: the claim's turn is over; the pause 
 //     pause open and before the machine decided the end, so nothing was ended, and the row
 //     finishes without acting, as a row that reads its pause ended does;
 //   - in a turn (supervise.ErrInTurn): the turn runs on, and the row asks again once the turn is
-//     over (turnOver), or after pauseStopWait where no machine reports that end;
+//     over (turnOver, and pauseStopInTurn for a turn that ends while this run holds the row), or
+//     after pauseStopWait where no machine reports that end;
 //   - no machine at all: the stop row ends `failed`.
 //
 // A claim that runs nothing already (claimToStop) is asked nothing, and its stop row ends by what
@@ -390,11 +394,56 @@ func (r *outbox) pauseStop(ctx context.Context, row record.OutboxRow, payload re
 		r.pauseStopEnded(row, issue, payload.Role, held.ID)
 		return nil
 	case errors.Is(err, supervise.ErrInTurn):
-		return wait.Until(r.now().UTC().Add(pauseStopWait),
-			fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token))
+		return &pauseStopInTurn{
+			error: wait.Until(r.now().UTC().Add(pauseStopWait),
+				fmt.Sprintf("pause %d's stop of %s waits for the claim's turn to end", held.ID, token)),
+			recheck: func(ctx context.Context) { r.askStopAgainOnceTurnOver(ctx, row, held.ID, token, machine) },
+		}
 	default:
 		return fmt.Errorf("stop claim %s for pause %d: %w", token, held.ID, err)
 	}
+}
+
+// pauseStopInTurn is the wait of a `pause_stop` row whose claim answered that it is in a turn
+// (supervise.ErrInTurn), with what the row's run does once that wait's retry has committed
+// (settle, retryFollowUp). The turn can end between the claim's answer and that commit: its end's
+// word (turnOver) then finds the row held by this run, its due moment already past, and moves
+// nothing, and the retry writes pauseStopWait out over it. So the run reads the claim's turn again
+// once the retry stands (askStopAgainOnceTurnOver). A turn that ends after that read is one whose
+// word finds the row free and makes it due itself.
+type pauseStopInTurn struct {
+	error
+	recheck func(ctx context.Context)
+}
+
+func (w *pauseStopInTurn) Unwrap() error { return w.error }
+
+func (w *pauseStopInTurn) afterRetry(ctx context.Context) { w.recheck(ctx) }
+
+// askStopAgainOnceTurnOver makes row, the `pause_stop` row of pause whose claim token answered in
+// its turn, due at once where machine reads that turn over by now (supervise.Machine.InTurn,
+// written before the turn's end tells turnOver), and wakes its lane, by the outbox's clock as the
+// retry it follows was written. A claim still in its turn, or in a new one, is left to that turn's
+// end. A write that fails is logged, and the row asks again at its retry.
+func (r *outbox) askStopAgainOnceTurnOver(ctx context.Context, row record.OutboxRow, pause int64, token claim.Token, machine *supervise.Machine) {
+	if machine.InTurn() {
+		return
+	}
+	var moved bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		moved, err = r.records.ExpediteOutbox(ctx, tx, row, r.now().UTC())
+		return err
+	}); err != nil {
+		r.log.Error("outbox pause stop could not ask its claim again once its turn was over; it asks again at its retry",
+			"row", row.ID, "issue", row.Issue, "pause", pause, "claim", token, "error", err)
+		return
+	}
+	if !moved {
+		return
+	}
+	r.log.Info(pauseStopAskedAtTurnEndLine, "pause", pause, "claim", token, "issue", row.Issue, "row", row.ID)
+	r.wake(row.Issue, row.Kind)
 }
 
 // pauseStopEnded logs a `pause_stop` row that finishes without acting because its pause has ended:
