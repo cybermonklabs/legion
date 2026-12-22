@@ -53,7 +53,7 @@ const REPLY_ID = REMARK?.replies?.[0]?.id ?? "";
 /** The settled question with replies. */
 const SETTLED = asksThreadBody.threads.find((row) => row.question.startsWith("Does the list keep"));
 const SETTLED_ID = SETTLED?.id ?? "";
-const SETTLED_REPLY_ID = SETTLED?.thread?.replies?.[0]?.id ?? "";
+const SETTLED_REPLIES = SETTLED?.thread.replies ?? [];
 
 const entry = (id: string) => {
   const found = document.querySelector<HTMLElement>(`[data-thread-entry="${id}"]`);
@@ -97,17 +97,20 @@ for (const kind of ["comment", "ask"] as const) {
     const [record, first, second] =
       kind === "comment"
         ? [REMARK_ID, REMARK_ID, REPLY_ID]
-        : [SETTLED_ID, SETTLED_ID, SETTLED_REPLY_ID];
+        : [SETTLED_ID, SETTLED_REPLIES[0]?.id ?? "", SETTLED_REPLIES[1]?.id ?? ""];
     const drawn = drawThreads(threadsAt(record));
     try {
       await opened(record);
+      if (kind === "ask") await write(user, field("foot"), "A draft for the whole ask.");
       await press(user, first, CONTROL_LABELS.reply);
       await write(user, field(first));
+      if (kind === "ask") expect(field("foot").value).toBe("A draft for the whole ask.");
       await press(user, second, CONTROL_LABELS.reply);
       expect(boxOf(first)).toBeUndefined();
       expect(field(second).value).toBe("");
       await press(user, first, CONTROL_LABELS.reply);
       expect(field(first).value).toBe(BODY);
+      if (kind === "ask") expect(field("foot").value).toBe("A draft for the whole ask.");
     } finally {
       drawn.done();
       window.restore();

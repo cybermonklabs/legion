@@ -4,6 +4,7 @@ import { QueryObserver } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
@@ -21,6 +22,7 @@ import {
   installIntersectionObserver,
 } from "../../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
+import { answerRequests } from "../../../__tests__/network";
 import { answerThreadReads } from "../../../__tests__/send-answers";
 import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
@@ -774,13 +776,19 @@ describe("the boxes and the send (R9, R11)", () => {
   });
 
   test("a reply under an ask refreshes its pages, and an edit waits for its comments read through the viewer's edit event before refreshing asks", async () => {
+    if (SETTLED === undefined) throw new Error("the fixture has no settled ask");
+    const { thread, ...ask } = SETTLED;
+    const [plannerReply, readerReply] = thread.replies;
+    if (plannerReply === undefined || readerReply === undefined) {
+      throw new Error("the settled ask needs both the planner's and the reader's replies");
+    }
     const window = stubWindow(1440);
-    let askPages: unknown = asksThreadBody;
+    let askPages = asksThreadBody;
+    let askThread = thread;
     const sent = answerThreads({ asks: () => askPages });
+    // The card reads the exact ask again after a write. Both routes reflect the same edit.
+    answerRequests(http.get(`/api/v1/asks/${ask.id}`, () => Response.json({ ask, ...askThread })));
     const user = userEvent.setup();
-    const plannerReply = SETTLED?.thread.replies[0];
-    const readerReply = SETTLED?.thread.replies[1];
-    if (readerReply === undefined) throw new Error("the settled ask has no reader reply");
     const comment = readerReply as unknown as CommentWithTrees;
     const first = Promise.withResolvers<CommentWithTrees[]>();
     const comments = spyOn(api, "listComments").mockResolvedValue([comment]);
@@ -842,17 +850,17 @@ describe("the boxes and the send (R9, R11)", () => {
       const commentsBeforeEdit = comments.mock.calls.length;
       const saved = { ...comment, body: "Thank you very much.", edited_at: EDITED_AT };
       comments.mockReturnValueOnce(first.promise).mockResolvedValue([saved]);
+      askThread = {
+        ...thread,
+        replies: thread.replies.map((reply) =>
+          reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
+        ),
+      };
       askPages = {
         ...asksThreadBody,
-        threads: asksThreadBody.threads.map((ask) => ({
-          ...ask,
-          thread: {
-            ...ask.thread,
-            replies: ask.thread.replies.map((reply) =>
-              reply.id === saved.id ? { ...reply, body: saved.body, edited_at: EDITED_AT } : reply
-            ),
-          },
-        })),
+        threads: asksThreadBody.threads.map((row) =>
+          row.id === ask.id ? { ...row, thread: askThread } : row
+        ),
       };
       await user.click(
         within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
