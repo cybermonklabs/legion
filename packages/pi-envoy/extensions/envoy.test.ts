@@ -22489,6 +22489,91 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a branch move while the first watch reads a long transcript in slices tells the viewer of the moved branch once", async () => {
+      const at = (ms: number) => new Date(ms).toISOString();
+      // Each older reply's read holds the loop, as a cold read of a stored message does, so the
+      // first watch's read of the whole branch runs over several slices.
+      const spin = () => {
+        const end = performance.now() + 0.01;
+        while (performance.now() < end);
+      };
+      const older = Array.from({ length: 20_000 }, (_, index) => {
+        const reply = {
+          content: [{ text: `Older reply ${index}.`, type: "text" }],
+          role: "assistant",
+          timestamp: 100 + index,
+        };
+        return Object.defineProperty(
+          {
+            id: `older-${index}`,
+            parentId: index === 0 ? null : `older-${index - 1}`,
+            timestamp: at(100 + index),
+            type: "message",
+          },
+          "message",
+          {
+            enumerable: true,
+            get() {
+              spin();
+              return reply;
+            },
+          }
+        );
+      });
+      const compaction = {
+        firstKeptEntryId: "older-19999",
+        id: "compaction",
+        parentId: "older-19999",
+        summary: "Earlier work.",
+        timestamp: at(30_000),
+        tokensBefore: 1_000,
+        type: "compaction",
+      };
+      const after = {
+        id: "after",
+        message: {
+          content: [{ text: "After the cut.", type: "text" }],
+          role: "assistant",
+          timestamp: 30_001,
+        },
+        parentId: "compaction",
+        timestamp: at(30_001),
+        type: "message",
+      };
+      const moved = {
+        id: "moved",
+        message: {
+          content: [{ text: "Another branch.", type: "text" }],
+          role: "assistant",
+          timestamp: 50,
+        },
+        parentId: null,
+        timestamp: at(50),
+        type: "message",
+      };
+      const branch: unknown[] = [...older, compaction, after];
+      const { context, fixture } = await bootDirectSession("branch-move-during-walk", {
+        branch,
+        entries: [...branch, moved],
+      });
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      await attachViewer();
+      // The read of the whole branch is under way: the ring stays unarmed, so nothing went out.
+      expect(liveFrames()).toEqual([]);
+
+      branch.splice(0, branch.length, moved);
+      await fixture.handlers.get("session_tree")?.({ newLeafId: moved.id }, context);
+      const cleared = liveFrames().filter((frame) => frame.kind === "conversation-cleared");
+      expect(cleared).toHaveLength(1);
+      expect(
+        liveFrames().flatMap((frame) => (frame.kind === "message" ? [frame.message.id] : []))
+      ).toEqual(["a50"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),

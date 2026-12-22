@@ -52,8 +52,9 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A history page does work in proportion to its page, not to the history: the agent stream places the transcript's rows once, keeps them in place order while the source hands the same array of messages, and walks only the rows that array gains (`AgentStreamPublisher`'s page index).
 
-- The agent stream places a session's whole transcript in slices of the event loop: the first watch after a restore of part of it, and the history page index, each place its rows a slice at a time (`src/agent-stream.ts`); a transcript of a thousand messages or fewer is placed in the call.
+- The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`); a transcript of a thousand messages or fewer is placed in the call.
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
+  An arm made after the watch that asked for it returned publishes the state and the replacement itself, so the restore's caller publishes the replacement only for a ring that stayed watched through it.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 

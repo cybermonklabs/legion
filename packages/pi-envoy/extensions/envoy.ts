@@ -4524,12 +4524,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
+    // A restore that arms the ring for a viewer whose watch it kept waiting publishes the
+    // replacement itself; a ring watched through the move gets it here.
+    const watched = ring.watched;
     ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
       whole
     );
-    if (replace) ring.publishReplacement(subject);
+    if (replace && watched) ring.publishReplacement(subject);
   };
 
   const refreshAgentStreamBranch = (

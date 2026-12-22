@@ -941,20 +941,11 @@ export class AgentStreamPublisher {
    * that read the whole transcript itself.
    */
   #pendingOrder: (() => Iterable<unknown> | undefined) | undefined;
-  /** The read of `#pendingOrder` under way (`#orderWalk`), between the slices it runs in, and
-   *  whether its next slice is already due. */
-  #ordering:
-    | {
-        readonly pending: () => Iterable<unknown> | undefined;
-        readonly walk: Generator<undefined, boolean>;
-        due: boolean;
-      }
-    | undefined;
+  /** The read of `#pendingOrder` under way (`#orderWalk`), between the slices it runs in. A
+   *  restore, a forget and a reset each drop it with the `#pendingOrder` it reads. */
+  #ordering: Generator<undefined, boolean> | undefined;
   /** A viewer asked for the ring while `#pendingOrder` was unread: arm it once the read ends. */
   #armWhenOrdered = false;
-  /** That arm also publishes the state and the replacement (`publishState`,
-   *  `publishReplacement`), as the call that asked for it did not arm the ring. */
-  #announceWhenArmed = false;
   /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
@@ -1017,14 +1008,13 @@ export class AgentStreamPublisher {
       return;
     }
     this.#armWhenOrdered = true;
-    if (this.#ordering?.pending !== this.#pendingOrder) this.#continueOrdering();
+    if (this.#ordering === undefined) this.#continueOrdering(false);
   }
 
   #arm(): void {
     this.#watchedUntil = this.#deps.now() + AGENT_STREAM_WATCH_TTL_MS;
     this.#observedThrough = this.#seq;
     this.#armWhenOrdered = false;
-    this.#announceWhenArmed = false;
   }
 
   /**
@@ -1143,7 +1133,6 @@ export class AgentStreamPublisher {
     this.resetConversation();
     this.#watchedUntil = 0;
     this.#armWhenOrdered = false;
-    this.#announceWhenArmed = false;
     this.#listedCommands = undefined;
     this.#commands = undefined;
     this.#fitListed = undefined;
@@ -1607,11 +1596,11 @@ export class AgentStreamPublisher {
     if (!this.watched && !this.#armWhenOrdered) return;
     if (this.#pendingOrder === undefined) {
       if (this.watched) this.#observedThrough = this.#seq;
-      else this.#ordered(true);
+      else this.#ordered(true, true);
       return;
     }
     this.#armWhenOrdered = true;
-    this.#continueOrdering();
+    this.#continueOrdering(true);
   }
 
   /** Restore an indexed native tail without reading message bodies outside the retained slots. */
@@ -1650,38 +1639,33 @@ export class AgentStreamPublisher {
    * so a Stop or a Send waits for no more than a slice of it and nothing goes out until it ends; a
    * record made meanwhile is kept, and placed when the read ends, as one made before it is. A read
    * that a forget, a reset or another restore replaced is left as it stands, and one that throws
-   * is ended before its error goes on.
+   * is ended before its error goes on. `announce` is false only in the watch that starts the read,
+   * which publishes the state and the replacement itself once the read ends in its slice.
    */
-  #continueOrdering(): void {
+  #continueOrdering(announce: boolean): void {
     const pending = this.#pendingOrder;
     if (pending === undefined) return;
-    if (this.#ordering?.pending !== pending) {
-      this.#ordering = { due: false, pending, walk: this.#orderWalk(pending) };
-    }
-    const ordering = this.#ordering;
+    this.#ordering ??= this.#orderWalk(pending);
+    const walk = this.#ordering;
     const until = performance.now() + ORDER_SLICE_MS;
     try {
       for (;;) {
-        const step = ordering.walk.next();
+        const step = walk.next();
         if (step.done === true) {
-          this.#ordered(step.value);
+          this.#ordered(step.value, announce);
           return;
         }
         if (performance.now() >= until) break;
       }
     } catch (error) {
-      this.#ordered(false);
+      this.#ordered(false, announce);
       throw error;
     }
     this.#watchedUntil = 0;
-    this.#announceWhenArmed = true;
-    if (ordering.due) return;
-    ordering.due = true;
     setTimeout(() => {
-      ordering.due = false;
-      if (this.#ordering !== ordering) return;
+      if (this.#ordering !== walk) return;
       try {
-        this.#continueOrdering();
+        this.#continueOrdering(true);
       } catch (error) {
         this.#deps.failed?.(error);
       }
@@ -1691,21 +1675,18 @@ export class AgentStreamPublisher {
   /** The read of the whole transcript ended: `ready` once it placed every entry, else it could
    *  not read the transcript and the ring stays unarmed until a later watch reads it again. A ring
    *  a viewer still watches, as after a restore whose read ended in its first slice, keeps that
-   *  watch as it stands. Else a viewer that asked meanwhile arms the ring now, with the state and
-   *  the replacement where the call that asked for it did not arm it. */
-  #ordered(ready: boolean): void {
+   *  watch as it stands. Else the viewer that asked for it arms the ring now, and where `announce`
+   *  says the call that asked has returned, the arm publishes the state and the replacement. */
+  #ordered(ready: boolean, announce: boolean): void {
     this.#ordering = undefined;
-    const announce = this.#announceWhenArmed;
-    if (!ready || !this.#armWhenOrdered) {
+    if (!ready) {
       this.#watchedUntil = 0;
       this.#armWhenOrdered = false;
-      this.#announceWhenArmed = false;
       return;
     }
     if (this.watched) {
       this.#observedThrough = this.#seq;
       this.#armWhenOrdered = false;
-      this.#announceWhenArmed = false;
       return;
     }
     this.#arm();
