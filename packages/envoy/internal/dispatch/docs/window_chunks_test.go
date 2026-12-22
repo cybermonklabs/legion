@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 // windowCommitTrace reads committed row versions through a separate, untraced pool. A changed
@@ -1148,118 +1147,6 @@ func TestAnUnalignedItemBesideAHeldWindowRowIsMarkedOwedOnlyOnceTheRowIsFree(t *
 	}
 	if after := result(); later.Windows != 0 || !reflect.DeepEqual(after, before) {
 		t.Errorf("the tick after the release windowed %d owners and left the comment's windows %+v, want none windowed and them as they were, %+v", later.Windows, after, before)
-	}
-}
-
-// Beside an earlier build, whose writer holds the owner's row and one window row of the owner, the
-// window pass meets the owner row first: its owner call only tries that row, rolls the attempt back
-// and waits for the row outside any transaction. A pass that tried the window rows first would find
-// one held and answer at once without waiting for the owner row. While the pass waits it holds no
-// advisory lock, and the earlier writer takes every other window row of the owner without waiting,
-// as a writer of that build may under its owner row: the rolled-back attempt reserved none, so no
-// cycle can form. Once the writer rolls back the pass writes the windows, each changed row once.
-func TestAWindowPassBesideAnEarlierBuildsOwnerRowWaitsOutsideBeforeItTriesTheWindowRows(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	row := heldDocumentWindowRow(t, "%")
-	recordWindowRewrites(t, row.database)
-	service, records := heldWindowRowService(t, row.database)
-	publishAsAnEarlierBuild(t, row.database)
-	owner := store.IssueOwner("CORE-1")
-	statement := heldOwnerRowStatement(t, owner)
-	holder, err := row.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, statement, []string{owner.Key}); err != nil {
-		t.Fatalf("hold the row of %s as an earlier build's writer does: %v", owner.LockKey(), err)
-	}
-	held := ""
-	if err := holder.QueryRow(ctx, `select id from embeddings where kind = $1 and split_part(id, '#', 1) = $2
-		order by id limit 1 for update`, row.kind, row.owner).Scan(&held); err != nil {
-		t.Fatalf("hold one of the owner's window rows: %v", err)
-	}
-
-	type pass struct {
-		tick BlockIndexTick
-		err  error
-	}
-	answered := make(chan pass, 1)
-	go func() {
-		var tick BlockIndexTick
-		_, err := service.windowDrift(poolguard.WithTransactionTracking(ctx), nil, &tick)
-		answered <- pass{tick, err}
-	}()
-	waiter := testwait.Until(t, "the window pass to wait for the earlier build's owner row", func() (uint32, bool) {
-		select {
-		case got := <-answered:
-			t.Fatalf("the pass answered (windowed %d, %v) before it waited for the earlier build's owner row: it tried the window rows first",
-				got.tick.Windows, got.err)
-		default:
-		}
-		pids, err := storetest.SessionsBehind(ctx, row.database, holder, heldWindowRowApplication, statement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(pids) == 0 {
-			return 0, false
-		}
-		return pids[0], true
-	})
-	var advisory int
-	if err := row.database.Pool.QueryRow(ctx, `
-		select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		where a.datname = current_database() and a.application_name = $1 and l.granted and l.locktype = 'advisory'
-	`, heldWindowRowApplication).Scan(&advisory); err != nil {
-		t.Fatal(err)
-	}
-	if advisory != 0 {
-		t.Errorf("while backend %d waits for the owner row the pass holds %d advisory locks, want none", waiter, advisory)
-	}
-	var taken int
-	if err := holder.QueryRow(ctx, `select count(*) from (select 1 from embeddings where kind = $1 and split_part(id, '#', 1) = $2
-		and id <> $3 for update nowait) taken`, row.kind, row.owner, held).Scan(&taken); err != nil {
-		t.Fatalf("while backend %d waits for the owner row the earlier writer could not take the owner's other window rows at once: %v", waiter, err)
-	}
-	if taken == 0 {
-		t.Fatal("the owner holds no other window row, so the reservation check proves nothing")
-	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	got := testwait.Receive(t, "the window pass after the earlier build's writer rolled back", answered)
-	if got.err != nil {
-		t.Fatalf("the pass after the release: %v", got.err)
-	}
-	if got.tick.Windows == 0 {
-		// The wait is bounded by windowWorkTimeout; a pass that reached it leaves the owner owed for
-		// the next tick, as production's arm does.
-		t.Log("the pass reached its bound while it waited; the next tick writes the windows")
-		var next BlockIndexTick
-		if _, err := service.windowDrift(poolguard.WithTransactionTracking(ctx), got.tick.Cursor.Windows, &next); err != nil || next.Windows != 1 {
-			t.Fatalf("the tick after the release windowed %d owners (%v), want the one", next.Windows, err)
-		}
-	}
-	if result := row.result(t); !reflect.DeepEqual(result, row.want) {
-		t.Errorf("after the release the owner's windows are %+v, want them as one statement writes them, %+v", result, row.want)
-	}
-	rewrites := windowRewrites(t, row.database)
-	if len(rewrites) != row.rewrites {
-		t.Errorf("committed rewrites of rows holding a vector = %v, want each of the %d changed rows once", rewrites, row.rewrites)
-	}
-	for id, count := range rewrites {
-		if count != 1 {
-			t.Errorf("%s was rewritten %d times, want once", id, count)
-		}
-	}
-	for _, record := range records.Records() {
-		record.Attrs(func(attr slog.Attr) bool {
-			if strings.Contains(attr.Value.String(), "40P01") {
-				t.Errorf("the pass logged a deadlock: %s %s", record.Message, attr.Value)
-			}
-			return true
-		})
 	}
 }
 

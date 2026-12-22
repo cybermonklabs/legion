@@ -306,22 +306,20 @@ func (s *server) writeIssueAgainOnStale(ctx context.Context, call issueWriteCall
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	return store.RetryHeld(ctx, pool, func() (issueWriteResult, error) {
-		for attempt := 1; ; {
-			written, err := s.writeIssuePrepared(ctx, call)
-			if refused, waitErr := pool.WaitForRefusedTry(ctx, err); refused {
-				s.log().Info(rowsHeldRewrite, "writer", "issue-link-reads", "owner", call.key, "error", err)
-				if waitErr != nil {
-					return written, waitErr
-				}
-				continue
+	for attempt := 1; ; {
+		written, err := s.writeIssuePrepared(ctx, call)
+		if refused, waitErr := pool.WaitForRefusedTry(ctx, err); refused {
+			s.log().Info(rowsHeldRewrite, "writer", "issue-link-reads", "owner", call.key, "error", err)
+			if waitErr != nil {
+				return written, waitErr
 			}
-			if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
-				return written, err
-			}
-			attempt++
+			continue
 		}
-	})
+		if attempt == dependencyHoldAttempts || !(errors.Is(err, errDependencyHoldMoved) || errors.Is(err, store.ErrHoldIncomplete)) {
+			return written, err
+		}
+		attempt++
+	}
 }
 
 // writeIssuePrepared is one attempt of writeIssueAgainOnStale: writeIssue on the documents its

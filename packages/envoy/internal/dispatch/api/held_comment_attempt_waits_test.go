@@ -51,12 +51,7 @@ type commentAttemptRig struct {
 // session:s1, pending, claimed now where claimed says so and unclaimed otherwise.
 func newCommentAttemptRig(t *testing.T, project string, claimed bool) commentAttemptRig {
 	t.Helper()
-	return newCommentAttemptRigOn(t, nil, project, claimed)
-}
-
-func newCommentAttemptRigOn(t *testing.T, database *store.Store, project string, claimed bool) commentAttemptRig {
-	t.Helper()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, store: database})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, project, "A comment's attempt behind its list", "A spec.\n")
 	rig := commentAttemptRig{handler: handler, database: database, deps: deps, issue: issue.Key,
 		comment: createThreadComment(t, handler, issue.Key, map[string]any{"body": "A comment a send waits on."}, "alice")}
@@ -303,35 +298,6 @@ func TestCommentAttemptWritersWaitForAnOwnerlessSendersRowsOutsideTheirTransacti
 				row.wrote(t, rig)
 			})
 		}
-	}
-}
-
-// The mention sender's refresh and its release at shutdown run on contexts of the sender's own
-// lifetime, which no request marks. Beside a build before owner locks, which serialises an owner's
-// writers on the owner's row, a held transaction's owner call tries that row and answers a busy
-// only on a context the pool tracks (store.BusyOf); so each marks its own (store.
-// WithTransactionTracking). Here the issue's row is held as that build's writer holds it, past
-// storetest.HeldWaitSpan, and each, called on a bare context as the sender calls it, waits for the
-// row on the outside row wait's statement (store.WaitForOwnerRows) with no transaction of its own
-// older than storetest.HeldWaitTransactionBound, and once the row is let go writes its claims under
-// the owner's lock in another virtualtransaction than its waits.
-func TestTheMentionSendersRefreshAndReleaseWaitForAnEarlierBuildsOwnerRowOutsideTheirTransactions(t *testing.T) {
-	// Not parallel: every row checks HeldWaitTransactionBound over a hold longer than 5 s.
-	for _, row := range commentAttemptWriters {
-		if row.name != "refreshMentionClaims" && row.name != "releaseMentionClaims" {
-			continue
-		}
-		t.Run(row.name, func(t *testing.T) {
-			rig := newCommentAttemptRigOn(t, earlierBuildStore(t), "LEGACY", row.claimed)
-			call, pid := oneConnectionServer(t, rig.deps)
-			lock := heldEarlierBuildRow(t, rig.database, store.IssueOwner(rig.issue)).Writing("comment_deliveries")
-			wrote, samples := storetest.HoldPastTries(t, rig.database, pid, lock, func() bool { return row.write(t, context.Background(), call, rig) })
-			samples.RequireOutside(t, lock.Statement)
-			if !wrote {
-				t.Fatal("the writer answered that it wrote nothing once the row was let go")
-			}
-			row.wrote(t, rig)
-		})
 	}
 }
 

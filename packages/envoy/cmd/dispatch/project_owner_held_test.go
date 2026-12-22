@@ -149,56 +149,9 @@ func TestProjectOwnerThatWaitedForTheProjectWritesInAnotherTransaction(t *testin
 	requireTransferred(t, database, got)
 }
 
-// heldProjectRowStatement is the row wait `envoy-dispatch project-owner` waits in outside its
-// transaction beside a build before owner locks, whose writers hold an owner's row rather than its
-// lock: WID's row, `for no key update`, as every owner lock beside such a build takes it
-// (store.WaitForOwnerRows). The test writes it out for the same reason as heldSessionsStatement.
-const heldProjectRowStatement = `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
-
-// TestProjectOwnerBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransaction runs
-// `envoy-dispatch project-owner` beside a live process of a build before owner locks while a writer
-// of that build holds WID's row for storetest.HeldWaitSpan. The command holds WID's owner lock
-// before its transaction begins; its owner call only tries the row there, finds it held, and the
-// command rolls back, waits for the row with no transaction open (store.RetryHeld) and runs its
-// whole transaction again: every sample of the waiting backend shows no transaction older than
-// storetest.HeldWaitTransactionBound and a wait on the row alone, and once the writer ends the
-// command's write of WID, under WID's owner lock, runs in another virtualtransaction than the wait.
-func TestProjectOwnerBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransaction(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated), and
-	// checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold, a wall-clock bound.
-	database, run := projectTakenFromOlga(t)
-	storetest.EarlierBuildLive(t, database)
-	held := storetest.HeldOwnerRow(t, database, store.ProjectOwner("WID"), heldProjectRowStatement).Writing("projects")
-	got, samples := storetest.HoldPastTries(t, database, 0, held, func() commandAnswer {
-		return run(context.Background())
-	})
-	samples.RequireOutside(t, heldProjectRowStatement)
-	requireTransferred(t, database, got)
-}
-
-// TestProjectOwnerBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnotherTransaction runs
-// `envoy-dispatch project-owner` beside a live process of a build before owner locks while a writer
-// of that build holds WID's row, and releases it the moment a sample of pg_locks sees the command
-// wait for the row (storetest.ContendedWrite): the command commits, and its wait for the row and its
-// write of WID under WID's owner lock ran in different virtualtransactions. A build whose command
-// waits for the row inside its transaction shows one for both.
-func TestProjectOwnerBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnotherTransaction(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated), and
-	// reads pg_locks every 20 ms through a wait and a write it holds back.
-	database, run := projectTakenFromOlga(t)
-	storetest.EarlierBuildLive(t, database)
-	held := storetest.HeldOwnerRow(t, database, store.ProjectOwner("WID"), heldProjectRowStatement).Writing("projects")
-	got, witnessed := storetest.ContendedWrite(t, database, held, func() commandAnswer {
-		return run(context.Background())
-	})
-	witnessed.RequireSeparate(t)
-	requireTransferred(t, database, got)
-}
-
 // TestProjectOwnerCancelledWhileItWaitsLeavesNothing cancels `envoy-dispatch project-owner` while
 // it waits, outside its transaction, for each lock another session holds: the sessions' lock of the
-// person it takes the project from, WID's owner lock, and, beside a live process of a build before
-// owner locks, WID's row as that build's writer holds it. It exits 1, WID keeps its owner, no
+// person it takes the project from, and WID's owner lock. It exits 1, WID keeps its owner, no
 // session but the holder's holds or waits for an advisory lock or waits for any lock, and once the
 // holder ends the command transfers the project.
 func TestProjectOwnerCancelledWhileItWaitsLeavesNothing(t *testing.T) {
@@ -209,10 +162,6 @@ func TestProjectOwnerCancelledWhileItWaitsLeavesNothing(t *testing.T) {
 	}{
 		{"the sessions' lock", func(*testing.T, *store.Store) storetest.HeldWaitLock { return heldOlgasSessions }},
 		{"the project's owner lock", func(*testing.T, *store.Store) storetest.HeldWaitLock { return heldWidgets }},
-		{"the project's row beside an earlier build", func(t *testing.T, database *store.Store) storetest.HeldWaitLock {
-			storetest.EarlierBuildLive(t, database)
-			return storetest.HeldOwnerRow(t, database, store.ProjectOwner("WID"), heldProjectRowStatement)
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			ctx := context.Background()

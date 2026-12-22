@@ -503,21 +503,12 @@ func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, with
 
 // sweepClosedIssueAsksTx is the sweep's transaction, made again until it answers anything but a
 // lock it could not take without waiting. It runs after the close has committed, on a context
-// that outlives the client, outside the request's replay, so a busy legacy owner row of its own
-// (store.BusyOf) is waited for here, with no transaction open, and the sweep is made again from
-// its preparation (store.RetryHeld); the lock of a root's list of terms is waited for as every
-// prepared document write waits for it (withPreparedWrite).
+// that outlives the client; the lock of a root's list of terms is waited for as every prepared
+// document write waits for it (withPreparedWrite).
 func (s *server) sweepClosedIssueAsksTx(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) error {
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	_, err = store.RetryHeld(ctx, pool, func() (struct{}, error) {
-		return struct{}{}, s.withPreparedWrite(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
-			return s.sweepClosedIssueAsksPrepared(ctx, issueKey, withdrawn, actor)
-		})
+	return s.withPreparedWrite(ctx, s.issueDocuments(ctx, issueKey), func(ctx context.Context) error {
+		return s.sweepClosedIssueAsksPrepared(ctx, issueKey, withdrawn, actor)
 	})
-	return err
 }
 
 // issueDocuments is the documents a write of issueKey's ask states writes (docs.IssueDocuments),

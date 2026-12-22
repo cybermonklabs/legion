@@ -69,14 +69,6 @@ type settlement struct {
 	// (waitForCarryHold), and the next attempt reads it again and holds it last before its
 	// transaction begins (settlementHold).
 	needsCarry bool
-	// attempt is the context of the current attempt's transaction (inTransaction), whose tracker
-	// an owner call of that transaction records a busy legacy owner row on (store.BusyOf); nil
-	// before the first attempt.
-	attempt context.Context
-	// rowsBusy ends the settlement whose attempt met an owner's row held by a writer of an
-	// earlier build (store.HoldRowsBusy), having written nothing: settleRoomWithin waits for the
-	// row once the attempt has let go of everything, and starts a fresh settlement.
-	rowsBusy *store.HoldRowsBusy
 	// needsCatchUp ends the read-only attempt before waiting on the room's shared catch-up
 	// mutex or applying any remote history. The next attempt rechecks owner and document state.
 	// readCursor is what the room's cursor held when that attempt found it behind
@@ -236,15 +228,6 @@ func skipUnreadableSettlement(logger *slog.Logger, room string, err error) bool 
 // written nothing into the room, rolls back, waits for it holding nothing (waitForCarryHold) and is
 // made again (waitForCarry); nothing counts that retry.
 //
-// An attempt that meets an owner's row a writer of an earlier build holds (store.HoldRowsBusy) -
-// at its transaction's owner call, before it writes anything into the room - ends the whole
-// settlement it is part of (claimRoom): its transaction rolls back, its ledger is discarded and the
-// room's state no longer counts it (roomState.settling). Holding nothing, it then waits for the
-// row (store.HoldRowsBusy.Wait) for as long as parent lasts, and a fresh settlement of the
-// generation it stood at takes the room's state, the room and its hold again from the start. The
-// wait is no failure and no retry, and nothing counts it. A generation that moved meanwhile ends
-// the fresh settlement as it ends every settlement a move overtook.
-//
 // A settlement is made for no run of the command bar (store.WithRun): it saves what the room's
 // writers left in it, whoever they were, so it carries no run even when a request's context starts
 // it - an issue's close settles its documents first on the closer's (api's
@@ -261,21 +244,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	if s.beforeSettleStart != nil {
 		s.beforeSettleStart(room)
 	}
-	copies := ""
-	for {
-		settle := s.newSettlement(parent, room, generation)
-		settle.copies = copies
-		outcome := settle.claimRoom(parent, mayLoad)
-		if settle.rowsBusy == nil {
-			return outcome
-		}
-		// claimRoom has returned: the attempt's transaction rolled back, its ledger was discarded,
-		// it wrote nothing into the room, and the room's state no longer counts it.
-		if err := settle.rowsBusy.Wait(parent, s.store.Pool); err != nil {
-			return settle.stoppedShort(err)
-		}
-		generation, copies = settle.generation, settle.copies
-	}
+	return s.newSettlement(parent, room, generation).claimRoom(parent, mayLoad)
 }
 
 // newSettlement is a settlement of room at generation, as settleRoomWithin runs it under parent.
@@ -287,22 +256,13 @@ func (s *Service) newSettlement(parent context.Context, room string, generation 
 	// the settlement stands at now, which its take reads again once the room is warm. An err that
 	// is the append gate's refusal of an update the room took after its issue closed, or the
 	// refusal of a flush of a room that holds an update the store never will, is no fault to
-	// retry: it ends the settlement (endsOnRefusal, endOnRefusedUpdate). Nor is an owner's row an
-	// earlier build's writer holds (store.HoldRowsBusy), which an owner call of the attempt's own
-	// transaction recorded (store.BusyOf), while parent lasts: it ends the settlement for
-	// settleRoomWithin to wait for that row and settle afresh, counting nothing. Nor is a carry's
+	// retry: it ends the settlement (endsOnRefusal, endOnRefusedUpdate). Nor is a carry's
 	// lock of the list of terms another transaction holds (ErrFormGateBusy): the attempt, which
 	// wrote nothing into the room, ends for claimRoom to wait for that lock and make it again
 	// (waitForCarry).
 	settle.stoppedShort = func(err error) settleOutcome {
 		if endsOnRefusal(err) {
 			return settle.endOnRefusedUpdate()
-		}
-		if parent.Err() == nil && settle.attempt != nil {
-			if busy, ok := store.BusyOf(settle.attempt, err); ok {
-				settle.rowsBusy = busy
-				return settleOutcome{}
-			}
 		}
 		if errors.Is(err, ErrFormGateBusy) && parent.Err() == nil {
 			return settle.waitForCarry(err)
@@ -391,7 +351,6 @@ func (settle *settlement) inTransaction(parent context.Context) settleOutcome {
 	// carry's take of the lock of the list of terms (WithCarryTry): an attempt whose carry finds it
 	// held ends with ErrFormGateBusy, and claimRoom waits for it before the next (waitForCarry).
 	ctx := WithCarryTry(withCopyTries(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)))
-	settle.attempt = ctx
 	hold, err := s.settlementHold(ctx, room, settle.copies)
 	if err != nil {
 		return settle.stoppedShort(err)

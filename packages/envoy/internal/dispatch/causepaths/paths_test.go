@@ -124,7 +124,7 @@ func TestFramesReadMethodsClosuresAndTypeArguments(t *testing.T) {
 	for function, want := range map[string]frame{
 		"dispatch/docs.(*Service).windowDocument.func2.1":  {pkg: "docs", recv: "Service", name: "windowDocument"},
 		"dispatch/embedqueue.CountsDeps.repairParts.func3": {pkg: "embedqueue", recv: "CountsDeps", name: "repairParts"},
-		"dispatch/store.RetryHeld[...]":                    {pkg: "store", name: "RetryHeld"},
+		"dispatch/api.settleDeliveryAttempt[...]":          {pkg: "api", name: "settleDeliveryAttempt"},
 		"dispatch/api.(*server).patchIssue-fm":             {pkg: "api", recv: "server", name: "patchIssue"},
 		"dispatch/embedqueue.commitEmbeddings":             {pkg: "embedqueue", name: "commitEmbeddings"},
 		"dispatch/api.(*holder[...]).take.gowrap1":         {pkg: "api", recv: "holder", name: "take"},

@@ -843,8 +843,7 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 			"include_verification asks for the issue's spec and its Verification document together, and this document is not the issue's spec: request approval of it alone")
 		return
 	}
-	// Read the versions and approval once, after the owner check has also taken the
-	// legacy row lock when an earlier owner-lock protocol still serves.
+	// Read the versions and approval once, after the owner check.
 	if err := loadArtifactDetails(r.Context(), tx, []*model.Artifact{&artifact}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -911,14 +911,6 @@ func HoldPastTriesNamed[T any](t testing.TB, database *store.Store, application 
 	return holdPastTriesNamed(t, database, application, lockwaittest.WaitingOn("advisory"), lock, call)
 }
 
-// HoldPastTriesNamedAnyWait is HoldPastTriesNamed counting a backend so named as waiting where it
-// waits for a lock of any kind (lockwaittest.Waiting): an owner's row beside an earlier build as
-// well as an advisory key, for a call that waits for either.
-func HoldPastTriesNamedAnyWait[T any](t testing.TB, database *store.Store, application string, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
-	t.Helper()
-	return holdPastTriesNamed(t, database, application, lockwaittest.Waiting, lock, call)
-}
-
 func holdPastTriesNamed[T any](t testing.TB, database *store.Store, application, waiting string, lock HeldWaitLock, call func() T) (T, HeldWaitSamples) {
 	t.Helper()
 	ctx := context.Background()
@@ -1009,46 +1001,4 @@ func OwnerWitnessKey(t testing.TB, database *store.Store, owner store.Owner) str
 		t.Fatalf("spell the owner lock of %s as the write witness does: %v", owner.LockKey(), err)
 	}
 	return key
-}
-
-// HeldOwnerRow is owner's row as a writer of a build before owner locks holds it (`for no key
-// update`, taking no owner lock), for a waiter that waits for that row outside its transaction in
-// statement, its row wait's spelling, and whose protected write holds owner's lock (Under).
-func HeldOwnerRow(t testing.TB, database *store.Store, owner store.Owner, statement string) HeldWaitLock {
-	t.Helper()
-	var table, column string
-	switch owner.Kind {
-	case store.OwnerProject:
-		table, column = "projects", "key"
-	case store.OwnerIssue:
-		table, column = "issues", "key"
-	case store.OwnerArtifact:
-		table, column = "artifacts", "id"
-	default:
-		t.Fatalf("owner %s has no row", owner.LockKey())
-	}
-	return HeldWaitLock{
-		Take: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `select 1 from `+table+` where `+column+`::text = $1 for no key update`, owner.Key)
-			return err
-		},
-		Statement: statement,
-	}.Under(OwnerWitnessKey(t, database, owner))
-}
-
-// EarlierBuildLive registers a live process of a build before owner locks in database's registry of
-// server processes (no owner_lock_protocol), so every owner lock beside it takes the owner's row
-// too, until t ends.
-func EarlierBuildLive(t testing.TB, database *store.Store) {
-	t.Helper()
-	var instance string
-	if err := database.Pool.QueryRow(context.Background(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), '{fingerprint}', now()) returning instance::text
-	`).Scan(&instance); err != nil {
-		t.Fatalf("register a live process of an earlier build: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		_, _ = database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1::uuid`, instance)
-	})
 }

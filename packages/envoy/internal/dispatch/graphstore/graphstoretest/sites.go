@@ -161,13 +161,12 @@ var storeWriteCallSites = map[string]string{
 	// between the parties it belongs to: written before its row, and caused by the event the
 	// create appends after it. createIssueFrom, storeArtifactIn with docs' QueueNewArtifact, and
 	// openAskPrepared are listed above for their block index and follow, and their drivers hold the
-	// node step too; these are the others. A message's is storeMessage's, one attempt of
-	// createStoredMessage's transaction, which createStoredMessage runs again through
-	// store.RetryHeld when it meets an owner row an earlier build holds. Their order - the owner
-	// lock their path already takes, the node before the row, the event before the tuples - is the
-	// order of the write they share (QueueNodes, then QueueCaused; a route that appends its event at
-	// once queues the cause in the event's own batch, appendCausingEvent), and api's
-	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of them through it.
+	// node step too; these are the others. A message's is storeMessage's, createStoredMessage's
+	// transaction. Their order - the owner lock their path already takes, the node before the row,
+	// the event before the tuples - is the order of the write they share (QueueNodes, then
+	// QueueCaused; a route that appends its event at once queues the cause in the event's own batch,
+	// appendCausingEvent), and api's TestEveryObjectNodeWriterTakesTheStoreLockOrder drives each of
+	// them through it.
 	"api/broadcasts.go#writeBroadcast":           "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#storeMessage":               "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
@@ -241,9 +240,8 @@ var storeWriteCallSites = map[string]string{
 	// The block-index tick's sweep of the documents a build before this one removed, which states
 	// each orphaned node gone as a release whose removal states the node gone states it: the
 	// issue's owner lock, held before the transaction begins, then the node's row, then the state
-	// tuple, under the removal's own event. stateOrphanedGoneOnce is one attempt of that
-	// transaction, which StateOrphanedGone runs again through store.RetryHeld when it meets an
-	// owner row an earlier build holds.
+	// tuple, under the removal's own event. stateOrphanedGoneOnce is StateOrphanedGone's
+	// transaction.
 	"graphcensus/orphans.go#stateOrphanedGoneOnce": "graphcensus#TestTheOrphanSweepTakesTheStoreLockOrder",
 	// The block-index tick's sweep of every stale lens, after its orphan sweep, in a transaction of
 	// its own: a read of the stale lenses with no lock, then the owner lock of each issue a stale

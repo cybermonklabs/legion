@@ -644,26 +644,13 @@ func openCommentDeliveryAttempt(
 //
 // A zero resume is a person's or an agent's Retry: it resumes the lowest pending attempt nobody
 // holds, and otherwise opens one of its own.
-//
-// Beside an earlier build, an owner call that finds the comment owner's row held rolls the claim
-// back and answers a busy (store.HoldRowsBusy); the claim then waits for that row holding nothing
-// and runs again, reading the comment and its attempts anew (store.RetryHeld), on ctx, which
-// bounds the waits as it bounds the delivery: the mention sender's detached context of the server's
-// lifetime, the sweep's pass, or a Retry's request.
 func (s *server) claimCommentDeliveryAttempt(
 	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
 ) (claimedCommentDelivery, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return claimedCommentDelivery{}, err
-	}
-	return store.RetryHeld(ctx, pool, func() (claimedCommentDelivery, error) {
-		return s.claimCommentDeliveryAttemptOnce(ctx, comment, target, resume)
-	})
+	return s.claimCommentDeliveryAttemptOnce(ctx, comment, target, resume)
 }
 
-// claimCommentDeliveryAttemptOnce is one attempt of claimCommentDeliveryAttempt, in a transaction
-// of its own.
+// claimCommentDeliveryAttemptOnce is claimCommentDeliveryAttempt's transaction.
 func (s *server) claimCommentDeliveryAttemptOnce(
 	ctx context.Context, comment model.Comment, target ResolvedMention, resume attemptClaim,
 ) (claimedCommentDelivery, error) {
@@ -1051,13 +1038,10 @@ const (
 // that holds no owner is waited for on its rows: the transaction waits for each attempt row and
 // each list's watermark row (commentAttemptWait, commentWatermarkWait) before it begins, keeping the
 // owners, and takes them without waiting in its first round trip, and a row such a sender took
-// between the two rolls the attempt back to wait again (store.Pool.RunHolding). Beside a build
-// before owner locks, an owner call that finds an owner's row held rolls the transaction back and
-// answers a busy (store.HoldRowsBusy), and the write waits for that row holding nothing and runs
-// again (store.RetryHeld). ctx bounds every wait, and must be one the pool tracks for the busy to
-// be told from a wait (poolguard.WithTransactionTracking). Under the test hooks the call is one
-// invocation of the writer prefix names: every wait, retry and transaction of it shows the one
-// name store.TestHookName gives it; production sends no statement for it.
+// between the two rolls the attempt back to wait again (store.Pool.RunHolding). ctx bounds every
+// wait. Under the test hooks the call is one invocation of the writer prefix names: every wait,
+// retry and transaction of it shows the one name store.TestHookName gives it; production sends no
+// statement for it.
 func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix string, owners []store.Owner, attempts []mentionKey, write func(pgx.Tx) (T, bool, error)) (T, error) {
 	var zero T
 	pool, err := s.readyPool()
@@ -1091,26 +1075,24 @@ func writeHoldingCommentOwners[T any](ctx context.Context, s *server, prefix str
 		name = store.TestHookName(prefix, s.deps.TestBootID)
 		holdCtx = store.WithHoldApplicationName(ctx, name)
 	}
-	return store.RetryHeld(holdCtx, pool, func() (T, error) {
-		var answer T
-		err := pool.RunHolding(holdCtx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
-			if name != "" {
-				if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
-					return fmt.Errorf("name the transaction %s: %w", name, err)
-				}
+	var answer T
+	err = pool.RunHolding(holdCtx, pgx.TxOptions{}, []store.HoldStep{hold}, func(tx pgx.Tx) error {
+		if name != "" {
+			if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, name); err != nil {
+				return fmt.Errorf("name the transaction %s: %w", name, err)
 			}
-			if err := store.LockOwners(ctx, tx, owners...); err != nil {
-				return err
-			}
-			written, commit, err := write(tx)
-			answer = written
-			if err != nil || commit {
-				return err
-			}
-			return tx.Rollback(ctx)
-		})
-		return answer, err
+		}
+		if err := store.LockOwners(ctx, tx, owners...); err != nil {
+			return err
+		}
+		written, commit, err := write(tx)
+		answer = written
+		if err != nil || commit {
+			return err
+		}
+		return tx.Rollback(ctx)
 	})
+	return answer, err
 }
 
 func commentListOwners(comment model.Comment) []store.Owner {

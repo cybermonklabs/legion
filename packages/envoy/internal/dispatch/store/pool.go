@@ -1415,7 +1415,7 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	}
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
-		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit, mark: ctx}
+		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1456,15 +1456,11 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 // release absorbs that second call. Either part may be absent: a context the pool does not track
 // has no mark, and one with no step commits as it is. conn is the connection a held transaction
 // runs on (BeginHolding), which it gives back to the pool when it ends, before it clears the mark.
-// mark is the context the transaction began under: a commit that succeeds counts on the state the
-// pool keeps on its mark (trackedBy, CommittedSince), read at the commit rather than the begin,
-// since a commit mark made while the transaction is open keeps that state first (MarkCommits).
 type trackedTx struct {
 	pgx.Tx
 	conn         *pgxpool.Conn
 	release      func()
 	beforeCommit BeforeCommit
-	mark         context.Context
 	ended        sync.Once
 }
 
@@ -1476,13 +1472,7 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 			return err
 		}
 	}
-	err := t.Tx.Commit(ctx)
-	if err == nil && t.mark != nil {
-		if state := trackedBy(t.mark); state != nil {
-			state.commits.Add(1)
-		}
-	}
-	return err
+	return t.Tx.Commit(ctx)
 }
 
 func (t *trackedTx) Rollback(ctx context.Context) error {

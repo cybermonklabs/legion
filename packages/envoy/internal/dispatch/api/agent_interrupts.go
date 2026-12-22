@@ -327,12 +327,6 @@ func (s *server) logAgentStop(ctx context.Context, message string, actor model.A
 // message rows by ID. The latest attempt at the press is read after those locks are held. It waits
 // for the press time only once the answer names a message it could withdraw, and a press-time read
 // that failed or ran out its deadline fails the record.
-//
-// It runs after the stop request went out and its answer came back, so a busy legacy owner row its
-// owner call meets beside an earlier build (store.HoldRowsBusy) is retried here, from the hold to
-// the commit, once the row is free (store.RetryHeld), and never by a replay of the whole request
-// (replayHeldBusy), which would send the stop request again. ctx bounds the waits as it bounds the
-// record.
 func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessionID, turnID string, ids []string, press *pressTime) ([]string, withdrawalCounts, error) {
 	withdrawn := make([]string, 0, len(ids))
 	counts := withdrawalCounts{skipped: len(ids)}
@@ -363,13 +357,7 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return nil, withdrawalCounts{}, err
-	}
-	held, err := store.RetryHeld(ctx, pool, func() (heldWithdrawals, error) {
-		return s.recordWithdrawalsHeld(ctx, actor, sessionID, turnID, valid, pressedAt)
-	})
+	held, err := s.recordWithdrawalsHeld(ctx, actor, sessionID, turnID, valid, pressedAt)
 	if err != nil {
 		return nil, withdrawalCounts{}, err
 	}

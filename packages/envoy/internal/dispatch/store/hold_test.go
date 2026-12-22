@@ -879,24 +879,22 @@ func TestAHeldTransactionRefusesAnOwnerLockItsHoldIsNoPrefixOf(t *testing.T) {
 	})
 }
 
-// TestAWorkerBesideAHeldTransactionLocksAndCommitsAsItsOwnCaller holds that what a held
-// transaction keeps on its caller's mark (heldState: its hold's owners, its commits) is that mark's
-// alone. A worker started beside it (poolguard.ForConcurrentWorker, a fresh mark) locks an owner the
-// hold does not cover in a plain transaction of its own, which the hold's guard would refuse
-// (ErrHoldIncomplete) were the hold's owners the worker's too, and its commit counts for its own
-// commit mark and not for its starter's.
-func TestAWorkerBesideAHeldTransactionLocksAndCommitsAsItsOwnCaller(t *testing.T) {
+// TestAWorkerBesideAHeldTransactionLocksAsItsOwnCaller holds that what a held transaction keeps on
+// its caller's mark (heldState: its hold's owners) is that mark's alone. A worker started beside it
+// (poolguard.ForConcurrentWorker, a fresh mark) locks an owner the hold does not cover in a plain
+// transaction of its own, which the hold's guard would refuse (ErrHoldIncomplete) were the hold's
+// owners the worker's too.
+func TestAWorkerBesideAHeldTransactionLocksAsItsOwnCaller(t *testing.T) {
 	t.Parallel()
 	s, owner := heldStore(t)
 	starter := poolguard.WithTransactionTracking(context.Background())
 	worker := poolguard.ForConcurrentWorker(starter)
-	starterMark, workerMark := MarkCommits(starter), MarkCommits(worker)
 	held, err := s.Pool.BeginHolding(starter, pgx.TxOptions{}, HoldOwners(owner))
 	if err != nil {
 		t.Fatalf("begin holding the owner: %v", err)
 	}
 	defer held.Rollback(starter)
-	if heldOwnerTransaction(starter) == nil {
+	if state := trackedBy(starter); state == nil || state.owners.Load() == nil {
 		t.Fatal("the held transaction's own mark keeps no held owners")
 	}
 
@@ -910,12 +908,6 @@ func TestAWorkerBesideAHeldTransactionLocksAndCommitsAsItsOwnCaller(t *testing.T
 	}
 	if err := tx.Commit(worker); err != nil {
 		t.Fatalf("commit the worker's transaction: %v", err)
-	}
-	if !CommittedSince(worker, workerMark) {
-		t.Error("the worker's commit is not counted for the worker's own commit mark")
-	}
-	if CommittedSince(starter, starterMark) {
-		t.Error("the worker's commit is counted for its starter's commit mark")
 	}
 }
 

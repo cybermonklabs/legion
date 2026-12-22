@@ -427,13 +427,6 @@ func (read statusChangeRead) leftOut(hidden func(key string) bool) map[string]bo
 //
 // resumed is the recovery point of an earlier attempt that this attempt resumes, nil for a first
 // attempt: it changes the fence, the gate and the plan as planStatusChangeUnderLocks says.
-//
-// Beside an earlier build, an owner call of an attempt that finds an issue's row held rolls the
-// attempt back and answers a busy (store.HoldRowsBusy): the attempt waits for that row holding
-// nothing and runs again on the same read (store.RetryHeld), on ctx, and the wait uses up none of
-// the parentLockAttempts that a plan which moved uses. The call answers through
-// writeStatusChangeRefusal, whose busy no replay of the request catches (replayHeldBusy), so the
-// retry is the plan's own.
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change statusChange, writer issueWriter, resumed *statusChangeRecovery,
 ) (statusChangePlan, error) {
@@ -446,25 +439,15 @@ func (s *server) planStatusChange(
 		return statusChangePlan{}, err
 	}
 	for range parentLockAttempts {
-		attempt, err := store.RetryHeld(ctx, pool, func() (plannedStatusChange, error) {
-			plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
-			return plannedStatusChange{plan: plan, moved: moved}, err
-		})
-		if err != nil || attempt.moved == nil {
-			return attempt.plan, err
+		plan, moved, err := s.planStatusChangeUnderLocks(ctx, key, change, writer, read, resumed)
+		if err != nil || moved == nil {
+			return plan, err
 		}
-		read = *attempt.moved
+		read = *moved
 	}
 	return statusChangePlan{}, errorf(apicode.ParentContended,
 		"the issues that the status change of %s writes changed at each of %d attempts while this request waited to lock them, so nothing was applied: read the issue and retry",
 		key, parentLockAttempts)
-}
-
-// plannedStatusChange is what one attempt of planStatusChange answered: the plan, or the read
-// that moved under it (planStatusChangeUnderLocks).
-type plannedStatusChange struct {
-	plan  statusChangePlan
-	moved *statusChangeRead
 }
 
 // planStatusChangeUnderLocks is one attempt of planStatusChange, which locks the owners the plan
@@ -822,27 +805,17 @@ func (run *statusChangeRun) namedComment() string {
 // the named issue's owner, whose lock the transaction takes before it writes. It comes after the
 // events of every step, so no fence of a step reads it. A call that owes neither writes nothing.
 //
-// It runs after the steps committed, so a busy legacy owner row its owner call meets beside an
-// earlier build (store.HoldRowsBusy) is retried here once the row is free (store.RetryHeld), on
-// run.outliving: a finish whose client went away waits for the row as long as it is held, as it
-// waited inside its transaction before.
+// It runs on run.outliving, so a finish whose client went away still waits for its owner's hold
+// and writes.
 func (run *statusChangeRun) finish(issue model.Issue) error {
-	s, ctx := run.server, run.outliving
 	body := run.namedComment()
 	if body == "" && !run.pointed {
 		return nil
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	_, err = store.RetryHeld(ctx, pool, func() (struct{}, error) {
-		return struct{}{}, run.finishOnce(ctx, issue, body)
-	})
-	return err
+	return run.finishOnce(run.outliving, issue, body)
 }
 
-// finishOnce is one attempt of finish, writing body, in a transaction of its own.
+// finishOnce is finish's transaction, writing body.
 func (run *statusChangeRun) finishOnce(ctx context.Context, issue model.Issue, body string) error {
 	s := run.server
 	tx, err := s.beginHolding(ctx, issueOwner(run.key).hold())

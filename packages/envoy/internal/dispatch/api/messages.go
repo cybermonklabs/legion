@@ -447,14 +447,6 @@ func planMessageNode(
 // (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
 // for every request, whose message takes a fresh id, and the id a caller inside this process
 // chose for a post it may make again (postSystemMessage).
-//
-// Beside an earlier build, an owner call of the message's transaction that finds the issue's row
-// held rolls the transaction back and answers a busy (store.HoldRowsBusy): the write waits for
-// that row holding nothing and runs again (store.RetryHeld), on ctx, from its hold, under the id
-// it chose and the read mark it read before its first owner wait, so a reply committed while it
-// waited stays unread for the writer as it would have inside the transaction. The retry is this
-// function's own, and not a replay of the request (replayHeldBusy), since a system post
-// (postSystemMessage) and a rewrite's side question (askRewriteSideQuestion) are no request's.
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -483,9 +475,7 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	stored, err := store.RetryHeld(ctx, pool, func() (storedMessage, error) {
-		return s.storeMessage(ctx, messageID, readMarkAt, chosenID, issueKey, input, delivery, connectedOnly, actor)
-	})
+	stored, err := s.storeMessage(ctx, messageID, readMarkAt, chosenID, issueKey, input, delivery, connectedOnly, actor)
 	if err != nil {
 		return model.Message{}, nil, err
 	}

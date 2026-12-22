@@ -567,13 +567,13 @@ func tryMoveOwners(ctx context.Context, tx pgx.Tx, judged []storedJudgement, hel
 	if err != nil {
 		return fmt.Errorf("try the owners of the stored pull requests' moves: %w", err)
 	}
-	if len(try.Locked) == 0 && len(try.Rows) == 0 {
+	if len(try.Locked) == 0 {
 		return nil
 	}
 	for i := range judged {
 		for _, event := range judged[i].moveEvents() {
 			owner := store.IssueOwner(*event.IssueKey)
-			if slices.Contains(try.Locked, owner) || slices.Contains(try.Rows, owner) {
+			if slices.Contains(try.Locked, owner) {
 				held.leave(judged, judged[i], "the owner of "+*event.IssueKey)
 				break
 			}

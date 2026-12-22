@@ -68,20 +68,20 @@ var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders
 
 // deliveryRankCutoverHeld is the cutover's refusal where another transaction holds a lock it tries:
 // the table lock its check and its default take (table, a try store.TryRow or store.TryWrite
-// refused), or the owner locks of projects (locked) or, beside an earlier build, their rows
-// (rows), which store.TryOwnerLocks left. The announcer rolls its transaction back, waits for that
-// lock outside any transaction (WaitOutside) and makes its pass again.
+// refused), or the owner locks of projects (locked), which store.TryOwnerLocks left. The announcer
+// rolls its transaction back, waits for that lock outside any transaction (WaitOutside) and makes
+// its pass again.
 type deliveryRankCutoverHeld struct {
-	pool         *store.Pool
-	table        error
-	locked, rows []store.Owner
+	pool   *store.Pool
+	table  error
+	locked []store.Owner
 }
 
 func (h *deliveryRankCutoverHeld) Error() string {
 	if h.table != nil {
 		return "the lock of project_rank_orders is held: " + h.table.Error()
 	}
-	return fmt.Sprintf("the owner locks of %d projects and the rows of %d are held", len(h.locked), len(h.rows))
+	return fmt.Sprintf("the owner locks of %d projects are held", len(h.locked))
 }
 
 func (h *deliveryRankCutoverHeld) Unwrap() error { return h.table }
@@ -101,12 +101,11 @@ const deliveryRankTableHeld = `
 const deliveryRankTablePause = 20 * time.Millisecond
 
 // WaitOutside waits, outside any transaction, for the lock the cutover found held: the table's by
-// reading deliveryRankTableHeld until no other backend holds a lock of it; each project owner's as
-// a hold of it before an empty transaction (store.Pool.RunHolding); and each owner row's as
-// store.Pool.WaitForOwnerRows does. The table's wait sends no statement of the table: the refused
-// default's statement sent again would queue its ACCESS EXCLUSIVE request while it waited, and
-// every later locker of the table, a reader too, would queue behind that request inside its own
-// transaction.
+// reading deliveryRankTableHeld until no other backend holds a lock of it, and each project owner's
+// as a hold of it before an empty transaction (store.Pool.RunHolding). The table's wait sends no
+// statement of the table: the refused default's statement sent again would queue its ACCESS
+// EXCLUSIVE request while it waited, and every later locker of the table, a reader too, would queue
+// behind that request inside its own transaction.
 func (h *deliveryRankCutoverHeld) WaitOutside(ctx context.Context) error {
 	if h.table != nil {
 		return waitForDeliveryRankTable(ctx, h.pool)
@@ -114,11 +113,6 @@ func (h *deliveryRankCutoverHeld) WaitOutside(ctx context.Context) error {
 	if len(h.locked) > 0 {
 		if err := h.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{store.HoldOwners(h.locked...)}, func(pgx.Tx) error { return nil }); err != nil {
 			return fmt.Errorf("wait for the owner locks of %d projects: %w", len(h.locked), err)
-		}
-	}
-	if len(h.rows) > 0 {
-		if err := h.pool.WaitForOwnerRows(ctx, h.rows, false); err != nil {
-			return fmt.Errorf("wait for the owner rows of %d projects: %w", len(h.rows), err)
 		}
 	}
 	return nil
@@ -236,8 +230,8 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 	if err != nil {
 		return nil, fmt.Errorf("try every project's owner lock: %w", err)
 	}
-	if len(try.Locked) > 0 || len(try.Rows) > 0 {
-		return nil, &deliveryRankCutoverHeld{pool: s.deps.Store.Pool, locked: try.Locked, rows: try.Rows}
+	if len(try.Locked) > 0 {
+		return nil, &deliveryRankCutoverHeld{pool: s.deps.Store.Pool, locked: try.Locked}
 	}
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock every project: %w", err)

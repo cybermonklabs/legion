@@ -863,10 +863,10 @@ type windowPrewriteBudget struct {
 // writes nothing past refs.WindowStatementRows: a vector the queue committed after the
 // preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed
 // and marks the tick's budget cut, so the next tick comes after blockIndexStep and splits again.
-// hold takes the owner lock before BEGIN. stand takes it again inside the transaction, with any
-// legacy owner row, and compares the source token, reading only, before TryLockOwnerWindows tries
-// every existing window row without waiting. Beside no earlier build that try is the transaction's
-// first row lock, so the xid window it starts holds no read. Only after the try may settle write:
+// hold takes the owner lock before BEGIN. stand takes it again inside the transaction and compares
+// the source token, reading only, before TryLockOwnerWindows tries every existing window row
+// without waiting. That try is the transaction's first row lock, so the xid window it starts holds
+// no read. Only after the try may settle write:
 // an unaligned item's owed marker or a retired document's settled window marker.
 // A held window row stops the owner with no write or failure log and leaves it owed for a later
 // tick; it must not add a wait before an HNSW insert that nothing interrupts.
@@ -943,9 +943,7 @@ func (s *Service) writeWindowSet(ctx context.Context, kind, owner string, window
 func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	work, cancelWork := context.WithTimeout(ctx, windowWorkTimeout)
 	defer cancelWork()
-	written, err := store.RetryHeld(work, s.store.Pool, func() (bool, error) {
-		return s.windowTransactionOnce(ctx, work, hold, write)
-	})
+	written, err := s.windowTransactionOnce(ctx, work, hold, write)
 	if code := store.ReadSQLState(err).Code(); err != nil && ctx.Err() == nil && (code == "57014" || code == "25P04") {
 		return written, fmt.Errorf("%w: %w", errWindowPassedBound, err)
 	}
@@ -959,9 +957,9 @@ func (s *Service) windowTransaction(ctx context.Context, hold store.HoldStep, wr
 var windowBounds = "set local transaction_timeout = 0; set local transaction_timeout = " +
 	strconv.FormatInt(windowTransactionTimeout.Milliseconds(), 10) + "; " + store.StatementTimeoutSetting(windowStatementTimeout)
 
-// windowTransactionOnce is one attempt of windowTransaction: it waits for hold within work, which
-// ends at windowWorkTimeout and is shared across busy legacy-row retries, and runs the transaction
-// under ctx with its own client deadline and rollback bound from its begin.
+// windowTransactionOnce is windowTransaction's transaction: it waits for hold within work, which
+// ends at windowWorkTimeout, and runs the transaction under ctx with its own client deadline and
+// rollback bound from its begin.
 func (s *Service) windowTransactionOnce(ctx, work context.Context, hold store.HoldStep, write func(context.Context, pgx.Tx) (bool, error)) (bool, error) {
 	tx, err := s.store.Pool.BeginHolding(work, pgx.TxOptions{}, hold)
 	if err != nil {
@@ -1532,14 +1530,10 @@ var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b",
 // pass, as it leaves the block index's own mark. So a document rebuild-refs left owed is settled
 // by this build's block index of it, which writes its blocks, and not before.
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
-	result, err := store.RetryHeld(ctx, s.store.Pool, func() ([2]bool, error) {
-		indexed, liveAhead, err := s.indexOwedDocumentOnce(ctx, document, settle)
-		return [2]bool{indexed, liveAhead}, err
-	})
-	return result[0], result[1], err
+	return s.indexOwedDocumentOnce(ctx, document, settle)
 }
 
-// indexOwedDocumentOnce owns one transaction attempt; no transaction survives its return.
+// indexOwedDocumentOnce is indexOwedDocument's transaction; no transaction survives its return.
 func (s *Service) indexOwedDocumentOnce(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil

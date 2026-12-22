@@ -163,8 +163,8 @@ func TestATryOfAStatementItsConnectionNeverPreparedIsRefusedAtItsParse(t *testin
 // at their bound, so no transaction of the waiter is seen open past tryWaitTransactionBound, and the
 // wait answers once the holder lets go. A wait whose bound went in its statement's batch would wait
 // at that statement's parse, in the implicit transaction of pgx's describe, for the whole hold. Each
-// wait is held to it: RunHolding's row wait (waitForHeldRows), the owner row wait
-// (waitForOwnerRow) and the probe of a refused insert (probeHeldInsert).
+// wait is held to it: RunHolding's row wait (waitForHeldRows) and the probe of a refused insert
+// (probeHeldInsert).
 func TestAWaitOutsideATransactionEndsEachTryAtItsBoundWhileItsStatementIsParsed(t *testing.T) {
 	// Not parallel: it holds each try's transaction to tryWaitTransactionBound.
 	s, _ := heldStore(t)
@@ -179,9 +179,6 @@ func TestAWaitOutsideATransactionEndsEachTryAtItsBoundWhileItsStatementIsParsed(
 	}{
 		{"waitForHeldRows", `select 1 from try_waited where id = $1 for update /* fresh %d */`, func(conn *pgxpool.Conn, statement string) error {
 			return waitForHeldRows(ctx, conn, "", rowWait{wait: statement, args: []any{1}})
-		}},
-		{"waitForOwnerRow", `select 1 from try_waited where id::text = any($1::text[]) for no key update /* fresh %d */`, func(conn *pgxpool.Conn, statement string) error {
-			return waitForOwnerRow(ctx, conn, "", ownerRowLock{statement: statement, keys: []string{"1"}})
 		}},
 		{"probeHeldInsert", `insert into try_waited (id) values (2) /* fresh %d */`, func(conn *pgxpool.Conn, statement string) error {
 			return probeHeldInsert(ctx, conn, "", &busyInsert{tries: []heldTry{{statement: statement}}})

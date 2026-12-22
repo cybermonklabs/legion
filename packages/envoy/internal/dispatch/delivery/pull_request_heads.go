@@ -386,15 +386,13 @@ func markHeadNotStored(err error) error {
 // the issue it is written to credit - where the build before this one takes them too, after the
 // head link read's lock and the head row (writeHeadAttributionAndLinkRead), and the head link
 // read's lock where that build takes it, after the delivery's claim. It tries each advisory lock
-// there (refs.TryPullRequestHeadLock, store.TryOwnerLocks). Beside an earlier build it also tries
-// the owners' rows at the same place. When another transaction holds a lock it rolls back before
-// waiting: passHeld waits for a busy advisory key, store.Pool.WaitForRefusedTry for a row the write
-// tried, and store.WaitForOwnerRows waits for a busy owner row in bounded implicit transactions,
-// one row at a time; each such refusal is logged at INFO (headWriteHeld) with the site that met it.
-// It then writes again from the head it was given, for as long as ctx lets it. Every retry gives
-// up its place in the queue. It keeps the order of the head row's other writers, including the
-// earlier build, and never waits while taking a new lock out of that order, so a rolling release
-// adds no edge a cycle could close.
+// there (refs.TryPullRequestHeadLock, store.TryOwnerLocks). When another transaction holds a lock
+// it rolls back before waiting: passHeld waits for a busy advisory key and
+// store.Pool.WaitForRefusedTry for a row the write tried; each such refusal is logged at INFO
+// (headWriteHeld) with the site that met it. It then writes again from the head it was given, for
+// as long as ctx lets it. Every retry gives up its place in the queue. It keeps the order of the
+// head row's other writers, including the earlier build, and never waits while taking a new lock
+// out of that order, so a rolling release adds no edge a cycle could close.
 //
 // An event or a results read-through also supplies the attribution inputs it read. After taking
 // the row lock, the write checks those inputs against Dispatch again, with no GitHub call. A
@@ -459,9 +457,6 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		if err == nil && busy.refused != nil {
 			_, err = pool.WaitForRefusedTry(ctx, busy.refused)
 		}
-		if err == nil && len(busy.rows) > 0 {
-			err = store.WaitForOwnerRows(ctx, pool, busy.rows...)
-		}
 		if err != nil {
 			return fmt.Errorf("%w: wait for %s: %w", ErrHeadNotStored, busy.what, err)
 		}
@@ -480,16 +475,12 @@ const headWriteHeld = "dispatch delivery: a head write found a lock it tries hel
 // this having waited for none, and rolls back. held, where not nil, is the hold of the advisory
 // locks it found held, which the write waits for outside its transaction before it writes again
 // (passHeld); refused, where not nil, is a row's try refused (store.TryWrite, store.TryWriteRows),
-// whose row the write waits for outside its transaction too (store.Pool.WaitForRefusedTry); rows is
-// the owners whose advisory lock it took but whose row, beside an earlier build, another
-// transaction holds (store.OwnerTry.Rows), each of which it then waits for outside its transaction
-// too (store.WaitForOwnerRows). site names the try that met it (headWriteHeld), and what the locks.
-// Each wait gives up the place its transaction held in the lock's queue: the write queues again
-// from the back when it writes again.
+// whose row the write waits for outside its transaction too (store.Pool.WaitForRefusedTry). site
+// names the try that met it (headWriteHeld), and what the locks. Each wait gives up the place its
+// transaction held in the lock's queue: the write queues again from the back when it writes again.
 type headWriteBusy struct {
 	held    *store.HoldStep
 	refused error
-	rows    []store.Owner
 	site    string
 	what    string
 }
@@ -499,14 +490,10 @@ func (e headWriteBusy) Error() string {
 }
 
 // ownersBusy is the headWriteBusy of an owner try that left owners untaken (store.TryOwnerLocks):
-// the hold of those whose advisory lock another transaction holds, and those whose row it holds.
+// the hold of those whose lock another transaction holds.
 func ownersBusy(try store.OwnerTry, site, what string) headWriteBusy {
-	busy := headWriteBusy{rows: try.Rows, site: site, what: what}
-	if len(try.Locked) > 0 {
-		held := store.HoldOwners(try.Locked...)
-		busy.held = &held
-	}
-	return busy
+	held := store.HoldOwners(try.Locked...)
+	return headWriteBusy{held: &held, site: site, what: what}
 }
 
 // passHeld waits for held's locks outside any transaction of the caller's, in tries of
@@ -702,14 +689,14 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 			// The move's owners, where every writer of the head row takes them: tried, never waited
 			// for inside this transaction, and given back by its rollback where another transaction
-			// holds one's advisory lock or, beside an earlier build, its row. With all of them taken,
-			// writeHeadAttributionAndLinkRead runs no LockOwners of its own: it would wait for none.
+			// holds one. With all of them taken, writeHeadAttributionAndLinkRead runs no LockOwners
+			// of its own: it would wait for none.
 			owners := moveOwners(left, head.IssueKey)
 			try, err := store.TryOwnerLocks(ctx, tx, owners...)
 			if err != nil {
 				return headWritten{}, markHeadNotStored(err)
 			}
-			if len(try.Locked) > 0 || len(try.Rows) > 0 {
+			if len(try.Locked) > 0 {
 				return headWritten{}, markHeadNotStored(ownersBusy(try, "move-owners", fmt.Sprintf("an owner of the attribution move of %s#%d", head.Repo, head.Number)))
 			}
 			taken = try.Taken
@@ -1472,7 +1459,7 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, found
 	if err != nil {
 		return nil, err
 	}
-	if len(try.Locked) > 0 || len(try.Rows) > 0 {
+	if len(try.Locked) > 0 {
 		return nil, ownersBusy(try, "drop-second-head-row", fmt.Sprintf("an owner of the move of the head row %s#%d dropped for %s#%d", dropped, number, survivingRepo, number))
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {

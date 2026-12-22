@@ -735,31 +735,18 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 // statement that marks the run's row in the same transaction, and its arguments, from what was
 // written. Everything up to Commit is the read phase (Docs.Join): the edit and the run's row queue
 // their writes on the ledger, and Commit sends them as one batch.
-//
-// Beside an earlier build, an owner call of the write that finds the owner's row held rolls the
-// write back and answers a busy (store.HoldRowsBusy), which writeRunRewritePrepared returns as it
-// returns a stale preparation; once WithPrepared has given back the preparation, the write waits
-// for the row holding nothing and runs again from nothing (store.RetryHeld), on the run's context.
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
 	takes func(model.Ask, askRewriteRunRow) (bool, string), mark func(askRewriteWrite) (string, []any)) (askRewriteWrite, string, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return askRewriteWrite{}, "", err
-	}
-	type attempt struct {
+	var (
 		written askRewriteWrite
 		reason  string
-	}
-	done, err := store.RetryHeld(ctx, pool, func() (attempt, error) {
-		var tried attempt
-		err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
-			var err error
-			tried.written, tried.reason, err = s.writeRunRewritePrepared(ctx, run, rewrite, record, takes, mark)
-			return err
-		})
-		return tried, err
+	)
+	err := s.deps.Docs.WithPrepared(ctx, nil, func(ctx context.Context) error {
+		var err error
+		written, reason, err = s.writeRunRewritePrepared(ctx, run, rewrite, record, takes, mark)
+		return err
 	})
-	return done.written, done.reason, err
+	return written, reason, err
 }
 
 // writeRunRewritePrepared is one attempt of writeRunRewrite, its transaction begun with the ask's
@@ -961,22 +948,12 @@ func (s *server) failAskRewrite(ctx context.Context, run askRewriteRun, reason s
 	}
 }
 
-// writeAskRewriteFailure records the run failed with reason (failAskRewrite). Beside an earlier
-// build, an owner call that finds the owner's row held rolls the record back and answers a busy
-// (store.HoldRowsBusy): the record waits for the row holding nothing and runs again
-// (store.RetryHeld), on the run's context.
+// writeAskRewriteFailure records the run failed with reason (failAskRewrite).
 func (s *server) writeAskRewriteFailure(ctx context.Context, run askRewriteRun, reason string) error {
-	pool, err := s.readyPool()
-	if err != nil {
-		return err
-	}
-	_, err = store.RetryHeld(ctx, pool, func() (struct{}, error) {
-		return struct{}{}, s.writeAskRewriteFailureOnce(ctx, run, reason)
-	})
-	return err
+	return s.writeAskRewriteFailureOnce(ctx, run, reason)
 }
 
-// writeAskRewriteFailureOnce is one attempt of writeAskRewriteFailure, in a transaction of its own.
+// writeAskRewriteFailureOnce is writeAskRewriteFailure's transaction.
 func (s *server) writeAskRewriteFailureOnce(ctx context.Context, run askRewriteRun, reason string) error {
 	tx, err := s.beginAskHolding(ctx, run.askID)
 	if err != nil {

@@ -35,10 +35,7 @@ const DeployFanOutScan = time.Minute
 // RunDeployFanOut appends the events every recorded deploy owes (FanOutDeploys) once at start,
 // at each wake and at each DeployFanOutScan, until ctx ends. It is the fan-out's entry point, so
 // it marks ctx for the pool's transaction tracking (poolguard.WithTransactionTracking), as every
-// background entry point marks its own: beside an earlier build, a batch's owner call then only
-// tries its issues' rows, and the batch rolls back and waits for a busy row outside any
-// transaction (fanOutBatch, store.BusyOf); under an unmarked context that call would wait for the
-// row inside the batch's transaction.
+// background entry point marks its own.
 func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broker, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	scan := time.NewTicker(DeployFanOutScan)
@@ -97,12 +94,6 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 			return 0, false, err
 		}
 		appended, worked, err := fanOutBatchHolding(ctx, pool, broker, batch)
-		if busy, ok := store.BusyOf(ctx, err); ok {
-			if err := busy.Wait(ctx, pool); err != nil {
-				return 0, false, err
-			}
-			continue
-		}
 		if !errors.Is(err, errFanOutMoved) {
 			return appended, worked, err
 		}

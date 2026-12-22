@@ -1113,12 +1113,6 @@ func (c mentionComment) holdFallbackCopy(kind mentionKind, key, destination stri
 // round, fails this settle and backs its event off. The gate is a no-op for a batch run by itself
 // and for the fallback pass, neither of which has lanes. The receipts are published once the
 // transaction has committed, outside the gate.
-//
-// Beside an earlier build, the owner call that finds the owner's row held rolls the settle back
-// and answers a busy (store.HoldRowsBusy): the settle waits for that row and runs again, its
-// receipts and state read anew (store.RetryHeld), on the scan's context. The wait is inside the
-// gate too: it takes a connection of the pool under the scan's one tracked context, which a batch
-// beside it would otherwise be refused while it lasts, as it would be refused the settle's own.
 func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state mentionState, err error) {
 	ctx, deps, event, commentID := c.ctx, c.deps, c.event, c.id
 	defer func() {
@@ -1133,9 +1127,7 @@ func (c mentionComment) settleAbandoned(kind mentionKind, key string) (state men
 	var settled abandonedSettle
 	if err := deps.lanes.statement(func() error {
 		var err error
-		settled, err = store.RetryHeld(ctx, deps.Store.Pool, func() (abandonedSettle, error) {
-			return c.settleAbandonedOnce(hold, kind, key)
-		})
+		settled, err = c.settleAbandonedOnce(hold, kind, key)
 		return err
 	}); err != nil {
 		return 0, err

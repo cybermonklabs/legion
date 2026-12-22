@@ -118,8 +118,7 @@ type Function struct {
 // which repairs each issue in a transaction of its own (repairIssueAsksOf) that its ledger commits
 // or its deferred rollback ends. A claim of a settlement's room (settlement.claimRoom) begins each
 // attempt's transaction in inTransaction and commits it or rolls it back there, and catches its
-// room up outside any, so it holds no transaction when it returns and the fresh claim
-// settleRoomWithin makes after a legacy owner row's outside wait is not ordered after it. Each
+// room up outside any, so it holds no transaction when it returns. Each
 // attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins its one
 // transaction and commits it or rolls it back before it returns, so the attempt
 // RestoreDecidedWordings makes after a stale copy hold is not ordered after it. Each attempt of an

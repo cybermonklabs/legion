@@ -1394,12 +1394,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	// Innermost, so a round the replay runs again beside an earlier build's busy owner row
-	// (replayHeldBusy) is the handler alone: every layer outside it, the document check, the write
-	// recipients' capture and the keyed layer's claim and answer among them, runs once for the
-	// request.
-	handler := s.replayHeldBusy(route, s.routeOwnHandler(route))
-	handler = s.withinSeenDocument(route, handler)
+	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}

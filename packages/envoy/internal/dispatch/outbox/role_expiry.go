@@ -215,29 +215,24 @@ const publisherHoldRowWait = `select 1 from duty_holds where name = $1 for share
 //
 // The transaction holds hold's locks from before it begins (store.Pool.BeginHolding): the owner
 // whose lock write takes first - a post's (keptPostHold) or the owner of the event whose
-// role.undelivered record write may append (eventOwnerHold) - which it then takes at once. Beside
-// an earlier build, an owner call that finds the owner's row held rolls the transaction back and
-// answers a busy (store.HoldRowsBusy), and the transaction waits for that row holding nothing and
-// runs again (store.RetryHeld), on ctx, which bounds the waits.
+// role.undelivered record write may append (eventOwnerHold) - which it then takes at once.
 func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, hold store.HoldStep, write func(pgx.Tx) ([]model.Event, error)) error {
-	appended, err := store.RetryHeld(ctx, deps.Store.Pool, func() ([]model.Event, error) {
-		for {
-			appended, err := inHolderTransactionOnce(ctx, deps, instance, hold, write)
-			if !errors.Is(err, errPublisherHoldWritten) {
-				return appended, err
-			}
+	for {
+		appended, err := inHolderTransactionOnce(ctx, deps, instance, hold, write)
+		if errors.Is(err, errPublisherHoldWritten) {
 			if err := waitForPublisherHoldRow(ctx, deps); err != nil {
-				return nil, err
+				return err
 			}
+			continue
 		}
-	})
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+		for _, event := range appended {
+			deps.Broker.Publish(event)
+		}
+		return nil
 	}
-	for _, event := range appended {
-		deps.Broker.Publish(event)
-	}
-	return nil
 }
 
 func inHolderTransactionOnce(ctx context.Context, deps Deps, instance uuid.UUID, hold store.HoldStep, write func(pgx.Tx) ([]model.Event, error)) ([]model.Event, error) {

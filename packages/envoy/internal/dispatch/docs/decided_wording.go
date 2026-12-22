@@ -149,24 +149,18 @@ const decidedWordingRollbackTimeout = 5 * time.Second
 // transaction stays open while it waits for them; the transaction's own takes of them are then
 // granted at once. If the transaction finds a project its hold missed, it rolls back and reads
 // fresh holds (store.ErrHoldStale). These retries have no attempt cap; only ctx ends them. The
-// documents it leaves owed are marked after every copy lock. A busy legacy owner row follows
-// the same whole-attempt cleanup before its outside wait (store.RetryHeld).
+// documents it leaves owed are marked after every copy lock.
 func (s *Service) RestoreDecidedWordings(ctx context.Context) (restored, copies int, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	type restoration struct{ restored, copies int }
-	done, err := store.RetryHeld(ctx, s.store.Pool, func() (restoration, error) {
-		for {
-			if err := ctx.Err(); err != nil {
-				return restoration{}, err
-			}
-			restored, copies, err := s.restoreDecidedWordingsOnce(ctx)
-			if errors.Is(err, store.ErrHoldStale) {
-				continue
-			}
-			return restoration{restored, copies}, err
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, 0, err
 		}
-	})
-	return done.restored, done.copies, err
+		restored, copies, err := s.restoreDecidedWordingsOnce(ctx)
+		if !errors.Is(err, store.ErrHoldStale) {
+			return restored, copies, err
+		}
+	}
 }
 
 // restoreDecidedWordingsOnce is one attempt of RestoreDecidedWordings, whose transaction it rolls

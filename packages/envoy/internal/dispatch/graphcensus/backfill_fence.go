@@ -54,12 +54,6 @@ func beginHeldBatch(ctx context.Context, database *store.Store, read ownersRead,
 			return tx, nil
 		}
 		_ = tx.Rollback(ctx)
-		if busy, ok := store.BusyOf(ctx, err); ok {
-			if err := busy.Wait(ctx, database.Pool); err != nil {
-				return nil, err
-			}
-			continue
-		}
 		if attempt == heldBatchAttempts || !errors.Is(err, store.ErrHoldStale) {
 			return nil, err
 		}

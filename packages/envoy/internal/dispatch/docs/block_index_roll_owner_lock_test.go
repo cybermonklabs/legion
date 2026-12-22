@@ -102,18 +102,14 @@ func TestATickLocksNoOwnerOfACommentThatNamesANode(t *testing.T) {
 // TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction holds the owner of a
 // comment the release before this one wrote, whose row names no node, and runs the block-index
 // tick's read of the events after its build's cursor (readEventsAfterCursor), which locks that
-// owner before it gives the comment its node. Under each owner lock protocol the hold is another
-// session's, kept for storetest.HeldWaitSpan once the tick's backend queues behind it
-// (requireHeldDocumentRunOutside): the tick waits on the hold's statement with no transaction older
-// than storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions,
-// and once the lock is given back gives the comment its node.
+// owner before it gives the comment its node. The hold is another session's, kept for
+// storetest.HeldWaitSpan once the tick's backend queues behind it (requireHeldDocumentRunOutside):
+// the tick waits on the hold's statement with no transaction older than
+// storetest.HeldWaitTransactionBound, its wait and its write in different virtualtransactions, and
+// once the lock is given back gives the comment its node.
 func TestATickWaitsForTheOwnerOfACommentNamingNoNodeOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		t.Run(protocol.name, func(t *testing.T) {
-			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldTickComment)
-		})
-	}
+	requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldTickComment)
 }
 
 // readyHeldTickComment is a comment of CORE-1 the release before this one wrote after this build's

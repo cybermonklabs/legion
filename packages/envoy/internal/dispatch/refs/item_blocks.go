@@ -1440,12 +1440,10 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		return indexOwedItemBlocksOnce(ctx, pool, item, origins)
-	})
+	return indexOwedItemBlocksOnce(ctx, pool, item, origins)
 }
 
-// indexOwedItemBlocksOnce releases its transaction before a legacy-row retry.
+// indexOwedItemBlocksOnce is IndexOwedItemBlocks' transaction.
 func indexOwedItemBlocksOnce(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
 	tables, err := item.Kind.tables()
 	if err != nil {
@@ -1655,9 +1653,9 @@ func ReadItemWindowSource(ctx context.Context, q store.Queryer, kind ItemKind, i
 }
 
 // CheckItemWindowSource re-checks, reading only, the input token read before the windows were
-// prepared. The caller holds the item's owner lock (LockItemOwner, with its legacy owner-row
-// check), so nothing it reads moves before the caller's window-row try and write. A changed or
-// removed item answers false and stops the split write, leaving it owed.
+// prepared. The caller holds the item's owner lock (LockItemOwner), so nothing it reads moves
+// before the caller's window-row try and write. A changed or removed item answers false and stops
+// the split write, leaving it owed.
 func CheckItemWindowSource(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, expected ItemWindowSource) (bool, error) {
 	source, found, err := ReadItemWindowSource(ctx, tx, kind, itemID)
 	return found && source == expected, err

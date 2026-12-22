@@ -1030,18 +1030,10 @@ var markStaleDocumentStatement = `
 // them in), so it waits for no writer of them inside: its own LockOwners, its first lock, is
 // granted at once, and the statement under it reads each document again.
 func markStaleExcerptsBatch(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
-	type markedBatch struct {
-		documents []string
-		owed      int64
-	}
-	marked, err := store.RetryHeld(ctx, pool, func() (markedBatch, error) {
-		documents, owed, err := markStaleExcerptsBatchOnce(ctx, pool, after, size, locked)
-		return markedBatch{documents: documents, owed: owed}, err
-	})
-	return marked.documents, marked.owed, err
+	return markStaleExcerptsBatchOnce(ctx, pool, after, size, locked)
 }
 
-// markStaleExcerptsBatchOnce releases its transaction before a legacy-row retry.
+// markStaleExcerptsBatchOnce is markStaleExcerptsBatch's transaction.
 func markStaleExcerptsBatchOnce(ctx context.Context, pool Pool, after string, size int, locked func(pgx.Tx, []string)) ([]string, int64, error) {
 	documents, owners, err := staleExcerptDocuments(ctx, pool, after, size)
 	if err != nil || len(documents) == 0 {

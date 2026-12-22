@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -155,153 +153,29 @@ var heldPasses = []heldPass{
 }
 
 // TestThePassesWaitForTheirOwnersOutsideTheirTransactions: each pass (heldPasses) holds its owner
-// before its transaction begins. Under each owner lock protocol (heldOwnerProtocols) another
-// session holds the owner for storetest.HeldWaitSpan once the pass's backend queues behind it:
-// this build's owner lock, or, beside an earlier build, that build's writer's hold of the owner's
-// row, which the pass's own owner call only tries, so its attempt rolls back and waits for the row
-// outside any transaction (store.RetryHeld). Each row requires the wait to be on the hold's
+// before its transaction begins. Another session holds the owner's lock for storetest.HeldWaitSpan
+// once the pass's backend queues behind it. Each row requires the wait to be on the hold's
 // statement with no transaction older than storetest.HeldWaitTransactionBound, the wait and the
 // pass's write after the release in different virtualtransactions, and the pass, let in by the
 // release, to write. Every pass runs under a tracked context, as its entry point's does.
 func TestThePassesWaitForTheirOwnersOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		for _, pass := range heldPasses {
-			t.Run(protocol.name+"/"+pass.name, func(t *testing.T) {
-				database := storetest.Open(t)
-				pass.seed(t, database)
-				lock := protocol.lock(t, database, pass.owner)
-				got, samples := storetest.HoldPastTries(t, database, 0, lock, func() error {
-					return pass.run(poolguard.WithTransactionTracking(context.Background()), database)
-				})
-				samples.RequireOutside(t, lock.Statement)
-				if got != nil {
-					t.Fatalf("the pass after the hold: %v", got)
-				}
-				if !pass.wrote(t, database) {
-					t.Fatal("the pass answered nil but what it writes is not in the database")
-				}
-			})
-		}
-	}
-}
-
-// TestAPassWhoseRowWaitIsCancelledLeavesNothingBehind: beside an earlier build whose writer holds
-// the owner's row, each pass (heldPasses) whose context ends while it waits for that row outside its
-// transaction answers that end, leaves no backend waiting and no advisory lock held, and wrote
-// nothing; once the row is given back the same pass writes all it must.
-func TestAPassWhoseRowWaitIsCancelledLeavesNothingBehind(t *testing.T) {
-	t.Parallel()
 	for _, pass := range heldPasses {
 		t.Run(pass.name, func(t *testing.T) {
-			t.Parallel()
 			database := storetest.Open(t)
 			pass.seed(t, database)
-			requireCancelledRowWaitLeavesNothing(t, database, pass.owner,
-				func(ctx context.Context) error { return pass.run(ctx, database) },
-				func(t *testing.T) bool { return pass.wrote(t, database) })
+			lock := storetest.HeldOwner(pass.owner, store.OwnerHoldStatement)
+			got, samples := storetest.HoldPastTries(t, database, 0, lock, func() error {
+				return pass.run(poolguard.WithTransactionTracking(context.Background()), database)
+			})
+			samples.RequireOutside(t, lock.Statement)
+			if got != nil {
+				t.Fatalf("the pass after the hold: %v", got)
+			}
+			if !pass.wrote(t, database) {
+				t.Fatal("the pass answered nil but what it writes is not in the database")
+			}
 		})
-	}
-}
-
-// heldOwnerProtocol is one owner lock protocol a held wait is driven under: protocol 1, this
-// build's owner lock, and protocol 0, an earlier build's, which serialises an owner's writers on
-// the owner's row.
-type heldOwnerProtocol struct {
-	name   string
-	legacy bool
-}
-
-var heldOwnerProtocols = []heldOwnerProtocol{{"protocol-1", false}, {"protocol-0", true}}
-
-// lock is the lock a held wait's holder takes over owner under p: this build's owner lock
-// (storetest.HeldOwner), or, with a live process of an earlier build registered
-// (registerEarlierBuild), that build's writer's hold of owner's row, taking no owner lock
-// (storetest.HeldOwnerRow), whose waiter waits on the row lock heldOwnerRowStatement spells.
-func (p heldOwnerProtocol) lock(t *testing.T, database *store.Store, owner store.Owner) storetest.HeldWaitLock {
-	t.Helper()
-	if !p.legacy {
-		return storetest.HeldOwner(owner, store.OwnerHoldStatement)
-	}
-	registerEarlierBuild(t, database)
-	return storetest.HeldOwnerRow(t, database, owner, heldOwnerRowStatement(t, owner))
-}
-
-// heldOwnerRowStatement is the row lock a writer of owner takes beside an earlier build, `for no
-// key update`, as owner's kind spells it: the statement a wait for that row runs while it waits,
-// outside its transaction (store.WaitForOwnerRows) and, in a build that waits inside, in its owner
-// call (lockOwnerRows).
-func heldOwnerRowStatement(t *testing.T, owner store.Owner) string {
-	t.Helper()
-	switch owner.Kind {
-	case store.OwnerIssue:
-		return `select key from issues where key = any($1::text[]) order by key collate "C" for no key update`
-	case store.OwnerArtifact:
-		return `select id::text from artifacts where id = any($1::uuid[]) order by id for no key update`
-	case store.OwnerProject:
-		return `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
-	}
-	t.Fatalf("owner %s has no row", owner.LockKey())
-	return ""
-}
-
-// registerEarlierBuild writes a server_processes row as a live process of a build before the owner
-// lock protocol writes it, so every owner lock reads an earlier build in the fleet.
-func registerEarlierBuild(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, signing_keys, heartbeat_at)
-		values (gen_random_uuid(), '{fingerprint}', now())`); err != nil {
-		t.Fatalf("register a process of an earlier build: %v", err)
-	}
-}
-
-// requireCancelledRowWaitLeavesNothing registers an earlier build and holds owner's row as that
-// build's writer does, starts run under a tracked context, and cancels that context once a backend
-// waits for the row: run must answer the cancellation, no backend may wait and no advisory lock
-// stay held, and wrote must answer false. Then the row is given back and run, under a context of
-// its own, must answer nil and leave wrote true.
-func requireCancelledRowWaitLeavesNothing(t *testing.T, database *store.Store, owner store.Owner, run func(context.Context) error, wrote func(*testing.T) bool) {
-	t.Helper()
-	registerEarlierBuild(t, database)
-	statement := heldOwnerRowStatement(t, owner)
-	holder, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Rollback(context.Background())
-	if _, err := holder.Exec(context.Background(), statement, []string{owner.Key}); err != nil {
-		t.Fatalf("hold the row of %s as an earlier build's writer does: %v", owner.LockKey(), err)
-	}
-	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
-	defer cancel()
-	answered := make(chan error, 1)
-	go func() { answered <- run(ctx) }()
-	storetest.WaitForStatementBehind(t, database, holder, statement)
-	cancel()
-	if err := testwait.Receive(t, "the cancelled pass", answered); !errors.Is(err, context.Canceled) {
-		t.Fatalf("the pass cancelled while it waited for the row answered %v, want its context's end", err)
-	}
-	testwait.Until(t, "nothing of the cancelled pass to remain", func() (string, bool) {
-		var waiting, advisory int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0),
-			       (select count(*) from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting, &advisory); err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("waiting %d advisory %d", waiting, advisory), waiting == 0 && advisory == 0
-	})
-	if wrote(t) {
-		t.Fatal("the cancelled pass wrote what it writes")
-	}
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(poolguard.WithTransactionTracking(context.Background())); err != nil {
-		t.Fatalf("the pass once the row is given back: %v", err)
-	}
-	if !wrote(t) {
-		t.Fatal("the pass answered nil once the row was given back but what it writes is not in the database")
 	}
 }
 

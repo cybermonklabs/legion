@@ -1,4 +1,4 @@
-// Package store has lost Pool.begin and waitForOwnerRow, functions keyedwrite.Stops names.
+// Package store has lost Pool.begin, a function keyedwrite.Stops names.
 package store
 
 import (
@@ -56,11 +56,6 @@ func (p *Pool) RunHolding(ctx context.Context) error { return p.pool.Begin(ctx) 
 func (p *Pool) WaitForRefusedTry(ctx context.Context) error { return p.pool.Begin(ctx) }
 
 func BeginTry(ctx context.Context, p *Pool) error { return p.pool.Begin(ctx) }
-
-// WaitForOwnerRows waits for owner rows outside any transaction.
-func (p *Pool) WaitForOwnerRows(ctx context.Context) error { return waitForOwnerRows(ctx, p) }
-
-func waitForOwnerRows(ctx context.Context, p *Pool) error { return p.Begin(ctx) }
 
 // The failover reruns each send their caller's statement again on the pool, an effect, so the
 // program summary keeps them as the census names them.

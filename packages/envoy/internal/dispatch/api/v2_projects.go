@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -261,7 +260,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 
 	// Every write below takes the project's owner lock first, so the transaction holds it before it
 	// begins, as each PUT this patch stands for does, and waits for no other writer of the project.
-	events, err := store.RetryHeld(r.Context(), s.deps.Store.Pool, func() ([]model.Event, error) {
+	events, err := func() ([]model.Event, error) {
 		tx, err := s.beginHolding(r.Context(), projectOwner(key).hold())
 		if err != nil {
 			return nil, err
@@ -276,7 +275,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			}
 			events = append(events, event)
 		}
-		// Later fields read the project as this attempt's preceding writes left it.
+		// Later fields read the project as this patch's preceding writes left it.
 		if body.ProvenSessions != nil {
 			event, err := s.writeProjectProvenSessions(r.Context(), tx, actor, &project, *body.ProvenSessions)
 			if err != nil {
@@ -305,7 +304,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return events, tx.Commit(r.Context())
-	})
+	}()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

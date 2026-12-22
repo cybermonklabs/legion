@@ -15,8 +15,7 @@ import (
 // lock, and records the grant as an operator's grant is recorded: access.GiveOwnerless, which
 // cmd/dispatch hands in (giveOwnerlessProject) with the actor and event broker the grant names. tx
 // holds the project's owner lock from its begin (EnsureProjectOwners), the first lock the giver
-// takes; the giver answers that owner call's error as it is or wrapped with %w, so a
-// *store.HoldRowsBusy reaches store.RetryHeld.
+// takes.
 type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 
 // EnsureProjectOwners holds the boot to "every project has an owner" (R1). The migration that added
@@ -35,10 +34,7 @@ type OwnerGiver func(ctx context.Context, tx pgx.Tx, key, owner string) error
 // An insert stores an owner whatever it names, and no write clears one (projects_owner_kept), so a
 // project can only leave the set the read answers, never join it; give reads it again under the
 // project's lock. Each grant's transaction waits for that lock before it begins
-// (store.Pool.BeginHolding), so a wait behind a writer of the project holds no transaction open;
-// beside an earlier build, whose writers hold the project's row instead, give's owner call only
-// tries that row, and the grant rolls back, waits for it outside any transaction and runs again
-// whole (store.RetryHeld).
+// (store.Pool.BeginHolding), so a wait behind a writer of the project holds no transaction open.
 func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string, give OwnerGiver) error {
 	if fallback != "" {
 		var full bool
@@ -76,18 +72,8 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 
 // giveUnderOwner runs give for project key in a transaction of its own that holds the project's
 // owner lock from its begin, waited for outside it (store.HoldOwners), and commits it. A failure of
-// give rolls it back; where that failure is give's owner call finding the project's row held beside
-// an earlier build (store.HoldRowsBusy), the rolled-back grant waits for the row outside any
-// transaction and runs again from its begin, while ctx lasts (store.RetryHeld).
+// give rolls it back.
 func giveUnderOwner(ctx context.Context, pool *store.Pool, key, owner string, give OwnerGiver) error {
-	_, err := store.RetryHeld(ctx, pool, func() (struct{}, error) {
-		return struct{}{}, giveOnce(ctx, pool, key, owner, give)
-	})
-	return err
-}
-
-// giveOnce is one transaction of giveUnderOwner, rolled back by the time it answers an error.
-func giveOnce(ctx context.Context, pool *store.Pool, key, owner string, give OwnerGiver) error {
 	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(store.ProjectOwner(key)))
 	if err != nil {
 		return err

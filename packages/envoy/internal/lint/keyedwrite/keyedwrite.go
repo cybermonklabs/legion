@@ -51,10 +51,7 @@
 // reached call in the function its entry names, and each call of HandedInAVariable hands its
 // callee the functions its entry names through a variable. An entry of a census whose function
 // is gone is reported, at its package's clause, and so is a route declaration whose method,
-// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read. A
-// stop whose reason rests on what the code holds is held to it: in package store's own pass, the
-// owner row wait (waitForOwnerRow) sends one batch of statements that write no row
-// (reportRowWait).
+// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
 package keyedwrite
 
 import (
@@ -194,17 +191,6 @@ var Stops = []Exception{
 	// step ctx carries. A TryWrite's busy statement is probed in a transaction the run rolls back
 	// (probeHeldInsert), which writes nothing that stays.
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.RunHolding"}, Reason: "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as"},
-	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
-	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one transaction per
-	// try, which it rolls back. Its first round trip (store.BeginTry) begins it and sets
-	// lock_timeout and statement_timeout local and the hold's application_name where it names one;
-	// the row's lock follows in a batch of its own - the owner's key selected at the no-key-update
-	// or the share level, one of a level's row locks (ownerLockLevel.rowLocks), which the try's end
-	// gives back. None of it writes a row. reportRowWait holds the function to that, in package
-	// store's own pass: its one pool statement is the row's SendBatch, every statement it queues
-	// reads as no write or is the row's statement, and package store sets that only from a level's
-	// row locks, each of which reads as no write.
-	{Function: Function{"internal/dispatch/store/ownerlock.go", "waitForOwnerRow"}, Reason: "waits for an owner row in a rolled-back transaction of set_config and a row lock, which writes no row"},
 	// A read of stored display trees (texttrees.Table.ReadKeys): each slice of at most a thousand
 	// keys is one batch, its own implicit transaction, of its statement_timeout set local and one
 	// select of text_trees, which writes no row.
@@ -326,8 +312,7 @@ var WritingSQLFunctions = []string{
 // route starts through the sender's own duty.Work, api's held begin, where the rule still refuses
 // a raw pool or connection, and stops at store.Pool.BeginHolding (Stops), a hold step's check
 // (store.HoldStep.Then) it follows from the call that hands it to Then - a live document write's
-// flush of the other rooms and its writer slot - and the held retry's owner row wait outside its
-// transaction (store.RetryHeld), whose one batch it stops at (waitForOwnerRow).
+// flush of the other rooms and its writer slot.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
 	{"internal/dispatch/api/comment_delivery.go", "server.deliverResolvedCommentMention"},
@@ -338,7 +323,6 @@ var Reached = []Function{
 	{"internal/dispatch/api/comment_mention_sender.go", "mentionSender.serve"},
 	{"internal/dispatch/api/server.go", "server.beginHolding"},
 	{"internal/dispatch/docs/live_reservation.go", "LiveWriteReservation.flushAndReserve"},
-	{"internal/dispatch/store/ownerlock.go", "waitForOwnerRows"},
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
@@ -451,9 +435,6 @@ const apiPackage = routes.APIPackage
 var unreadFields = []string{routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOfINFRA979, routes.FieldNoRequestKey}
 
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() == storePackage {
-		reportRowWait(pass)
-	}
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || result.Routes == nil {
 		return nil, nil

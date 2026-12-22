@@ -14,21 +14,18 @@ import (
 // TestTheWindowArmWaitsForEachOwnerOutsideItsTransactions holds the owner the block index's window
 // arm locks first in each transaction of a write - a document's (windowDocument) and a comment's
 // (windowItem) - in another session for storetest.HeldWaitSpan, past 5 s, once a backend of the
-// arm's document service queues behind it, under each owner lock protocol
-// (requireHeldWindowsOutside). Every backend of that service waits on the hold's statement with no
-// transaction older than HeldWaitTransactionBound, its wait and its write in different
-// virtualtransactions, and once the lock is given back the arm writes the owner's windows and clears
-// its debt.
+// arm's document service queues behind it (requireHeldWindowsOutside). Every backend of that
+// service waits on the hold's statement with no transaction older than HeldWaitTransactionBound,
+// its wait and its write in different virtualtransactions, and once the lock is given back the arm
+// writes the owner's windows and clears its debt.
 func TestTheWindowArmWaitsForEachOwnerOutsideItsTransactions(t *testing.T) {
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		t.Run(protocol.name+"/document/windowDocument", func(t *testing.T) {
-			requireHeldWindowsOutside(t, protocol, documentWindows)
-		})
-		t.Run(protocol.name+"/comment/windowItem", func(t *testing.T) {
-			requireHeldWindowsOutside(t, protocol, itemWindows)
-		})
-	}
+	t.Run("document/windowDocument", func(t *testing.T) {
+		requireHeldWindowsOutside(t, documentWindows)
+	})
+	t.Run("comment/windowItem", func(t *testing.T) {
+		requireHeldWindowsOutside(t, itemWindows)
+	})
 }
 
 // heldWindowApplication is the application_name of every backend of a held window row's document
@@ -41,24 +38,23 @@ const heldWindowApplication = "dispatch-held-window-test"
 const heldWindowDeadlines = int((storetest.HeldWaitSpan + windowWorkTimeout - 1) / windowWorkTimeout)
 
 // requireHeldWindowsOutside readies a window write (ready) on a document service whose every
-// backend is named heldWindowApplication, and holds its owner under protocol for
-// storetest.HeldWaitSpan once a backend of that service queues behind it
-// (storetest.HoldPastTriesNamedAnyWait). A window transaction's deadline (windowWorkTimeout) ends a
-// pass's wait before the hold does, as it ends a pass of the arm in production, whose next tick runs
-// the pass again; so the call runs the pass again after each answer at its deadline, at most
-// heldWindowDeadlines times, on whatever backend the service's pool then hands it (a pass whose
-// context ends inside a try has its connection closed). It requires every sample of every such
-// backend to show no transaction older than storetest.HeldWaitTransactionBound and a wait on the
-// hold's statement alone, the wait and the pass's write after the release in different
-// virtualtransactions, and the pass, let in by the release, to write. Each pass runs under a
-// tracked context, as its entry point's does.
-func requireHeldWindowsOutside(t *testing.T, protocol heldOwnerProtocol, ready func(t *testing.T, database, named *store.Store) heldDocumentRun) {
+// backend is named heldWindowApplication, and holds its owner's lock for storetest.HeldWaitSpan
+// once a backend of that service queues behind it (storetest.HoldPastTriesNamed). A window
+// transaction's deadline (windowWorkTimeout) ends a pass's wait before the hold does, as it ends a
+// pass of the arm in production, whose next tick runs the pass again; so the call runs the pass
+// again after each answer at its deadline, at most heldWindowDeadlines times, on whatever backend
+// the service's pool then hands it (a pass whose context ends inside a try has its connection
+// closed). It requires every sample of every such backend to show no transaction older than
+// storetest.HeldWaitTransactionBound and a wait on the hold's statement alone, the wait and the
+// pass's write after the release in different virtualtransactions, and the pass, let in by the
+// release, to write. Each pass runs under a tracked context, as its entry point's does.
+func requireHeldWindowsOutside(t *testing.T, ready func(t *testing.T, database, named *store.Store) heldDocumentRun) {
 	t.Helper()
 	database := storetest.Open(t)
 	pass := ready(t, database, storetest.NamedHoldConnections(t, database, heldWindowApplication))
-	lock := protocol.lock(t, database, pass.owner)
+	lock := storetest.HeldOwner(pass.owner, store.OwnerHoldStatement)
 	deadlines := 0
-	got, samples := storetest.HoldPastTriesNamedAnyWait(t, database, heldWindowApplication, lock, func() error {
+	got, samples := storetest.HoldPastTriesNamed(t, database, heldWindowApplication, lock, func() error {
 		for {
 			err := pass.run(poolguard.WithTransactionTracking(context.Background()))
 			if !errors.Is(err, context.DeadlineExceeded) || deadlines == heldWindowDeadlines {

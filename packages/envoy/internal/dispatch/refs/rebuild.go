@@ -19,7 +19,6 @@ import (
 // (BeginUnderSourceOwner).
 type Pool interface {
 	store.Queryer
-	store.HeldPool
 	Begin(ctx context.Context) (pgx.Tx, error)
 	BeginHolding(ctx context.Context, options pgx.TxOptions, steps ...store.HoldStep) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -321,12 +320,10 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 // read answers no row of a retired document, so it is answered false and nothing is written, as
 // for a source gone.
 func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		return replaceInTxOnce(ctx, pool, fromKind, fromID, origins)
-	})
+	return replaceInTxOnce(ctx, pool, fromKind, fromID, origins)
 }
 
-// replaceInTxOnce releases its transaction before a busy legacy-row attempt is rebuilt.
+// replaceInTxOnce is replaceInTx's transaction.
 func replaceInTxOnce(ctx context.Context, pool Pool, fromKind, fromID string, origins text.Origins) (bool, error) {
 	read, err := sourceRead(fromKind, fromID)
 	if err != nil {
@@ -823,12 +820,10 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 // source that is gone has its edges deleted with its owed row, and its blocks and an ask's
 // parts are indexed with its text (planReindex).
 func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		return reindexOwedOnce(ctx, pool, source, origins)
-	})
+	return reindexOwedOnce(ctx, pool, source, origins)
 }
 
-// reindexOwedOnce owns one complete transaction attempt.
+// reindexOwedOnce is ReindexOwed's transaction.
 func reindexOwedOnce(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
@@ -991,12 +986,10 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // takes in a later tick. One that loses its `#id` between them is left alone by the locked read,
 // which is what the write that removed it already indexed.
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		return reindexScopeSourceOnce(ctx, pool, kind, id, origins)
-	})
+	return reindexScopeSourceOnce(ctx, pool, kind, id, origins)
 }
 
-// reindexScopeSourceOnce owns one complete transaction attempt.
+// reindexScopeSourceOnce is ReindexScopeSource's transaction.
 func reindexScopeSourceOnce(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {

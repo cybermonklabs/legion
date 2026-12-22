@@ -123,13 +123,10 @@ var ErrNotOrphaned = errors.New("the node is not an orphaned document's")
 // It stays for good: a rollback to any earlier release, and a write an older build makes in any
 // later roll, still reach it.
 func StateOrphanedGone(ctx context.Context, database *store.Store, ref string) error {
-	_, err := store.RetryHeld(ctx, database.Pool, func() (struct{}, error) {
-		return struct{}{}, stateOrphanedGoneOnce(ctx, database, ref)
-	})
-	return err
+	return stateOrphanedGoneOnce(ctx, database, ref)
 }
 
-// stateOrphanedGoneOnce releases its whole transaction before RetryHeld waits for a legacy row.
+// stateOrphanedGoneOnce is StateOrphanedGone's transaction.
 func stateOrphanedGoneOnce(ctx context.Context, database *store.Store, ref string) error {
 	issue, _, found := strings.Cut(ref, "/")
 	if !found {

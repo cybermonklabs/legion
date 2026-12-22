@@ -39,10 +39,8 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 // the tell's insert runs a trigger to mark told (mergebotstore.TellHold): every staging writer of
 // this build holds that key, and a writer of an earlier build that holds one of those rows is waited
 // for before BEGIN, the rows then taken NOWAIT as it begins (store.Pool.RunHolding). The comment is
-// the owner's write. No holder of the staging key waits for an owner, so the order adds no cycle. A
-// busy legacy owner row an earlier build holds is waited for outside the transaction
-// (store.RetryHeld), as the bot's context is no request's and the call tracks its transactions
-// itself.
+// the owner's write. No holder of the staging key waits for an owner, so the order adds no cycle.
+// The bot's context is no request's, so the call tracks its transactions itself.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	pool, err := t.s.readyPool()
@@ -53,22 +51,20 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if left.IssueKey != "" {
 		hold = append([]store.HoldStep{issueOwner(left.IssueKey).hold()}, hold...)
 	}
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		var told toldDeparture
-		err := pool.RunHolding(ctx, pgx.TxOptions{}, hold, func(tx pgx.Tx) error {
-			var err error
-			told, err = t.tellIn(ctx, tx, left)
-			return err
-		})
-		if err != nil || !told.inserted {
-			return false, err
-		}
-		if told.comment != nil {
-			t.s.publish(ctx, appendedEvents(told.comment)...)
-			t.s.storeBodyDisplayTrees(ctx, told.commentID, told.body)
-		}
-		return true, nil
+	var told toldDeparture
+	err = pool.RunHolding(ctx, pgx.TxOptions{}, hold, func(tx pgx.Tx) error {
+		var err error
+		told, err = t.tellIn(ctx, tx, left)
+		return err
 	})
+	if err != nil || !told.inserted {
+		return false, err
+	}
+	if told.comment != nil {
+		t.s.publish(ctx, appendedEvents(told.comment)...)
+		t.s.storeBodyDisplayTrees(ctx, told.commentID, told.body)
+	}
+	return true, nil
 }
 
 // toldDeparture is what tellIn wrote: whether it recorded the tell, and the comment it committed

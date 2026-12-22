@@ -886,28 +886,22 @@ func (s *server) storeArtifact(
 		return
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
-	// The upload's routes are left out of the request's replay, since their body is read once
-	// (keyedUploads), so the attempt that a busy legacy owner row ends is run again here, its
-	// input already read: the replay waits for the row with no transaction open, then runs the
-	// attempt again from its first read (replayHeldAttempt).
-	s.replayHeldAttempt(w, r, func(w http.ResponseWriter, r *http.Request) {
-		// The document an upload replaces is prepared before the transaction opens
-		// (docs.WithPrepared), as the edit route prepares its own: found by its name with no lock,
-		// as the transaction finds it again under its owner's lock, and read from the store there
-		// where no room holds it. A document discovered only under the lock is registered for the
-		// next outside-TX preparation.
-		var prepare []string
-		if pool, err := s.readyPool(); err == nil && kind == "doc" {
-			if existing, err := lookupArtifactByNameOrSlug(r.Context(), pool, target, input.name); err == nil && existing.Kind == "doc" {
-				prepare = []string{existing.ID}
-			}
+	// The document an upload replaces is prepared before the transaction opens
+	// (docs.WithPrepared), as the edit route prepares its own: found by its name with no lock,
+	// as the transaction finds it again under its owner's lock, and read from the store there
+	// where no room holds it. A document discovered only under the lock is registered for the
+	// next outside-TX preparation.
+	var prepare []string
+	if pool, err := s.readyPool(); err == nil && kind == "doc" {
+		if existing, err := lookupArtifactByNameOrSlug(r.Context(), pool, target, input.name); err == nil && existing.Kind == "doc" {
+			prepare = []string{existing.ID}
 		}
-		if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
-			return s.storeArtifactIn(w, r.WithContext(ctx), input, actor, kind, target, answer, sha, personScoped)
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-		}
-	})
+	}
+	if err := s.withPreparedWrite(r.Context(), prepare, func(ctx context.Context) error {
+		return s.storeArtifactIn(w, r.WithContext(ctx), input, actor, kind, target, answer, sha, personScoped)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
 }
 
 // storeArtifactIn is storeArtifact's transaction, once its file's object is written and its

@@ -108,7 +108,7 @@ func TestAStatementSentThroughAnInterfaceIsJudgedOnEachKeyedPath(t *testing.T) {
 }
 
 // The stale entries of the rule's censuses: writeComment renamed (the plant), persistSuggestions
-// and mentionSender.serve, the shared pool's begin and store's waitForOwnerRow gone are reported
+// and mentionSender.serve, and the shared pool's begin gone are reported
 // at their package's clause; a function of keyedwrite.Reached no keyed handler reaches, one of
 // ReadsThroughAPool that reads through no pool statement, one of ReadsThroughAnInterface and
 // SentOnThePool that sends nothing through an interface, one of SentInATransaction a keyed path
@@ -132,17 +132,16 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		api(8, "the rule finds no function api.mentionSender.serve, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names"),
 		api(8, "the rule finds no function api.server.writeComment, which a census of keyedwrite names"),
-		api(107, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
-		api(115, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
-		api(117, "the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)"),
-		api(119, "the rule sees no statement api.server.loadMessage sends through an interface that may hold a pool (keyedwrite.ReadsThroughAnInterface)"),
-		api(119, "the rule finds no keyed path that hands the pool to each statement api.server.loadMessage sends through an interface (keyedwrite.SentOnThePool)"),
-		api(121, "the rule finds a keyed path that hands a statement api.server.writeNearCopyCheck sends through an interface a pool or a value it cannot place"),
-		api(125, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
-		api(125, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
+		api(106, "the rule does not follow a keyed handler to api.server.deliverResolvedCommentMention (keyedwrite.Reached)"),
+		api(114, "the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)"),
+		api(116, "the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)"),
+		api(118, "the rule sees no statement api.server.loadMessage sends through an interface that may hold a pool (keyedwrite.ReadsThroughAnInterface)"),
+		api(118, "the rule finds no keyed path that hands the pool to each statement api.server.loadMessage sends through an interface (keyedwrite.SentOnThePool)"),
+		api(120, "the rule finds a keyed path that hands a statement api.server.writeNearCopyCheck sends through an interface a pool or a value it cannot place"),
+		api(124, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwners through a variable (keyedwrite.HandedInAVariable)"),
+		api(124, "the rule does not take server.writeMarksIn as handing lockMarkThreads the function LockOwnersShared through a variable (keyedwrite.HandedInAVariable)"),
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
 		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
-		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.waitForOwnerRow, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:45: keyedwrite: the rule finds no reached call of store.LockOwnersShared in api.lockInboxReadOwners, which calls it through its parameter (keyedwrite.CalledThroughAParameter)",
 	}
 	slices.Sort(want)
@@ -173,17 +172,6 @@ func TestASelectOfAWritingSQLFunctionIsAWrite(t *testing.T) {
 			t.Errorf("the rule reads %q, a select of SQL functions that write nothing, as a write", statement)
 		}
 	}
-}
-
-// In package store's own pass, the owner row wait is held to the reason of its stop: a second bare
-// pool statement beside its SendBatch, a write it queues, a row's statement set from neither a
-// level's row lock nor another row's, one assigned outside its literal, and a level's row lock
-// that writes are reported; a setting it queues, the row's own statement, and the rows set from a
-// level's row lock or another row's statement are not.
-func TestTheOwnerRowWaitIsHeldToItsStop(t *testing.T) {
-	t.Parallel()
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "rowwait"), keyedwrite.Analyzer,
-		"github.com/sjawhar/envoy/internal/dispatch/store")
 }
 
 // Each function the censuses name is in a file of the module, packages/envoy, so an entry whose

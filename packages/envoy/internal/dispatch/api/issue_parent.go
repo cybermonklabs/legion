@@ -521,14 +521,9 @@ type createBeginning struct {
 }
 
 // beginCreate takes the create's hold, dependency locks, parent read and project-owner lock in
-// their original order, before any write or response. A busy legacy owner row rolls back the
-// whole prefix before waiting and retrying. Busy rounds never consume the bounded retries for a
-// dependency set that changed; parent/blocker refusals retain their normal errors.
+// their original order, before any write or response. Parent/blocker refusals retain their normal
+// errors.
 func (s *server) beginCreate(ctx context.Context, project, caller string, waits issueWaitsInput, parent string) (createBeginning, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return createBeginning{}, err
-	}
 	for attempt := 1; ; {
 		steps, held, err := s.createHold(ctx, project, waits, parent)
 		if err != nil {
@@ -554,12 +549,6 @@ func (s *server) beginCreate(ctx context.Context, project, caller string, waits 
 			return begun, nil
 		}
 		_ = rollbackOnItsOwnContext(ctx, tx)
-		if busy, ok := store.BusyOf(ctx, err); ok {
-			if err := busy.Wait(ctx, pool); err != nil {
-				return createBeginning{}, err
-			}
-			continue
-		}
 		if attempt == dependencyHoldAttempts || !errors.Is(err, errDependencyHoldMoved) {
 			return createBeginning{}, err
 		}

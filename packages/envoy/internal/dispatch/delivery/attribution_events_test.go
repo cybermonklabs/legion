@@ -147,18 +147,15 @@ func TestAnAttributionThatMovesIsRecordedOnBothIssues(t *testing.T) {
 
 // TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction holds the issue a head write moves a
 // pull request to, in another session, for storetest.HeldWaitSpan once the write's backend queues
-// behind it (UpsertPullRequestHead), under each owner lock protocol (requireHeldDeliveryRunOutside):
-// this build's owner lock, or, beside an earlier build, that build's writer's hold of the issue's
-// row. The write tries both issues of the move inside its transaction (store.TryOwnerLocks), rolls
-// back on finding that one held, and waits for that one outside any transaction: on the hold's
-// statement with no transaction older than storetest.HeldWaitTransactionBound, its wait and its
-// event append in different virtualtransactions. Once the lock is given back it writes again and
-// records the move on the issue it reached.
+// behind it (UpsertPullRequestHead, requireHeldDeliveryRunOutside). The write tries both issues of
+// the move inside its transaction (store.TryOwnerLocks), rolls back on finding that one held, and
+// waits for that one outside any transaction: on the hold's statement with no transaction older
+// than storetest.HeldWaitTransactionBound, its wait and its event append in different
+// virtualtransactions. Once the lock is given back it writes again and records the move on the
+// issue it reached.
 func TestAnAttributionMoveWaitsForItsIssuesOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		t.Run(protocol.name, func(t *testing.T) { requireHeldDeliveryRunOutside(t, protocol, readyHeldHeadMove) })
-	}
+	requireHeldDeliveryRunOutside(t, readyHeldHeadMove)
 }
 
 // readyHeldHeadMove is a head row credited to one issue and the head write that moves it to

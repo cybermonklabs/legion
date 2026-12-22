@@ -1230,9 +1230,7 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 // deletes the rows of heads it computed no state at (no open pull request is or was at them) and of
 // checks no longer in a head's set, with no event, and deletes the marks the round read, by id. A
 // head that names no repository is refused before it takes a serial, and the whole transaction
-// rolls back with every mark kept, so the next settle numbers on with no gap. An earlier build's
-// owner row the transaction finds held is waited for outside it, and the attempt made again
-// (store.RetryHeld).
+// rolls back with every mark kept, so the next settle numbers on with no gap.
 //
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the
 // states it read publish unknown for read_failed, the marks read are deleted all the same, and one
@@ -1251,12 +1249,10 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 // made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
 // once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
-	return store.RetryHeld(ctx, c.pool, func() ([]model.Event, error) {
-		return c.publishHeld(ctx, issue, marks, failures, computed)
-	})
+	return c.publishHeld(ctx, issue, marks, failures, computed)
 }
 
-// publishHeld is one attempt of publish.
+// publishHeld is publish's transaction.
 func (c *checkStatesSettler) publishHeld(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	owner := issueOwner(issue)
 	tx, err := c.pool.BeginHolding(ctx, pgx.TxOptions{}, owner.hold())

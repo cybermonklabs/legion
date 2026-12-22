@@ -419,12 +419,6 @@
 // read missed - a document or a message written between the two reads - rolls back and holds
 // again, three times in all (store.Pool.BeginHoldingAndLock).
 //
-// A tracked held writer whose owners an earlier build still serialises as rows tries those rows
-// without waiting. On a busy row it rolls back, releases its reservations and waits for the row
-// outside its effect transaction before it retries (store.RetryHeld, store.HoldRowsBusy). An
-// untracked owner-lock call keeps the compatible fallback that waits for the row inside its
-// transaction.
-//
 // A boot's dashboard publish (dashboard.Publish) holds the dashboard assets' advisory lock shared on
 // its connection's session for its whole length, and a prune (dashboard.Prune) holds it exclusive
 // the same way, each taken in those tries. The publish reads each file with no transaction open and

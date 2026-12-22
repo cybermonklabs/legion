@@ -285,18 +285,14 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 // TransferProject gives project key to owner as SetOwner does, in a transaction of its own on
 // pool, which it commits before it answers. The transaction waits for the project's owner lock,
 // the first lock SetOwner takes, before it begins (store.HoldOwners), so a wait behind another
-// writer of the project holds no transaction open. Two refusals end a transaction without a wait
-// inside it: beside an earlier build, the project's owner call only tries the project's row, and
-// answers store.HoldRowsBusy where that build's writer holds it; and SetOwner answers
-// accessrule.SessionOwnersHeldError where another transaction holds the sessions of the person the
-// project is taken from. On either it rolls back, waits for what was held outside any transaction
-// (store.RetryHeld, waitForSessionOwners) and runs the whole transaction again, as often as that
-// happens, until it commits, is refused, or ctx ends.
+// writer of the project holds no transaction open. SetOwner answers
+// accessrule.SessionOwnersHeldError, which ends the transaction without a wait inside it, where
+// another transaction holds the sessions of the person the project is taken from: it rolls back,
+// waits for those sessions outside any transaction (waitForSessionOwners) and runs the whole
+// transaction again, as often as that happens, until it commits, is refused, or ctx ends.
 func TransferProject(ctx context.Context, pool *store.Pool, ev *events.Broker, key, owner string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	for {
-		got, err := store.RetryHeld(ctx, pool, func() (transfer, error) {
-			return transferProjectOnce(ctx, pool, ev, key, owner, by)
-		})
+		got, err := transferProjectOnce(ctx, pool, ev, key, owner, by)
 		var held *accessrule.SessionOwnersHeldError
 		if !errors.As(err, &held) {
 			return got.access, got.event, err

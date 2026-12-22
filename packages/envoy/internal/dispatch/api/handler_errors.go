@@ -139,14 +139,6 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
-	// A busy legacy owner row the request's own held attempt met is no answer of a round the
-	// route chain runs again (replayHeldBusy): the round's own writer, as the handler was handed
-	// it and never read through Unwrap, takes it back and writes nothing, and the request runs
-	// again once the row is free. A writer that records an answer for a caller of its own
-	// (errorAnswer) answers it as every other error.
-	if round, ok := w.(*heldReplayRun); ok && round.held(s, r, err) {
-		return
-	}
 	// The refusal of an upload past what Dispatch takes says what to do with the file.
 	err = s.uploadRefusal(err)
 	// Only what the operator reads changes for a request its own client closed: its line says

@@ -312,18 +312,11 @@ func (row candidate) commentBody() string {
 // takes, so nothing it was built from can move before the transaction begins: the update's guard
 // decides whether the close is still unrecorded.
 //
-// Beside an earlier build, its owner call that finds the issue's row held rolls the record back
-// and answers a busy (store.HoldRowsBusy): the record waits for that row holding nothing and runs
-// again (store.RetryHeld), bounded by the pass. The comment on GitHub was posted before it and is
-// not posted again; the update's guard keeps a second record from counting twice. The pass holds
-// nothing between its records, so the record tracks its own context's transactions
-// (poolguard.WithTransactionTracking, a no-op on a tracked one), which is what lets its owner call
-// answer the busy rather than wait for the row inside the transaction.
+// The pass holds nothing between its records, so the record tracks its own context's transactions
+// (poolguard.WithTransactionTracking, a no-op on a tracked one), which is what checks its owner
+// call against its hold (store.ErrHoldIncomplete).
 func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL string) (bool, error) {
-	ctx = poolguard.WithTransactionTracking(ctx)
-	return store.RetryHeld(ctx, c.pool, func() (bool, error) {
-		return c.recordCloseOnce(ctx, row, commentURL)
-	})
+	return c.recordCloseOnce(poolguard.WithTransactionTracking(ctx), row, commentURL)
 }
 
 // recordCloseOnce is one attempt of recordClose, in a transaction of its own.

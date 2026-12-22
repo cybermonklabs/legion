@@ -61,17 +61,13 @@ func TestBackfillAnchorBlocksPinsResolvableLegacyRowsOnce(t *testing.T) {
 
 // TestTheAnchorBlockBackfillWaitsForTheRowsOwnerOutsideItsTransaction holds the owner of an ask
 // and a comment the backfill pins (backfillAnchorBlock, refs.LockItemOwner) in another session
-// for storetest.HeldWaitSpan once the backfill's backend queues behind it, under each owner lock
-// protocol (requireHeldDocumentRunOutside). The backfill waits on the hold's statement with no
-// transaction older than storetest.HeldWaitTransactionBound, its wait and its write in different
+// for storetest.HeldWaitSpan once the backfill's backend queues behind it
+// (requireHeldDocumentRunOutside). The backfill waits on the hold's statement with no transaction
+// older than storetest.HeldWaitTransactionBound, its wait and its write in different
 // virtualtransactions, and once the lock is given back pins both rows.
 func TestTheAnchorBlockBackfillWaitsForTheRowsOwnerOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		t.Run(protocol.name, func(t *testing.T) {
-			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldAnchorBackfill)
-		})
-	}
+	requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldAnchorBackfill)
 }
 
 // readyHeldAnchorBackfill is an ask and a comment anchored in a document, whose anchors pin no

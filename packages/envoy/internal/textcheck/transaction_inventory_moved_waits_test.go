@@ -49,7 +49,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "stagingClaimKey is held before BEGIN; its one upsert of the repository's claim row is a try (store.TryWrite, lock_timeout 1 ms), a busy row waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/api.(*MergeBotTeller).Tell": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the departure's issue's owner lock, where it names an issue, then the repository's StagingKey are held before BEGIN, and the departure's row and the staging's row " +
-			"are waited for before BEGIN and taken NOWAIT in its first round trip (mergebotstore.TellHold); a busy legacy owner row is waited for outside it (store.RetryHeld); " +
+			"are waited for before BEGIN and taken NOWAIT in its first round trip (mergebotstore.TellHold); " +
 			"inside it inserts the tell, whose trigger marks the departure and the staging told, and queues one issue comment; no statement_timeout"}},
 	"internal/dispatch/store.(*Store).drainSearchItemsQueue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the search items lock is held before BEGIN; a batch reads at most SearchItemsQueueBatch queue rows, 64 at a time, and writes the items whose text fits SearchItemsBatchBytes, " +
@@ -69,8 +69,8 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"and a pass it ends publishes nothing, and refuses each wait for another session's lock, the index's maintenance lock among them, at 100 ms; " +
 			"the transaction is its BEGIN, the settings, the one statement and its COMMIT"}},
 	"internal/dispatch/api.(*checkStatesSettler).publishHeld": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the issue's owner lock is held before BEGIN; inside it reads the issue's stored states and writes them and the marks it read, all by the issue's key, and appends no event, " +
-			"and an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
+		why: "the issue's owner lock is held before BEGIN; inside it reads the issue's stored states and writes them and the marks it read, all by the issue's key, and appends no event; " +
+			"no network call; no statement_timeout"}},
 	"internal/dispatch/api.(*checkStatesSettler).recordCIExpiry": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "one update of a pull request's head rows by key, a try (store.TryWriteRows, lock_timeout 1 ms); a held row is waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/api.(*server).writeIssueAttempt": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
@@ -99,7 +99,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "a Rewrite's first rewrite and its refine alike: the ask's owner lock is held before BEGIN (beginAskHolding: the owner read on the pool, then held); " +
 			"inside it reads the ask, whether its documents are deleted and the run's ask_rewrites row, by key, and writes the ask's edit, a decision block's document version among them, through the document's prepared write " +
 			"(docs.Service.WithPrepared: a preparation another write made stale rolls it back, and it prepares and writes again), and the run's row by key in the commit's batch; " +
-			"an earlier build's owner row is tried and waited for outside it (store.RetryHeld); no network call; no statement_timeout"}},
+			"no network call; no statement_timeout"}},
 	"internal/dispatch/docs.(*PgVersioned).moveLandedBatch": {way: acquiredBegin, bound: transactionBound{function: "internal/dispatch/docs.landedBatch", text: "guardMoveRows",
 		why: "one batch of a landing's move of its guarded rows (moveLandedGuards), after the landing's own transaction committed with its markers as they stood: the room's lock is held before BEGIN (withRoomLock: the room's in-process lock, then the advisory lock in tries of store.SessionLockTry, each its own implicit transaction), " +
 			"and before BEGIN, each a statement of its own, it reads the row that holds the landed bytes, lists the markers past the last batch's (at most guardMoveMarkers), reads the batch's rows in one statement and cuts them; inside it rewrites those rows by key, at most guardMoveRows within guardMoveBytes past its first, " +

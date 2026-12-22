@@ -188,10 +188,7 @@ func (s *server) waitForSpecTerms(ctx context.Context, root string) error {
 // withSpecTermsTry does. Each time the attempt finds the lock held (specTermsBusy), it returns that
 // error without answering, having rolled back and discarded its ledger and reservations, and the
 // write waits for the lock with no transaction open (waitForSpecTerms) before it runs the attempt
-// again. The wait has no bound but ctx. A busy legacy owner row is no concern of this loop: an HTTP
-// attempt answers it through writeHandlerError, where the request's replay waits for the row and
-// serves the request again, and a caller outside that replay wraps this in store.RetryHeld or
-// replayHeldAttempt.
+// again. The wait has no bound but ctx.
 func (s *server) retryingSpecTerms(ctx context.Context, attempt func(context.Context) error) error {
 	ctx = docs.WithCarryTry(ctx)
 	for {

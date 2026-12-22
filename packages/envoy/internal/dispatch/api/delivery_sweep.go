@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -197,9 +196,7 @@ type owedDelivery struct {
 // questions, fails it; a send the listener refuses is recorded on its attempt, or clears its side
 // question, and an attempt it could not settle is logged and left to the next pass.
 //
-// The pass tracks its transactions (poolguard.WithTransactionTracking), as every entry point does, so
-// that beside an earlier build an owner call of one of its settles answers a busy row
-// (store.HoldRowsBusy) for that settle to wait for outside its transaction (store.RetryHeld).
+// The pass tracks its transactions (poolguard.WithTransactionTracking), as every entry point does.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
@@ -579,23 +576,11 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 // cause and with its receipt appended, under the comment's owner's lock, taken first, and reports
 // whether it did: one someone claimed or settled meanwhile, or whose cause no longer holds under
 // that lock - a comment that holds its mention again - is left as it is.
-//
-// Beside an earlier build, its owner call that finds the owner's row held rolls the settle back
-// and answers a busy (store.HoldRowsBusy): the settle waits for that row holding nothing and runs
-// again, the comment read anew (store.RetryHeld), on the sweep's tracked pass
-// (resumeOwedDeliveries), which bounds the waits.
 func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable undeliverableAttempt) (bool, error) {
-	pool, err := s.readyPool()
-	if err != nil {
-		return false, err
-	}
-	return store.RetryHeld(ctx, pool, func() (bool, error) {
-		return s.settleUndeliverableMentionOnce(ctx, undeliverable)
-	})
+	return s.settleUndeliverableMentionOnce(ctx, undeliverable)
 }
 
-// settleUndeliverableMentionOnce is one attempt of settleUndeliverableMention, in a transaction of
-// its own.
+// settleUndeliverableMentionOnce is settleUndeliverableMention's transaction.
 func (s *server) settleUndeliverableMentionOnce(ctx context.Context, undeliverable undeliverableAttempt) (bool, error) {
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, undeliverable.commentID)
 	if err != nil {

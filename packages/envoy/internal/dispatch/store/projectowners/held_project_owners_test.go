@@ -83,34 +83,6 @@ func TestTheBootsOwnerFillWaitsForTheProjectOutsideItsTransaction(t *testing.T) 
 	requireGiven(t, db, got)
 }
 
-// heldProjectRowStatement is the row wait the boot's grant waits in outside its transaction beside
-// a build before owner locks, whose writers hold an owner's row rather than its lock: LOST's row,
-// `for no key update`, as every owner lock beside such a build takes it (store.WaitForOwnerRows).
-// The tests write it out rather than reading the store's, so each runs as it stands against a
-// build that waits for that row inside the grant's transaction.
-const heldProjectRowStatement = `select key from projects where key = any($1::text[]) order by key collate "C" for no key update`
-
-// TestABootGrantBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransaction runs the boot's
-// fill beside a live process of a build before owner locks while a writer of that build holds
-// LOST's row for storetest.HeldWaitSpan. The grant holds LOST's owner lock before it begins; its
-// owner call only tries the row there, finds it held, and the grant rolls back, waits for the row
-// with no transaction open and runs whole again (store.RetryHeld): every sample of the waiting
-// backend shows no transaction older than storetest.HeldWaitTransactionBound and a wait on the row
-// alone, and once the writer ends the grant's write of LOST, under LOST's owner lock, runs in
-// another virtualtransaction than the wait, and the fallback owns LOST.
-func TestABootGrantBesideAnEarlierBuildWaitsForTheProjectsRowOutsideItsTransaction(t *testing.T) {
-	// Not parallel: it checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold, a wall-clock
-	// bound the parallel tests' load could make a correct grant miss.
-	db := ownerlessStore(t)
-	storetest.EarlierBuildLive(t, db)
-	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
-	got, samples := storetest.HoldPastTries(t, db, 0, held, func() error {
-		return EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, ownerFallback, giveOwnerless)
-	})
-	samples.RequireOutside(t, heldProjectRowStatement)
-	requireGiven(t, db, got)
-}
-
 // TestABootGrantThatWaitedForTheProjectWritesInAnotherTransaction runs the boot's fill while
 // another writer holds project LOST's owner lock, and releases it the moment a sample of pg_locks
 // sees the grant wait (storetest.ContendedWrite): the fill gives LOST to the fallback, and the
@@ -126,31 +98,11 @@ func TestABootGrantThatWaitedForTheProjectWritesInAnotherTransaction(t *testing.
 	requireGiven(t, db, got)
 }
 
-// TestABootGrantBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnotherTransaction runs the
-// boot's fill beside a live process of a build before owner locks while a writer of that build
-// holds LOST's row, and releases it the moment a sample of pg_locks sees the grant wait for the row
-// (storetest.ContendedWrite): the fill gives LOST to the fallback, and the grant's wait for the row
-// and its write of LOST under LOST's owner lock ran in different virtualtransactions. A build whose
-// grant waits for the row inside its transaction shows one for both.
-func TestABootGrantBesideAnEarlierBuildThatWaitedForTheProjectsRowWritesInAnotherTransaction(t *testing.T) {
-	// Not parallel: it reads pg_locks every 20 ms through a wait and a write it holds back, timing
-	// the parallel tests' load could stretch past a sample.
-	db := ownerlessStore(t)
-	storetest.EarlierBuildLive(t, db)
-	held := storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement).Writing("projects")
-	got, witnessed := storetest.ContendedWrite(t, db, held, func() error {
-		return EnsureProjectOwners(poolguard.WithTransactionTracking(context.Background()), db.Pool, ownerFallback, giveOwnerless)
-	})
-	witnessed.RequireSeparate(t)
-	requireGiven(t, db, got)
-}
-
 // TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing cancels the boot's fill while its
-// grant waits, outside its transaction, behind another writer's hold of project LOST: its owner
-// lock, or, beside a live process of a build before owner locks, its row as that build's writer
-// holds it. The fill answers the cancellation, LOST keeps no owner, the store's pool holds the
-// holder's connection alone and no session but the holder's holds or waits for an advisory lock or
-// waits for any lock; once the holder ends the fill gives LOST to the fallback.
+// grant waits, outside its transaction, behind another writer's hold of project LOST's owner lock.
+// The fill answers the cancellation, LOST keeps no owner, the store's pool holds the holder's
+// connection alone and no session but the holder's holds or waits for an advisory lock or waits for
+// any lock; once the holder ends the fill gives LOST to the fallback.
 func TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -158,10 +110,6 @@ func TestABootGrantCancelledWhileItWaitsForTheProjectLeavesNothing(t *testing.T)
 		held func(*testing.T, *store.Store) storetest.HeldWaitLock
 	}{
 		{"the project's owner lock", func(*testing.T, *store.Store) storetest.HeldWaitLock { return heldOwnerlessProject }},
-		{"the project's row beside an earlier build", func(t *testing.T, db *store.Store) storetest.HeldWaitLock {
-			storetest.EarlierBuildLive(t, db)
-			return storetest.HeldOwnerRow(t, db, store.ProjectOwner(heldOwnerless), heldProjectRowStatement)
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

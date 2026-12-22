@@ -217,41 +217,39 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 //
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
-	return store.RetryHeld(ctx, s.database.Pool, func() (DecisionIssue, error) {
-		documents, err := restoreDocuments(ctx, s.database.Pool, issue)
-		if err != nil {
-			return DecisionIssue{Issue: issue}, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
+	documents, err := restoreDocuments(ctx, s.database.Pool, issue)
+	if err != nil {
+		return DecisionIssue{Issue: issue}, fmt.Errorf("read the documents of %s before its restore: %w", issue, err)
+	}
+	prepared, err := s.documents.prepare(ctx, documents)
+	if err != nil {
+		return DecisionIssue{Issue: issue}, err
+	}
+	prepared.dry = dryRun
+	defer prepared.Release()
+	for {
+		result, err := s.restoreIssueOnce(prepared.Context(WithCarryTry(ctx)), issue, work, convert, dryRun)
+		if errors.Is(err, ErrPreparationStale) && prepared.active() {
+			if err := prepared.Again(ctx); err != nil {
+				return DecisionIssue{Issue: issue}, err
+			}
+			continue
 		}
-		prepared, err := s.documents.prepare(ctx, documents)
-		if err != nil {
-			return DecisionIssue{Issue: issue}, err
+		waited, waitErr := s.documents.waitForBusyCarry(ctx, err)
+		if !waited {
+			return result, err
 		}
-		prepared.dry = dryRun
-		defer prepared.Release()
-		for {
-			result, err := s.restoreIssueOnce(prepared.Context(WithCarryTry(ctx)), issue, work, convert, dryRun)
-			if errors.Is(err, ErrPreparationStale) && prepared.active() {
-				if err := prepared.Again(ctx); err != nil {
-					return DecisionIssue{Issue: issue}, err
-				}
-				continue
-			}
-			waited, waitErr := s.documents.waitForBusyCarry(ctx, err)
-			if !waited {
-				return result, err
-			}
-			if waitErr == nil {
-				waitErr = prepared.Again(ctx)
-			}
-			if waitErr != nil {
-				return DecisionIssue{Issue: issue}, waitErr
-			}
+		if waitErr == nil {
+			waitErr = prepared.Again(ctx)
 		}
-	})
+		if waitErr != nil {
+			return DecisionIssue{Issue: issue}, waitErr
+		}
+	}
 }
 
-// restoreIssueOnce owns one restore transaction and every reservation it acquires. Its defers
-// release all of them before RetryHeld waits for a legacy owner row and starts a fresh attempt.
+// restoreIssueOnce owns one restore transaction and every reservation it acquires, and its defers
+// release all of them before it answers.
 func (s *DecisionStep) restoreIssueOnce(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	tx, reserved, err := s.beginRestore(ctx, issue)
 	if err != nil {

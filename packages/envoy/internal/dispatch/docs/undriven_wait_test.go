@@ -20,11 +20,9 @@ import (
 // and require every sampled transaction of the waiter to stay below HeldWaitTransactionBound.
 func TestUndrivenDocumentWaitsStayOutsideTheirTransactions(t *testing.T) {
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
-	for _, protocol := range heldOwnerProtocols {
-		t.Run("block-index/"+protocol.name, func(t *testing.T) {
-			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldOwedDocumentIndex)
-		})
-	}
+	t.Run("block-index", func(t *testing.T) {
+		requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldOwedDocumentIndex)
+	})
 	t.Run("settlement", testHeldSettlementRoomStep)
 	t.Run("room-writers/persistLastActor", testHeldLastActor)
 	t.Run("room-writers/forgetCompactionCandidate", testHeldForgetCompaction)
@@ -279,11 +277,9 @@ func TestThePassesWaitForTheirDocumentOwnerOutsideTheirTransactions(t *testing.T
 	// Not parallel: every row checks the 2.25 s HeldWaitTransactionBound over a 5.5 s hold.
 	t.Run("edit-notices/sendEditNotice", testHeldEditNotice)
 	t.Run("reference-excerpts/recordReconciledExcerpts", testHeldExcerptRecord)
-	for _, protocol := range heldOwnerProtocols {
-		t.Run("decisions-step/restoreIssue/"+protocol.name, func(t *testing.T) {
-			requireHeldDocumentRunOutside(t, protocol, storetest.HeldWaitSpan, readyHeldIssueRestore)
-		})
-	}
+	t.Run("decisions-step/restoreIssue", func(t *testing.T) {
+		requireHeldDocumentRunOutside(t, storetest.HeldWaitSpan, readyHeldIssueRestore)
+	})
 }
 
 func testHeldEditNotice(t *testing.T) {

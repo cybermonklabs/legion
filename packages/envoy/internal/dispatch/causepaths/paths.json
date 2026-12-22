@@ -179,14 +179,14 @@
     },
     {
       "id": "owner-row-lock",
-      "title": "an earlier build's issue owner row",
+      "title": "an issue's owner row",
       "role": "moved-wait",
       "wait": "owner-row",
       "kinds": [],
       "statements": [
         "from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"
       ],
-      "frames": ["api.writeIssueAgainOnStale", "docs.Service.publishTaskProgress", "store.WaitForOwnerRows", "store.lockOwnerRows"]
+      "frames": ["docs.Service.publishTaskProgress"]
     },
     {
       "id": "room-lock",
@@ -1176,7 +1176,7 @@
       "store.Store.fillSearchItemsBatch",
       "store.Store.WriteOwedIssueSearch",
       "store.Store.NarrowWideIssueSearch",
-      "projectowners.giveOnce",
+      "projectowners.giveUnderOwner",
       "store.GitHubSnippets.Publish",
       "store.GitHubSnippets.Claim",
       "store.GitHubSnippets.Release",

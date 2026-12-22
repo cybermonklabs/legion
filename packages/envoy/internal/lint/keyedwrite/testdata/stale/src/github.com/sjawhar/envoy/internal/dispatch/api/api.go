@@ -99,7 +99,6 @@ func (s *server) postComment(w http.ResponseWriter, r *http.Request) {
 	s.writeMarksIn(ctx)
 	s.docs.Settle(ctx)
 	s.beginHolding(ctx)
-	_ = s.pool.WaitForOwnerRows(ctx)
 }
 
 func (s *server) writeAComment(ctx context.Context) { _ = s.pool.Begin(ctx) }

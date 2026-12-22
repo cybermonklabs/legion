@@ -286,19 +286,11 @@ func holdsEveryOwner(held, owners []store.Owner) bool {
 // take, which conflicts with ACCESS EXCLUSIVE alone: a truncate of the log, which takes no owner
 // lock.
 func (s *Service) readEventsHolding(ctx context.Context, tick *BlockIndexTick, horizon *events.Horizon, safe int64, safeAt time.Time, held []store.Owner) (full bool, debt objectPassDebt, err error) {
-	type eventRead struct {
-		full bool
-		debt objectPassDebt
-	}
-	result, err := store.RetryHeld(ctx, s.store.Pool, func() (eventRead, error) {
-		full, debt, err := s.readEventsHoldingOnce(ctx, tick, horizon, safe, safeAt, held)
-		return eventRead{full: full, debt: debt}, err
-	})
-	return result.full, result.debt, err
+	return s.readEventsHoldingOnce(ctx, tick, horizon, safe, safeAt, held)
 }
 
-// readEventsHoldingOnce owns one attempt, including its event-log and cursor reads. Legacy owner
-// rows stay after those reads, at the original owner call; RetryHeld waits only after rollback.
+// readEventsHoldingOnce is readEventsHolding's transaction, its event-log and cursor reads
+// included.
 func (s *Service) readEventsHoldingOnce(ctx context.Context, tick *BlockIndexTick, horizon *events.Horizon, safe int64, safeAt time.Time, held []store.Owner) (full bool, debt objectPassDebt, err error) {
 	tx, err := s.store.Pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldOwners(held...))
 	if err != nil {
