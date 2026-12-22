@@ -203,7 +203,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withControlReads(withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withControlReads(withRoomSubjects(withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -283,6 +283,22 @@ func withUnfilteredDeliveryCreate(t *testing.T, dispatch set) set {
 	require.GreaterOrEqual(t, after, 0, "the fixture's Dispatch set holds no %s", filtered)
 	return set{
 		Publish:   slices.Insert(slices.Clone(dispatch.Publish), after+1, strings.TrimSuffix(filtered, ".>")),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+func withRunnerEventsDurable(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0)
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		),
 		Subscribe: dispatch.Subscribe,
 	}
 }

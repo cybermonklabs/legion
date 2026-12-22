@@ -561,8 +561,10 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 // userKind is one way a hub user names its grant. input is the schema input selecting the kind and
 // kind its core.UserKind; id is that input's machine id for a machine kind and nil for daemon,
 // clickHouse and permissions; set says whether the user selected it; fixed names the durables a
-// machine kind binds beside its listener-<id> one; and grant builds its permissions from the
-// machine id, or ignores the empty string passed to a non-machine kind.
+// machine kind binds beside its listener-<id> one whose grant includes their deletion
+// (core.DispatchDurables), so Dispatch's merge-bot-runner-events, which it binds with no delete, is
+// not among them; and grant builds its permissions from the machine id, or ignores the empty
+// string passed to a non-machine kind.
 type userKind struct {
 	input string
 	kind  core.UserKind

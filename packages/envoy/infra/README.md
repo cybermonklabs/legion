@@ -7161,12 +7161,14 @@ acknowledges it, and is refused a publish on Dispatch's lane.
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix; and the control store's two reads at its leader,
-`$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get
-there. A `gcp:NatsHub` user with `dispatchMachineId`
+on every Legion daemon's state lane); the info, both create forms, pull and acknowledgements of
+`merge-bot-runner-events`, but no delete of that durable; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to every session's agent-stream frames; publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and the
+control store's two reads at its leader, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and
+`$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, with no direct get there. A `gcp:NatsHub` user with
+`dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI

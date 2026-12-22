@@ -69,8 +69,9 @@ func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	return rules(grant), nil
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id (natsgrant.DispatchDurables).
+// DispatchDurables are the fixed stream consumers whose Dispatch grant includes deletion
+// (natsgrant.DispatchDurables). The merge bot's runner durable is not one of them: mergebot's
+// TestRunnerConsumerUsesDispatchGrantWithoutDelete fails when it is.
 func DispatchDurables() []string {
 	return natsgrant.DispatchDurables()
 }
