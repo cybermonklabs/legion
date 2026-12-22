@@ -1075,8 +1075,8 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 // `gh-guard`) from `--help`'s standard output alone, never from standard error, and quotes the
 // first line of standard error when the check fails to name them.
 //
-// The fixtures under testdata/served-check-help/ were captured from the shared check's repository
-// at each tag a deployment pins (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`,
+// The fixtures under testdata/served-check-help/ were captured from releases of the shared
+// check (`leak-check-v15`, `leak-check-v21`, `leak-check-v33`,
 // `leak-check-v39`, `leak-check-v49` and `leak-check-v53`): `leak-check/public-leak-check.sh` and
 // `leak-check/public_leak_check.py` beside it were fetched at each tag with
 // `gh api "repos/<shared-check-repo>/contents/leak-check/<file>?ref=<tag>" -H "Accept: application/vnd.github.raw"`,
