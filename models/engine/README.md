@@ -56,16 +56,17 @@ The five duplicated facts are represented without duplicating authority: Dispatc
 
 `RulesV4` checks bounded extensions and separate per-obligation deadlines. It also checks `in_progress → testing → in_progress` forever with no backward-move threshold, and a sequence of fresh work requests that each receive a committed answer, start a worker, receive a real report and end that worker, without changing issue status.
 
-`ChargedProgress` proves P1: a started issue reaches `done`, gets an open Dispatch ask telling a person what is owed, or records an authorized stop. The issue counter charges new answered request IDs (commits or refusals), accepted waits, outcome reports and session starts in the current run epoch. Output, `stillWorking`, replay and stale epochs neither charge nor reset the quiet clock. A person answer resets the window only after an ask already met P1. The failed-close control shows a fresh refusal counts even though the status does not change.
+The issue counter charges new answered request IDs (commits or refusals), accepted waits, outcome reports and session starts in the current run epoch. Output, `stillWorking`, replay and stale epochs neither charge nor reset the quiet clock. A person answer resets the window only after an ask already met P1. The failed-close control shows a fresh refusal counts even though the status does not change.
 
 `p1ForIssueRun` proves P1 over every infinite run of the issue-level `IssueStep` relation:
 
 ```lean
 theorem p1ForIssueRun {budget deadline : Nat} (run : IssueRun budget deadline)
-    (service : DueEscalationDelivered run.monitor budget deadline) : P1 run.monitor
+    (daemonTimerFair : run.weakFair .daemonTimer)
+    (dispatchAnswerFair : run.weakFair .dispatchAnswer) : P1 run.monitor
 ```
 
-`IssueRun.valid` requires a legal step at every natural-number index. `unresolvedRunUsesChargedCounter` proves that every unresolved tick applies the concrete counter: a reset by a person answer requires an already-open ask. The one named hypothesis, `DueEscalationDelivered`, assigns prompt delivery to the daemon and Dispatch when the count or final quiet deadline comes due, unless done or an authorized stop already resolves the issue. Agent fairness alone does not prove that service obligation. An unbounded count reaches the threshold. A bounded count eventually stops growing, so the quiet deadline expires. The proof covers the entire run from admission, not a finite window, and does not assume an architect eventually finishes. `doneWitness`, `askWitness` and `quietAskWitness` satisfy the premise on concrete infinite runs reaching done, a count-triggered ask and a quiet-deadline ask, respectively.
+`IssueRun.valid` requires a legal step at every natural-number index. An unresolved run eventually stays due: either its counter reaches the limit or its bounded counter stops growing and the quiet deadline expires. The daemon's timer records an obligation keyed by issue and epoch, then sends the request. Transport retry preserves the attempt. Dispatch refuses a stale observation; the daemon reads the current epoch, repairs the request, and Dispatch commits the open ask. The two hypotheses schedule continuously enabled timer and reply actions. Neither assumes a successful reply, eventual resolution, or architect completion. The quiet-only control is a legal unresolved trace but fails timer fairness; the count and quiet witnesses both exercise send, transport retry, refusal, repair and commit. This theorem is about the issue-level protocol, not a projection from fleet execution.
 
 `Recovery` checks the last rule at an empty architect end. The issue keeps its deadline while no session runs. An active issue with no current architect and no person wait can launch a replacement; an empty end spends one restart, and exhaustion owes a Dispatch ask. The control that loses the issue deadline with the session never reaches the quiet threshold.
 

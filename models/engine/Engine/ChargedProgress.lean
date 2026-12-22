@@ -83,78 +83,61 @@ def Charging (m : Monitor) : Prop :=
     ((m.window (n + 1)).charged.length = (m.window n).charged.length →
       (m.window (n + 1)).quietAge = (m.window n).quietAge + 1)
 
-/-- Once due, the daemon and Dispatch eventually deliver the issue's ask
-    unless a terminal status or recorded stop already resolves the issue.
-    This is a service obligation; mere per-session fairness does not imply it. -/
-def DueEscalationDelivered (m : Monitor) (budget deadline : Nat) : Prop :=
-  ∀ t, Due m budget deadline t → ∃ u ≥ t, m.resolved u
+theorem monotoneLe (f : Nat → Nat) (step : ∀ n, f n ≤ f (n + 1))
+    {n m : Nat} (later : n ≤ m) : f n ≤ f m := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact Nat.le_refl _
+  | succ k ih => exact Nat.le_trans ih (step (n + k))
 
-theorem p1WithCharging (m : Monitor) (budget deadline : Nat)
-    (charging : Charging m) (delivery : DueEscalationDelivered m budget deadline) : P1 m := by
+theorem boundedMonotoneSettles (f : Nat → Nat) (bound : Nat)
+    (step : ∀ n, f n ≤ f (n + 1)) (bounded : ∀ n, f n < bound) :
+    ∃ n, ∀ t ≥ n, f t = f n := by
   apply Classical.byContradiction
-  intro noResolution
-  have never (n : Nat) : ¬ m.resolved n := fun h => noResolution ⟨n, h⟩
+  intro notStable
+  have rises (n : Nat) : ∃ t ≥ n, f n < f t := by
+    apply Classical.byContradiction
+    intro noRise
+    apply notStable
+    refine ⟨n, fun t later => Nat.le_antisymm ?_ (monotoneLe f step later)⟩
+    exact Nat.le_of_not_gt (fun h => noRise ⟨t, later, h⟩)
+  have enough (k : Nat) : ∃ n, k ≤ f n := by
+    induction k with
+    | zero => exact ⟨0, Nat.zero_le _⟩
+    | succ k ih =>
+      obtain ⟨n, lower⟩ := ih
+      obtain ⟨t, _, bigger⟩ := rises n
+      exact ⟨t, by omega⟩
+  obtain ⟨t, lower⟩ := enough bound
+  exact (Nat.not_lt_of_ge lower) (bounded t)
+
+theorem unresolvedEventuallyDue (m : Monitor) (budget deadline : Nat)
+    (charging : Charging m) (noResolution : ¬ P1 m) :
+    ∃ n, ∀ t ≥ n, Due m budget deadline t := by
   let count := fun n => (m.window n).charged.length
   let age := fun n => (m.window n).quietAge
-  have next (n : Nat) := charging n (fun k _ => never k)
-  have mono {n m : Nat} (later : n ≤ m) : count n ≤ count m := by
-    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
-    clear later
-    induction k with
-    | zero => exact Nat.le_refl _
-    | succ k ih => exact Nat.le_trans ih (next (n + k)).1
-  have noDue (t : Nat) : ¬ Due m budget deadline t := by
-    intro due
-    obtain ⟨u, _, resolved⟩ := delivery t due
-    exact never u resolved
-  have stable : ∃ n, ∀ t ≥ n, count t = count n := by
-    apply Classical.byContradiction
-    intro notStable
-    have rises (n : Nat) : ∃ t ≥ n, count n < count t := by
-      apply Classical.byContradiction
-      intro noRise
-      apply notStable
-      refine ⟨n, fun t later => Nat.le_antisymm ?_ (mono later)⟩
-      exact Nat.le_of_not_gt (fun h => noRise ⟨t, later, h⟩)
-    have enough (k : Nat) : ∃ n, k ≤ count n := by
+  have next (n : Nat) := charging n (fun k _ h => noResolution ⟨k, h⟩)
+  have countStep : ∀ n, count n ≤ count (n + 1) := fun n => (next n).1
+  by_cases reaches : ∃ n, budget ≤ count n
+  · obtain ⟨n, enough⟩ := reaches
+    exact ⟨n, fun t later => Or.inl (Nat.le_trans enough (monotoneLe count countStep later))⟩
+  · have bounded (n : Nat) : count n < budget := Nat.lt_of_not_ge (fun h => reaches ⟨n, h⟩)
+    obtain ⟨n, tail⟩ := boundedMonotoneSettles count budget countStep bounded
+    have elapsed (k : Nat) : age (n + k) = age n + k := by
       induction k with
-      | zero => exact ⟨0, Nat.zero_le _⟩
+      | zero => rfl
       | succ k ih =>
-        obtain ⟨n, bound⟩ := ih
-        obtain ⟨t, _, bigger⟩ := rises n
-        exact ⟨t, by omega⟩
-    obtain ⟨t, enoughCharges⟩ := enough budget
-    exact noDue t (Or.inl enoughCharges)
-  obtain ⟨n, tail⟩ := stable
-  have elapsed (k : Nat) : age (n + k) = age n + k := by
-    induction k with
-    | zero => rfl
-    | succ k ih =>
-      have eq : count (n + k + 1) = count (n + k) :=
-        (tail (n + k + 1) (by omega)).trans (tail (n + k) (by omega)).symm
-      have grows : age (n + k + 1) = age (n + k) + 1 := (next (n + k)).2 eq
-      exact grows.trans (congrArg (· + 1) ih)
-  apply noDue (n + deadline)
-  right
-  change deadline ≤ age (n + deadline)
-  rw [elapsed]
-  omega
-
-/-- The unresolved prefix follows the concrete event counter. A reset by a
-    person answer is only possible after the prefix already contains an ask. -/
-def ObservedBeforeResolution (m : Monitor) : Prop :=
-  ∀ n, (∀ k ≤ n + 1, ¬ m.resolved k) →
-    ∃ epoch event, m.window (n + 1) = (m.window n).observe epoch event
-
-theorem p1ForObservedWindow (m : Monitor) (budget deadline : Nat)
-    (observed : ObservedBeforeResolution m)
-    (delivery : DueEscalationDelivered m budget deadline) : P1 m := by
-  apply p1WithCharging m budget deadline ?_ delivery
-  intro n unresolved
-  obtain ⟨epoch, event, updated⟩ := observed n unresolved
-  rw [updated]
-  exact observationPreservesCharging _ _ _
-
+        have eq : count (n + k + 1) = count (n + k) :=
+          (tail (n + k + 1) (by omega)).trans (tail (n + k) (by omega)).symm
+        have grows : age (n + k + 1) = age (n + k) + 1 := (next (n + k)).2 eq
+        exact grows.trans (congrArg (· + 1) ih)
+    refine ⟨n + deadline, fun t later => Or.inr ?_⟩
+    have before : n ≤ t := by omega
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le before
+    change deadline ≤ age (n + k)
+    rw [elapsed]
+    omega
 /-- Control: a reset that is not charged can repeat forever without either
     threshold becoming due. `uncharged` stands for misclassified accepted waits
     or outcome reports, not output that the real clock ignores. -/

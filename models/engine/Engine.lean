@@ -38,7 +38,7 @@ import Engine.IssueRun
 #print axioms Engine.V4.backwardAskDoesNotRefuseMove
 #print axioms Engine.V4.freshWorkCycle
 #print axioms Engine.V4.freshWorkNeverResolves
-#print axioms Engine.Charged.p1ForObservedWindow
+#print axioms Engine.Charged.unresolvedEventuallyDue
 #print axioms Engine.Charged.replayAndRefusalControls
 #print axioms Engine.Charged.refusedCloseCounterControl
 #print axioms Engine.Charged.unchargedResetControl
@@ -50,3 +50,4 @@ import Engine.IssueRun
 #print axioms Engine.Charged.doneWitness
 #print axioms Engine.Charged.askWitness
 #print axioms Engine.Charged.quietAskWitness
+#print axioms Engine.Charged.quietForeverControl
