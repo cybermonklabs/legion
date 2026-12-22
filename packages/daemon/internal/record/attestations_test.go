@@ -283,15 +283,16 @@ func TestAStepBeforeTheLastImplementationStepAttestsOnlyListedWork(t *testing.T)
 	}
 }
 
-// The ancestry fence of a task that needs another holds the heads at which an attester beside or
-// above it passed that input, and never the head of an attester that reads the task itself: in the
-// plan c(a, b) tester, d(a) implementer reviewer, e(c, d) tester, d holds c's pass of a, neither c
-// nor d can hold e's head, which is their own join, and e holds c's passes and d's own review.
+// C attests A and B, and D's reviewer attests D. E attests A, B, and D, but E also reads C and D,
+// so neither can wait for E's evidence. E's own fence includes C's passes and D's review, not
+// E's own passes.
 func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
+		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"},
+		{Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"},
+		{Task: "e", Needs: []string{"c", "d", "a", "b"}, Attests: []string{"a", "b", "d"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
