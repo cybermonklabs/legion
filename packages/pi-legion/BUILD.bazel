@@ -335,8 +335,8 @@ _ROW_PROGRAMS_ENV = dict(
     ) for key, label in _ROW_PROGRAMS.items()],
 )
 
-# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go. Ten worker processes overlap
-# external waits on eight reserved CPUs. The runner starts files in the order given by the
+# `bun run test:main` over _PLUGIN_TESTS: the files that run no Go. Separate workers overlap
+# external waits. The runner starts files in the order given by the
 # committed test-timings.json (timeouts and preloads from bunfig.toml), in a copy that holds no other
 # test file. The same run refreshes the copy's timings for its own files, which the runner keeps as
 # an undeclared output for updating the committed entries. It runs in the sandbox on its own nats
@@ -347,21 +347,21 @@ _ROW_PROGRAMS_ENV = dict(
 # programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
-    timeout = "eternal",
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=10", "--update-timings"],
+    bun_args = ["--parallel=12", "--update-timings"],
     data = _PLUGIN_DATA,
-    deadline = 1800,
+    deadline = 300,
     git_index = "objects",
     output_files = ["test-timings.json"],
     script = "test:main",
+    size = "medium",
     services = [
         "nats",
         "nats_jetstream",
     ],
     tags = [
-        "cpu:8",
+        "cpu:12",
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
@@ -383,13 +383,12 @@ bun_test(
 # so data names the file once.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
-    bun_args = ["--parallel=10", "--update-timings"],
+    bun_args = ["--parallel=12", "--update-timings"],
     check = "scripts/dispatch-stack-rows-check.py",
     data = _GO_DATA + _ROW_PROGRAMS.values(),
-    deadline = 3600,
+    deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
         LEGION_E2E_DISPATCH_STACK = "1",
@@ -398,12 +397,13 @@ bun_test(
     output_files = ["test-timings.json"],
     overlay = API_GENERATED,
     script = "test:main",
+    size = "medium",
     services = [
         "nats",
         "postgres_bun",
     ],
     tags = [
-        "cpu:8",
+        "cpu:12",
         "x86_64",
     ],
     tools = _GO_TOOLS,
@@ -420,11 +420,12 @@ bun_test(
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
     data = _GO_DATA + _RIG_BINARIES.values(),
-    deadline = 1200,
+    deadline = 300,
     env = _RIG_ENV,
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,
+    size = "medium",
     services = [
         "nats_jetstream",
         "postgres_bun",

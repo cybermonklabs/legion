@@ -189,6 +189,16 @@ export const SETTLED_WITH_NO_WAKE: NonNullable<LegionPaneOptions["settledWhen"]>
   done: noWakeAfterNewestTurn,
 };
 
+/** The limits the both-sides rows run on: the reminder after a reminder lasts half a second, and
+ * the architect is told at the second reminder of a run, the least the limit takes. So a
+ * reminder, a timer's reminder or an architect notice that a row earned would come within a
+ * second of the settle that earned it, before the timer that carried it could report its wake
+ * cleared (`SETTLED_WITH_NO_WAKE`). */
+export const QUICK_LIMITS = {
+  LEGION_STALL_REMINDER_MS: "500",
+  LEGION_STALL_ARCHITECT_AFTER: "2",
+};
+
 /** The listener's answer to a publish it accepted: an envelope, which the client parses before
  * it answers its caller (`EnvelopeSchema`, packages/contracts/src/envelope.ts). */
 function published(body: Record<string, unknown>): Response {

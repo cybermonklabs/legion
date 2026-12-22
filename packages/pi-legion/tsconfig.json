@@ -39,6 +39,7 @@
     "extensions/controller-start-omp-handover.test.ts",
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-reread-refusal.test.ts",
+    "extensions/controller-start-omp-terminal.test.ts",
     "extensions/capability-host-omp.test.ts",
     "test/*.ts",
     "preload/*.ts",
