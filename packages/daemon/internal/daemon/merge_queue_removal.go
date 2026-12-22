@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -262,8 +263,9 @@ type heldMessage struct {
 // session still holds the role, and forwarded to this launch's session once it claims the role
 // (the listener's settledBeforeForward). Without an added contract, the message uses the
 // timestamped wire key of the row: a previous daemon may have published it but lost the finish.
-// An added contract uses heldKey, so a changed contract (such as a new review head) is not
-// dropped as the older copy.
+// An added contract uses heldKey. If that key changes after the first publish was kept, the old
+// row is settled without publishing it again, and a fresh row takes the current contract. A lost
+// reply may mean the old contract reached the reviewer once; the new message names the current head.
 //
 // Where m has an end, the row ends undelivered at a claim that failed or retired, or delivered
 // after the publish. The delivery credits the launch read before the publish if the listener
@@ -356,7 +358,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if message != m.message {
 		key = heldKey(key, message)
 	}
-	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, key)
+	if first := row.FirstPublish; first != nil && first.DedupeKey != key {
+		return r.replaceHeldPublication(ctx, row, m.token)
+	}
+	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, key, m.role)
 	switch {
 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
@@ -377,6 +382,31 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
+}
+
+// errHeldPublicationReplaced tells settle that the leased row and its successor committed together.
+var errHeldPublicationReplaced = errors.New("the held message's changed contract was queued as a new publication")
+
+func (r *outbox) replaceHeldPublication(ctx context.Context, row record.OutboxRow, token claim.Token) error {
+	var successor int64
+	if err := store.TransactScoped(ctx, r.pool, "replace a held message publication", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
+			return err
+		}
+		if err := r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		var err error
+		successor, err = r.records.EnqueueID(ctx, tx, record.OutboxRow{
+			Kind: row.Kind, Issue: row.Issue, Payload: row.Payload, NextAt: r.nowFor(row.Kind),
+		})
+		return err
+	}); err != nil {
+		return fmt.Errorf("replace held publication of outbox row %d: %w", row.ID, err)
+	}
+	r.releaseReviewHold(row.Issue, token, row.ID)
+	r.log.Info("outbox held publication replaced without sending the old text again", "row", row.ID, "successor", successor, "issue", row.Issue)
+	return errHeldPublicationReplaced
 }
 
 // reviewerAtRecordedHead is nil once the review role m is for works at the head its record holds
