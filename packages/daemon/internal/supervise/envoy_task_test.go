@@ -318,6 +318,65 @@ func TestATaskIsPublishedToItsClaimsRoleUnderItsDeliveryIDAndPublicationIsNoTake
 	}
 }
 
+func TestTaskPublishRetriesUnchargedHolderRefusalsBeforeTheSweep(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "", notify.ErrNoHolder })
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "row-1", Generation: 7})
+	h.wantPrompts(1)
+
+	h.tasks.answerWith(func(taskPublish) (string, error) { return "another-session", nil })
+	h.advance(time.Second - time.Nanosecond)
+	h.wantPrompts(1)
+	h.advance(time.Nanosecond)
+	h.wantPrompts(2)
+
+	h.tasks.answerWith(nil)
+	h.advance(2*time.Second - time.Nanosecond)
+	h.wantPrompts(2)
+	h.advance(time.Nanosecond)
+	h.wantPrompts(3)
+	h.wantBudgets(Budgets{})
+	if p := h.pending(); p.EventID == "" || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending %+v, want the task published to the claim's session but not yet taken", p)
+	}
+}
+
+func TestTaskPublishRetryStopsDoublingAtTheProbeIntervalAndResets(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	noHolder := func(taskPublish) (string, error) { return "", notify.ErrNoHolder }
+	h.tasks.answerWith(noHolder)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", ID: "row-1", Generation: 7})
+	for i, after := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, testProbe, testProbe} {
+		h.advance(after - time.Nanosecond)
+		h.wantPrompts(i + 1)
+		h.advance(time.Nanosecond)
+		h.wantPrompts(i + 2)
+	}
+	h.wantBudgets(Budgets{})
+
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	h.wantState(StateSuspended)
+	h.advance(testProbe)
+	h.wantPrompts(8)
+	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.reach(StateReady)
+	h.wantPrompts(9)
+
+	h.tasks.answerWith(nil)
+	h.advance(time.Second)
+	h.wantPrompts(10)
+	h.tasks.answerWith(noHolder)
+	h.advance(testRPC)
+	h.wantPrompts(11)
+	h.advance(time.Second)
+	h.wantPrompts(12)
+	h.wantBudgets(Budgets{PromptFailures: 1})
+}
+
 func TestAnUntakenTaskGetsAFullBoundAfterAnUnrelatedTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

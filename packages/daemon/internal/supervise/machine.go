@@ -1482,6 +1482,7 @@ type Timeouts struct {
 	// wait for the agent's take of a published task (worker_rpc_timeout_seconds).
 	RPC time.Duration
 	// Probe is how soon an uncertain process is probed again (probe_interval_seconds).
+	// It also caps the wait to retry a task publish without the claim's holder.
 	Probe time.Duration
 	// Stop is how long a suspension that arrives while the agent is in a turn waits for that turn
 	// to end before it stops the process anyway (worker_stop_timeout_seconds).
@@ -2184,6 +2185,7 @@ type Machine struct {
 	// older attempt under the same delivery ID cannot decide the newer attempt's task.
 	lastSend        *sending
 	helloDuringSend bool
+	publishRetry    taskPublishRetry
 	// published is the pending delivery this machine was answered for a publish of
 	// (taskPublished), and lapsed the one whose publication stands no more: its bound ran out with
 	// no take (noTake), the process it was published for was let go (letGo), or a provider's
@@ -2830,6 +2832,7 @@ func (m *Machine) build(c Claim) {
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.unsaved, m.owedWrite = nil, false, false, nil
+	m.publishRetry = taskPublishRetry{}
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
 	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
@@ -4156,6 +4159,9 @@ func (m *Machine) unlock() {
 	if m.refusal != nil {
 		m.settleRefusal(m.worker())
 	}
+	if r := m.publishRetry; r.deliveryID != "" && (!SaidReady(m.claim.State) || m.processGone || pendingID(m.claim.Pending) != r.deliveryID) {
+		m.resetPublishRetry()
+	}
 	m.armWindowEnd()
 	m.endRefreshLane()
 	m.endPodPark()
@@ -4450,15 +4456,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	return true, nil
 }
 
-// timesADelivery is whether a timer of kind waits on one delivery rather than on the claim or
-// its process: the bound for a published task's take (TimerTurn), the ladder's wait a provider
-// error arms (providererror.go), and the grace deadline of a hold on a phase task's adoption
-// (armAdoptionRetry). Each is fenced on the claim's pending delivery as well as on the id the
-// arming recorded, so one that fires after the task it was armed for was replaced decides nothing
-// about the task that replaced it.
+// timesADelivery identifies timers fenced on the pending delivery as well as the process.
+// A timer for a task that was replaced cannot decide anything about its replacement.
 func timesADelivery(kind TimerKind) bool {
 	switch kind {
-	case TimerTurn, TimerPromptRetry:
+	case TimerTurn, TimerPromptRetry, TimerPublishRetry:
 		return true
 	default:
 		return false
@@ -7662,6 +7664,7 @@ func (m *Machine) disarmAll() {
 // or none, has no memory of the old one's sends or of the question a restart left.
 func (m *Machine) forgetSend() {
 	m.send, m.helloDuringSend, m.restoredTurn = nil, false, false
+	m.resetPublishRetry()
 }
 
 // write runs one store write of a decision under the claim-write deadline (bounded), derived from
@@ -8220,18 +8223,12 @@ func HoldsRole(state ClaimState, by SuspendSource) bool {
 // or idle. A registered claim has not: the daemon records the registration before the agent's
 // plugin reports ready, so a publish then still reaches the session that held the role before.
 //
-// Since INFRA-1573 the ready comes before the Envoy role as well — the plugin claims the role at
-// its session's first turn, or at a bound if no turn comes — so a claim this answers true for may
-// not answer to its name yet. The listener refuses a keep: false publish to a role no live session
-// holds with 404 (notify.ErrNoHolder), and what that costs is the sending row's own, not one rule:
-// noticeAnswered, mergeQueue and the merge forward's message each decide it for the rows they
-// finish, and each kept role message publishes with keep, which a listener answers by keeping the
-// message for the role's next live holder or, where it keeps nothing for a publish that names no
-// source session, by leaving the row to wait for that holder (internal/daemon's publishKeptToRole).
-//
-// The window is bounded at both ends: the name is taken inside the session's first turn — the
-// daemon's own task starts one, on either harness — and at the first-turn bound (30 s by
-// default) for a session that is given no task at all.
+// The plugin claims the Envoy role as soon as the ready request answers. There can still be a
+// short window with no holder for the new session, including while the plugin retries a 503
+// after 1, 2, 4 and 8 seconds. The listener refuses a keep: false publish to a role no live
+// session holds with 404 (notify.ErrNoHolder). A task retries without charging the claim; other
+// senders decide their own outcome. A kept role message can wait for the role's next live
+// holder instead (internal/daemon's publishKeptToRole).
 func SaidReady(state ClaimState) bool {
 	return state == StateReady || state == StateWorking || state == StateIdle
 }

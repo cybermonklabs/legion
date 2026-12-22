@@ -270,24 +270,13 @@ type Delivery struct {
 	// behind the sentence of its interruption from then on (message). The task text stays as the
 	// workflow wrote it.
 	OutOfMemory bool
-	// SendFailures, LastSendFailureAt and LastSendError are the diagnosis record of this task's
-	// sends that came back from their own send goroutine without publishing the task (table.go's
-	// refused): how many of them failed, when the last one failed by the machine's clock, and
-	// the error it failed with. They are a record of what happened, not a budget. The budget is
-	// the claim's (Claim.Budgets.PromptFailures and PromptRetires), which only the failures
-	// charged as the far side's answer about this workspace spend; this counts every send that
-	// failed there, charged or not, and that difference is the point of recording it. A publish
-	// the listener refused or that got no answer is charged nothing and waits for the next hello,
-	// sweep, turn end or ready — for ever, by design — so a claim can sit for days with its budget
-	// untouched and nothing on it saying why, and that is the case an operator most needs named
-	// (INFRA-1480: two planning tasks held 31 and 33 hours, whose only record of each failed send
-	// was a log line inside the pod, so diagnosing the stall took a person and a hand-run check in
-	// there). A published task whose card the agent never takes is not counted here: the bound for
-	// its take charges the budget (noTake), so it bounds itself. All three are written together on
-	// every send that fails in refused, and cleared together where the budgets are cleared
-	// (confirmCarrying), so a task that got through carries zeroes. LastSendError is the far side's
-	// text as the daemon keeps any far side's error text (storetext.FarSideError), set so in memory
-	// as well as in the store, and the whole text is in the log (table.go's refused).
+	// SendFailures, LastSendFailureAt and LastSendError record publishes that did not confirm
+	// storage for the claim's session (refused). They are separate from the claim's budget: a
+	// missing or wrong holder gets a timer retry, while a publish with an unknown outcome can go
+	// again on the next hello, sweep, turn end or ready. Neither charges the agent. A published
+	// task whose card the agent never takes is not counted here; its take bound governs that case
+	// (noTake). A card take clears the record (confirmCarrying). LastSendError keeps the bounded
+	// error text (storetext.FarSideError); the full text is logged.
 	SendFailures      int
 	LastSendFailureAt time.Time
 	LastSendError     string
@@ -1285,7 +1274,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// (fenceOutcome, refused), a turn's end or a card's take the stream delivers late, the
 	// provider-error ladder's wait (promptRetryDue), a pause's end, a hello, and a request that
 	// queues or releases a task (deliverNow, refuseBehindPending, releaseHeld).
-	if state := m.claim.State; (state != StateReady && state != StateIdle && state != StateWorking) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if !SaidReady(m.claim.State) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	// Nor is a claim whose session is being compacted (Machine.compacting): the agent writes the

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -188,6 +189,33 @@ func (m *Machine) publicationStands(p *Delivery) bool {
 	return (stored || m.published == p.ID) && m.lapsed != p.ID
 }
 
+// taskPublishRetry keeps the delay after its timer fires so another refusal can double it.
+type taskPublishRetry struct {
+	deliveryID string
+	delay      time.Duration
+}
+
+func (m *Machine) armPublishRetry(deliveryID string) {
+	limit := m.deps.Timeouts.Probe
+	delay := min(time.Second, limit)
+	if retry := m.publishRetry; retry.deliveryID == deliveryID {
+		delay = retry.delay + min(retry.delay, limit-retry.delay)
+	}
+	m.publishRetry = taskPublishRetry{deliveryID: deliveryID, delay: delay}
+	m.arm(TimerPublishRetry, delay, deliveryID)
+}
+
+func (m *Machine) resetPublishRetry() {
+	if m.publishRetry.deliveryID != "" {
+		m.publishRetry = taskPublishRetry{}
+		m.disarm(TimerPublishRetry)
+	}
+}
+
+func publishRetryDue(m *Machine, ctx context.Context, _ Event) error {
+	return m.sendPending(ctx)
+}
+
 // taskPublished is the listener's 200 for a publish of the pending task, stored for the claim's
 // own session (the send's goroutine refuses any other holder: startSend). The agent may read it
 // from now on, so the task is marked read (Delivery.DeliveredAt). Only a ready or idle claim
@@ -203,6 +231,7 @@ func (m *Machine) publicationStands(p *Delivery) bool {
 func taskPublished(m *Machine, ctx context.Context, ev Event) error {
 	pub := ev.(TaskPublished)
 	m.helloDuringSend = false
+	m.resetPublishRetry()
 	p := m.claim.Pending
 	// A take undone while this publish was in flight gave the task a key of its own
 	// (renewPublishKey): the message this publish stored is the old key's, which the session that
@@ -283,6 +312,7 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	p := m.claim.Pending
 	m.disarm(TimerTurn)
+	m.resetPublishRetry()
 	m.cards = nil
 	m.log.Info("supervise: the agent took the task from its Envoy card", "delivery", p.ID, "eventID", card.eventID, "state", string(m.claim.State))
 	confirm := func(ctx context.Context) error {

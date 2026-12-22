@@ -141,6 +141,8 @@ const (
 	// idle claim whose agent writes no card of it within the bound is charged a missed turn, and
 	// the task goes again (noTake).
 	TimerTurn TimerKind = "turn"
+	// TimerPublishRetry gives the claim's session time to take its role before publishing again.
+	TimerPublishRetry TimerKind = "publish_retry"
 	// TimerProbe is the re-probe of an uncertain process.
 	TimerProbe TimerKind = "probe"
 	// TimerSuspend is the held suspension's timer (holdSuspension): the stop timeout of its wait for
@@ -1082,23 +1084,24 @@ func (PodSessionTaken) isEvent()      {}
 type eventKind string
 
 const (
-	onObservation   eventKind = "runtime_observation"
-	onHello         eventKind = "stream_hello"
-	onTurnStart     eventKind = "stream_turn_start"
-	onTurnEnd       eventKind = "stream_turn_end"
-	onToolStep      eventKind = "stream_tool_step"
-	onAnswered      eventKind = "stream_answered"
-	onCardTaken     eventKind = "stream_card_taken"
-	onClosed        eventKind = "stream_closed"
-	onPublished     eventKind = "task_published"
-	onRefused       eventKind = "prompt_refused"
-	onBootTimer     eventKind = timerPrefix + eventKind(TimerBoot)
-	onDeadline      eventKind = timerPrefix + eventKind(TimerRegistration)
-	onTurnTimer     eventKind = timerPrefix + eventKind(TimerTurn)
-	onProbeTimer    eventKind = timerPrefix + eventKind(TimerProbe)
-	onSuspendTimer  eventKind = timerPrefix + eventKind(TimerSuspend)
-	onRelaunchTimer eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
+	onObservation       eventKind = "runtime_observation"
+	onHello             eventKind = "stream_hello"
+	onTurnStart         eventKind = "stream_turn_start"
+	onTurnEnd           eventKind = "stream_turn_end"
+	onToolStep          eventKind = "stream_tool_step"
+	onAnswered          eventKind = "stream_answered"
+	onCardTaken         eventKind = "stream_card_taken"
+	onClosed            eventKind = "stream_closed"
+	onPublished         eventKind = "task_published"
+	onRefused           eventKind = "prompt_refused"
+	onBootTimer         eventKind = timerPrefix + eventKind(TimerBoot)
+	onDeadline          eventKind = timerPrefix + eventKind(TimerRegistration)
+	onTurnTimer         eventKind = timerPrefix + eventKind(TimerTurn)
+	onPublishRetryTimer eventKind = timerPrefix + eventKind(TimerPublishRetry)
+	onProbeTimer        eventKind = timerPrefix + eventKind(TimerProbe)
+	onSuspendTimer      eventKind = timerPrefix + eventKind(TimerSuspend)
+	onRelaunchTimer     eventKind = timerPrefix + eventKind(TimerRelaunch)
+	onWakeTimer         eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (taskErrored).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
@@ -1490,6 +1493,11 @@ func fillTable(t *builder) {
 	t.ignore(onTurnTimer, "the agent reads its cards at its next step, which a long step holds back: the turn's end arms the bound again", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
 	t.ignore(onTurnTimer, noSend, gone...)
+
+	t.row(onPublishRetryTimer, "retry publishing to the claim's role", publishRetryDue,
+		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
+	t.ignore(onPublishRetryTimer, noSend, unready...)
+	t.ignore(onPublishRetryTimer, noSend, gone...)
 
 	// The ladder's wait after a turn that ended in a provider error. It is armed only where such
 	// a turn can end — a claim working its task, or one whose turn already ended — and is dropped
@@ -1974,6 +1982,12 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.putPending(ctx); err != nil {
 		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", err)
+	}
+	var other errOtherHolder
+	if errors.Is(r.Err, notify.ErrNoHolder) || errors.As(r.Err, &other) {
+		m.armPublishRetry(p.ID)
+	} else {
+		m.resetPublishRetry()
 	}
 	if resend {
 		return m.sendPending(ctx)

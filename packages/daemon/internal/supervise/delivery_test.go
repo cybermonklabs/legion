@@ -551,10 +551,9 @@ func TestATransportErrorRequeuesWithoutACharge(t *testing.T) {
 	}
 }
 
-// A publish the listener stored for another session than the claim's reached no agent this claim
-// can hear take it: it is refused, charged nothing, and published again at the next sweep rather
-// than on the spot.
-func TestAPublishStoredForAnotherSessionIsChargedNothingAndRetriedAtTheNextSweep(t *testing.T) {
+// A publish stored for another session can produce no take from this claim. Wait before
+// retrying under the same delivery id, without charging the agent.
+func TestAPublishStoredForAnotherSessionIsChargedNothingAndRetriedAfterABackoff(t *testing.T) {
 	t.Parallel()
 	for _, state := range prompted {
 		t.Run(string(state), func(t *testing.T) {
@@ -570,12 +569,12 @@ func TestAPublishStoredForAnotherSessionIsChargedNothingAndRetriedAtTheNextSweep
 			if p := h.pending(); p.ID != first.DeliveryID || !p.DeliveredAt.IsZero() {
 				t.Errorf("pending %+v, want the refused delivery queued unread under its own id", p)
 			}
-			h.advance(10 * testRPC)
+			h.advance(time.Second - time.Nanosecond)
 			h.wantPrompts(base + 1)
 			h.wantState(state)
 
 			h.tasks.answerWith(nil)
-			h.observe(runtime.Alive)
+			h.advance(time.Nanosecond)
 
 			if second := h.wantPrompts(base + 2)[base+1]; second.DeliveryID != first.DeliveryID {
 				t.Errorf("published again under %s, want %s", second.DeliveryID, first.DeliveryID)

@@ -385,6 +385,7 @@ var rebuildFields = map[string]string{
 	"timers":                built + ": the rebuild disarms every timer, the window's end (TimerWindowEnd) among them, and the build arms none of that kind",
 	"send":                  built,
 	"helloDuringSend":       built,
+	"publishRetry":          built,
 	"published":             built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
 	"lapsed":                built + ": read off the row's delivery, as a daemon start reads it, whose event id says whether a publication of it stands",
 	"cards":                 built,
