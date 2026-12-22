@@ -62,8 +62,8 @@ var walkAccessAnswerRoutes = []string{
 	"GET /api/v2/access/person",
 }
 
-// Walk every registered API route with each combination of list membership. A listed route
-// decides admission by its own list; a route without a list refuses the token before reading it.
+// Every route without an account-list rule refuses verified service tokens. The five routes
+// with a rule make their own decisions, even when their configured list is empty.
 func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -71,13 +71,13 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		bothRoles     = "system:serviceaccount:ops:both-roles"
 	)
 	issuer := newServiceTokenIssuer(t)
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		testHooks: true, oidc: issuer.verifier(t),
-		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}, {Subject: bothRoles}},
-		accessAccounts:           []ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
-	})
-	createTestProject(t, handler, "SEEN")
-	seedMember(t, database, deps, accessFull, "full", "")
+	readers := []ServiceSubject{{Subject: projectRepositoryReader}, {Subject: bothRoles}}
+	accounts := []ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}}
+	callers := []struct{ name, token string }{
+		{"reader", issuer.mintAs(t, projectRepositoryReader)},
+		{"access-account", issuer.mintAs(t, accessAccount)},
+		{"unlisted", issuer.mint(t, serviceTokenAudience)},
+	}
 	reads := map[string]string{
 		walkRepositoriesRoute:                   "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/v1/projects/{key}/membership": "/api/v1/projects/SEEN/membership?person=" + accessFull,
@@ -85,64 +85,72 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + accessFull,
 		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + accessFull,
 	}
-	for _, caller := range []struct {
-		name, token string
-		admitted    []string
+	for _, lists := range []struct {
+		name              string
+		readers, accounts []ServiceSubject
 	}{
-		{"a reader alone", issuer.mintAs(t, projectRepositoryReader), []string{walkRepositoriesRoute}},
-		{"an access account alone", issuer.mintAs(t, accessAccount), walkAccessAnswerRoutes},
-		{"a subject both settings list", issuer.mintAs(t, bothRoles), append([]string{walkRepositoriesRoute}, walkAccessAnswerRoutes...)},
-		{"an unlisted subject", issuer.mint(t, serviceTokenAudience), nil},
+		{"no-lists", nil, nil},
+		{"readers-only", readers, nil},
+		{"access-accounts-only", nil, accounts},
+		{"both-lists", readers, accounts},
 	} {
-		t.Run(caller.name, func(t *testing.T) {
-			for route, target := range reads {
-				status, want := http.StatusOK, ""
-				if !slices.Contains(caller.admitted, route) {
-					status, want = serviceTokenListRefusal(route)
-				}
-				read := agentRequest(t, handler, http.MethodGet, target, nil, caller.token)
-				if code := refusalCode(read.Body.Bytes()); read.Code != status || code != want {
-					t.Errorf("%s reads %s: %d %s, want %d %s", caller.name, target, read.Code, firstLine(read.Body.String()), status, want)
-				}
-			}
-			refused, admitted := 0, 0
-			for _, route := range served.routes() {
-				name := route.Method + " " + route.Pattern
-				target := walkTarget(route.Pattern)
-				response := agentRequest(t, handler, route.Method, target, nil, caller.token)
-				code := refusalCode(response.Body.Bytes())
-				if slices.Contains(caller.admitted, name) {
-					admitted++
-					if name == walkRepositoriesRoute && (response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name()) {
-						t.Errorf("%s at %s answered %d %s, want 404 PROJECT_NOT_FOUND", name, target, response.Code, response.Body.String())
+		t.Run(lists.name, func(t *testing.T) {
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+				testHooks: true, oidc: issuer.verifier(t),
+				projectRepositoryReaders: lists.readers,
+				accessAccounts:           lists.accounts,
+			})
+			createTestProject(t, handler, "SEEN")
+			seedMember(t, database, deps, accessFull, "full", "")
+			routes := served.routes()
+			walk := func(t *testing.T, token string, admitted []string) {
+				t.Helper()
+				check := func(method, target string, status int, want string) {
+					t.Helper()
+					response := agentRequest(t, handler, method, target, nil, token)
+					if code := refusalCode(response.Body.Bytes()); response.Code != status || code != want {
+						t.Fatalf("%s %s answered %d %s, want %d %s", method, target, response.Code, firstLine(response.Body.String()), status, want)
 					}
-					if response.Code == http.StatusUnauthorized {
-						t.Errorf("%s at %s answered %d %s, want the route to take the token", name, target, response.Code, firstLine(response.Body.String()))
+				}
+				check(http.MethodGet, "/api/v1/whoami", http.StatusUnauthorized, apicode.Unauthorized.V1Name())
+				listed := 0
+				for _, route := range routes {
+					name := route.Method + " " + route.Pattern
+					target, hasList := reads[name]
+					if hasList {
+						listed++
+					} else {
+						target = walkTarget(route.Pattern)
 					}
-					continue
+					status, want := serviceTokenListRefusal(name)
+					if slices.Contains(admitted, name) {
+						status, want = http.StatusOK, ""
+					}
+					check(route.Method, target, status, want)
 				}
-				refused++
-				if status, want := serviceTokenListRefusal(name); response.Code != status || code != want {
-					t.Errorf("%s at %s answered %d %s, want %d %s", name, target, response.Code, firstLine(response.Body.String()), status, want)
+				if listed != len(reads) || len(routes)-listed < 500 {
+					t.Fatalf("walked %d routes with an account-list rule and %d others, want %d and the table's hundreds of others", listed, len(routes)-listed, len(reads))
 				}
+				check(http.MethodGet, "/ws/live", http.StatusUnauthorized, apicode.Unauthorized.V1Name())
+				t.Logf("walked %d routes and /ws/live", len(routes))
 			}
-			if admitted != len(caller.admitted) || refused < 500 {
-				t.Fatalf("the walk sent %d routes that admit the token and %d others, want %d and the table's hundreds of others", admitted, refused, len(caller.admitted))
+			for _, caller := range callers {
+				t.Run(caller.name, func(t *testing.T) {
+					var admitted []string
+					switch {
+					case caller.name == "reader" && len(lists.readers) != 0:
+						admitted = []string{walkRepositoriesRoute}
+					case caller.name == "access-account" && len(lists.accounts) != 0:
+						admitted = walkAccessAnswerRoutes
+					}
+					walk(t, caller.token, admitted)
+				})
 			}
-			live := agentRequest(t, handler, http.MethodGet, "/ws/live", nil, caller.token)
-			if code := refusalCode(live.Body.Bytes()); live.Code != http.StatusUnauthorized || code != apicode.Unauthorized.V1Name() {
-				t.Errorf("GET /ws/live answered %d %s, want 401 %s", live.Code, firstLine(live.Body.String()), apicode.Unauthorized.V1Name())
+			if len(lists.readers) != 0 && len(lists.accounts) != 0 {
+				walk(t, issuer.mintAs(t, bothRoles), append([]string{walkRepositoriesRoute}, walkAccessAnswerRoutes...))
 			}
 		})
 	}
-
-	t.Run("neither list names a subject", func(t *testing.T) {
-		unset, _, _ := newTestServer(t, testServerOptions{oidc: issuer.verifier(t)})
-		token := issuer.mint(t, serviceTokenAudience)
-		for _, path := range []string{"/api/v1/whoami", "/api/v2", "/ws/live"} {
-			requireServiceTokenRefused(t, agentRequest(t, unset, http.MethodGet, path, nil, token))
-		}
-	})
 }
 
 func serviceTokenListRefusal(route string) (int, string) {
