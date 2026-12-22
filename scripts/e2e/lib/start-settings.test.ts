@@ -2696,14 +2696,14 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // dispatch-spec-job-container.sh is the Job's `bash -c` body, run from the checked-out tree's root.
   // Its relative ci-tools.sh path belongs to that working directory, with no script file of its own
   // there to name that path by.
-  // multi-task-release.sh's scenario runs the one check function each of its calls names, after
-  // `--`; every call names a function of that script, and none names `source` or `.`.
+  // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
+  // `--`; every call names a function of the calling script, and none names `source` or `.`.
   test("every library a script of scripts/e2e sources can be read, but for the sources named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([
         "scripts/e2e/lib/dispatch-spec-job-container.sh:110: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
         'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-        'scripts/e2e/multi-task-release.sh:652: "$@": its name may be `source`: the arguments here are not known',
+        'scripts/e2e/lib/tmux-proof.sh:424: "$@": its name may be `source`: the arguments here are not known',
         'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this scan does not parse, which may source a library',
       ])
     );
