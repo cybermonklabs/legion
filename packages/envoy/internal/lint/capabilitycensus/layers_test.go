@@ -99,3 +99,17 @@ func TestACallOutsideTheLayerTablesLoopIsReported(t *testing.T) {
 		reported(census, 97, "layers", "api.server.routeLayers", ""),
 	)
 }
+
+// The census holds the calls routeLayers and judgeStep make for a route to the values of that one
+// call (testdata/layerargs): routeLayers' wrap handed the route's own handler in place of the
+// handler its loop wraps, judgeStep's row judge handed another receiver than judgeStep's own, and
+// its route's judge handed a step it builds in place of the one it judges are reported; the row's
+// judge handed that one step is not.
+func TestACallHandedAnotherValueThanItsCallsIsReported(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "layerargs"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "layerargs")), linttest.Unmatched, apiTree),
+		reported(census, 115, "layers", "api.server.judgeStep", ""),
+		reported(census, 119, "layers", "api.server.judgeStep", ""),
+		reported(census, 97, "layers", "api.server.routeLayers", ""),
+	)
+}
