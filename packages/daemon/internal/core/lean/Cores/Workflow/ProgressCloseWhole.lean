@@ -198,7 +198,7 @@ theorem rejoinAttester_midKeeps (st : Stepping) (n : Nat)
       exact MidKeeps.refl _
   | false =>
     by_cases hn : n < st.s.tasks.length
-    · have hf := Fields.rejoinAttester (Fields.refl st) (ti := n)
+    · have hf := Fields.rejoinAttester (Fields.refl st) (ti := n) (c := false)
       have ht := rejoinAttester_tasks st n hv
       have hl : (rejoinAttester st n).s.tasks.length = st.s.tasks.length := by
         rw [ht]

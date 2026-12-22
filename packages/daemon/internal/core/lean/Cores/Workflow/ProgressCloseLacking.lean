@@ -864,7 +864,7 @@ theorem rejoinBlockingAttesters_grows (st : Stepping) (input : String) (identity
   dsimp only
   split
   · exact hb
-  · exact hb.trans (ProgressEntry.grows_rejoinAttester b ti)
+  · exact hb.trans (ProgressEntry.grows_rejoinAttester b ti false)
 
 /-- The release pass only adds effects. -/
 theorem releaseBlockingAttesters_grows (st : Stepping) :
