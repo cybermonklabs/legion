@@ -211,9 +211,10 @@ func TestAPlanOfOneSinkStillMoves(t *testing.T) {
 // say that none of them has needs, and keep each with no needs while adding one task that needs a
 // and b. The version an architect would write from the plan's document, in which b needs a, is
 // refused: b is running, and a later version can change only its text. The version the words
-// name, a and b kept with no needs and c needing a and b, is taken and ends the hold, and b's
-// completion, refused while the hold stood and left unspent, is taken when sent again: b is done
-// at its last step, no longer the issue's merge, and c, whose needs are then done, starts.
+// name, a and b kept with no needs and c needing a and b, is taken and ends the hold; c implements
+// and reviews its own work, since a version cannot add an attester of the done a. b's completion,
+// refused while the hold stood and left unspent, is taken when sent again: b is done at its last
+// step, no longer the issue's merge, and c, whose needs are then done, starts.
 func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -238,7 +239,7 @@ func TestAVersionOfOneSinkEndsTheHoldAndTheRefusedCompletionIsTaken(t *testing.T
 	}
 	mustTake(t, "version 2 as the words name it", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"implementer"}), keyed(t, "b", "", []string{"implementer"}),
-		keyed(t, "c", "", []string{"tester"}, "a", "b"))))
+		keyed(t, "c", "", []string{"implementer", "reviewer"}, "a", "b"))))
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
 		t.Fatalf("%s after version 2 stands %s, want implementing with no hold", root.Key, sinksSeen(t, pool, engine, root.Key))
 	}
