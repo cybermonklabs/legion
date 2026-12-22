@@ -233,8 +233,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 			issue.Parent = &parent
 		}
 		if len(seed.waitsOn) > 0 {
-			issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Reason: "an open child holds its implementing",
-				Since: waitNow, Children: seed.waitsOn}
+			issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Implement " + seed.key + "'s change.",
+				Reason: "an open child holds its implementing", Since: waitNow, Children: seed.waitsOn}
 		}
 		seedWaitIssue(t, st, records, issue, seed.key == seed.tree && seed.slotted)
 	}
