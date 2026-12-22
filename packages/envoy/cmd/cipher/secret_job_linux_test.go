@@ -269,8 +269,9 @@ func TestPromptJobInheritedIgnoredStopStaysIgnored(t *testing.T) {
 
 // TestPromptControlByteInsideBracketedPasteDrainsThroughEnd checks that the prompt refuses a
 // pasted control byte but still reads to the closing mark without echoing or leaking the tail.
+//
+//nolint:paralleltest // it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
 func TestPromptControlByteInsideBracketedPasteDrainsThroughEnd(t *testing.T) {
-	// Not parallel: it signals the test process or changes its signal handling (main.typeAtPromptInWrites, var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill, in (*promptTerminal).raise)); it sets a package variable the package's other tests read (main.typeAtPromptInWrites, main.stopReaderFirst, readTerminal set by stopReaderFirst).
 	for _, control := range []string{"\x00", "\t", "\x01", "\x7f"} {
 		t.Run(fmt.Sprintf("%x", control), func(t *testing.T) {
 			controller, terminal, got, reads := typeAtPromptInWrites(t, "\x1b[200~prefix"+control, "private-tail\n\x1b[201~")
