@@ -10,17 +10,25 @@
 -- close of a departed child's pod write them.
 --
 -- A project moves to this release while paused and starts no running issue, so no record is
--- converted. A claim a release stopped is left a plain suspension by the daemon: nothing else would
--- ever start it, and a person's or the controller's status change, or the resume of a pause that
--- stopped it, is what brings it back. The outbox rows of the release's role stop and of a release's
--- resume are deleted, since no executor of this release runs them. The mark of an idle release in
--- flight is deleted where its teardown neither committed (issue_releases.committed) nor recorded
--- the release (no pod_releases row names it): that release took no pod, its workspace check and
--- its teardown then finish without acting (store.ReleaseOver), and the pod stands. A mark whose
--- teardown committed or recorded the release is kept, with its queued teardown row: the runtime
--- may have taken the pod already, and this release's teardown (internal/daemon's releaseIssue),
--- which acts on such a mark whatever rule wrote it, finishes the release, records it once and
--- clears the mark, while every start of the issue waits for it (record's outboxInOrder). A waiting
+-- converted. A claim a release stopped is left a plain suspension by the daemon. The outbox rows of
+-- the release's role stop are deleted, since no executor of this release runs them. A cancelled
+-- release's resume of a claim it stopped loses its mark `releaseResume`, which this release
+-- neither writes nor decodes, and stays the plain start that is that claim's one wake. The mark
+-- of an idle release in flight is deleted where its teardown neither committed
+-- (issue_releases.committed) nor recorded the release (no pod_releases row names it): that
+-- release took no pod, so every row it queued (the ids from its first_row to its last_row: its
+-- role stops, its workspace check, its teardown) is deleted with it, and nothing holds the issue's
+-- starts behind it. Each claim it stopped that still stands suspended by it (named in
+-- issue_releases.suspended, `released`) is given one start, the start that release's own resume
+-- would have been, unless a start of that claim is queued already: op start on the claim's tree
+-- and role, the claim named where it is not the role's own token, at the issue's start generation
+-- (claim.StartGeneration: the tree's run for the tree's architect, the issue's generation for every
+-- other role). It brings the role back where it stands, and the pause holds it until its resume.
+-- A mark whose teardown committed or recorded the release is kept, with its queued teardown row,
+-- and gives no start: the runtime may have taken the pod already, and this release's teardown
+-- (internal/daemon's releaseIssue), which acts on such a mark whatever rule wrote it, finishes the
+-- release, records it once and clears the mark, while every start of the issue waits for it
+-- (record's outboxInOrder); the claims it stopped come back in the pod that replaces it. A waiting
 -- workspace check loses its all-heads member, which this release neither makes nor decodes, and
 -- runs as the ordinary read.
 --
@@ -35,10 +43,11 @@
 -- the dropped columns back with their defaults, and deletes this migration's version row, so a roll
 -- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
 -- since reads it. The rows this deleted, and the claims it moved to the daemon's suspension, do not
--- come back: that release resumes a claim the daemon suspended by its own rule. A mark this kept
--- stands with no wake row and no suspended claims, the columns' defaults, and that release's
--- teardown, which acts on a committed or recorded mark first, finishes it. Each statement runs
--- again with no error.
+-- come back: that release resumes a claim the daemon suspended by its own rule. The starts this
+-- queued, and the resumes it took the mark off, stay as plain starts, which that release runs. A
+-- mark this kept stands with no wake row and no suspended claims, the columns' defaults, and that
+-- release's teardown, which acts on a committed or recorded mark first, finishes it. Each
+-- statement runs again with no error.
 --
 -- begin;
 -- alter table claims drop constraint if exists claims_suspended_by_check;
@@ -134,13 +143,34 @@
 -- end $restore_tree_fence$;
 -- delete from schema_version where version = 20261222043457;
 -- commit;
+delete from outbox o using issue_releases m
+  where o.issue = m.issue and o.id between m.first_row and m.last_row
+  and m.kind <> 'unowned' and not m.committed
+  and not exists (select 1 from pod_releases p where p.issue_release_id = m.id);
+update outbox set payload = payload - 'releaseResume' where kind = 'supervise' and (payload ? 'releaseResume');
+insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+  select 'supervise', c.issue,
+    jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', c.tree, 'role', c.role,
+      'claim', nullif(c.token, 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role),
+      'generation', case when c.role = 'architect' and c.issue = c.tree and coalesce(i.tree_generation, 0) <> 0
+        then i.tree_generation else i.generation end)),
+    0, now(), ''
+  from issue_releases m
+  join claims c on c.issue = m.issue and c.token = any(m.suspended)
+  join issues i on i.key = c.issue
+  where m.kind <> 'unowned' and not m.committed
+  and not exists (select 1 from pod_releases p where p.issue_release_id = m.id)
+  and c.state = 'suspended' and c.suspended_by = 'released'
+  and not exists (select 1 from outbox o where o.issue = c.issue and o.kind = 'supervise'
+    and o.payload->>'op' = 'start' and o.payload->>'role' = c.role
+    and coalesce(o.payload->>'claim', 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role) = c.token)
+  order by c.issue, c.token;
 update claims set suspended_by = 'daemon' where suspended_by = 'released';
 alter table claims drop constraint if exists claims_suspended_by_check;
 alter table claims add constraint claims_suspended_by_check
   check (suspended_by in ('', 'unknown', 'operator', 'daemon', 'exit', 'controller'));
 
 delete from outbox where kind = 'supervise' and payload->>'op' = 'release';
-delete from outbox where kind = 'supervise' and (payload ? 'releaseResume');
 update outbox set payload = payload - 'allHeads' where kind = 'issue_bundle' and (payload ? 'allHeads');
 delete from issue_releases m where m.kind <> 'unowned' and not m.committed
   and not exists (select 1 from pod_releases p where p.issue_release_id = m.id);
