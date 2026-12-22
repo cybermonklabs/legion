@@ -135,7 +135,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return err
 	}
 	overridesDefault := choice.arm.defaultDraw() && choice.plan != nil && choice.plan.Version.Source == record.PlanSourceOwner
-	if overridesDefault && !choice.arm.drawn.OwnerPlanSelected {
+	if overridesDefault {
 		if err := e.store.MarkOwnerPlanSelected(ctx, tx, issue.Key, issue.Generation); err != nil {
 			return err
 		}
