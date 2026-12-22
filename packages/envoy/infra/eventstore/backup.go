@@ -148,10 +148,12 @@ func BackupClientXML(password string) string {
 }
 
 // RestoreStatement restores the backup at url, the S3 URL of one backup's object, holding no
-// quote, into a server whose database Database holds no table and which holds none of the roles
-// the backup holds: the README's restore procedure runs it as user default.
+// quote, beside what the store holds: the tables Dispatch's migrations made, the roles and the rows
+// the reader stored since, if they are there. The backup's rows are added to each table, so the
+// statement runs once; a table or a role the store has already is the backup's own, the same
+// release's migrations having made both. The README's restore procedure runs it as user default.
 func RestoreStatement(url string) string {
-	return fmt.Sprintf("RESTORE DATABASE %s, TABLE system.roles FROM S3('%s')", Database, url)
+	return fmt.Sprintf("RESTORE DATABASE %s, TABLE system.roles FROM S3('%s') SETTINGS allow_non_empty_tables = true", Database, url)
 }
 
 func escapeXML(s string) string {

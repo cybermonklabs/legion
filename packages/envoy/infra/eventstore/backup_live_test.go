@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -127,37 +128,38 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		r.exec(t, "default", "", createDatabase)
 	}
 	// Dispatch reaches the new store before the restore, as it does within five minutes of its
-	// start, and applies its migrations there.
-	_, err = telemetry.Migrate(t.Context(), telemetry.NewClient(replicas[1].url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
+	// start, and applies its migrations there; and the reader, started again, stores what its
+	// durables held since the backup.
+	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(replicas[1].url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	require.NoError(t, err)
+	const later = 5
+	replicas[1].exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
+		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
-	// The restore, as README.md's "Restoring a backup" runs it, as user default: the database
-	// dropped on each replica, the highest first; on replica 0 the roles dropped and the backup
-	// restored; and the database made again on the other replica, as its access-sync sidecar does.
-	for i := len(replicas) - 1; i >= 0; i-- {
-		replicas[i].exec(t, "default", "", "DROP DATABASE IF EXISTS events SYNC")
-	}
+	// The restore, as README.md's "Restoring a backup" runs it: once, as user default on one
+	// replica, beside what the new store holds.
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
-	replicas[0].exec(t, "default", "", "DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer")
 	replicas[0].exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
-	replicas[1].exec(t, "default", "", createDatabase)
+	// The version rows are the backup's and the new store's, one of each version, which a merge
+	// of the ReplacingMergeTree may fold at any time: they are counted FINAL below.
+	held := maps.Clone(want)
+	held["events.bus"] += later
+	delete(held, "events.legion_schema_versions")
 	for _, r := range replicas {
-		testwait.UntilPolling(t, 200*time.Millisecond, "replica "+r.name+" holds every table", func() (struct{}, bool) {
-			return struct{}{}, r.query(t, "default", "", "SELECT count() FROM system.tables WHERE database = 'events'") ==
-				replicas[0].query(t, "default", "", "SELECT count() FROM system.tables WHERE database = 'events'")
-		})
 		for _, table := range strings.Fields(r.query(t, "default", "", "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")) {
 			r.exec(t, "default", "", "SYSTEM SYNC REPLICA events.`"+table+"`")
 		}
-		require.Equal(t, want, r.counts(t), "replica %s holds every row the store held, and none the migrations wrote before the restore", r.name)
+		counts := r.counts(t)
+		delete(counts, "events.legion_schema_versions")
+		require.Equal(t, held, counts, "replica %s holds every row the store held and every row stored since", r.name)
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
 		require.Equal(t, []string{telemetry.RoleBusWriter, telemetry.RoleDispatchReader, telemetry.RoleReader}, roles, r.name)
-		// The read logins take their restored roles once users.xml is read again, as the
-		// access-sync sidecar does.
+		// The read logins take their roles once users.xml is read again, as the access-sync
+		// sidecar does; each version reads once.
 		r.exec(t, "default", "", "SYSTEM RELOAD USERS")
-		require.Equal(t, fmt.Sprint(want["events.legion_schema_versions"]),
-			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions"), r.name)
+		require.Equal(t, fmt.Sprint(len(applied)),
+			r.query(t, eventstore.ReaderUser, passwords.Reader, "SELECT count() FROM events.legion_schema_versions FINAL"), r.name)
 	}
 }
 
