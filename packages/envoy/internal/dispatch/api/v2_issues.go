@@ -49,6 +49,22 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+// stepEventText is what every route that writes a step record says of the event that write
+// appends, written once because the four rows that write one append the same event.
+const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
+	"moves the issue's sequence. It is quiet and notifies nobody."
+
+// planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
+const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
+	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
+	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
+	"notifies nobody."
+
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
 var (
@@ -337,13 +353,13 @@ type patchIssueV2Input struct {
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
-	// IncludeParent is taken and ignored, as statusChangeInput.IncludeParent is: it selects no
-	// status-change form.
+	// Keep the resuming route for a key an earlier server may already hold. This field
+	// selects that route but does not enter its status-change plan.
 	IncludeParent *bool `json:"include_parent,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -570,7 +586,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
@@ -745,10 +761,13 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(issues, filters.pageQuery))
+	answer := pageOf(issues, filters.pageQuery)
+	s.shapeComponentsReasons(r, answer.Items)
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // createIssueV2 answers POST /api/v2/issues: the create POST /api/v1/issues makes

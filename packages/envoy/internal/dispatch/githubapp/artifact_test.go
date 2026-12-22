@@ -130,7 +130,7 @@ func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case artifactPath:
-			w.Header().Set("Location", "http://"+r.Host+"/blobs/7")
+			w.Header().Set("Location", githubtest.URL(r, "/blobs/7"))
 			w.WriteHeader(http.StatusFound)
 		case "/blobs/7":
 			_, _ = w.Write(zip)
