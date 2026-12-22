@@ -22,6 +22,10 @@ bun run docs:dev     # generate the reference pages, then serve with live reload
 bun run docs:build   # generate the reference pages, then build into docs/site/dist/
 ```
 
+Run `bazel test --config=ci //docs/site:build` to also take the screenshots against a fresh
+PostgreSQL server. Bazel supplies the browser, server, and Bun install. In the test's undeclared
+outputs, `dist/` holds the rendered site and `media/.work/` holds the capture timings and logs.
+
 In this directory, CI runs `bun run typecheck` as the test target `//docs/site:typecheck`; `bun run lint`
 (Biome) is a person's to run, since CI's whole-tree `bunx biome check .`, the test target
 `//.github/scripts:check_biome_tree`, already covers these files and no CI target runs this script.
