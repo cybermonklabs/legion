@@ -68,6 +68,7 @@ go_test(
         "export_test.go",
         "harness_commit_test.go",
         "head_checks_test.go",
+        "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
