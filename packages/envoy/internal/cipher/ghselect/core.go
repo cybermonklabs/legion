@@ -45,10 +45,11 @@ func (d Decider) Decide(snap *cedarpolicy.Snapshot, principal policy.Requester, 
 		target.GraphQLType, target.GraphQLFields = op.Type, op.RootFields
 	} else {
 		requestType, ok := ghreqtype.OfSegments(req.Method, segments)
+		ref.RequestType = requestType
 		if !ok || req.GraphQL != nil {
 			return ref.refuse("invalid-request", nil)
 		}
-		target.RequestType, ref.RequestType = requestType, requestType
+		target.RequestType = requestType
 	}
 	if !req.Resolved || account == "" {
 		return ref.refuse("invalid-request", nil)
@@ -78,14 +79,14 @@ func (d Decider) decide(snap *cedarpolicy.Snapshot, principal policy.Requester, 
 	compiled := snap.Compiled()
 	permits := compiled.PermitsOnly()
 	request := cedarpolicy.Request{Action: action, ResourceType: "Credential", Requester: principal, Groups: groups, Target: target}
-	accountFilter := account
-	if action == policy.ActionAppOperation {
-		accountFilter = ""
-	}
+	isAppOperation := action == policy.ActionAppOperation
 	var first Choice
 	var apps, winning, higherPermits, automaticPermits, forbids, failures []string
 	var evaluationFailed bool
-	for name, appID := range snap.GitHubCredentials(accountFilter) {
+	for name, credential := range snap.GitHubCredentials(account) {
+		if !isAppOperation && !credential.CoversAccount {
+			continue
+		}
 		if d.Eligible != nil && !d.Eligible(name) {
 			continue
 		}
@@ -121,7 +122,7 @@ func (d Decider) decide(snap *cedarpolicy.Snapshot, principal policy.Requester, 
 		case !matchesAll:
 			automaticPermits = append(automaticPermits, candidatePermits...)
 		case first.Credential == "":
-			first = Choice{Credential: name, AppID: appID, Account: account, Policies: candidatePermits}
+			first = Choice{Credential: name, AppID: credential.AppID, Account: account, Policies: candidatePermits, RequestType: ref.RequestType}
 		default:
 			if len(apps) == 0 {
 				apps = append(apps, first.Credential)
@@ -174,7 +175,7 @@ func (d Decider) decide(snap *cedarpolicy.Snapshot, principal policy.Requester, 
 
 func (r Refusal) refuse(reason string, policies []string) Outcome {
 	r.Reason, r.Policies = reason, sortedUnique(policies)
-	return Outcome{Refusal: &r}
+	return Outcome{Refusal: &r, RequestType: r.RequestType}
 }
 
 func sortedUnique(values []string) []string {

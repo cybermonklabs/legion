@@ -54,11 +54,12 @@ type Outcome struct {
 }
 
 type Choice struct {
-	Credential string
-	AppID      string
-	Account    string
-	Scope      secrets.GitHubScope
-	Policies   []string
+	Credential  string
+	AppID       string
+	Account     string
+	Scope       secrets.GitHubScope
+	Policies    []string
+	RequestType []string
 }
 
 var ErrUnavailable = errors.New("the GitHub App selection could not answer")

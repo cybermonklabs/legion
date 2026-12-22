@@ -72,6 +72,9 @@ func TestRestrictedMemberGetsNoApp(t *testing.T) {
 	if out.Fixed == nil || out.Fixed.Code != "RESTRICTED_MEMBER" || out.Fixed.Reason != "restricted-member" || out.Refusal != nil || out.Choice != nil {
 		t.Fatalf("want fixed restricted-member refusal before request checks, got %+v", out)
 	}
+	if len(out.RequestType) != 0 {
+		t.Fatalf("fixed refusal matched a REST row: %v", out.RequestType)
+	}
 }
 
 func TestSelectCandidateDecisions(t *testing.T) {
@@ -99,11 +102,21 @@ func TestSelectCandidateDecisions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := Decide(selectionSnapshot(t, tc.rules...), caller, nil, pulls())
+			wantType := []string{"pull_requests:read"}
+			if !slices.Equal(out.RequestType, wantType) {
+				t.Errorf("outcome request type = %v, want %v", out.RequestType, wantType)
+			}
 			if tc.reason != "" {
-				refusal(t, out, tc.reason, tc.policies, tc.apps)
+				r := refusal(t, out, tc.reason, tc.policies, tc.apps)
+				if !slices.Equal(r.RequestType, wantType) {
+					t.Errorf("refusal request type = %v, want %v", r.RequestType, wantType)
+				}
 				return
 			}
 			c := choice(t, out, "github.a", tc.policies...)
+			if !slices.Equal(c.RequestType, wantType) {
+				t.Errorf("choice request type = %v, want %v", c.RequestType, wantType)
+			}
 			if c.AppID != "101" || c.Account != "acme" || c.Scope.Value != "token" || !slices.Equal(c.Scope.Accounts, []string{"acme"}) || !slices.Equal(c.Scope.Repositories, []string{"acme/widgets"}) || !maps.Equal(c.Scope.Permissions, map[string]string{"pull_requests": "read", "metadata": "read"}) {
 				t.Fatalf("scope or binding = %+v", c)
 			}
@@ -167,11 +180,32 @@ func TestSelectRequiresOneOwnerAndResolvedTargets(t *testing.T) {
 		req := pulls()
 		req.Resolved = len(repos) > 1 || repos[0] != "acme/widgets"
 		req.Repositories = repos
-		r := refusal(t, Decide(s, caller, nil, req), "invalid-request", nil, nil)
+		out := Decide(s, caller, nil, req)
+		r := refusal(t, out, "invalid-request", nil, nil)
+		if !slices.Equal(out.RequestType, []string{"pull_requests:read"}) || !slices.Equal(r.RequestType, []string{"pull_requests:read"}) {
+			t.Errorf("matched REST type missing for invalid repositories: outcome=%v refusal=%v", out.RequestType, r.RequestType)
+		}
 		if r.Remedy != "" {
 			t.Fatalf("request names a repository; must not get the no-repository remedy: %+v", r)
 		}
 	}
+}
+
+func TestSelectRetainsMatchedRESTTypeWhenGraphQLContextIsInvalid(t *testing.T) {
+	req := pulls()
+	req.GraphQL = &GraphQLOperation{Operations: 1, Type: "query", RootFields: []string{"repository"}}
+	out := Decide(selectionSnapshot(t, permit("a", "github.a", `true`)), caller, nil, req)
+	r := refusal(t, out, "invalid-request", nil, nil)
+	want := []string{"pull_requests:read"}
+	if !slices.Equal(out.RequestType, want) || !slices.Equal(r.RequestType, want) {
+		t.Fatalf("request type = %v in outcome and %v in refusal; want %v", out.RequestType, r.RequestType, want)
+	}
+}
+
+func TestSelectSkipsAppThatDoesNotCoverTheAccount(t *testing.T) {
+	rows := selectionRows(permit("a", "github.a", `true`), permit("b", "github.b", `true`))
+	rows.Credentials[1].Attributes.Accounts = []string{"other"}
+	choice(t, Decide(snapshot(t, rows), caller, nil, pulls()), "github.a", "a")
 }
 
 func TestNoRepositoryNeverInfersAnAccount(t *testing.T) {
@@ -212,7 +246,11 @@ func TestGraphQLScopePerRepository(t *testing.T) {
 	a := forRepo("widgets", "acme/widgets", "checks:read,contents:write")
 	b := forRepo("gadgets", "acme/gadgets", "contents:read,pull_requests:write")
 	s := selectionSnapshot(t, a, b)
-	c := choice(t, Decide(s, caller, nil, req), "github.a", "gadgets", "widgets")
+	out := Decide(s, caller, nil, req)
+	c := choice(t, out, "github.a", "gadgets", "widgets")
+	if len(out.RequestType) != 0 || len(c.RequestType) != 0 {
+		t.Fatalf("GraphQL derived REST permissions: outcome=%v choice=%v", out.RequestType, c.RequestType)
+	}
 	if !maps.Equal(c.Scope.Permissions, map[string]string{"contents": "read", "metadata": "read"}) || !slices.Equal(c.Scope.Repositories, []string{"acme/gadgets", "acme/widgets"}) {
 		t.Fatalf("scope = %+v", c.Scope)
 	}
@@ -230,7 +268,11 @@ func TestNonCanonicalPathIsInvalidRequest(t *testing.T) {
 	for _, path := range []string{"/repos/acme/widgets/pulls/", "/repos/acme/widgets/../widgets/pulls", "/repos/ac%2Fme/widgets/pulls", "/repos/acme/widgets/unsupported-endpoint"} {
 		req := pulls()
 		req.Path = path
-		refusal(t, Decide(s, caller, nil, req), "invalid-request", nil, nil)
+		out := Decide(s, caller, nil, req)
+		r := refusal(t, out, "invalid-request", nil, nil)
+		if len(out.RequestType) != 0 || len(r.RequestType) != 0 {
+			t.Errorf("%s: unmatched path has a REST request type: outcome=%v refusal=%v", path, out.RequestType, r.RequestType)
+		}
 	}
 }
 

@@ -36,7 +36,7 @@ func TestPermitsOnlyRetainsForbidDiagnostics(t *testing.T) {
 	}
 }
 
-func TestSnapshotEnumeratesOnlyMatchingGitHubAppCredentials(t *testing.T) {
+func TestSnapshotEnumeratesGitHubAppIDsAndAccountCoverage(t *testing.T) {
 	rows := appRows()
 	rows.Credentials[1].Attributes.Kind = "other"
 	rows.Credentials = append(rows.Credentials,
@@ -47,19 +47,45 @@ func TestSnapshotEnumeratesOnlyMatchingGitHubAppCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found []string
-	for name, id := range s.GitHubCredentials("acme") {
-		found = append(found, name+":"+id)
+	type entry struct {
+		name string
+		GitHubCredential
 	}
-	if !slices.Equal(found, []string{"github.a:123"}) {
-		t.Fatalf("acme's App credentials = %v", found)
+	for _, tc := range []struct {
+		account string
+		want    []entry
+	}{
+		{"acme", []entry{{"github.a", GitHubCredential{AppID: "123", CoversAccount: true}}, {"github.other", GitHubCredential{AppID: "33"}}}},
+		{"other", []entry{{"github.a", GitHubCredential{AppID: "123"}}, {"github.other", GitHubCredential{AppID: "33", CoversAccount: true}}}},
+		{"", []entry{{"github.a", GitHubCredential{AppID: "123"}}, {"github.other", GitHubCredential{AppID: "33"}}}},
+	} {
+		var found []entry
+		for name, credential := range s.GitHubCredentials(tc.account) {
+			found = append(found, entry{name, credential})
+		}
+		if !slices.Equal(found, tc.want) {
+			t.Errorf("GitHubCredentials(%q) = %+v, want %+v", tc.account, found, tc.want)
+		}
 	}
-	found = nil
-	for name, _ := range s.GitHubCredentials("") {
-		found = append(found, name)
+}
+
+func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
+	rows := appRows()
+	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "CI_WRITE", Credential: "github.a"})
+	s, err := NewSnapshot(12, rows)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(found, []string{"github.a", "github.other"}) {
-		t.Fatalf("all App credentials = %v", found)
+	for _, withheld := range []string{"github.a", "github.a.read", "CI_WRITE"} {
+		requester := policy.Requester{Withheld: []string{withheld}}
+		for _, name := range []string{"github.a", "github.a.read", "CI_WRITE"} {
+			if !s.Withholds(requester, name) {
+				t.Errorf("withholding %s did not cover %s", withheld, name)
+			}
+		}
+		if s.Withholds(requester, "github.b") {
+			t.Errorf("withholding %s covered an unrelated credential", withheld)
+		}
 	}
 }
 

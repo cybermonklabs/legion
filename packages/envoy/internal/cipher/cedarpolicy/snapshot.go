@@ -166,31 +166,46 @@ func (s *Snapshot) Rows() policyrev.Rows { return cloneRows(s.rows) }
 func (s *Snapshot) Groups() []string     { return slices.Clone(s.groups) }
 func (s *Snapshot) Compiled() *Compiled  { return s.compiled }
 
-// GitHubCredentials yields GitHub App credential names and App IDs without exposing mutable rows.
-// An empty account accepts any GitHub App credential, as required for App operations.
-func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, string] {
-	return func(yield func(name, appID string) bool) {
+type GitHubCredential struct {
+	AppID         string
+	CoversAccount bool
+}
+
+func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, GitHubCredential] {
+	return func(yield func(string, GitHubCredential) bool) {
 		for i := range s.rows.Credentials {
 			row := &s.rows.Credentials[i]
-			if row.Attributes.Kind == policy.TypeGitHubApp && (account == "" || slices.Contains(row.Attributes.Accounts, account)) && !yield(row.Name, row.Attributes.AppID) {
+			if row.Attributes.Kind != policy.TypeGitHubApp {
+				continue
+			}
+			if !yield(row.Name, GitHubCredential{
+				AppID:         row.Attributes.AppID,
+				CoversAccount: slices.Contains(row.Attributes.Accounts, account),
+			}) {
 				return
 			}
 		}
 	}
 }
 
-// Withholds reports whether the requester withheld a credential, directly or through its profile.
-func (s *Snapshot) Withholds(r policy.Requester, credential string) bool {
+func (s *Snapshot) Withholds(r policy.Requester, name string) bool {
+	if len(r.Withheld) == 0 {
+		return false
+	}
+	source := s.credentialName(name)
 	for _, withheld := range r.Withheld {
-		source := withheld
-		if p, ok := s.compiled.profiles[withheld]; ok {
-			source = p.Credential
-		}
-		if source == credential {
+		if s.credentialName(withheld) == source {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Snapshot) credentialName(name string) string {
+	if p, ok := s.compiled.profiles[name]; ok {
+		return p.Credential
+	}
+	return name
 }
 
 func (s *Snapshot) Decide(action policy.Action, name string, r policy.Requester, l policy.Lifetime, target policy.Target, judgeAsked bool, groups record.Groups) (policy.Decision, error) {

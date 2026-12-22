@@ -3,6 +3,7 @@ package policygate
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -47,7 +48,7 @@ func compareSelectionAnswers(report *Report, c Case, before, after selectionAnsw
 		report.Multiple = append(report.Multiple, c)
 	}
 	changed := before.credential != after.credential || before.appID != after.appID || after.reason == "error" || !slices.Equal(before.apps, after.apps)
-	for _, reason := range [...]string{"binding-mismatch", policy.ReasonRestrictedMember} {
+	for _, reason := range [...]string{"binding-mismatch", "invalid-operation", "operation-not-permitted", policy.ReasonRestrictedMember} {
 		changed = changed || (before.reason == reason) != (after.reason == reason)
 	}
 	if before.credential != "" && before.credential == after.credential {
@@ -101,22 +102,33 @@ func compareOperationSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 		profiles[p.Name] = p.Credential
 	}
 	accounts := map[string]bool{}
-	for _, list := range in.APIAccounts {
+	var unbound []string
+	for caller, list := range in.APIAccounts {
 		for _, account := range list {
 			accounts[account] = true
+			if _, bound := in.Legacy.AppOperations[caller]; !bound {
+				unbound = append(unbound, account)
+			}
 		}
 	}
+	slices.Sort(unbound)
+	unbound = slices.Compact(unbound)
 	outsider := "google:selection-outsider@example.invalid"
 	for i := 1; accounts[outsider]; i++ {
 		outsider = "google:selection-outsider" + strconv.Itoa(i) + "@example.invalid"
 	}
+	unbound = append(unbound, outsider)
+	const unknownOperation = "policyGateUnknownOperation"
+	operations := append(slices.Clone(appops.All), unknownOperation)
 	for _, caller := range slices.Sorted(maps.Keys(in.Legacy.AppOperations)) {
 		binding := in.Legacy.AppOperations[caller]
 		allowed := api.AppOperationsOf(caller)
 		profile := binding.Source + ".app-operations." + caller
-		for _, account := range append(slices.Clone(in.APIAccounts[caller]), outsider) {
+		bound := in.APIAccounts[caller]
+		for _, account := range slices.Concat(bound, unbound) {
 			patterns := in.Legacy.Repositories[account]
-			for _, operation := range appops.All {
+			boundAccount := slices.Contains(bound, account)
+			for _, operation := range operations {
 				variants := []repositoryCase{{}}
 				if operation == wire.AppOperationGetRepositoryInstallation {
 					variants = operationRepositories(patterns)
@@ -126,41 +138,51 @@ func compareOperationSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 						return err
 					}
 					owner, repo, _ := githubname.SplitEntry(variant.repository)
-					call, err := appops.CallOf(selectionOperationBody(operation, owner, repo))
+					// Both routes keep Cipher's request checks outside policy, even
+					// when an account would otherwise match a broad Cedar permit.
+					body := selectionOperationBody(operation, owner, repo)
+					call, before, err := validateSelectionOperation(allowed, body)
 					if err != nil {
-						return fmt.Errorf("selection: %s fixture: %w", operation, err)
+						return fmt.Errorf("selection: legacy %s fixture: %w", operation, err)
 					}
-					c := Case{Principal: account, Credential: binding.Source, Repository: call.Repository, Operation: call.Operation, Variant: variant.kind}
+					newCall, after, err := validateSelectionOperation(allowed, body)
+					if err != nil {
+						return fmt.Errorf("selection: Cedar %s fixture: %w", operation, err)
+					}
+					if (operation == unknownOperation) != (before.reason == "invalid-operation") {
+						return fmt.Errorf("selection: %s fixture has unexpected validation result %q", operation, before.reason)
+					}
+					c := Case{Principal: account, Credential: binding.Source, Repository: call.Repository, Operation: operation, Variant: variant.kind}
 					if call.Repository == "" {
 						c.Profile = profile
 					}
-					var before, after selectionAnswer
-					if !slices.Contains(allowed, call.Operation) {
+					switch {
+					case before.reason != "":
 						c.Variant = "outside-operation"
-					} else {
-						accountAllowed := account != outsider && (call.Repository == "" || len(patterns) == 0 || appops.InRepositories(patterns, call.Repository))
-						if account == outsider {
-							c.Variant = "outside-account"
+					case !boundAccount:
+						c.Variant = "outside-account"
+					}
+					accountAllowed := boundAccount && (call.Repository == "" || len(patterns) == 0 || appops.InRepositories(patterns, call.Repository))
+					if id := appIDs[binding.Source]; before.reason == "" && accountAllowed && id != "" {
+						if id == binding.AppID {
+							before = selectionAnswer{credential: binding.Source, appID: id}
+						} else {
+							before.reason = "binding-mismatch"
 						}
-						if id := appIDs[binding.Source]; accountAllowed && id != "" {
-							if id == binding.AppID {
-								before = selectionAnswer{credential: binding.Source, appID: id}
-							} else {
-								before.reason = "binding-mismatch"
-							}
-						}
+					}
+					if after.reason == "" {
 						requester := policy.Requester{Holder: account}
-						if call.Repository != "" {
-							after = selectionResult(decider.DecideAppOperation(snapshot, requester, in.Groups, call.Operation, call.Repository))
+						if newCall.Repository != "" {
+							after = selectionResult(decider.DecideAppOperation(snapshot, requester, in.Groups, newCall.Operation, newCall.Repository))
 						} else if app := profiles[profile]; app != "" && in.Served(app) {
-							decision, err := snapshot.Decide(policy.ActionAppOperation, profile, requester, policy.Lifetime{}, policy.Target{Operation: call.Operation}, false, in.Groups)
+							decision, err := snapshot.Decide(policy.ActionAppOperation, profile, requester, policy.Lifetime{}, policy.Target{Operation: newCall.Operation}, false, in.Groups)
 							switch {
 							case err != nil:
 								after.reason = "error"
 							case decision.Outcome == policy.Automatic:
-								for name, id := range snapshot.GitHubCredentials("") {
+								for name, credential := range snapshot.GitHubCredentials("") {
 									if name == app {
-										after = selectionAnswer{credential: name, appID: id}
+										after = selectionAnswer{credential: name, appID: credential.AppID}
 										break
 									}
 								}
@@ -177,6 +199,20 @@ func compareOperationSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 		}
 	}
 	return nil
+}
+
+func validateSelectionOperation(allowed []string, body wire.AppOperationRequest) (appops.Call, selectionAnswer, error) {
+	call, err := appops.CallOf(body)
+	switch {
+	case errors.Is(err, appops.ErrInvalid):
+		return appops.Call{}, selectionAnswer{reason: "invalid-operation"}, nil
+	case err != nil:
+		return appops.Call{}, selectionAnswer{}, err
+	case !slices.Contains(allowed, call.Operation):
+		return call, selectionAnswer{reason: "operation-not-permitted"}, nil
+	default:
+		return call, selectionAnswer{}, nil
+	}
 }
 
 func selectionOperationBody(operation, owner, repo string) wire.AppOperationRequest {
@@ -276,6 +312,11 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 	seen := map[requestKey]bool{}
 	samples := map[[2]string][]string{}
 	endpoints := ghreqtype.Endpoints()
+	methodSet := make(map[string]struct{})
+	for _, endpoint := range endpoints {
+		methodSet[endpoint.Method] = struct{}{}
+	}
+	methods := slices.Sorted(maps.Keys(methodSet))
 	matching := make([]int, 0, len(profiles))
 	for profileIndex, p := range profiles {
 		profile := p.secret.Profile
@@ -313,6 +354,18 @@ func compareTransportSelection(ctx context.Context, in Inputs, snapshot *cedarpo
 					compareSelectionAnswers(report, c, before, after)
 				}
 				return nil
+			}
+			if len(p.rules.Names) != 0 {
+				binding := p.rules.Names[0]
+				for _, rules := range [][]proxyrules.Allow{binding.Inline.Allow, binding.Allow} {
+					for _, row := range rules {
+						if err := visitProxyRule(row, endpoints, profile.GitHub.Permissions, owner, repo, hosts, methods, func(host, method, path string, needed ghreqtype.RequestType) error {
+							return visit(host, method, path, proxyBoundary(p, host, method, path), nil, needed)
+						}); err != nil {
+							return err
+						}
+					}
+				}
 			}
 			for _, endpoint := range endpoints {
 				distance := permissionDistance(profile.GitHub.Permissions, endpoint.RequestType)
@@ -408,6 +461,129 @@ func selectionHosts(p selectionProfile) []string {
 	hosts = append(hosts, freshSelectionName("outside.probe", func(host string) bool { return proxyrules.HostBound(b.Inline.Hosts, host) }))
 	slices.Sort(hosts)
 	return slices.Compact(hosts)
+}
+
+func visitProxyRule(row proxyrules.Allow, endpoints []ghreqtype.Endpoint, permissions map[string]string, owner, repo string, hosts, methods []string, visit func(host, method, path string, needed ghreqtype.RequestType) error) error {
+	prefix := strings.TrimSuffix(row.PathPrefix, "/")
+	var sampledDefault bool
+	for _, endpoint := range endpoints {
+		if endpoint.Method != row.Method || permissionDistance(permissions, endpoint.RequestType) != 0 {
+			continue
+		}
+		path := endpointUnderPrefix(endpoint.Template, prefix, owner, repo)
+		if path == "" || !proxyrules.PathUnder(row.PathPrefix, &proxyrules.Request{Path: path, RawPath: path}) {
+			continue
+		}
+		actual, ok := ghreqtype.Match(row.Method, path)
+		if !ok || actual.Template != endpoint.Template {
+			continue
+		}
+		if path == materializeEndpoint(endpoint.Template, owner, repo, "12345") {
+			if sampledDefault {
+				continue
+			}
+			sampledDefault = true
+		}
+		for _, host := range hosts {
+			if err := visit(host, row.Method, path, actual.RequestType); err != nil {
+				return err
+			}
+			for _, method := range methods {
+				if method == row.Method {
+					continue
+				}
+				if needed, ok := ghreqtype.Of(method, path); ok && permissionDistance(permissions, needed) == 0 {
+					if err := visit(host, method, path, needed); err != nil {
+						return err
+					}
+				}
+			}
+			if prefix != "" {
+				outside := prefix + "1" + path[len(prefix):]
+				// Keep the same repository and a real endpoint so that the path
+				// boundary, rather than request validation, decides this probe.
+				candidate, ok := ghreqtype.Match(row.Method, outside)
+				if !ok {
+					outside = proxyParameterNeighbor(endpoint.Template, prefix, path)
+					candidate, ok = ghreqtype.Match(row.Method, outside)
+					ok = ok && candidate.Template == endpoint.Template
+				}
+				if ok &&
+					endpointUnderPrefix(candidate.Template, outside, owner, repo) == outside &&
+					permissionDistance(permissions, candidate.RequestType) == 0 {
+					if err := visit(host, row.Method, outside, candidate.RequestType); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func proxyParameterNeighbor(template, prefix, path string) string {
+	// When the prefix ends in a fixed route segment, change a bound
+	// parameter instead: "reviews1" does not reach a pull request's reviews.
+	start, end := 0, 0
+	offset := 1
+	for part := range strings.SplitSeq(template[1:], "/") {
+		if offset >= len(prefix) {
+			break
+		}
+		segment, _, _ := strings.Cut(prefix[offset:], "/")
+		switch part {
+		case "{owner}", "{repo}", "{org}", "{username}", "{enterprise}":
+		default:
+			if strings.HasPrefix(part, "{") && offset+len(segment) < len(prefix) {
+				start, end = offset, offset+len(segment)
+			}
+		}
+		offset += len(segment) + 1
+	}
+	if end == 0 {
+		return ""
+	}
+	value := prefix[start:end]
+	if number, err := strconv.ParseUint(value, 10, 64); err == nil && number < ^uint64(0) {
+		return path[:start] + strconv.FormatUint(number+1, 10) + path[end:]
+	}
+	return path[:end] + "1" + path[end:]
+}
+
+func endpointUnderPrefix(template, prefix, owner, repo string) string {
+	if prefix == "" {
+		return materializeEndpoint(template, owner, repo, "12345")
+	}
+	remaining := prefix[1:]
+	for remaining != "" {
+		segment, rest, more := strings.Cut(remaining, "/")
+		part, tail, _ := strings.Cut(template[1:], "/")
+		switch part {
+		case "{owner}", "{org}", "{username}", "{enterprise}":
+			if segment != owner {
+				return ""
+			}
+		case "{repo}":
+			if segment != repo {
+				return ""
+			}
+		default:
+			if !strings.HasPrefix(part, "{") && part != segment {
+				return ""
+			}
+		}
+		if tail == "" {
+			// The endpoint matcher decides whether a final parameter may span
+			// several segments, such as the path of a file.
+			return prefix
+		}
+		template = "/" + tail
+		if !more {
+			break
+		}
+		remaining = rest
+	}
+	return prefix + materializeEndpoint(template, owner, repo, "12345")
 }
 
 func proxyBoundary(p selectionProfile, host, method, path string) string {
