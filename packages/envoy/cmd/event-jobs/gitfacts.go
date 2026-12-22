@@ -210,6 +210,10 @@ func runGitFacts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	reserve, err := githubReserveSetting()
+	if err != nil {
+		return err
+	}
 	backfill, err := parseBackfillPRs(os.Getenv("EVENT_JOBS_GIT_BACKFILL_PRS"))
 	if err != nil {
 		return err
@@ -225,7 +229,7 @@ func runGitFacts(ctx context.Context) error {
 	}
 	job := gitFactsJob{
 		store:       store,
-		github:      newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
+		github:      newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, reserve, nil),
 		gitBase:     envOr("GIT_FACTS_GIT_BASE", "https://github.com"),
 		git:         "git",
 		gitEnv:      gitEnvironment(home, ""),
@@ -1097,6 +1101,15 @@ var (
 // commentOpeners open a line the classes count as a comment, after its indentation.
 var commentOpeners = []string{"//", "/*", "*", "#", "--", "(*", `"""`}
 
+// commentOpenerMax is the length of the longest of commentOpeners: how many of a changed line's
+// first non-blank bytes decide its class.
+const commentOpenerMax = 3
+
+// isBlank reports whether c is indentation strings.TrimSpace removes in ASCII.
+func isBlank(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f'
+}
+
 // classify adds one changed line of path to counts: documents by path, then comments by the
 // line's opening, then tests by path, then production.
 func (c *lineCounts) classify(path, text string) {
@@ -1153,12 +1166,15 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	if err := cmd.Start(); err != nil {
 		return counts, false, err
 	}
-	// A line's class needs only its path and its first bytes, so a line longer than the buffer is
-	// read by its first chunk and the rest is skipped: a generated one-line file can be longer than
-	// any buffer the job would hold.
+	// A changed line's class needs only its path and its first non-blank bytes, as many as the
+	// longest comment opener, so git's patch is read in chunks and no line is held whole: a
+	// generated one-line file, or a comment behind more indentation than a chunk, can be longer
+	// than any buffer the job would hold. The opening of the line being read carries from one chunk
+	// to the next, and the line is counted once, when its opening is known or the line ends.
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	var path, oldPath string
-	inHunk, lineStart := false, true
+	inHunk, lineStart, changed := false, true, false
+	opening := make([]byte, 0, commentOpenerMax)
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
@@ -1167,20 +1183,35 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 			_ = cmd.Wait()
 			return counts, false, err
 		}
-		if line := string(bytes.TrimSuffix(chunk, []byte("\n"))); lineStart && line != "" {
+		body := bytes.TrimSuffix(chunk, []byte("\n"))
+		if lineStart && len(body) > 0 {
 			switch {
-			case strings.HasPrefix(line, "\x01"), strings.HasPrefix(line, "diff --git "):
+			case body[0] == '\x01', bytes.HasPrefix(body, []byte("diff --git ")):
 				path, oldPath, inHunk = "", "", false
-			case !inHunk && strings.HasPrefix(line, "--- "):
-				oldPath = diffPath(line[4:], "a/")
-			case !inHunk && strings.HasPrefix(line, "+++ "):
-				if path = diffPath(line[4:], "b/"); path == "" {
+			case !inHunk && bytes.HasPrefix(body, []byte("--- ")):
+				oldPath = diffPath(string(body[4:]), "a/")
+			case !inHunk && bytes.HasPrefix(body, []byte("+++ ")):
+				if path = diffPath(string(body[4:]), "b/"); path == "" {
 					path = oldPath
 				}
-			case strings.HasPrefix(line, "@@"):
+			case bytes.HasPrefix(body, []byte("@@")):
 				inHunk = true
-			case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
-				counts.classify(path, line[1:])
+			case inHunk && (body[0] == '+' || body[0] == '-'):
+				changed, opening, body = true, opening[:0], body[1:]
+			}
+		}
+		if changed {
+			for _, c := range body {
+				if len(opening) == 0 && isBlank(c) {
+					continue
+				}
+				if opening = append(opening, c); len(opening) == commentOpenerMax {
+					break
+				}
+			}
+			if len(opening) == commentOpenerMax || !full {
+				counts.classify(path, string(opening))
+				changed = false
 			}
 		}
 		if errors.Is(err, io.EOF) {

@@ -40,6 +40,7 @@ go_test(
     srcs = [
         "codesurvival_fixture_test.go",
         "codesurvival_live_test.go",
+        "codesurvival_reserve_test.go",
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
