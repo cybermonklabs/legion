@@ -17,8 +17,11 @@ import (
 // under the span.
 const spanGrace = time.Second
 
-// Bound is one bound an internal testwait package handed to a wait. A deadline bound ends at the
-// test binary's deadline less a caller's spare; a span ends by itself.
+// Bound is one bound an internal testwait package handed to a wait. End is the moment it ends, and
+// its caller supplies it. With Span true, a caller's own span (Bounded), the watch's cleanup
+// diagnoses a failed test under the bound only where the test had not failed before the span was
+// taken and the cleanup runs within spanGrace of End. With Span false (a deadline bound), neither
+// check applies.
 type Bound struct {
 	Function       string
 	EndDescription string
@@ -166,8 +169,8 @@ func endedBounds() *waited {
 }
 
 // endedBound is the longest completed wait among w's deadline bounds that ended reports ended,
-// or nil. It counts no span, which ends by itself, not at the binary's deadline, no spent bound,
-// which waited nothing, and no bound that began on a synctest bubble's clock (inBubble).
+// or nil. It counts no span (Span true), a caller's own bound, no spent bound, which waited
+// nothing, and no bound that began on a synctest bubble's clock (inBubble).
 // A watcher made after its test's body ended counts none: its bounds are no waits of the test's
 // own, and one made after the test's end would stand for a test still running for ever.
 // Its caller holds w.mu.
