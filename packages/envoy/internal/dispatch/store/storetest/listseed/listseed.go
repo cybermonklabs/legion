@@ -7,10 +7,11 @@
 //
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The roster row is written with the very statement the server stores a
-// listener answer with (storeRouteRosterQuery). It imports nothing of the server but the session
-// type that row holds, so a copy of it builds in a tree older than the kept values, such as the
-// base a negative control runs on.
+// kept, as on a deployment. The one exception is a document's version: the module reads and writes
+// a version's text only through internal/dispatch/versions, so the seed writes each version, with
+// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
+// version form's migrations. The roster row is written with the very statement the server stores
+// a listener answer with (storeRouteRosterQuery).
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
@@ -24,6 +25,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -31,6 +33,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -268,15 +272,17 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	// already holds rows of its own (the load test's stack, seeded before this) keeps them as
 	// they were.
 	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
-	steps := []struct {
-		what      string
-		statement string
-		arguments []any
-	}{
+	versionSteps, err := documentVersionSteps([]documentName{
+		{corpus.AnchorDocument, anchorsDocument}, {corpus.BigDocument, bigDocument}, {ID("document", 2), asksDocument},
+	})
+	if err != nil {
+		return Corpus{}, err
+	}
+	steps := slices.Concat([]seedStep{
 		{"the projects", projectsStatement, []any{markIssues}},
 		{"the issues", issuesStatement, []any{Epoch, markIssues}},
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
-		{"the documents' versions", documentVersionsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch}},
+	}, versionSteps, []seedStep{
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
 		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
@@ -286,7 +292,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
-	}
+	})
 	for _, step := range steps {
 		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
 			return Corpus{}, fmt.Errorf("listseed: write %s: %w", step.what, err)
@@ -448,25 +454,63 @@ const issuesStatement = `
 	       null, 'r' || lpad((n + 2)::text, 6, '0')
 	from generate_series(1, $2::int) n`
 
+// The names of the three documents that own comments or asks (documentsStatement), each of whose
+// first version's text is its name as a heading (documentVersionSteps).
+const (
+	anchorsDocument = "anchors.md"
+	bigDocument     = "big-document.md"
+	asksDocument    = "asks.md"
+)
+
 // documentsStatement writes BigIssue's anchor document ($1), ListsProject's document with many
 // comments ($2), SecondProject's document that owns asks ($3) and the $5 documents the marks name;
 // $4 is Epoch.
 const documentsStatement = `
 	insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
-	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', 'anchors.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($2::uuid, null, '` + ListsProject + `', 'big-document', 'big-document.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
-	       ($3::uuid, null, '` + SecondProject + `', 'asks', 'asks.md', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
+	values ($1::uuid, '` + BigIssue + `', '` + ListsProject + `', 'anchors', '` + anchorsDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($2::uuid, null, '` + ListsProject + `', 'big-document', '` + bigDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz),
+	       ($3::uuid, null, '` + SecondProject + `', 'asks', '` + asksDocument + `', 'doc', '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz)
 	union all
 	select md5('` + idPrefix + `mark-document/' || n)::uuid, null, '` + SecondProject + `', 'mark-' || n, 'mark-' || n || '.md', 'doc',
 	       '{"kind":"user","id":"` + Author + `"}'::jsonb, $4::timestamptz + n * interval '1 second'
 	from generate_series(1, $5::int) n`
 
-// documentVersionsStatement writes the first version of the three documents that own comments or
-// asks; $4 is Epoch.
-const documentVersionsStatement = `
-	insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
-	select id, 1, '# ' || name, '[{"kind":"user","id":"` + Author + `"}]', $4::timestamptz
-	from artifacts where id in ($1::uuid, $2::uuid, $3::uuid)`
+// documentName is a document of documentsStatement by its id and its name.
+type documentName struct{ id, name string }
+
+// seedStep is one statement Seed runs, with its arguments, named by what it writes.
+type seedStep struct {
+	what      string
+	statement string
+	arguments []any
+}
+
+// documentVersionSteps are the steps that write the first version of each of documents, by the
+// author at Epoch, whose text is the document's name as a heading: each the version accessor's
+// insert (versions.Insert), with the version's form row and the schema version of that text read
+// back as a stored version is read (pmdoc.ParseRendering).
+func documentVersionSteps(documents []documentName) ([]seedStep, error) {
+	steps := make([]seedStep, 0, len(documents))
+	for _, document := range documents {
+		markdown := "# " + document.name
+		tree, err := pmdoc.ParseRendering(markdown)
+		if err != nil {
+			return nil, fmt.Errorf("listseed: parse the text of %s's version: %w", document.name, err)
+		}
+		statement, arguments, err := versions.Insert(versions.InsertParams{
+			Columns:       "artifact_id, number, authors, created_at",
+			Values:        `$1::uuid, 1, '[{"kind":"user","id":"` + Author + `"}]'::jsonb, $2::timestamptz`,
+			Args:          []any{document.id, Epoch},
+			Markdown:      markdown,
+			SchemaVersion: pmdoc.DocumentSince(tree),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("listseed: the insert of %s's version: %w", document.name, err)
+		}
+		steps = append(steps, seedStep{"the version of " + document.name, statement, arguments})
+	}
+	return steps, nil
+}
 
 // asksStatement writes the $2 asks: ask k is owned, by k mod 5, by the open issues, the closed
 // issues and the documents ($4) of both projects, and stands, by (k / 5) mod 4, open, answered,
