@@ -245,7 +245,7 @@ harness_main() {
       const retentionBytes = Buffer.from(await Bun.file(`${root}/recovery-retention.json`).arrayBuffer());
       const retention = JSON.parse(retentionBytes.toString("utf8"));
       if (digest(retentionBytes) !== report.retention_sha256 || retention.base_commit !== process.env.BASE_COMMIT ||
-          !Array.isArray(retention.problems) || retention.problems.length !== 0 ||
+          !Array.isArray(retention.problems) || retention.problems.length !== 0 || !Array.isArray(retention.unheld_trees) ||
           !retention.r_dropped?.length || !retention.r_deleted?.text_trees?.length ||
           JSON.stringify(retention.r_dropped) !== JSON.stringify(retention.b_dropped) ||
           JSON.stringify(retention.r_dropped) !== JSON.stringify(retention.selected_partitions) ||
