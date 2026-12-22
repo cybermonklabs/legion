@@ -2187,7 +2187,11 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"referenced_by_count", value}}})
 	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, form)
+	ctx := r.Context()
+	if ms, err := strconv.Atoi(r.Header.Get("X-Cshaped-Delay-Ms")); err == nil && ms > 0 {
+		ctx = context.WithValue(ctx, cShapedSecondControl{}, time.Duration(ms)*time.Millisecond)
+	}
+	read, err := s.readIssue(ctx, who, r.PathValue("key"), trees, form)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -2595,6 +2599,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		read.referencedByCount, countSource = &count, accesslog.CountSourceLive
 	}
 	accesslog.NoteCountSource(ctx, countSource)
+	if d, ok := ctx.Value(cShapedSecondControl{}).(time.Duration); ok && countSource == accesslog.CountSourceLive {
+		time.Sleep(d)
+	}
 	return read, nil
 }
 
@@ -3169,3 +3176,5 @@ func scanIssueDesignGates(rows pgx.Rows) ([]issueDesignGate, error) {
 	}
 	return gates, rows.Err()
 }
+
+type cShapedSecondControl struct{}
