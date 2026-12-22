@@ -78,7 +78,12 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * target pushes it down: the page's mermaid diagrams, drawn in Dispatch's Mermaid worker
  * (`features/refs/mermaid-diagrams.ts`), and the document's own blocks - a decision block's
  * hosted card, a picture, a font - which grow `drawn`, the editor's drawn root. Neither is
- * settled when this is called.
+ * settled when this is called. A third thing moves no target but still leaves the focus short of
+ * it: a target too near the end of the box carrying the document cannot be centred, so the focus
+ * stops where the box ends, and content drawn below the document afterwards - the Spec panel's
+ * line saying the spec marks no requirement, drawn once the document has settled - lengthens the
+ * box without moving the target. So the box lengthening while it stands at its end is a move too;
+ * a box standing anywhere else lengthens without anything to correct.
  *
  * So each move puts the reader back on their target in the next animation frame, rather than
  * once the page has held still for a while: a diagram grows by the whole of its drawing at once,
@@ -89,13 +94,14 @@ function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): bo
  * animate (`FOCUS_SCROLL`, `@legion/proof-editor`): over a document of 400,000 characters an
  * animated scroll was cut short and restarted by every correction, and the link never landed.
  *
- * With nothing that can move the target - no diagram waiting, and a `drawn` whose height never
- * changes - it does not run again and the target is pulsed once. `drawn` is also what says whose
- * scroll a scroll is and whose selection a selection is: the box carrying it is what every
- * correction moves, and the selection that ends this is one inside it. A caller with no drawn
- * root to name passes none, waits on the diagrams alone, and keeps the reader's own actions and
- * the limit as its only stops. A reading column's scroll container keeps its own size whatever
- * its content does, so it names the document drawn inside it (`scrollBlockToTop`).
+ * With nothing that can move the target - no diagram waiting, a `drawn` whose height never
+ * changes and a box that never lengthens at its end - it does not run again and the target is
+ * pulsed once. `drawn` is also what says whose scroll a scroll is and whose selection a selection
+ * is: the box carrying it is what every correction moves, and the selection that ends this is one
+ * inside it. A caller with no drawn root to name passes none, waits on the diagrams alone, and
+ * keeps the reader's own actions and the limit as its only stops. A reading column's scroll
+ * container keeps its own size whatever its content does, so it names the document drawn inside
+ * it (`scrollBlockToTop`).
  *
  * It runs only while nobody but the page itself has moved the page since this was called, so a
  * reader who moved on is never pulled back. Five things end it, and the first four are all "the
@@ -382,14 +388,27 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   corrected();
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
+    const box = carryingBox();
+    const scrollHeight = () =>
+      box === null ? document.documentElement.scrollHeight : box.scrollHeight;
+    const viewHeight = () =>
+      box === null ? document.documentElement.clientHeight : box.clientHeight;
     let height = drawn.getBoundingClientRect().height;
+    let boxHeight = scrollHeight();
     sizes = new ResizeObserver(() => {
       const drawnHeight = drawn.getBoundingClientRect().height;
-      if (drawnHeight === height) return;
+      const boxScrollHeight = scrollHeight();
+      const lengthenedAtItsEnd =
+        boxScrollHeight > boxHeight && whereTheReaderIs(box) + viewHeight() >= boxHeight - STILL_PX;
+      boxHeight = boxScrollHeight;
+      if (drawnHeight === height && !lengthenedAtItsEnd) return;
       height = drawnHeight;
       moving();
     });
     sizes.observe(drawn);
+    // A box's scroll height changes only as what it holds is resized: the page's body where the
+    // page carries the document, and the box's own children where a column does.
+    for (const content of box === null ? [document.body] : box.children) sizes.observe(content);
   }
   if (diagrams) void mermaidDrawsSettled().then(moving);
   return stop;
