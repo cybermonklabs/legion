@@ -280,11 +280,13 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 	f.requireDocument(t, "after approved suggestion, before Undo", before)
 	f.requireSuggestions(t, 2, 2)
 	id := f.requireOpenRevision(t)
-	if posted := f.readSuggestion(t, id); posted.Author.ID != "alice" || posted.Author.Act == nil || posted.Author.Act.Run != plan.Run {
-		t.Fatalf("suggestion did not record its person and command run: %+v", posted.Author)
+	if posted := f.readSuggestion(t, id); posted.Author.ID != commandWitnessAlice ||
+		posted.Author.Act == nil || posted.Author.Act.Agent != model.ActAgentCommandBar || posted.Author.Act.Run != plan.Run {
+		t.Fatalf("suggestion did not record person %q and command run %q: author=%q act=%+v",
+			commandWitnessAlice, plan.Run, posted.Author.ID, posted.Author.Act)
 	}
 	editPath := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact) + "/edits"
-	changed := dispatchRequest(t, f.alice, http.MethodPost, editPath, map[string]any{
+	changed := dispatchRequest(t, f.bob, http.MethodPost, editPath, map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Harbour access.", "with": "Harbour access notice."}},
 	}, "")
 	requireCommandStatus(t, "write a later version through the ordinary edit route", changed, http.StatusOK)
@@ -299,7 +301,8 @@ func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
 	f.requireSuggestions(t, 2, 1)
 	if rejected := f.readSuggestion(t, id); rejected.Suggestion == nil || rejected.Suggestion.Accepted == nil ||
 		*rejected.Suggestion.Accepted || !rejected.Resolved || rejected.ResolvedBy == nil ||
-		rejected.ResolvedBy.ID != "alice" || rejected.ResolvedBy.Act == nil || rejected.ResolvedBy.Act.Run != plan.Run {
+		rejected.ResolvedBy.ID != commandWitnessAlice || rejected.ResolvedBy.Act == nil ||
+		rejected.ResolvedBy.Act.Agent != model.ActAgentCommandBar || rejected.ResolvedBy.Act.Run != plan.Run {
 		t.Fatalf("Undo did not reject the run's open suggestion: %+v", rejected)
 	}
 	if other := f.readSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved {
