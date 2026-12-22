@@ -62,6 +62,8 @@ root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh \
+    .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh \
     -C "${2:-$root}" .github/ci-tools.yaml
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
@@ -118,6 +120,7 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
+  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -229,23 +232,48 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
 # those inputs alone, so every project's client reads the same one, outside the project's prefix.
 prepush_strace=null nats_server=null jj=null
-# daemon_go_shared <object> <file> <build> [arg…]: prints "<generation> <sha256>" of <object>, a copy
-# every run of the same inputs reads, so the Job fetches it from the bucket and not through the
-# cluster's NAT. Where the bucket holds none, it runs <build> [arg…] <file> and uploads <file> with
-# its SHA-256; a run that loses the race to upload reads the copy that won.
+# Snapshot and module cache lifetimes follow reuse, but the bytes a Job gets must stay pinned.
 daemon_go_shared() {
-  local object=$1 file=$2 read sha
-  shift 2
-  if ! read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$read" ]; then
-    "$@" "$file" >&2 || return 1
-    sha=$(sha256sum "$file") || return 1
-    sha=${sha%% *}
-    [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
-    gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "$file" "$object" >&2 || true
-    read=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || return 1
-  fi
-  [[ $read =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $read" >&2; return 1; }
-  printf '%s\n' "$read"
+  local object=$1 file=$2 policy=$3 info gen sha attempt custom_time tries=1
+  local -a time_flags=()
+  shift 3
+  [ "$policy" != refresh ] || tries=3
+  for ((attempt=0; attempt<tries; attempt++)); do
+    if [ "$policy" = refresh ]; then
+      custom_time=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+      time_flags=("--custom-time=$custom_time")
+    fi
+    if ! info=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)' 2>/dev/null) || [ -z "$info" ]; then
+      [ -f "$file" ] || "$@" "$file" >&2 || return 1
+      sha=$(sha256sum "$file") || return 1
+      sha=${sha%% *}
+      [[ $sha =~ ^[0-9a-f]{64}$ ]] || return 1
+      gcloud storage cp --if-generation-match=0 --custom-metadata="sha256=$sha" "${time_flags[@]}" "$file" "$object" >&2 || true
+      info=$(gcloud storage objects describe "$object" --format='value(generation,custom_fields.sha256)') || continue
+    fi
+    [[ $info =~ ^[0-9]+[[:space:]]+[0-9a-f]{64}$ ]] || { echo "$object records no generation and sha256: $info" >&2; return 1; }
+    gen=${info%%[[:space:]]*}
+    if [ "$policy" != refresh ] || gcloud storage objects update "$object" "${time_flags[@]}" --if-generation-match="$gen" >&2; then
+      printf '%s\n' "$info"
+      return 0
+    fi
+    # A delete or another writer can win between the describe and the update.
+    if daemon_go_recent_generation "$object" "$gen" "$custom_time"; then
+      printf '%s\n' "$info"
+      return 0
+    fi
+  done
+  return 1
+}
+
+daemon_go_recent_generation() {
+  local fields generation stamp stamp_seconds requested_seconds
+  fields=$(gcloud storage objects describe "$1" --format='value(generation,custom_time)') || return 1
+  read -r generation stamp <<<"$fields"
+  [ "$generation" = "$2" ] && [ -n "$stamp" ] || return 1
+  stamp_seconds=$(date -u -d "$stamp" +%s) || return 1
+  requested_seconds=$(date -u -d "$3" +%s) || return 1
+  [ "$stamp_seconds" -ge "$requested_seconds" ]
 }
 # daemon_go_snapshot <commit> <file>: the pack of <commit>, every object of its tree, and the commits
 # and trees of its history, without their files. It runs under daemon_go_shared with errexit off, so
@@ -333,7 +361,7 @@ if [ "$dry" = false ]; then
   jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
   # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
   daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
-  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" daemon_go_jj) ||
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_jj) ||
     refuse "no copy of jj at $jj_object"
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
@@ -348,7 +376,7 @@ if [ "$dry" = false ]; then
       refuse '.github/ci-tools.yaml names no nats-server digest'
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" fixed env CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -380,6 +408,22 @@ cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
 patch_gen=none tools_gen=none tools_sha=none config_gen=none
+daemon_go_pin_snapshot() {
+  local copy
+  copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" refresh daemon_go_snapshot "$anchor") || {
+    echo "daemon-go-job: no snapshot of $anchor at $snapshot" >&2
+    return 1
+  }
+  read -r snapshot_gen snapshot_sha <<<"$copy"
+}
+daemon_go_pin_modules() {
+  local copy
+  copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" refresh daemon_go_modules) || {
+    echo "daemon-go-job: no Go module cache at $modules" >&2
+    return 1
+  }
+  read -r modules_gen modules_sha <<<"$copy"
+}
 if [ "$dry" = false ]; then
   # The Job's checkout comes from the bucket, never from GitHub: a snapshot pack of an anchor commit
   # of main with its whole tree and the commits and trees of its history, which every run of that
@@ -395,8 +439,7 @@ if [ "$dry" = false ]; then
   anchor=$(git -C "$root" rev-list -1 --first-parent --before="@$window" "$base")
   anchor=${anchor:-$base}
   snapshot="gs://$bucket/out/builds/$project/legion-snapshot/$anchor.trees.pack"
-  snapshot_copy=$(daemon_go_shared "$snapshot" "$work/snapshot.pack" daemon_go_snapshot "$anchor") || refuse "no snapshot of $anchor at $snapshot"
-  read -r snapshot_gen snapshot_sha <<<"$snapshot_copy"
+  daemon_go_pin_snapshot || exit 2
   # The objects REF's tree adds are those of its tree that the anchor's tree lacks, read tree against
   # tree: a walk of REF --not the anchor would also drop an object an older commit's tree holds, which
   # the snapshot does not.
@@ -413,8 +456,7 @@ if [ "$dry" = false ]; then
   mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
   modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
-  modules_copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" daemon_go_modules) || refuse "no Go module cache at $modules"
-  read -r modules_gen modules_sha <<<"$modules_copy"
+  daemon_go_pin_modules || exit 2
   if [ -n "$patch" ]; then
     gcloud storage cp --if-generation-match=0 "$patch" "$input/change.patch"
     patch_gen=$(gcloud storage objects describe "$input/change.patch" --format='value(generation)')
@@ -430,18 +472,44 @@ fi
 CALLER_ENV_JSON="$env_json"
 PG_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .]' <<<"$pg_settings")
 PG_STAT_ARGS=$(jq -c '["postgres"] + [.[] | "-c", .] + ["-c", "port=5433"]' <<<"$pg_stat_settings")
-export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES="$modules" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
-python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR","PG_ARGS","PG_STAT_ARGS"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$here/daemon-go-job.yaml" > "$work/job.yaml"
-cp "$work/job.yaml" "$out/job.yaml"
-managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
-[ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
-[ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
-create_started=true
-(trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
-wait "$!" || exit 3
-job=$(cat "$work/job-name")
-[ -n "$job" ] || exit 3
-echo "Job $job: $output"
+export NAMESPACE="$namespace" OWNER="$owner" PROJECT="$project" LABEL_DOMAIN="$label_domain" RUN_LABEL="$run" SESSION="$session" SESSION_TITLE="$title" DEADLINE="$deadline" NODE_SELECTOR="$node_selector" IMAGE="$image" INPUT="$input" OUTPUT="$output" REF="$ref" MAIN="$main" SOURCE_GENERATION="$source_gen" SOURCE_SHA256="$source_sha" SNAPSHOT="$snapshot" MODULES="$modules" PATCH_GENERATION="$patch_gen" PATCH_SHA256="$patch_sha" TOOLS_GENERATION="$tools_gen" TOOLS_SHA256="$tools_sha" CONFIG_GENERATION="$config_gen" CONFIG_SHA256="$config_sha" CPU="$cpu" MEMORY="$memory" DISK="$disk" SCRATCH="$scratch" PG_ARGS PG_STAT_ARGS CALLER_ENV_JSON
+# Keep the bootstrap template paired with the already-staged tools on replacement.
+cp "$here/daemon-go-job.yaml" "$work/daemon-go-job.yaml" || exit 3
+daemon_go_submit() {
+  local managed
+  export SNAPSHOT_GENERATION="$snapshot_gen" SNAPSHOT_SHA256="$snapshot_sha" MODULES_GENERATION="$modules_gen" MODULES_SHA256="$modules_sha"
+  python3 -c 'import json,os,re,sys; s=open(sys.argv[1]).read(); raw={"LABEL_DOMAIN","DEADLINE","NODE_SELECTOR","PG_ARGS","PG_STAT_ARGS"}; s=re.sub(r"\$\{([A-Z0-9_]+)\}", lambda m: os.environ[m[1]] if m[1] in raw else json.dumps(os.environ[m[1]], ensure_ascii=False), s); env=json.loads(os.environ["CALLER_ENV_JSON"]); entries="\n".join("            - name: "+json.dumps(k)+"\n              value: "+json.dumps(v, ensure_ascii=False) for k,v in env.items()); print(s.replace("            # Caller-provided environment\n", entries+"\n", 1),end="")' "$work/daemon-go-job.yaml" > "$work/job.yaml" || exit 3
+  cp "$work/job.yaml" "$out/job.yaml" || exit 3
+  managed=$(kubectl --kubeconfig "$kube" -n "$namespace" create --dry-run=server -f "$work/job.yaml" -o 'jsonpath={.spec.managedBy}') || exit 3
+  [ "$managed" = kueue.x-k8s.io/multikueue ] || { echo "manager did not admit MultiKueue: $managed" >&2; exit 3; }
+  [ "$dry" = false ] || { echo "rendered $out/job.yaml"; exit 0; }
+  : > "$work/job-name" || exit 3
+  if [ "$replayed" = true ] && [ "$SECONDS" -ge "$wait_end" ]; then
+    echo 'wait limit reached during replacement Job admission' >&2
+    exit 3
+  fi
+  create_started=true
+  (trap '' INT TERM HUP; kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s create -f "$work/job.yaml" -o 'jsonpath={.metadata.name}' > "$work/job-name") &
+  wait "$!" || exit 3
+  job=$(cat "$work/job-name") || exit 3
+  [ -n "$job" ] || exit 3
+  echo "Job $job: $output"
+}
+# Match the terminal Job controller message (pod_failure_policy.go, Kubernetes v1.36.6/v1.37.4).
+# An unrecognized message, multiple matching conditions, or an earlier failed pod cannot authorize replay.
+daemon_go_cache_miss_pod() {
+  jq -er --arg namespace "$namespace" --arg job "$job" '
+    select((.status.failed // 0) == 1) |
+    [.status.conditions[]? |
+      select(.type == "Failed" and .status == "True" and .reason == "PodFailurePolicy") |
+      (.message // "") |
+      capture("^Container test for pod (?<namespace>[^ /]+)/(?<pod>[a-z0-9][a-z0-9.-]*) failed with exit code 75 matching FailJob rule at index [0-9]+$") |
+      select(.namespace == $namespace and (.pod | startswith($job + "-"))) | .pod] |
+    select(length == 1) | .[0]
+  ' <<<"$state"
+}
+replayed=false
+daemon_go_submit
 complete=false
 read_failures=0
 wait_end=$((SECONDS + deadline + wait_slack))
@@ -463,6 +531,20 @@ while [ "$SECONDS" -lt "$wait_end" ]; do
   if jq -e '[.status.conditions[]? | select(.type == "Failed" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
     jq -r '.status.conditions[]? | select(.type == "Failed" and .status == "True") | "Job failed: \(.reason // "unknown"): \(.message // "")"' <<<"$state" >&2
     if gcloud storage cp "$output/bootstrap.log" "$work/bootstrap.log" 2>/dev/null && [ -f "$work/bootstrap.log" ]; then cat "$work/bootstrap.log" >&2 || true; fi
+    if [ "$replayed" = false ] &&
+      failed_pod=$(daemon_go_cache_miss_pod) &&
+      gcloud storage cp "$output/shared-cache-miss-$failed_pod" "$work/shared-cache-miss" 2>/dev/null &&
+      printf '%s %s\n' "$job" "$failed_pod" | cmp -s - "$work/shared-cache-miss"; then
+      echo "Shared cache changed before Job $job could read it; resolving the inputs again." >&2
+      kubectl --kubeconfig "$kube" -n "$namespace" delete job "$job" --ignore-not-found --wait=true --timeout=30s || exit 3
+      job='' create_started=false
+      daemon_go_pin_snapshot || exit 3
+      daemon_go_pin_modules || exit 3
+      [ "$SECONDS" -lt "$wait_end" ] || { echo 'wait limit reached while resolving the shared cache' >&2; exit 3; }
+      replayed=true admission='' downloaded=false
+      daemon_go_submit
+      continue
+    fi
     exit 3
   fi
   if jq -e '[.status.conditions[]? | select(.type == "Complete" and .status == "True")] | length > 0' <<<"$state" >/dev/null; then
@@ -515,6 +597,38 @@ while IFS=$'\t' read -r number name count; do
   subtest_skips["$number:$name"]=$count
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+declare -A checked_envoy_steps=() envoy_skips=()
+check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
+  . as $run |
+  $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
+  {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
+' "$out/run.json") || exit 3
+while IFS= read -r step; do
+  [ -n "$step" ] || continue
+  number=$(jq -er '.index + 1' <<<"$step") || exit 3
+  whole=$(jq -r '.whole' <<<"$step") || exit 3
+  check=$(jq -c '.check' <<<"$step") || exit 3
+  checked_envoy_steps["$number"]=1
+  # Validate this report against the downloaded Go log before rendering its verdict.
+  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+    -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
+  if jq -e '.status != 0' <<<"$projected" >/dev/null; then
+    echo "step $number: Envoy database skip check failed" >&2
+    cat "$out/step-$number.stderr.log" >&2
+    result=1
+  fi
+  skip_details=$(jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
+  while IFS=$'\t' read -r disposition blocking test_name message; do
+    [ -n "$disposition" ] || continue
+    printf '%s\n' "$message"
+    if [[ $disposition != opt-in ]]; then
+      envoy_skips["$number:$test_name"]=1
+    fi
+    if [[ $blocking = true && " ${skipped[*]} " != *" $test_name "* ]]; then
+      skipped+=("$test_name")
+    fi
+  done <<<"$skip_details"
+done <<<"$check_steps"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
@@ -522,12 +636,15 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
-    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    SKIP)
+      if [[ ${checked_envoy_steps[$number]:-} ]]; then
+        [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
+      elif [[ " ${skipped[*]} " != *" $name "* ]]; then
+        skipped+=("$name")
+      fi ;;
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
-# verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |

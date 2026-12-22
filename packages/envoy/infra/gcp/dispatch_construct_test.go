@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-const dispatchConstructURN = "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch"
-
 func dispatchConstructInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"region":              property.New("us-central1"),
