@@ -180,7 +180,7 @@ func TestAFrameTooLargeToPublishBecomesOneNoticeNamingTheMessage(t *testing.T) {
 		t.Errorf("the notice's frame carries %s %q, want the stream's stored time %s: %v", bus.RelayHeaderStoredAt, notice.msg.Header.Get(bus.RelayHeaderStoredAt), stored.Time.UTC().Format(time.RFC3339Nano), err)
 	}
 	if token, ok := strings.CutPrefix(notice.msg.Reply, rig.relays.replyPrefix+rig.sessionID+"."); !ok || token == "" || strings.Contains(token, ".") {
-		t.Errorf("the notice's reply subject is %q, want the frame's own: one token under %s%s.", notice.msg.Reply, rig.relays.replyPrefix, rig.sessionID)
+		t.Errorf("the notice's reply subject is %q, want one of the session's, whose token maps to the frame (noticeReply): one token under %s%s.", notice.msg.Reply, rig.relays.replyPrefix, rig.sessionID)
 	}
 	holdDone.Store(false)
 	marker, _ := rig.storeEvent(t, rig.agent)
@@ -238,7 +238,7 @@ func TestTheSessionsLaterMessagesArriveBehindAFrameTooLargeToPublish(t *testing.
 
 // A frame too large to publish is noticed once, however often the session's relay restarts after
 // the session answered the notice: the session's done to the notice acknowledges the message
-// (publishTooLargeNotice sends the notice under the frame's own reply subject), so the consumer's
+// (the notice's reply subject maps to the frame, noticeReply), so the consumer's
 // ack floor passes it and a restart at that floor has nothing of it to deliver again. A notice
 // whose answer settled nothing would be sent again by every restart - a new epoch, a pause after a
 // missed receipt - and logged again each time.
