@@ -255,6 +255,7 @@ go_test(
 go_tagged_test(
     name = "gcp_natslive_test",
     size = "large",
+    timeout = "long",
     of = "gcp_test",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",
