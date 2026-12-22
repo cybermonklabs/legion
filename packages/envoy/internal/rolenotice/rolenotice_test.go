@@ -445,20 +445,26 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 			})
 		}
 	}
-	// A report subject one byte wider than the sender's agent subject is not taken: the letter stays
-	// on the agent subject and carries no key, so MaxBody holds whatever the caller names.
-	t.Run("a report subject past the agent subject's width", func(t *testing.T) {
-		t.Parallel()
-		in := plain
-		in.reportTo = "notifications.agent." + in.sender + "x"
-		n := in.notice(rolenotice.Drop{Reason: rolenotice.Expired})
-		listener, _ := rolenotice.ListenerDeadLetter(n, sequence)
-		for _, letter := range []contracts.Envelope{listener, rolenotice.ServiceDeadLetter(n, in.noticeID)} {
-			if letter.Topic != "notifications.agent."+in.sender || letter.SourceDedupeKey != "" {
-				t.Fatalf("the letter goes to %q with source_dedupe_key %q, want the agent subject and no key", letter.Topic, letter.SourceDedupeKey)
+	// A report subject wider than the sender's agent subject, by a byte or by an escaped character
+	// within the same raw length, is not taken: the letter stays on the agent subject and carries no
+	// key, so MaxBody holds whatever the caller names. Width is measured as json.Marshal writes it.
+	for name, wide := range map[string]struct{ sender, reportTo string }{
+		"one byte wider than the agent subject":                   {plain.sender, "notifications.agent." + plain.sender + "x"},
+		"as long as the agent subject, with an escaped character": {strings.Repeat("s", senderBound), strings.Replace(widestReport, "p", "<", 1)},
+	} {
+		t.Run("a report subject "+name, func(t *testing.T) {
+			t.Parallel()
+			in := plain
+			in.sender, in.reportTo = wide.sender, wide.reportTo
+			n := in.notice(rolenotice.Drop{Reason: rolenotice.Expired})
+			listener, _ := rolenotice.ListenerDeadLetter(n, sequence)
+			for _, letter := range []contracts.Envelope{listener, rolenotice.ServiceDeadLetter(n, in.noticeID)} {
+				if letter.Topic != "notifications.agent."+in.sender || letter.SourceDedupeKey != "" {
+					t.Fatalf("the letter goes to %q with source_dedupe_key %q, want the agent subject and no key", letter.Topic, letter.SourceDedupeKey)
+				}
 			}
-		}
-	})
+		})
+	}
 	t.Run("read state", func(t *testing.T) {
 		t.Parallel()
 		for _, state := range []string{"", "unknown", "some-future-state", strings.Repeat("r", readStateCap), strings.Repeat("r", readStateCap-6) + "<",
