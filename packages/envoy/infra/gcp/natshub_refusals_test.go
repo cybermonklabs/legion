@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestNatsHubRefusesAMissingProviderBeforeRegistering(t *testing.T) {
@@ -806,9 +805,11 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
-	// The four written out by hand, apart from core.RequiredDenySubjects, beside no role-lease key.
+	// The four written out by hand, apart from core.RequiredDenySubjects: the subjects each refusal
+	// is held to, and the role-lease row's denies, beside no role-lease key.
 	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
-	require.Equal(t, natsgrant.RoleLeaseKeys(), core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, natsgrant.RoleLeaseKeys()),
+	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
+	require.Equal(t, roleLeaseKeys, core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, roleLeaseKeys),
 		"the role-lease row's user admits every role-lease key")
 	rows := []struct {
 		name    string
@@ -816,11 +817,11 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		refused []string
 	}{
 		{"all-four-denies", nats.RulesArgs{Allow: []string{">"}, Deny: required}, nil},
-		{"missing-hold-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[0])}, required[0:1]},
-		{"missing-mailbox-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[1])}, required[1:2]},
-		{"missing-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[2])}, required[2:3]},
-		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[3])}, required[3:4]},
-		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(required[2]), "$JS.FC.KV_envoy_context_records.*")}, required[2:3]},
+		{"missing-hold-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[0])}, four[0:1]},
+		{"missing-mailbox-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[1])}, four[1:2]},
+		{"missing-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[2])}, four[2:3]},
+		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[3])}, four[3:4]},
+		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(four[2]), "$JS.FC.KV_envoy_context_records.*")}, four[2:3]},
 		{"allow-overlaps-none", nats.RulesArgs{Allow: []string{"notifications.agent.>", "$JS.FC.KV_envoy_listener.>"}}, nil},
 		{"role-lease-key-renders", nats.RulesArgs{Allow: []string{">"}, Deny: four}, nil},
 	}
@@ -856,7 +857,7 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 					require.Error(t, err, "a user admitting %q registered", row.refused)
 					requireInputError(t, err, "users")
 					require.ErrorContains(t, err, "users[4]", "the refusal does not name the user by its index")
-					for _, subject := range required {
+					for _, subject := range four {
 						if slices.Contains(row.refused, subject) {
 							require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
 						} else {
@@ -905,6 +906,7 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 			err = gcp.RefuseProtectedSubjects(auth, row.listenerPath)
 			require.Error(t, err, "the %s user admitting %q passed", row.kind, row.admitted)
 			requireInputError(t, err, row.input)
+			require.NotContains(t, err.Error(), "users[", "the refusal names the user by an index among the users")
 			for _, subject := range four {
 				if slices.Contains(row.admitted, subject) {
 					require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
