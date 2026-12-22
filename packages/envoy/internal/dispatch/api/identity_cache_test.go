@@ -782,8 +782,8 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
 			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
-			// An earlier release's sign-in of the same person as it leaves the row during a roll: the
-			// refresh token in plain text beside the confirmation it writes.
+			// An earlier release's confirmation of the same person as it leaves the row during a roll:
+			// the refresh token in plain text beside the confirmation it writes.
 			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
 				t.Fatalf("store the refresh token in plain text: %v", err)
 			}

@@ -300,7 +300,7 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget fun
 			slog.Error("dispatch: the sign-in pool did not revoke a refresh token stored in plain text", "email", p.email, "error", err)
 			failed++
 		case err != nil:
-			// The pool revoked the token, and a forget that failed may have landed all the same.
+			// The pool revoked the token, and the write that forgets it failed but may have landed.
 			if forget != nil {
 				forget(p.email)
 			}
