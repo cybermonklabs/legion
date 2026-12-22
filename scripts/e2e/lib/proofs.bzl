@@ -241,6 +241,7 @@ def live_proofs():
         envoy = _CLI_ENVOY,
         cli = True,
         driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        tools = ["gh", "tmux"],
         data = [
             "e2e/owner-steps-client.ts",
             "//packages/claude-envoy:owner_client",
