@@ -11,6 +11,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:aws:WebhookListener` | Envoy's webhook listener on ECS Fargate, behind your load balancer's target group, with an alarm on each log line that says a delivery or a start went wrong. |
 | `envoy-infra:aws:Dispatch` | Dispatch on ECS Fargate with its PostgreSQL database, its buckets, a nightly backup and its alarms, served behind your load balancer's listener or on a tailnet; it makes the network, cluster, Aurora database, roles, secrets and alarm topic you do not name: see [aws:Dispatch](#awsdispatch). |
 | `envoy-infra:aws:SecretsBroker` | The secrets broker on ECS Fargate with its own Aurora PostgreSQL store, the key agent secrets are encrypted under, a nightly dump and its alarms, served behind an internal load balancer of its own or on a tailnet; it makes the network, cluster, store and alarm topic you do not name, and always its own keys, roles and dump bucket: see [aws:SecretsBroker](#awssecretsbroker). |
+| `envoy-infra:aws:EventStore` | Legion's event store: ClickHouse and its bus reader on one EC2 instance, with ClickHouse's data on an EBS volume that outlives the instance; it makes the network you do not name, and always its group, its logins and their secrets, its role and its log group: see [aws:EventStore](#awseventstore). |
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
@@ -4623,11 +4624,17 @@ unset input needs: the provider's region (`aws:index/getRegion`, no AWS call) wi
 the Availability Zones (`ec2:DescribeAvailabilityZones`) when it makes its network; a named VPC's
 CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; for the listener given
 `subnetIds` without `vpcId`, the first subnet's VPC (`ec2:DescribeSubnets`), which its `vpcId`
-output needs, so that listener reads it on every preview; and, for the listener making an encrypted
+output needs, so that listener reads it on every preview; for the listener making an encrypted
 alarm topic, the applying identity and account (`sts:GetCallerIdentity`): its key's policy always
-uses the account, and uses the identity when `administrators` is unset. A read-only preview role
-must be allowed these calls. A subnet that another resource's output gives,
-unknown at a preview, leaves the VPC unknown rather than failing.
+uses the account, and uses the identity when `administrators` is unset; and, for `aws:EventStore`,
+its named subnet's Availability Zone (`ec2:DescribeSubnets`) without `availabilityZone`, which its
+data volume is made in, and, without `amiId`, its instance type's architectures
+(`ec2:DescribeInstanceTypes`) and the latest Amazon Linux 2023 AMI of that architecture
+(`ssm:GetParameter` of AWS's public parameter
+`/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-<arm64 or x86_64>`), so a store
+given its network, zone, AMI and region reads nothing. A read-only preview role must be allowed
+these calls. A subnet that another resource's output gives, unknown at a preview, leaves the VPC
+unknown rather than failing.
 
 ### Moving an existing deployment onto them
 
@@ -4950,6 +4957,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
+| `eventStore` | none: Dispatch runs without the event store | `{url, schemaUser, schemaPasswordSecretArn}`: the event store Dispatch applies the event schema to, from `envoy-infra:aws:EventStore`'s `httpUrl`, `schemaUser` and `schemaPasswordSecretArn` ([The event store](#the-event-store)) |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
 | `runningTaskAlarm` | `true` | On a tailnet with `startService`, `<N>-no-running-task` pages after three whole one-minute periods lack a task's CPU sample; a three- to four-minute outage can pass unpaged. `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
@@ -4972,6 +4980,20 @@ for a first apply: on a running deployment it deletes the service, the backup sc
 service's and the backup's log groups with their logs, as the preview shows. To stop a running
 Dispatch, scale its service to zero; the next apply that changes its task definition, as a new
 `image` does, starts it again.
+
+### The event store
+
+With `eventStore`, Dispatch's container gets `DISPATCH_CLICKHOUSE_URL` (`url`) and
+`DISPATCH_CLICKHOUSE_SCHEMA_USER` (`schemaUser`), and ECS injects
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from `schemaPasswordSecretArn`, which the execution role
+reads. Dispatch applies the event schema in the background once its own migrations have run, and
+tries again every 5 minutes until the store answers, so it starts and serves whether the store
+does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
+(the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
+with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in.
+Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
+holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
+is blank or holds whitespace or a control character, which no login of the store holds.
 
 ### Outputs
 
@@ -5012,7 +5034,8 @@ password the bootstrap would replace; `secretAdministrators` without `secretDepl
 `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
 Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
 bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
-input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed; and an
+`eventStore` missing any of its three fields.
 
 ### The login
 
@@ -5200,6 +5223,215 @@ program what is tied to your accounts: the certificate and its validation, which
 `TestSecretsBrokerReproducesTheOracle` holds the component to one such deployment's registrations,
 child by child; a live preview, as below, is the proof for a real stack.
 
+## aws:EventStore
+
+`envoy-infra:aws:EventStore` runs Legion's event store on AWS: ClickHouse and its bus reader on
+one EC2 instance, with ClickHouse's data on a gp3 EBS volume that outlives the instance. It runs
+the files `gcp:EventStore` runs, which the cloud-neutral `eventstore` package renders: ClickHouse
+Keeper inside the server, the `events` database with the Replicated engine, access entities in
+replicated storage, and the four logins, so the store meets "What a deployment must provide" in
+`packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The bus reader is Redpanda Connect on
+Legion's own configuration (`telemetry.ReaderNkeyConfig`), signing in to NATS with an nkey seed.
+It needs an `aws` and a `random` provider in its `providers` option.
+
+An instance and a volume, rather than a Fargate task: ClickHouse keeps its parts on a block
+device, and Fargate's only storage that outlives a task is EFS, which ClickHouse does not support
+for its data.
+
+### What it deploys
+
+A store named `<N>` registers, each a child of the component:
+
+| Resource | Type | What it is |
+| --- | --- | --- |
+| `<N>-vpc` and the rest of the network | `aws:ec2/*` | Without `vpcId` and `subnetId`, as for `aws:NatsService`; the instance runs in private subnet 0. |
+| `<N>-sg`, `<N>-sg-ingress-<port>-client-<key>`, `<N>-sg-ingress-<port>-cidr-<block>`, `<N>-sg-egress` | `aws:ec2/securityGroup:SecurityGroup`, `aws:ec2/securityGroupRule:SecurityGroupRule` | The instance's group: ClickHouse's HTTP port 8123 and native port 9000 from each of `clients` and `ingressCidrBlocks`, and nothing else, not even the VPC; egress to any IPv4 address, for the image pulls, the secrets, the logs and NATS. |
+| `<N>-nats-ingress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | With `natsSecurityGroupId`: NATS's client port 4222 on that group, from the store's. |
+| `<N>-eni` | `aws:ec2/networkInterface:NetworkInterface` | The instance's network interface, in its subnet with its group. It outlives the instance, so its address, and `httpUrl`, stay the same when the instance is replaced. |
+| `<N>-data` | `aws:ebs/volume:Volume` | ClickHouse's data: gp3, encrypted, `diskSizeGb`, in the subnet's Availability Zone. Protected, and kept in AWS when the component no longer declares it (`retainOnDelete`). |
+| `<N>-<login>-password-value`, `<N>-<login>-password`, `<N>-<login>-password-version` | `random:index/randomPassword:RandomPassword`, `aws:secretsmanager/secret:Secret`, `aws:secretsmanager/secretVersion:SecretVersion` | For each of the logins `schema` (`legion_schema`), `connect` (`legion_connect`, the reader's), `read` (`legion_read`) and `dispatch` (`legion_dispatch`): a password of 32 letters and digits, and the secret holding it. |
+| `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days: each container's log, in a stream of the container's name. |
+| `<N>-instance-role`, `<N>-instance-secrets-read`, `<N>-instance-logs-write`, `<N>-instance-role-policy-0`, `<N>-instance-profile` | `aws:iam/*` | The role the instance runs as: `secretsmanager:GetSecretValue` on `natsSeedSecretArn` and on the `connect` password's secret alone, `logs:CreateLogStream` and `logs:PutLogEvents` on the log group alone, AWS's `AmazonSSMManagedInstanceCore` only with `ssmSessions`, and its instance profile. |
+| `<N>-instance` | `aws:ec2/instance:Instance` | `instanceType` on `amiId`, with the interface as its primary one, IMDSv2 alone at one hop, EC2's automatic recovery, an encrypted 20 GiB gp3 root volume, and the user data below. A changed user data replaces it (`userDataReplaceOnChange`), the old instance first. |
+| `<N>-data-attachment` | `aws:ec2/volumeAttachment:VolumeAttachment` | The data volume on the instance as `/dev/sdf`. A detach stops the instance first, so ClickHouse shuts down and the filesystem unmounts. |
+
+Each tagged child carries `baseTags` and `service: <N>`; the instance's volumes carry them too.
+
+### The instance
+
+The user data is a cloud-config, gzipped into `userDataBase64`, since the cloud-config alone is
+larger than the 16 KiB EC2 takes (`TestEventStoreUserDataMatchesItsGolden` holds it whole;
+`aws ec2 describe-instance-attribute --attribute userData` and `base64 -d | gunzip` read it back).
+It writes the server's `config.d/legion.xml` and `users.d/users.xml`, the access-sync script, the
+reader's configuration and its environment but its ClickHouse password, two scripts and four
+systemd units under `/etc/event-store` and `/etc/systemd/system`, then installs Docker, enables
+the units and starts them. The users file holds each password's SHA-256 alone, so the user data,
+which anyone who may describe the instance reads, holds no password, and is not marked a secret:
+a preview shows whether it changes. The units start again at each boot:
+
+- `event-store-data.service` waits up to 10 minutes for the data volume, which Pulumi attaches once
+  the instance runs, and mounts it at `/var/lib/event-store`. It formats the volume only when
+  `blkid` finds no filesystem on it and the whole volume reads as zeros, as `gcp:NatsHub` formats
+  its data disk: the first boot of a new 100 GiB volume reads it for about 14 minutes at gp3's
+  baseline throughput before ClickHouse starts. A volume it cannot prove empty or mount cleanly is
+  left unformatted and unmounted, and its journal names the reason; the unit tries again 30
+  seconds later.
+- `clickhouse.service` runs `image` with its data on the volume, publishing 8123 and 9000 on the
+  instance's address, refusing to start while the volume is not mounted. Its `{replica}` macro is
+  the component's name, which the next instance keeps with the volume.
+- `event-store-access-sync.service` runs the access-sync script in the network namespace of the
+  server's container, which each start of `clickhouse.service` restarts it in: it makes the
+  database `events` before Dispatch's first migration, and reloads the users file once that
+  migration has made the roles.
+- `event-store-reader.service` runs `readerImage` once the server has started. Before each start it
+  reads, as the instance's role, the reader's NATS seed from `natsSeedSecretArn` into a file only the
+  reader's user reads, and `legion_connect`'s password into an env file only root reads, both on the
+  instance's tmpfs. It reaches ClickHouse by its container's name on the instance's Docker bridge.
+
+Both containers are on that bridge, a hop from the instance metadata service, which answers at one
+hop alone, so no container takes the instance's credentials. The instance runs Amazon Linux 2023
+on a Nitro type, whose EBS volumes appear as NVMe devices named by the volume's id. A given
+`amiId` must be an Amazon Linux 2023 AMI too, since the user data installs Docker with `dnf`.
+Without `amiId` the component reads the latest one at each preview and ignores it once the instance
+exists, so a new release replaces no instance; set `amiId` to move to a new one.
+
+### Reaching the store
+
+Dispatch applies the event schema over the HTTP port, from `aws:Dispatch`'s `eventStore`
+(`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and reaches the port through a Dispatch
+`peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the store's
+ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
+egress to the store. That needs Dispatch on the store's network, which a Dispatch on `tailnet` is
+not: it makes its own VPC. `clients` and `ingressCidrBlocks` are for other callers, whose own
+groups let them out to ports 8123 and 9000; naming Dispatch's group there too is refused by AWS as
+a duplicate of the peer's rule.
+
+The reader reaches NATS at `natsUrls`, as the hub's `clickHouse` user, whose grant reads
+ClickHouse's two durables alone ([NATS authorization](#nats-authorization)): make its seed with
+`envoy-infra seed generate --store aws-secrets-manager` ([NATS seeds](#nats-seeds)), give its public
+key to the NATS service as a user with `clickHouse: true`, and give the secret's full ARN as
+`natsSeedSecretArn`. A NATS service in the same network made by `aws:NatsService` admits its VPC;
+in a named network, give `natsSecurityGroupId`, rather than naming the store in the NATS service's
+`clients`, which would wait for the store as the store waits for the NATS service's URL. The
+reader retries until both durables exist: the listener makes `clickhouse-notifications` at its
+start, and `envoy-infra topology apply` makes `clickhouse-ci`.
+
+`legion_read` and `legion_dispatch` are the readers' logins; the component makes no way in for
+them but `clients` and `ingressCidrBlocks`.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `image` | required | The ClickHouse server's image, by digest: `clickhouse/clickhouse-server@sha256:<digest>` of the release Legion's store tests run. The instance pulls it with no registry login, so it must be public. |
+| `readerImage` | required | Redpanda Connect's image, by digest: `redpandadata/connect@sha256:<digest>`. Public, as `image`. |
+| `natsUrls` | required | The NATS servers the reader reads, as for `aws:WebhookListener`. |
+| `natsSeedSecretArn` | required | The full ARN of the Secrets Manager secret whose whole value is the seed of the hub's `clickHouse` user. |
+| `natsSecurityGroupId` | none | The NATS service's group: the component admits its instance there on 4222. Needs `vpcId` and `subnetId`. |
+| `vpcId`, `subnetId` | the component's network | The instance's VPC and subnet, both or neither. |
+| `availabilityZone` | the subnet's, read | The subnet's Availability Zone, which the data volume is made in; only with `subnetId`. Given, the component reads no subnet. |
+| `clients`, `ingressCidrBlocks` | none | `{key, securityGroupId}` groups and IPv4 CIDR blocks admitted on 8123 and 9000, as for `aws:NatsService`. Unset, the group admits nothing. |
+| `instanceType` | `m7g.large` | A Nitro type with at least 8 GiB of memory. |
+| `amiId` | the latest Amazon Linux 2023 | An Amazon Linux 2023 AMI of the type's architecture. It may come from another resource of the program, such as a copy of the AMI encrypted under a key of yours; one that resolves to no AMI id is refused then. |
+| `diskSizeGb` | `100` | The data volume's size, 10 to 16384 GiB. A larger size resizes the volume in place and replaces the instance, whose boot grows the filesystem to it; it never shrinks. |
+| `ssmSessions` | `false` | Attach `AmazonSSMManagedInstanceCore`, so an operator opens a shell on the instance with Session Manager. |
+| `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What the instance's role takes, as for `aws:NatsService`. |
+| `region` | the provider's | The containers' `awslogs-region`, and the region the instance reads the reader's secrets in. |
+| `logGroupName`, `logRetentionDays` | `/ec2/<N>`, `30` | The log group. |
+| `baseTags` | `{}` | Tags on every tagged child, beside `service`. |
+
+### Outputs
+
+`httpUrl` (`http://<address>:8123`), `nativeAddress` (`<address>:9000`), `schemaUser`,
+`schemaPassword` (a secret), `schemaPasswordSecretArn`, `readerUser`, `readerPassword`,
+`readerPasswordSecretArn`, `dispatchReaderUser`, `dispatchReaderPassword`,
+`dispatchReaderPasswordSecretArn`, and what it runs on: `instanceId`, `volumeId`, `securityGroupId`,
+`vpcId`, `subnetId`, `logGroupName` and `roleArn`.
+
+### What it refuses
+
+Before it registers anything, each naming its input: an `image` or `readerImage` not by digest; a
+missing `natsUrls` or `natsSeedSecretArn`; `vpcId` or `subnetId` alone; `natsSecurityGroupId` or
+`availabilityZone` without them; a `clients` key that is not a distinct lowercase key, a client with no group, a
+repeated literal group, and an `ingressCidrBlocks` entry that is not a distinct IPv4 network
+address; a literal `amiId` that is not an AMI id; a `diskSizeGb` outside 10 to 16384; the role
+settings and tags the Envoy components refuse, and a component name too long for the role; and any
+value holding an nkey seed. `natsUrls`, and an `amiId` from another resource, are checked once they
+resolve, as the listener checks `natsUrls`.
+
+### Replacing the instance, and removing the store
+
+A change of the user data (an image, a URL, a login's password, the data volume's size, the
+component's files) replaces the instance: Pulumi stops it, detaches the volume, terminates it, then
+makes the new one, which attaches the same volume and interface. The store is down for those
+minutes; Dispatch tries its schema again every 5 minutes, and the reader's durables keep what it has
+not read. The user data is the cloud-config's gzipped bytes, which a release of envoy-infra built
+with a newer Go can change with no change of the cloud-config: `TestEventStoreUserDataMatchesItsGolden`
+pins them, so such a release says so in its changelog, and its first apply replaces the instance.
+
+The data volume is protected, so a destroy, or an update that would delete it, stops at it. To
+remove a store, run `pulumi state unprotect` on `<N>-data`'s URN; the destroy then leaves the
+volume in AWS (`retainOnDelete`), to delete by hand once its data is no longer needed.
+
+### Python example
+
+A NATS service on its own network, the store beside it, and Dispatch on that network behind your
+load balancer; the `example-*` values and `*.internal.example` hosts stand for your own:
+
+```python
+import pulumi
+import pulumi_aws as aws
+import pulumi_random as random
+import sjawhar_envoy_infra as envoy_infra
+
+region = pulumi.Config("aws").require("region")
+aws_provider = aws.Provider("envoy-aws", region=region)
+random_provider = random.Provider("envoy-random")
+
+# The reader's seed, made with envoy-infra seed generate --store aws-secrets-manager, which printed
+# its public key.
+reader_seed = aws.secretsmanager.Secret("event-store-nats-seed", name="example/envoy/nats-nkey-seed-event-store",
+    opts=pulumi.ResourceOptions(provider=aws_provider))
+
+nats = envoy_infra.aws.NatsService(
+    "example-nats",
+    authorization=envoy_infra.aws.AuthorizationArgs(users=[
+        envoy_infra.aws.UserArgs(name="example-event-store", nkey="U<the public key generate printed>", click_house=True, has_seed=True),
+        # ... the deployment's other users
+    ]),
+    config_header=["Rendered by envoy-infra."],
+    config_path="/tmp/nats-server.conf",
+    nats_image="example.registry/nats@sha256:<digest>",
+    tailscale_image="example.registry/tailscale@sha256:<digest>",
+    tailnet_hostname="example-bus",
+    tailnet_tags=["tag:example-bus"],
+    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
+    opts=pulumi.ResourceOptions(providers=[aws_provider]),
+)
+
+store = envoy_infra.aws.EventStore(
+    "example-store",
+    image="clickhouse/clickhouse-server@sha256:<digest>",
+    reader_image="redpandadata/connect@sha256:<digest>",
+    nats_urls=nats.internal_url.apply(lambda url: [url]),
+    nats_seed_secret_arn=reader_seed.arn,
+    vpc_id=nats.vpc_id,
+    subnet_id=nats.subnet_ids[0],
+    opts=pulumi.ResourceOptions(providers=[aws_provider, random_provider]),
+)
+
+# envoy_infra.aws.Dispatch("example-dispatch", ..., vpc_id=nats.vpc_id,
+#     subnet_ids=[nats.subnet_ids[0], nats.subnet_ids[1]], listener=...,
+#     peers=[envoy_infra.aws.DispatchPeerArgs(key="event-store", security_group_id=store.security_group_id, port=8123)],
+#     event_store=envoy_infra.aws.DispatchEventStoreArgs(url=store.http_url, schema_user=store.schema_user,
+#         schema_password_secret_arn=store.schema_password_secret_arn))
+
+pulumi.export("eventStoreUrl", store.http_url)
+```
+
+The store needs no rule on the NATS service: the network the NATS service makes admits its own VPC
+on 4222.
+
 ## Proving a move with a preview
 
 A preview proves a move onto a component. Apply it only when the preview:
@@ -5249,7 +5481,7 @@ envoy-infra render nats-start-script --authorization-file <json> [--config-heade
 Prints the script `aws:NatsService`'s `nats` container runs under `/bin/sh -c`, exactly as the
 component registers it, with no newline after it. The file holds the component's `authorization`
 input as JSON, keyed as the schema spells it (`users`, each with `name`, `nkey`, `publish` and
-`subscribe` with `allow` and `deny`, and `hasSeed`; `noAuthUser`), and `core.Authorization`'s
+`subscribe` with `allow` and `deny`, `hasSeed` and `clickHouse`; `noAuthUser`), and `core.Authorization`'s
 `callout` (with `issuer`, `xkey` and `serviceUser`) and `privateProjects` (see
 [NATS authorization](#nats-authorization)); a key it does not have, a key in another letter case,
 or anything after the one JSON value, is refused. Give `--config-header` once per line, none for
@@ -6308,6 +6540,7 @@ none.
 | `users[].nkey` | The user's public key, `U` and 55 more characters, as `envoy-infra seed generate` prints it. Empty for a pending user. |
 | `users[].publish`, `users[].subscribe` | Each an `allow` list and an optional `deny` list of subject patterns. A subscribe `allow` entry may instead be `<subject> <queue>`, which scopes it to that queue group. |
 | `users[].hasSeed` | The consumer stores a seed for this user. |
+| `users[].clickHouse` | Optional: the user is the event store's reader, Redpanda Connect, which `envoy-infra:aws:EventStore` runs with its seed from `natsSeedSecretArn`. Its rules are `core.ClickHousePermissions()` (`natsgrant.ClickHouse`): the info, pull and acknowledgement of the durables `clickhouse-notifications` and `clickhouse-ci`, and `_INBOX.>`. It needs `nkey` and takes neither `publish` nor `subscribe`. |
 | `noAuthUser` | Optional: the name of a keyed user without a seed, whom a client presenting no credential becomes. |
 | `callout.issuer` | With a callout: the public key of the account, `A` and 55 more characters, whose seed signs the auth service's answers. The server admits only a user whose JWT that key issued. |
 | `callout.xkey` | With a callout: a curve public key, `X` and 55 more characters. The server seals each request to the auth service with it, so only the service reads a client's token. Required: without it nats-server sends each connecting client's token to the auth service unsealed, on `$SYS.REQ.USER.AUTH`. |
@@ -6330,7 +6563,9 @@ An authorization is refused, with an error naming the field and, for a user's fi
   authentication at all;
 - a name that is not of the form above, or a name or a key two users share;
 - a pending user without `hasSeed`, or with `publish` or `subscribe`;
-- a keyed user without `publish` or without `subscribe`;
+- a keyed user without `publish` or without `subscribe`, but a `clickHouse` user, whose grant they
+  are; a `clickHouse` user with either, or without `nkey` (`users[<index>].publish`,
+  `.subscribe` or `.nkey`);
 - an `nkey` that is not a user public key: `U` and 55 base32 characters, whose bytes are the user
   prefix, the key and a valid CRC-16 checksum. A seed given there is refused too;
 - an empty `allow`: nats-server reads an empty subscribe allow list as no restriction. Write
