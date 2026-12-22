@@ -23,14 +23,16 @@ import (
 // stays, no pass or move back is counted and the architect is told nothing. The move reaches the
 // daemon as a synchronize whose push may arrive before it, after it, or never. The daemon then
 // reads GitHub's merge state of the new head, as it does for any moved head, and a clean answer
-// moves nothing either. The rebase's commits are new work, no merge of main, so it resets the
-// approval (INFRA-3570 spec v117, R13): in merging, where the approval is read, the stale steps,
-// the test's and the review's, run again in place at the merge in line order (R24), and the
-// merger, told to merge the approved head, is told once to hold (A8). Before the merge nothing
-// reads the approval yet, so the rebase queues nothing. In merging, the merge GitHub then reports
-// at the rebased head is recorded and waits at the merge while a stale step has still to pass again
-// (LEGION's decision (b) of 2026-12-18 16:27Z); the last pass takes it and closes the issue, with
-// no second start of the merger.
+// moves nothing either. Whether the move keeps the approval is Dispatch's answer alone (INFRA-3570
+// spec v117, R13): the move asks Dispatch whether only merges of main lead from the approved head to
+// the new one, and in merging the merger, told to merge the approved head, is told once to hold
+// until the answer (A8). The rebase's commits are new work, no merge of main, so Dispatch answers
+// that they do not, and that resets the approval: in merging, where the approval is read, the stale
+// steps, the test's and the review's, run again in place at the merge in line order (R24). Before the
+// merge the reset queues nothing. In merging, the merge GitHub then reports at the rebased head is
+// recorded and waits at the merge while a stale step has still to pass again (LEGION's decision (b)
+// of 2026-12-18 16:27Z); the last pass takes it and closes the issue, with no second start of the
+// merger.
 func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
@@ -75,15 +77,19 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				applyRefusingNothing(t, pool, engine, intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main",
 					HeadSHA: "rebased", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 
+				answerCarry(t, pool, engine, "LEGION-208", false)
+
 				pr = recordedPR(t, pool, "LEGION-208")
 				if got := pr; got.HeadSHA != "rebased" || got.Base != "main" || got.MergeForward != nil {
 					t.Fatalf("after the rebase the pull request is at %q on %q with merge forward %+v, want rebased on main and no merge-forward ask", got.HeadSHA, got.Base, got.MergeForward)
 				}
-				// The approval is yes or no, and nothing compares a forward merge any more
-				// (INFRA-3570 spec v117 R13; S3 deleted the forward-merge read), so the rebase
-				// queues no forward read in any phase.
-				if read := pr.ForwardRead; read != nil {
-					t.Fatalf("after the rebase in %s the forward read is %+v, want none", at.phase, read)
+				// The approval of head reads the move from head to rebased in Dispatch alone, in any
+				// phase it reads yes in.
+				if read := pr.ForwardRead; read == nil || !read.Carry || read.From != "head" || read.Head != "rebased" || read.Answer == nil {
+					t.Fatalf("after the rebase in %s the forward read is %+v, want Dispatch's answer to the read from head to rebased", at.phase, read)
+				}
+				if got := pr.Approval; got == nil || got.Yes {
+					t.Fatalf("after Dispatch refused the rebase in %s the approval is %+v, want no", at.phase, got)
 				}
 				if got := issuePhase(t, pool); got != at.phase {
 					t.Fatalf("after the rebase the issue is in %s, want it left in %s", got, at.phase)
@@ -92,16 +98,18 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
 						got.Pass, got.BackwardMoves)
 				}
-				// In merging, the reset runs the stale steps again in place at the merge (the core's
-				// obligation points, the first rerun's run and its start) and tells the merger once to
-				// hold; it queues nothing else. Before the merge it queues nothing.
-				var wantKinds []string
+				// The move queues Dispatch's read. In merging it tells the merger once to hold until
+				// the answer, and the answer's reset runs the stale steps again in place at the merge
+				// (the core's obligation points, the first rerun's run and its start); the merger,
+				// told to hold at that head already, is told nothing more. Before the merge the reset
+				// queues nothing.
+				wantKinds := []string{string(record.OutboxKindForwardMergeRead)}
 				if at.phase == phase.Merging {
-					wantKinds = []string{"core_point", "core_point", "core_point", "step_record", "supervise", "role_message"}
+					wantKinds = append(wantKinds, "role_message", "core_point", "core_point", "core_point", "step_record", "supervise")
 					told := roleMessagesOf(t, pool, "LEGION-208")
 					if len(told) != 1 || told[0].Role != "legion-legion-legion-208-merger" ||
-						!strings.Contains(told[0].Body, "Do not merge pull request sjawhar/legion#42 now: its approval reads no") {
-						t.Fatalf("after the rebase in merging the role messages are %+v, want the merger told once to hold #42", told)
+						!strings.Contains(told[0].Body, "Do not merge pull request sjawhar/legion#42 now: its approval of head head reaches head rebased only once Dispatch answers") {
+						t.Fatalf("after the rebase in merging the role messages are %+v, want the merger told once to hold #42 until Dispatch answers", told)
 					}
 				}
 				if got := outboxKinds(t, pool); !slices.Equal(got, wantKinds) {
@@ -156,15 +164,15 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 }
 
 // A new commit that is no merge of main while the issue stands at its acceptance or its retro, as
-// the stack rebase above is, resets the approval and queues nothing before the merge; the task then
-// moves on into its merge with its approval no (final review of #11469 at 08819779, M1). There its
-// stale steps, the test's and the review's, run again in place (the workflow core's afterEntry), the
-// tester's first, and the merger is told to hold. Before the fix nothing ran them: the merger, told to
-// hold at the first fact at the merge, its own forward merge of main among them, held for good, since
-// no round stood to set the approval yes again. Here the merger's forward merge of main keeps the
-// reruns owed and the hold; the tester's pass of its rerun and the review App's approval of the
-// merged head, naming the reviewer's rerun entry, then set the approval yes and tell the merger it
-// may merge that head.
+// the stack rebase above is, resets the approval once Dispatch answers so, and queues nothing before
+// the merge; the task then moves on into its merge with its approval no (final review of #11469 at
+// 08819779, M1). There its stale steps, the test's and the review's, run again in place (the
+// workflow core's afterEntry), the tester's first, and the merger is told to hold. Before the fix
+// nothing ran them: the merger, told to hold at the first fact at the merge, its own forward merge
+// of main among them, held for good, since no round stood to set the approval yes again. Here the
+// merger's forward merge of main, which no approval reads, keeps the reruns owed and the hold; the
+// tester's pass of its rerun and the review App's approval of the merged head, naming the
+// reviewer's rerun entry, then set the approval yes and tell the merger it may merge that head.
 func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) {
 	t.Parallel()
 	const key, repo = "LEGION-208", "sjawhar/legion"
@@ -181,7 +189,8 @@ func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) 
 			}
 			r.at(time.Hour)
 			mustSpend(t, "the new commit", r.apply("new-commit", intake.PullRequestSynchronized{Repo: repo, Number: 42, Before: headOne, HeadSHA: headTwo,
-				Base: "main", UpdatedAt: r.engine.Now(), Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+				Base: "main", UpdatedAt: r.engine.Now()}))
+			answerCarry(t, r.pool, r.engine, key, false)
 			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || got.Yes || len(task.Reruns) != 0 ||
 				issueAt(t, r.pool, key) != from {
 				t.Fatalf("after the new commit in %s the approval is %+v, reruns %v, the issue in %s; want the approval no, no rerun and the issue left in %s",
@@ -204,7 +213,7 @@ func TestANewCommitBeforeTheMergeRunsItsStaleStepsAgainAtTheMerge(t *testing.T) 
 
 			r.at(3 * time.Hour)
 			mustSpend(t, "the merger's forward merge of main", r.apply("forward-merge", intake.PullRequestSynchronized{Repo: repo, Number: 42, Before: headTwo,
-				HeadSHA: headThree, Base: "main", UpdatedAt: r.engine.Now(), Commits: &intake.HeadCommits{From: headTwo, To: headThree, NewWork: false}}))
+				HeadSHA: headThree, Base: "main", UpdatedAt: r.engine.Now()}))
 			if got, task := recordedPR(t, r.pool, key).Approval, taskOf(t, r.pool, r.engine, key); got == nil || got.Yes || got.MergerTold != "hold@"+headThree ||
 				!slices.Equal(task.Reruns, entered.Reruns) {
 				t.Fatalf("after the forward merge the approval is %+v with reruns %v, want no, the merger told to hold at %s and reruns %v still owed",

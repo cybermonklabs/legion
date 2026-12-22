@@ -417,16 +417,17 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 				}
 				// In merging a new head is told to the merger once: hold, since the approval reads
 				// no (A8); a push to a head already told tells nobody. The push already known reached
-				// the core as a round-only fact, so the synchronize is the first fact to move the head
-				// and the core classifies the move once: commits nobody read are new work (newWorkOf),
-				// and the hold names that reason. New work at the merge makes its stale steps, the
-				// tester's and the reviewer's, run again in line while the task stays at its merge,
-				// so the tester, the first of them, is started.
+				// the core as a round-only fact, so the synchronize is the first fact to move the head,
+				// and the core reads the move once: no approval reads yes to carry, so no read of
+				// Dispatch can keep one, and the move resets as one nobody read (unreadMoveWhy), the
+				// reason the hold names. That reset at the merge makes its stale steps, the tester's
+				// and the reviewer's, run again in line while the task stays at its merge, so the
+				// tester, the first of them, is started.
 				var wantMessages []record.RoleMessage
 				wantStarts := 0
 				if from == phase.Merging && tc.head == "code" {
 					wantMessages = []record.RoleMessage{{Role: "legion-legion-legion-208-merger",
-						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no (" + newWorkWhy + "); a review that approves the head sets it to yes."}}
+						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no (" + unreadMoveWhy + "); a review that approves the head sets it to yes."}}
 					wantStarts = 1
 				}
 				assertRoleMessages(t, pool, "LEGION-208", wantMessages)

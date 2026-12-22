@@ -575,14 +575,17 @@ func (p MergeForwardMessage) readMerge(reviews bool) string {
 		p.Landed, p.Landed, p.Landed, p.Head, p.Landed)
 }
 
-// MergedHeadApproval tells the merger to merge the pull request at head once the repository's
-// required checks pass, with no new review. The head is the one a merge of the base forward left,
-// named as its message names it ("head <sha>", or "the new head your merge leaves" in the ask).
-// The merger's merge-forward ask and landed message (MergeForwardMessage.MessageOf) and its task at
-// a head a merge forward left (workflow's startReport) state that rule with it and nowhere else.
+// MergedHeadApproval tells the merger to merge the pull request at head once the daemon tells it
+// that the approval reads yes at that head and the repository's required checks pass, with no new
+// review. Dispatch's answer of whether only merges of the base lead from the approved head to head
+// decides that approval, and until it answers the daemon tells the merger to hold (the workflow
+// core's readHead and tellMerger). The head is the one a merge of the base forward left, named as
+// its message names it ("head <sha>", or "the new head your merge leaves" in the ask). The merger's
+// merge-forward ask and landed message (MergeForwardMessage.MessageOf) and its task at a head a
+// merge forward left (workflow's startReport) state that rule with it and nowhere else.
 func MergedHeadApproval(head string) string {
-	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the checks that the repository requires pass." +
-		" Ask no new review."
+	return " Merge the pull request at " + head + ", or put it in the merge queue there, once the daemon tells you that its approval reads yes at that head" +
+		" and the checks that the repository requires pass. Ask no new review."
 }
 
 // PullRequestLinkRead is the daemon's read of a pull request that the row's issue links in Dispatch

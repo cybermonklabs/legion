@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -596,13 +597,30 @@ func TestClaimOwedNamesTheActiveReviewerRerunWhileItsTaskStaysAtTheMerge(t *test
 }
 
 // oweReviewerRerunAfterHeadMove makes the tester and reviewer stale, then passes the tester so
-// the reviewer is next in line while the issue remains at the merge.
+// the reviewer is next in line while the issue remains at the merge. The head move asks Dispatch
+// whether only merges of main lead to it from the approved head, and Dispatch answers that they do
+// not, which makes the passes stale.
 func oweReviewerRerunAfterHeadMove(t *testing.T, h *harness, engine *workflow.Engine, key string) {
 	t.Helper()
 	applyEntryFact(t, h, engine, "head-moved", intake.PullRequestSynchronized{
 		Repo: "acme/widgets", Number: 42, Branch: claim.IssueBranch(key), Base: "main", Before: headSHA, HeadSHA: pushedSHA,
-		UpdatedAt: time.Now(), Commits: &intake.HeadCommits{From: headSHA, To: pushedSHA, NewWork: true},
+		UpdatedAt: time.Now(),
 	})
+	var read record.ForwardMergeRead
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ForwardRead == nil || pr.ForwardRead.Answer != nil || pr.ForwardRead.From != headSHA || pr.ForwardRead.Head != pushedSHA {
+			return fmt.Errorf("after the head move #42 is %+v, want Dispatch asked of the move from %s to %s", pr, headSHA, pushedSHA)
+		}
+		read = pr.ForwardRead.ForwardMergeRead
+		return nil
+	})
+	carries := false
+	applyEntryFact(t, h, engine, "carry-answer", intake.ForwardMergeComputed{Issue: key, Read: read, Answer: dispatch.ForwardMergeAnswer{
+		Read: true, Base: "base-main", From: read.From, To: read.Head, BaseMergesOnly: &carries, ConflictMerges: []string{}}})
 	assertIssuePhase(t, h, phase.Merging)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
 	row, start := queuedStart(t, h, key, claim.RoleTester)

@@ -75,12 +75,13 @@ func TestNoSettleStartOffItsTasksPlaceWithoutAStartThere(t *testing.T) {
 	}
 }
 
-// moveHeadAtMerge delivers a non-forward head move for the approved pull request in approvedAtItsMerge.
+// moveHeadAtMerge delivers a non-forward head move for the approved pull request in approvedAtItsMerge:
+// the synchronize, then Dispatch's answer that the move is no merge of main alone.
 func moveHeadAtMerge(t *testing.T, r *retroRig) {
 	t.Helper()
 	r.at(time.Hour)
 	mustTake(t, "the non-forward head move at the merge", r.apply("synchronize", intake.PullRequestSynchronized{
 		Repo: "sjawhar/legion", Number: 42, Base: "main", Before: headOne, HeadSHA: headTwo, UpdatedAt: r.engine.Now(),
-		Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true},
 	}))
+	answerCarry(t, r.pool, r.engine, "LEGION-208", false)
 }

@@ -1466,16 +1466,18 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 }
 
 // landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read. It carries the read the daemon
-// makes of that move before it applies it (daemon's recordedHeadCommits): forwardHead merges main
-// into conflictHead, so the read finds no new work, and an approval of conflictHead holds at
-// forwardHead (the hosted proof's forward merge, TestAConflictPastTheReviewIsTheMergersLive). A
-// synchronize that carries no read is new work (newWorkOf).
+// forward landing, three minutes after the first conflicting read. forwardHead merges main into
+// conflictHead, so where an approval of conflictHead asks Dispatch of the move (the core's readHead),
+// Dispatch answers that only merges of main lead to forwardHead, and the approval holds there (the
+// hosted proof's forward merge, TestAConflictPastTheReviewIsTheMergersLive). A move that no approval
+// reads asks Dispatch nothing.
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
-		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+	if read := recordedPR(t, pool, "LEGION-208").ForwardRead; read != nil && read.Carry && read.Answer == nil && read.Head == forwardHead {
+		answerCarry(t, pool, readsAfter(3*time.Minute), "LEGION-208", true)
+	}
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds

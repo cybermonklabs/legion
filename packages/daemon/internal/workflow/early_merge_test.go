@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -94,8 +95,9 @@ func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) 
 // from that head, keeps the round open and tells no one: a merge the release before recorded, or a
 // merge that names no head, leaves that push on its way.
 //
-// The merge can be the first observation of its head. A comparison must prove a forward move
-// before the prior approval can end the round there.
+// The merge can be the first observation of its head. Only Dispatch's answer that merges of main
+// alone lead from the approved head to it, given before the merge, lets the prior approval end the
+// round there: a merged pull request is read no more.
 //
 // An approval that stands on the head of a pull request closed without merging ends no round,
 // even on a merge state GitHub would merge from and on a fact that settles the round (the
@@ -111,8 +113,6 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
 	merge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headOne}
 	mergeOfAnotherHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge", HeadSHA: headTwo}
-	forwardMerge := mergeOfAnotherHead
-	forwardMerge.Commits = &intake.HeadCommits{From: headOne, To: headTwo}
 	mergeNamingNoHead := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 	deletion := intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: strings.Repeat("0", 40), Pusher: "author", Sender: "author"}
 	sha256Deletion := deletion
@@ -148,6 +148,9 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		// notice; each is checked only where it is set.
 		head, stuckBy string
 		priorApproval bool
+		// carried seeds Dispatch's answer, given while the pull request stood open at the head the
+		// record is seeded at, that only merges of main lead to it from the approved headOne.
+		carried bool
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
@@ -172,8 +175,8 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 		{name: "an unread new head cannot inherit the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, priorApproval: true, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
-		{name: "a verified forward head keeps the recorded approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
-			reviewer: approvedAndCompleted, priorApproval: true, facts: []intake.Fact{forwardMerge},
+		{name: "a head Dispatch carried the recorded approval to keeps it at its merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
+			at: headTwo, carried: true, reviewer: approvedAndCompleted, priorApproval: true, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished", record.OwnerStepNotice}, head: headTwo},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
@@ -210,6 +213,12 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 				Mergeability: record.MergeabilityMergeable, MergeState: tc.mergeState}
 			if tc.priorApproval {
 				pr.Approval = &record.Approval{Yes: true, Head: headOne}
+			}
+			if tc.carried {
+				carries := true
+				read := record.ForwardMergeRead{ID: "carried", Generation: 1, Repo: pr.Repo, Number: pr.Number, BaseBranch: pr.Base, From: headOne, Head: at, Carry: true}
+				pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read, Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: "base-main",
+					From: headOne, To: at, BaseMergesOnly: &carries, ConflictMerges: []string{}}}
 			}
 			if tc.state == record.PullRequestMerged {
 				pr.MergeSHA = "merge"

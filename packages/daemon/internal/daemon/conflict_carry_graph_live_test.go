@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,87 +32,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The merger uses the daemon's decision to act, but GitHub alone enforces its
-// required check. A successful GitHub review is not a substitute for owner sign-off.
-func TestConflictCarryGraphLive(t *testing.T) {
-	for _, tc := range []struct {
-		name, edit, content string
-		mergeB              bool
-	}{
-		{name: "only-conflict"},
-		{name: "extra-b-go", edit: "b.go", content: "edited during the merge\n"},
-		{name: "dropped-c-go", edit: "c.go", content: "old main\n"},
-		{name: "task-b-head", mergeB: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newConflictCarryGraph(t)
-			r.giveTasksPlan(tasksPlan{order: []string{"b", "a"}, needs: map[string][]string{"a": {"b"}},
-				steps: map[string]string{"b": "implementer tester", "a": "implementer tester reviewer acceptance:owner"}})
-			r.openGate(phase.Implementing)
-			workerB, b := r.takeStep("b", phase.Implementing)
-			r.implement(workerB, b)
-			testerB, testB := r.takeStep("b", phase.Testing)
-			r.test(testerB, testB)
-			workerA, a := r.takeStep("a", phase.Implementing)
-			r.writeFile(r.local(r.key, a.dir), "a.go", "task A\n")
-			r.implement(workerA, a)
-			approved := r.lasts["a"]
-			r.startsFrom("a", "b")
-			number, merger, before := r.acceptA(a.branch, approved)
+// newWorkWhy is the workflow core's reason for an approval that Dispatch's answer reset: a commit
+// that is no merge of main alone leads from the approved head to the pull request's head.
+const newWorkWhy = "the head changed without a forward merge of main"
 
-			main := r.repo.Commit(t, "main", map[string]string{"a.go": "main\n", "c.go": "new main\n"}, "main changes a.go and c.go")
-			intoA := main
-			if tc.mergeB {
-				r.hub("merger", http.MethodPost, "/repos/"+liveRepo+"/merges", map[string]string{"base": b.branch, "head": main}, http.StatusCreated, nil)
-				intoA = r.repo.Commit(t, b.branch, map[string]string{"b.txt": "more work from task B\n"}, "task B adds work after merging main")
-			}
-			moved := r.mergeIntoA(a.branch, approved, intoA, tc.edit, tc.content)
-			r.publishPull(number, "synchronize", a.branch, approved, moved, "")
-
-			decision := r.awaitMergeDecision(number, moved)
-			want := "merge@" + moved
-			if tc.mergeB {
-				want = "hold@" + moved
-			}
-			if decision != want {
-				t.Fatalf("daemon's merge decision at %s = %q, want %q", moved, decision, want)
-			}
-			r.attemptMerge(number, approved, http.StatusConflict, nil)
-			r.attemptMerge(number, moved, http.StatusMethodNotAllowed, nil)
-			if got := r.repo.Head(t, "main"); got != main {
-				t.Fatalf("main moved to %s before the required check passed at %s", got, moved)
-			}
-			r.passRequiredCheck(number, moved, 2)
-
-			if tc.mergeB {
-				r.renewA(number, merger, moved, before)
-			}
-
-			r.awaitMergerPermit(merger.token, moved)
-			var merged struct{ SHA string }
-			r.attemptMerge(number, moved, http.StatusOK, &merged)
-			r.publishPull(number, "closed", a.branch, "", moved, merged.SHA)
-			r.waitPhase(phase.Done)
-			if tip := r.repo.Head(t, "main"); tip != merged.SHA || !r.ancestor(moved, tip) {
-				t.Fatalf("main at %s, want GitHub's merge %s containing %s", tip, merged.SHA, moved)
-			}
-			after := r.runsOfA()
-			for place, run := range before {
-				if tc.mergeB && place.Kind == record.PlaceStep && place.Place != 1 {
-					continue
-				}
-				if after[place].Ref != run.Ref {
-					t.Fatalf("task a reran %v after its head moved: %v replaced by %v", place, run.Ref, after[place].Ref)
-				}
-			}
-			r.awaitPasses(after, moved, 0)
-			if !tc.mergeB {
-				r.awaitPasses(after, approved, 1, 2, 3, 4)
-			}
-		})
-	}
-}
-
+// A repeat merge of main is a two-parent commit whose second parent, main, the approved head
+// already holds. When that commit also edits the task, it merges nothing and brings unreviewed
+// work. Whether a moved head keeps its approval is Dispatch's answer alone. Here the real Dispatch
+// conflict worker reads the commit and answers that it does not carry. So the daemon must hold the
+// merger at the new head, store that answer, reset the approval and run the stale steps again.
+//
+// This test is TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask of cybermonklabs/legion#11844
+// (its fixture commit 8b79bdf5), moved onto this line. Three checks differ, because this line's core
+// differs from #11844's:
+//   - This line tells the merger to hold at the move, before Dispatch answers. So the test waits for
+//     the stored answer rather than reading it once after the hold.
+//   - This line runs the tester (2) and the reviewer (3) again for new work at the merge, not the
+//     owner's acceptance (4) too. So the stale steps are 2 and 3.
+//   - This line's core has no STALE_STEPS_PENDING refusal of a merger's completion: the merger
+//     merges on GitHub, and the daemon's hold is what tells it not to. So the last check is that the
+//     merger's completion while the stale steps are owed moves nothing: the task stays at its merge
+//     with steps 2 and 3 owed, and the merger is still told to hold.
 func TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask(t *testing.T) {
 	r := newConflictCarryGraph(t)
 	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer tester reviewer acceptance:owner"}})
@@ -153,26 +92,92 @@ func TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask(t *testing.T) {
 	if decision := r.awaitMergeDecision(number, head); decision != "hold@"+head {
 		t.Errorf("daemon decision at %s = %q, want hold after Dispatch refused carry", head, decision)
 	}
-	pr := r.approvalCommitPull(number)
-	if pr.ForwardRead == nil || pr.ForwardRead.Answer == nil {
-		t.Fatal("the daemon did not record the carry answer")
-	}
-	saved := pr.ForwardRead.Answer
+	saved := r.awaitCarryAnswer(number, head)
 	if carries, decided := saved.Carries(); !decided || carries || saved.From != passed || saved.To != head {
 		t.Errorf("daemon recorded %+v, want Dispatch's decided no-carry answer", saved)
 	}
-	r.requireTaskAtMerge(2, 3, 4)
-	if code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head}); code != http.StatusConflict ||
-		!strings.Contains(body, "STALE_STEPS_PENDING") {
-		t.Fatalf("merger preflight = %d %s, want STALE_STEPS_PENDING", code, body)
+	r.awaitTaskAtMerge(2, 3)
+	if approval := r.approvalCommitPull(number).Approval; approval == nil || approval.Yes || approval.ResetWhy != newWorkWhy ||
+		approval.MergerTold != "hold@"+head {
+		t.Errorf("the approval after Dispatch refused carry = %+v, want no, reset because %q, and the merger told to hold at %s",
+			approval, newWorkWhy, head)
 	}
+	code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head})
+	if code >= http.StatusInternalServerError {
+		t.Fatalf("merger completion while stale steps are owed = %d %s, want an answer that moves nothing", code, body)
+	}
+	r.requireTaskAtMerge(2, 3)
+	if decision := r.mergeDecision(number, head); decision != "hold@"+head {
+		t.Fatalf("after the merger's completion (%d %s) the daemon decision at %s = %q, want hold while stale steps 2 and 3 are owed",
+			code, body, head, decision)
+	}
+}
+
+// A clean merge of main is a merge commit of the approved head and a newer main, with no edit of
+// its own. The real Dispatch conflict worker answers that only merges of main lead to it, so the
+// approval carries and no step runs again. The merger is told to merge the new head only once that
+// answer is stored: the daemon writes the answer and the merger's mark in one transaction, so a
+// merge@ mark seen with no stored answer means the merger was released before Dispatch answered.
+// This is the control of TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask: the same rig, the
+// same Dispatch, and a commit that does carry.
+func TestDispatchCarriesACleanMergeOfMainAndOnlyThenReleasesTheMerger(t *testing.T) {
+	r := newConflictCarryGraph(t)
+	r.giveTasksPlan(tasksPlan{order: []string{"a"}, steps: map[string]string{"a": "implementer tester reviewer acceptance:owner"}})
+	r.openGate(phase.Implementing)
+	worker, a := r.takeStep("a", phase.Implementing)
+	r.writeFile(r.local(r.key, a.dir), "a.go", "task A\n")
+	r.implement(worker, a)
+	passed := r.lasts["a"]
+	number, merger, before := r.acceptA(a.branch, passed)
+
+	main := r.repo.Commit(t, "main", map[string]string{"c.go": "new main\n"}, "main changes c.go")
+	root := t.TempDir()
+	work := filepath.Join(root, "merge")
+	r.git.Run(root, "git", "clone", "--quiet", "--branch", a.branch, r.repo.Dir(), work)
+	r.git.Run(work, "git", "merge", "--quiet", "--no-ff", "--no-edit", main)
+	moved := r.git.Run(work, "git", "rev-parse", "HEAD")
+	if parents := r.git.Run(work, "git", "show", "-s", "--format=%P", moved); parents != passed+" "+main {
+		t.Fatalf("merge %s has parents %s, want %s then %s", moved, parents, passed, main)
+	}
+	r.git.Run(work, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+a.branch)
+
+	var answer dispatch.ForwardMergeAnswer
+	r.person(http.MethodGet, fmt.Sprintf("/api/v2/repositories/%s/forward-merge?base=main&from=%s&to=%s", liveRepo, passed, moved),
+		nil, http.StatusOK, &answer)
+	if carries, decided := answer.Carries(); !decided || !carries || answer.From != passed || answer.To != moved {
+		t.Fatalf("Dispatch answered %+v, want a decided carry answer for the clean merge of main", answer)
+	}
+
+	r.publishPull(number, "synchronize", a.branch, passed, moved, "")
+	r.passRequiredCheck(number, moved, 2)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the daemon's merge@"+moved+" after Dispatch carried the approval", func() bool {
+		return r.mergeDecision(number, moved) == "merge@"+moved
+	})
+	pr := r.approvalCommitPull(number)
+	if pr.ForwardRead == nil || pr.ForwardRead.Answer == nil {
+		t.Fatalf("the daemon told the merger to merge %s with no stored answer of Dispatch's (read %+v)", moved, pr.ForwardRead)
+	}
+	if saved := pr.ForwardRead.Answer; saved.From != passed || saved.To != moved {
+		t.Fatalf("the daemon told the merger to merge %s on Dispatch's answer %+v, want the answer from %s to %s", moved, saved, passed, moved)
+	} else if carries, decided := saved.Carries(); !decided || !carries {
+		t.Fatalf("the daemon told the merger to merge %s on Dispatch's answer %+v, want a decided carry", moved, saved)
+	}
+	if approval := pr.Approval; approval == nil || !approval.Yes || approval.Head != passed {
+		t.Fatalf("the approval after Dispatch carried it = %+v, want yes at the approved head %s", approval, passed)
+	}
+	r.requireTaskAtMerge()
+	after := r.runsOfA()
+	for place, run := range before {
+		if after[place].Ref != run.Ref {
+			t.Fatalf("task a reran %v after a clean merge of main Dispatch carried: %v replaced by %v", place, run.Ref, after[place].Ref)
+		}
+	}
+	r.awaitMergerPermit(merger.token, moved)
 }
 
 type conflictCarryGraph struct {
 	*tasksRig
-	checks  sync.Map // head SHA of each passing run of the required check
-	bases   sync.Map // pull request number -> retargeted base
-	reviews sync.Map // pull request number -> GitHub reviews
+	checks sync.Map // head SHA of each passing run of the required check
 }
 
 const conflictCarryRequiredCheck = "build"
@@ -295,7 +300,7 @@ func (r *conflictCarryGraph) acceptA(branch, head string) (int, *stepClaimant, m
 	r.test(tester, step)
 	r.reviewAt(number, head)
 	r.waitPhase(phase.Accepting)
-	r.signOffA(head)
+	r.signOffA()
 	r.waitPhase(phase.Merging)
 	retro, retrospective := r.takeStep("a", phase.Retro)
 	r.retroOf(retro, retrospective)
@@ -308,44 +313,6 @@ func (r *conflictCarryGraph) acceptA(branch, head string) (int, *stepClaimant, m
 	return number, merger, before
 }
 
-func (r *conflictCarryGraph) renewA(number int, merger *stepClaimant, head string, before map[record.StepPlace]record.Run) {
-	r.t.Helper()
-	tester, step := r.takeStep("a", phase.Testing)
-	r.inPod(step.dir, "fetch", "--quiet", "origin")
-	r.inPod(step.dir, "checkout", "--quiet", "--detach", head)
-	r.test(tester, step)
-	r.reviewAt(number, head)
-	ownerPlace := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 4}
-	owner := r.worker(claim.RoleArchitect)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the acceptance rerun is delivered to the original owner at the moved head", func() bool {
-		run := r.runsOfA()[ownerPlace]
-		return run.Mark == record.RunOpen && run.Ref.Starts() == before[ownerPlace].Ref.Starts()+1 && run.StartCommit == head &&
-			run.Claim == owner.token && run.Role == claim.RoleArchitect && run.OwnerTold.Session == owner.session
-	})
-	r.requireTaskAtMerge(4)
-	if code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head}); code != http.StatusConflict ||
-		!strings.Contains(body, "STALE_STEPS_PENDING") {
-		r.t.Fatalf("merger preflight before renewed acceptance = %d %s, want STALE_STEPS_PENDING", code, body)
-	}
-	if got := r.awaitMergeDecision(number, head); got != "hold@"+head {
-		r.t.Fatalf("the daemon let the merger proceed at %s before the owner signed off: %q", head, got)
-	}
-	r.signOffA(head)
-	r.requireTaskAtMerge()
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the merger released after the owner's new sign-off", func() bool {
-		return r.mergeDecision(number, head) == "merge@"+head
-	})
-	rerun := r.runsOfA()
-	for _, position := range []int{2, 3, 4} {
-		place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: position}
-		run := rerun[place]
-		if run.Ref.Starts() != before[place].Ref.Starts()+1 || run.StartCommit != head {
-			r.t.Fatalf("step %d ran at %s, attempt %d; want exactly one new run at %s after %d", position, run.StartCommit, run.Ref.Starts(), head, before[place].Ref.Starts())
-		}
-	}
-	r.awaitPasses(rerun, head, 2, 3, 4)
-}
-
 func (r *conflictCarryGraph) reviewAt(number int, head string) {
 	r.t.Helper()
 	reviewer, step := r.takeStep("a", phase.Reviewing)
@@ -355,20 +322,22 @@ func (r *conflictCarryGraph) reviewAt(number int, head string) {
 	r.review(reviewer, step)
 }
 
-func (r *conflictCarryGraph) signOffA(head string) {
+// signOffA is the owner's sign-off of task a, which on this line names no head: the owner signs
+// off the head the task stands at.
+func (r *conflictCarryGraph) signOffA() {
 	r.t.Helper()
 	owner := r.worker(claim.RoleArchitect)
 	owner.ownTurn()
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
-		GrantID: owner.grant(), Issue: r.key, Task: "a", Head: head,
+		GrantID: owner.grant(), Issue: r.key, Task: "a",
 	}, false); status != http.StatusOK {
 		r.t.Fatalf("owner sign-off of task a = %d %s, want 200", status, body)
 	}
 }
 
-func (r *conflictCarryGraph) requireTaskAtMerge(reruns ...int64) {
-	r.t.Helper()
-	err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+// taskAtMerge is nil where task a runs at its original merge owing exactly reruns, else why not.
+func (r *conflictCarryGraph) taskAtMerge(reruns ...int64) error {
+	return store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, r.key)
 		if err != nil {
 			return err
@@ -392,8 +361,24 @@ func (r *conflictCarryGraph) requireTaskAtMerge(reruns ...int64) {
 		}
 		return nil
 	})
-	if err != nil {
+}
+
+func (r *conflictCarryGraph) requireTaskAtMerge(reruns ...int64) {
+	r.t.Helper()
+	if err := r.taskAtMerge(reruns...); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// awaitTaskAtMerge waits until task a runs at its original merge owing exactly reruns.
+func (r *conflictCarryGraph) awaitTaskAtMerge(reruns ...int64) {
+	r.t.Helper()
+	var last error
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		last = r.taskAtMerge(reruns...)
+		return last == nil
+	}) {
+		r.t.Fatalf("task a never stood at its merge owing %v: %v", reruns, last)
 	}
 }
 
@@ -488,44 +473,6 @@ func (r *conflictCarryGraph) writeFile(dir, name, content string) {
 	}
 }
 
-func (r *conflictCarryGraph) mergeIntoA(branch, from, other, edit, content string) string {
-	t := r.t
-	t.Helper()
-	root := t.TempDir()
-	work := filepath.Join(root, "merger")
-	r.git.Run(root, "git", "clone", "--quiet", "--branch", branch, r.repo.Dir(), work)
-	if checkedOut := r.git.Run(work, "git", "rev-parse", "HEAD"); checkedOut != from {
-		t.Fatalf("the merger checked out %s, want the head that passed %s", checkedOut, from)
-	}
-	automatic, err := r.git.Try(work, "git", "merge-tree", "--write-tree", from, other)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("git merge-tree did not report the conflict in a.go: %v\n%s", err, automatic)
-	}
-	automaticTree, _, _ := strings.Cut(automatic, "\n")
-	if out, err := r.git.Try(work, "git", "merge", "--no-ff", "--no-commit", other); err == nil || !strings.Contains(out, "CONFLICT") {
-		t.Fatalf("merging %s into %s did not conflict: %v\n%s", other, from, err, out)
-	}
-	if conflicts := r.git.Run(work, "git", "diff", "--name-only", "--diff-filter=U"); conflicts != "a.go" {
-		t.Fatalf("conflicting files = %q, want only a.go", conflicts)
-	}
-	r.writeFile(work, "a.go", "resolved by the merger\n")
-	if edit != "" {
-		r.writeFile(work, edit, content)
-	}
-	r.git.Run(work, "git", "add", "--all")
-	r.git.Run(work, "git", "commit", "--quiet", "-m", "Resolve a.go in the merge")
-	moved := r.git.Run(work, "git", "rev-parse", "HEAD")
-	if parents := r.git.Run(work, "git", "show", "-s", "--format=%P", moved); parents != from+" "+other {
-		t.Fatalf("merge %s has parents %s, want %s then %s", moved, parents, from, other)
-	}
-	if diff := r.git.Run(work, "git", "diff", "--name-only", automaticTree, moved, "--", ".", ":!a.go"); diff != edit {
-		t.Fatalf("files differing from git's merge outside a.go = %q, want %q", diff, edit)
-	}
-	r.git.Run(work, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
-	return moved
-}
-
 func (r *conflictCarryGraph) publishPull(number int, action, branch, before, head, merge string) {
 	r.t.Helper()
 	r.pullEvent(number, action, branch, before, head, merge, "legion-implement[bot]")
@@ -534,7 +481,7 @@ func (r *conflictCarryGraph) publishPull(number int, action, branch, before, hea
 func (r *conflictCarryGraph) pullEvent(number int, action, branch, before, head, merge, sender string) {
 	r.t.Helper()
 	fields := map[string]string{"kind": "pr", "action": action, "repo": liveRepo, "number": strconv.Itoa(number),
-		"before": before, "sender": sender, "head_sha": head, "base_ref": r.pullBase(number, "main"), "head_ref": branch,
+		"before": before, "sender": sender, "head_sha": head, "base_ref": "main", "head_ref": branch,
 		"head_repo": liveRepo, "updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	if merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", merge
@@ -567,11 +514,9 @@ func (r *conflictCarryGraph) passRequiredCheck(number int, head string, attempt 
 	r.waitProcessed(r.publish(subject, "github", "conflict-carry-build-"+head, string(payload)))
 }
 
-func (r *conflictCarryGraph) attemptMerge(number int, head string, want int, into any) {
-	r.t.Helper()
-	r.hub("merger", http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", liveRepo, number), map[string]string{"sha": head}, want, into)
-}
-
+// serve is the rig's GitHub. It answers GitHub's compare of two heads with each commit's parents as
+// GitHub sends them. No daemon of this line asks it: only a daemon that reads commit parents itself
+// to decide whether a head merges main, as the red run's plant does, reads it.
 func (r *conflictCarryGraph) serve(w http.ResponseWriter, req *http.Request) {
 	path := strings.TrimPrefix(req.URL.Path, "/repos/"+liveRepo)
 	switch {
@@ -590,14 +535,7 @@ func (r *conflictCarryGraph) serve(w http.ResponseWriter, req *http.Request) {
 			runs = append(runs, map[string]any{"id": id, "name": conflictCarryRequiredCheck, "head_sha": head, "status": "completed", "conclusion": "success"})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
-	case req.Method == http.MethodPut && strings.HasPrefix(path, "/pulls/") && strings.HasSuffix(path, "/merge"):
-		r.mergePull(w, req, strings.TrimSuffix(strings.TrimPrefix(path, "/pulls/"), "/merge"))
 	default:
-		if req.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/") {
-			if r.serveApprovalCommitPull(w, req, strings.TrimPrefix(path, "/pulls/")) {
-				return
-			}
-		}
 		r.serveGitHub(w, req)
 	}
 }
@@ -637,55 +575,27 @@ func (r *conflictCarryGraph) compare(w http.ResponseWriter, req *http.Request, p
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-func (r *conflictCarryGraph) mergePull(w http.ResponseWriter, req *http.Request, rawNumber string) {
-	if req.Header.Get("Authorization") != "Bearer agent-of-merger" {
-		http.Error(w, "only the fake merger merges pull requests", http.StatusForbidden)
-		return
+func (r *conflictCarryGraph) approvalCommitPull(number int) record.PullRequest {
+	r.t.Helper()
+	pr, err := store.ReadOnly(r.t.Context(), r.st.Pool(), "read approval commit pull request", func(ctx context.Context, tx pgx.Tx) (*record.PullRequest, error) {
+		return r.records.PullRequestRowByNumber(ctx, tx, liveRepo, number)
+	})
+	if err != nil || pr == nil {
+		r.t.Fatalf("read pull request %d: %v (%v)", number, pr, err)
 	}
-	number, err := strconv.Atoi(rawNumber)
-	var body struct{ SHA string }
-	if err != nil || json.NewDecoder(req.Body).Decode(&body) != nil || body.SHA == "" {
-		http.Error(w, "the merger must name the pull request and its exact head", http.StatusBadRequest)
-		return
+	return *pr
+}
+
+// awaitCarryAnswer waits until pull request number holds an answer of Dispatch's to a read of
+// whether only merges of main lead to head, and returns that answer.
+func (r *conflictCarryGraph) awaitCarryAnswer(number int, head string) dispatch.ForwardMergeAnswer {
+	r.t.Helper()
+	var read *record.ForwardRead
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		read = r.approvalCommitPull(number).ForwardRead
+		return read != nil && read.Answer != nil && read.Head == head
+	}) {
+		r.t.Fatalf("the daemon did not record the carry answer of %s: its forward read is %+v", head, read)
 	}
-	for _, pull := range r.repo.PullRequests() {
-		if pull.Number != number || pull.State != "open" {
-			continue
-		}
-		if head, err := r.repo.TryHead(pull.Head); err != nil || head != body.SHA {
-			http.Error(w, "the pull request is at another head", http.StatusConflict)
-			return
-		}
-		if _, passed := r.checks.Load(body.SHA); !passed {
-			http.Error(w, "required check has not passed at the requested head", http.StatusMethodNotAllowed)
-			return
-		}
-		base := r.pullBase(number, pull.Base)
-		merge := httptest.NewRecorder()
-		r.repo.Handler(merge, httptest.NewRequest(http.MethodPost, "/repos/"+liveRepo+"/merges",
-			strings.NewReader(fmt.Sprintf(`{"base":%q,"head":%q}`, base, body.SHA))))
-		if merge.Code != http.StatusCreated {
-			w.WriteHeader(merge.Code)
-			_, _ = w.Write(merge.Body.Bytes())
-			return
-		}
-		var landed struct{ SHA string }
-		if json.Unmarshal(merge.Body.Bytes(), &landed) != nil || landed.SHA == "" {
-			http.Error(w, "real git returned no merge commit", http.StatusInternalServerError)
-			return
-		}
-		closed := httptest.NewRecorder()
-		r.repo.Handler(closed, httptest.NewRequest(http.MethodPatch, "/repos/"+liveRepo+"/pulls/"+rawNumber, strings.NewReader(`{"state":"closed"}`)))
-		if closed.Code != http.StatusOK {
-			w.WriteHeader(closed.Code)
-			_, _ = w.Write(closed.Body.Bytes())
-			return
-		}
-		r.githubMu.Lock()
-		r.merged[number] = landed.SHA
-		r.githubMu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"sha": landed.SHA, "merged": true})
-		return
-	}
-	http.NotFound(w, req)
+	return *read.Answer
 }

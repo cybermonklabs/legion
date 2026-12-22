@@ -120,8 +120,8 @@ func TestTheMergeStandsOnItsBoundPullRequestThroughItsTake(t *testing.T) {
 		msEndMergeRun(t, r, key)
 		r.at(time.Hour)
 		mustSpend(t, "a push of new work to #42, onto release/v1", r.apply("synchronize-42", intake.PullRequestSynchronized{Repo: repo, Number: 42,
-			Before: headOne, HeadSHA: headTwo, Base: "release/v1", UpdatedAt: r.engine.Now(),
-			Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+			Before: headOne, HeadSHA: headTwo, Base: "release/v1", UpdatedAt: r.engine.Now()}))
+		answerCarry(t, r.pool, r.engine, key, false)
 		if reset := taskOf(t, r.pool, r.engine, key); reset.MergePull != 42 || len(reset.Reruns) != 1 {
 			t.Fatalf("after the push task a's merge stands on #%d with reruns %v, want #42 with the reviewer owed", reset.MergePull, reset.Reruns)
 		}

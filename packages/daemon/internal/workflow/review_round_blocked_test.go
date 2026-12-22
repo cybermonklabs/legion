@@ -627,8 +627,8 @@ func TestASettlementAtAReviewRerunAtTheMergeAsksTheReadItsRoundOwes(t *testing.T
 				head = headTwo
 				r.at(time.Hour)
 				mustSpend(t, "new work at the merge", r.apply("synchronize", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-					Before: headOne, HeadSHA: headTwo, Base: "main", UpdatedAt: r.engine.Now(),
-					Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}))
+					Before: headOne, HeadSHA: headTwo, Base: "main", UpdatedAt: r.engine.Now()}))
+				answerCarry(t, r.pool, r.engine, key, false)
 				task := taskOf(t, r.pool, r.engine, key)
 				if len(task.Reruns) == 0 || reviewerRunAt(t, r, key, task.Reruns[0]) != "open" {
 					t.Fatalf("after new work at the merge the task's reruns are %v, want the reviewer's open first: the premise of the case", task.Reruns)

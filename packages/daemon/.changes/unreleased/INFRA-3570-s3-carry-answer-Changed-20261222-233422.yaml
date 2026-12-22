@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    Dispatch alone now decides whether a new head of a task's pull request keeps the approval
+    of an earlier head. The daemon no longer compares commit parents through GitHub. When the
+    head moves away from the approved head, the merger is told to hold, and the daemon asks
+    Dispatch whether only merges of the default branch lead from the approved head to the new
+    one. A carry keeps the approval, and only then is the merger told to merge the new head.
+    A refusal resets the approval, and at the merge the stale steps run again, testing among
+    them. A repeat merge of the default branch that also edits the task is such a refusal. A
+    move that no approval can carry, and a merge at a head no answer carried the approval to,
+    reset the approval too. Deploy only where Dispatch's merge window conflict worker computes
+    base_merges_only, as the forward-merge read already requires.
+time: 2026-12-22T23:34:22Z
+custom:
+    Issue: INFRA-3570

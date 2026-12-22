@@ -9,61 +9,101 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// newWorkWhy is the core's reason for discarding an approval after a non-forward head move.
-const newWorkWhy = "the head changed without a forward merge of main"
+// The core's reasons for discarding an approval after a head move (its readHead): Dispatch answered
+// that a commit that is no merge of main leads from the approved head to the new one (newWorkWhy),
+// or no read of Dispatch can carry an approval to the new head, since none reads yes, or the pull
+// request merged at a head no answer carried it to (unreadMoveWhy).
+const (
+	newWorkWhy    = "the head changed without a forward merge of main"
+	unreadMoveWhy = "the head changed, and no read of Dispatch carried an approval to it"
+)
 
-// The first event that moves the recorded head must carry the classification. A later event
-// finds the new head already recorded and cannot reset the approval for that move.
-func TestASynchronizeHandsTheCoreWhetherItsCommitsAreNewWork(t *testing.T) {
+// Whether a move of the approved head keeps the approval is Dispatch's answer alone: the carry read
+// that #11239's passes wait for (INFRA-3570, one decider for the fact). The move holds the merger and
+// asks the read. Then Dispatch's answer either carries the approval to the new head, and only then is
+// the merger told to merge it, or it resets the approval, and the stale steps run again at the merge.
+// The second case is the repeat merge of main that edits the task: a two-parent commit whose other
+// parent, main, the approved head already holds. A compare of commit parents reads it as a merge of
+// main, and Dispatch answers that it is not one (TestDispatchRejectsARepeatMergeOfMainThatEditsTheTask
+// builds that commit and asks the real Dispatch).
+func TestAMovedHeadKeepsItsApprovalOnlyOnDispatchsCarry(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name    string
-		commits *intake.HeadCommits
+		carries bool
 		want    record.Approval
+		reruns  int
 		catches string
 	}{
-		{name: "a merge of main keeps yes", commits: &intake.HeadCommits{From: headOne, To: headTwo},
+		{name: "a merge of main Dispatch carries keeps yes and then merges", carries: true,
 			want:    record.Approval{Yes: true, Head: headOne, MergerTold: "merge@" + headTwo},
-			catches: "a synchronize that resets on every new head, or tells the merger nothing of the new head"},
-		{name: "a new commit resets", commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true},
-			want:    record.Approval{ResetWhy: newWorkWhy, MergerTold: "hold@" + headTwo},
-			catches: "a synchronize that hands the core no NewWork, so new work keeps the approval"},
-		{name: "commits nobody read reset", commits: nil,
-			want:    record.Approval{ResetWhy: newWorkWhy, MergerTold: "hold@" + headTwo},
-			catches: "an unread move read as a merge of main, which would let the merger merge unreviewed work"},
-		{name: "a read from another head resets", commits: &intake.HeadCommits{From: headEarlier, To: headTwo},
-			want:    record.Approval{ResetWhy: newWorkWhy, MergerTold: "hold@" + headTwo},
-			catches: "a read made from another head than the record held taken for this move"},
-		{name: "a read to another head resets", commits: &intake.HeadCommits{From: headOne, To: headEarlier},
-			want:    record.Approval{ResetWhy: newWorkWhy, MergerTold: "hold@" + headTwo},
-			catches: "a read of another destination used for this move"},
+			catches: "a carried merge of main read as new work, or a merger left to hold after Dispatch carried the approval"},
+		{name: "a repeat merge of main that edits the task resets on Dispatch's refusal", carries: false,
+			want: record.Approval{ResetWhy: newWorkWhy, MergerTold: "hold@" + headTwo}, reruns: 1,
+			catches: "an approval kept, or a merger told to merge, at a head Dispatch refused to carry the approval to"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := approvedAtItsMerge(t, key)
 			r.at(time.Hour)
 			if result := r.apply("synchronize", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Before: headOne, HeadSHA: headTwo,
-				Base: "main", UpdatedAt: r.engine.Now(), Commits: tc.commits}); result.Refusal != nil {
+				Base: "main", UpdatedAt: r.engine.Now()}); result.Refusal != nil {
 				t.Fatalf("the synchronize was refused: %+v", result.Refusal)
 			}
 			pr := recordedPR(t, r.pool, key)
 			if pr.HeadSHA != headTwo {
 				t.Fatalf("the pull request after the synchronize stands at %s, want %s", pr.HeadSHA, headTwo)
 			}
-			if pr.Approval == nil || *pr.Approval != tc.want {
-				t.Fatalf("the approval after the synchronize = %+v, want %+v\nthis case catches: %s", pr.Approval, tc.want, tc.catches)
+			waiting := record.Approval{Yes: true, Head: headOne, MergerTold: "hold@" + headTwo}
+			if pr.Approval == nil || *pr.Approval != waiting {
+				t.Fatalf("the approval before Dispatch answers = %+v, want %+v: the merger holds until Dispatch answers whether only merges of main lead from %s to %s",
+					pr.Approval, waiting, headOne, headTwo)
+			}
+			if read := pr.ForwardRead; read == nil || !read.Carry || read.From != headOne || read.Head != headTwo || read.Answer != nil {
+				t.Fatalf("the synchronize left the forward read %+v, want Dispatch asked whether only merges of main lead from %s to %s", read, headOne, headTwo)
+			}
+			if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != 0 {
+				t.Fatalf("task a owes reruns %v before Dispatch answers, want none", task.Reruns)
+			}
+
+			r.at(2 * time.Hour)
+			answerCarry(t, r.pool, r.engine, key, tc.carries)
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || *got != tc.want {
+				t.Fatalf("the approval after Dispatch answered carries=%t = %+v, want %+v\nthis case catches: %s", tc.carries, got, tc.want, tc.catches)
+			}
+			if task := taskOf(t, r.pool, r.engine, key); len(task.Reruns) != tc.reruns {
+				t.Fatalf("task a after Dispatch answered carries=%t owes reruns %v, want %d", tc.carries, task.Reruns, tc.reruns)
 			}
 		})
 	}
+}
+
+// answerCarry delivers Dispatch's answer to the carry read that the core asked of key's own pull
+// request after its head moved from the approved head (the core's readHead, Engine.ReadForward).
+// carries is Dispatch's base_merges_only: whether only merges of main lead from the read's head to
+// the pull request's head. answerCarry returns the read it answered.
+func answerCarry(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, carries bool) record.ForwardMergeRead {
+	t.Helper()
+	pr := recordedPR(t, pool, key)
+	if pr.ForwardRead == nil || !pr.ForwardRead.Carry || pr.ForwardRead.Answer != nil || pr.ForwardRead.Head != pr.HeadSHA {
+		t.Fatalf("%s's pull request at %s holds the forward read %+v, want a pending carry read of that head", key, pr.HeadSHA, pr.ForwardRead)
+	}
+	read := pr.ForwardRead.ForwardMergeRead
+	answer := dispatch.ForwardMergeAnswer{Read: true, Base: "base-main", From: read.From, To: read.Head, BaseMergesOnly: &carries, ConflictMerges: []string{}}
+	mustTake(t, "Dispatch's answer to the carry read of "+read.Head, applyFactsRaw(t, pool, engine)("carry-"+read.ID,
+		intake.ForwardMergeComputed{Issue: key, Read: read, Answer: answer}))
+	return read
 }
 
 func TestAMergeThatFirstShowsNewWorkWaitsAtItsSavedRerun(t *testing.T) {
@@ -147,39 +187,29 @@ func TestADraftOnlySynchronizeReachesTheCoreAsARoundObservation(t *testing.T) {
 	}
 }
 
-// A later reopen must compare from the head the close left, not the earlier open head.
-func TestACloseThatMovesTheHeadHandsTheCoreTheMove(t *testing.T) {
+// A close that moves the head decides nothing of the approval: a closed pull request is read no
+// more, so the approval waits. The reopen asks Dispatch whether only merges of main lead from the
+// approved head to the head the pull request reopens at, whichever head the close left, and the
+// answer alone keeps the approval or resets it.
+func TestAMoveAcrossACloseIsReadFromTheApprovedHeadAtTheReopen(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
-		name          string
-		closeCommits  *intake.HeadCommits
-		priorClose    bool
-		reopenHead    string
-		reopenCommits *intake.HeadCommits
-		afterClose    bool
-		afterReopen   bool
-		catches       string
+		name       string
+		priorClose bool
+		reopenHead string
+		carries    bool
+		catches    string
 	}{
-		{name: "new work at the close resets", closeCommits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true},
-			reopenHead: headTwo, afterClose: false, afterReopen: false,
+		{name: "Dispatch's refusal at the close's head resets", reopenHead: headTwo,
 			catches: "a close that moves the head and tells the core nothing, so the reopen at that head finds no move and new work keeps yes"},
-		{name: "a repeated close at a different head reports the move",
-			priorClose: true, closeCommits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true},
-			reopenHead: headTwo, afterClose: false, afterReopen: false,
-			catches: "a repeated close records a changed head without resetting the approval for that move"},
-		{name: "a merge of main at the close keeps yes", closeCommits: &intake.HeadCommits{From: headOne, To: headTwo},
-			reopenHead: headTwo, afterClose: true, afterReopen: true,
+		{name: "a repeated close at a different head, then Dispatch's refusal, resets", priorClose: true, reopenHead: headTwo,
+			catches: "a repeated close records a changed head that no read of Dispatch then judges"},
+		{name: "Dispatch's carry at the close's head keeps yes", reopenHead: headTwo, carries: true,
 			catches: "a close's merge of main read as new work"},
-		{name: "a reopen at a further head is classified from the close's head",
-			closeCommits: &intake.HeadCommits{From: headOne, To: headTwo},
-			reopenHead:   headThree, reopenCommits: &intake.HeadCommits{From: headTwo, To: headThree, NewWork: true},
-			afterClose: true, afterReopen: false,
-			catches: "a reopen compared from a head the core never saw, or a reopen's new work read as none"},
-		{name: "a reopen's merge of main keeps yes",
-			closeCommits: &intake.HeadCommits{From: headOne, To: headTwo},
-			reopenHead:   headThree, reopenCommits: &intake.HeadCommits{From: headTwo, To: headThree},
-			afterClose: true, afterReopen: true,
+		{name: "Dispatch's refusal at a further head resets", reopenHead: headThree,
+			catches: "a reopen read from a head the approval never stood at, or Dispatch's refusal read as a carry"},
+		{name: "Dispatch's carry at a further head keeps yes", reopenHead: headThree, carries: true,
 			catches: "every reopen at a moved head read as new work, against the owner's rule on merges of main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,19 +226,28 @@ func TestACloseThatMovesTheHeadHandsTheCoreTheMove(t *testing.T) {
 				}
 			}
 			if result := r.apply("close", intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: headTwo, UpdatedAt: r.engine.Now(),
-				ClosedAt: r.engine.Now(), Commits: tc.closeCommits}); result.Refusal != nil {
+				ClosedAt: r.engine.Now()}); result.Refusal != nil {
 				t.Fatalf("the close was refused: %+v", result.Refusal)
 			}
-			if got := recordedPR(t, r.pool, key).Approval; got == nil || got.Yes != tc.afterClose {
-				t.Fatalf("the approval after the close at %s = %+v, want yes %t\nthis case catches: %s", headTwo, got, tc.afterClose, tc.catches)
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || !got.Yes || got.Head != headOne {
+				t.Fatalf("the approval after the close at %s = %+v, want yes at %s: a closed pull request is read no more, so its approval waits\nthis case catches: %s",
+					headTwo, got, headOne, tc.catches)
 			}
 			r.at(2 * time.Hour)
 			if result := r.apply("reopen", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 42, Branch: claim.IssueBranch(key), HeadSHA: tc.reopenHead,
-				Base: "main", UpdatedAt: r.engine.Now(), Reopened: true, Commits: tc.reopenCommits}); result.Refusal != nil {
+				Base: "main", UpdatedAt: r.engine.Now(), Reopened: true}); result.Refusal != nil {
 				t.Fatalf("the reopen was refused: %+v", result.Refusal)
 			}
-			if got := recordedPR(t, r.pool, key).Approval; got == nil || got.Yes != tc.afterReopen {
-				t.Fatalf("the approval after the reopen at %s = %+v, want yes %t\nthis case catches: %s", tc.reopenHead, got, tc.afterReopen, tc.catches)
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || !got.Yes {
+				t.Fatalf("the approval after the reopen at %s, before Dispatch answers = %+v, want yes\nthis case catches: %s", tc.reopenHead, got, tc.catches)
+			}
+			r.at(3 * time.Hour)
+			if read := answerCarry(t, r.pool, r.engine, key, tc.carries); read.From != headOne || read.Head != tc.reopenHead {
+				t.Fatalf("the reopen asked Dispatch of the move from %s to %s, want from the approved head %s to %s\nthis case catches: %s",
+					read.From, read.Head, headOne, tc.reopenHead, tc.catches)
+			}
+			if got := recordedPR(t, r.pool, key).Approval; got == nil || got.Yes != tc.carries {
+				t.Fatalf("the approval after Dispatch answered carries=%t = %+v, want yes %t\nthis case catches: %s", tc.carries, got, tc.carries, tc.catches)
 			}
 		})
 	}
@@ -308,9 +347,10 @@ func TestAResetAtTheMergeRunsTheReviewerAgainInPlaceAndMergesOnItsPass(t *testin
 
 	r.at(time.Hour)
 	if result := r.apply("synchronize", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Before: headOne, HeadSHA: headTwo,
-		Base: "main", UpdatedAt: r.engine.Now(), Commits: &intake.HeadCommits{From: headOne, To: headTwo, NewWork: true}}); result.Refusal != nil {
+		Base: "main", UpdatedAt: r.engine.Now()}); result.Refusal != nil {
 		t.Fatalf("the synchronize was refused: %+v", result.Refusal)
 	}
+	answerCarry(t, r.pool, r.engine, key, false)
 	issueStandsIn(t, r.pool, key, phase.Merging)
 	reset := taskOf(t, r.pool, r.engine, key)
 	if reset.Place != before.Place || reset.State != record.TaskRunning || reset.StepWait != record.StepWaitNone || len(reset.Reruns) != 1 {

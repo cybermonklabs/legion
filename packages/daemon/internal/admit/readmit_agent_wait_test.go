@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -225,13 +226,30 @@ func TestAReadmittedOrphanStartsOnlyTheFirstHeldRerunAtItsMerge(t *testing.T) {
 				}
 			})
 			if len(tc.reruns) != 0 {
-				// a holds the tester agent when the new head makes both of b's passes stale.
+				// a holds the tester agent when the new head makes both of b's passes stale: the new
+				// head asks Dispatch whether only merges of main lead to it from the approved head, and
+				// Dispatch answers that they do not.
 				result, err := applyRankedFact(t, ctx, pool, "github", "new-head", intake.PullRequestSynchronized{
 					Repo: repo, Number: 43, Before: "head-before", HeadSHA: "head-after", UpdatedAt: fixedNow,
-					Commits: &intake.HeadCommits{From: "head-before", To: "head-after", NewWork: true},
 				}, engine)
 				if err != nil || result.Refusal != nil || result.Unspent {
 					t.Fatalf("apply the new head: %+v, %v", result, err)
+				}
+				var read record.ForwardMergeRead
+				inTx(t, pool, func(tx pgx.Tx) {
+					pr, err := records.PullRequestRowByNumber(ctx, tx, repo, 43)
+					if err != nil || pr == nil || pr.ForwardRead == nil || pr.ForwardRead.Answer != nil || pr.ForwardRead.From != "head-before" ||
+						pr.ForwardRead.Head != "head-after" {
+						t.Fatalf("after the new head #43 is %+v (%v), want Dispatch asked of the move from head-before to head-after", pr, err)
+					}
+					read = pr.ForwardRead.ForwardMergeRead
+				})
+				carries := false
+				result, err = applyRankedFact(t, ctx, pool, "outbox", "carry-answer", intake.ForwardMergeComputed{Issue: child, Read: read,
+					Answer: dispatch.ForwardMergeAnswer{Read: true, Base: "base-main", From: read.From, To: read.Head, BaseMergesOnly: &carries,
+						ConflictMerges: []string{}}}, engine)
+				if err != nil || result.Refusal != nil || result.Unspent {
+					t.Fatalf("apply Dispatch's answer: %+v, %v", result, err)
 				}
 				var wait int
 				if err := pool.QueryRow(ctx, `select count(*) from plan_tasks t join core_live_obligations o
