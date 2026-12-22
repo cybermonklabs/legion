@@ -363,10 +363,16 @@ func (h *handout) release() {
 	}
 }
 
-// admitBegin refuses a begin before anything is sent: declared first statements (WithFirst) on a
-// read-only transaction (ErrFirstUnsent), and for a write the refusals of admitWrite and
-// admitFirst. It returns the statements a write's opening batch sends.
+// admitBegin refuses a begin before anything is sent: options that carry SQL text pgx would send as
+// given (refuseOptionsText), which could open a read-only transaction read-write or run a statement
+// after its COMMIT, past the leader gate; declared first statements (WithFirst) on a read-only
+// transaction (ErrFirstUnsent); and for a write the refusals of admitWrite and admitFirst. A read
+// still chooses its level, through one of pgx's IsoLevel constants. It returns the statements a
+// write's opening batch sends.
 func (p *Pool) admitBegin(ctx context.Context, options pgx.TxOptions) ([]Statement, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
 	first := firstOf(ctx)
 	if options.AccessMode == pgx.ReadOnly {
 		if first != nil {

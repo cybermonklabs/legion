@@ -65,9 +65,13 @@ func (c *Conn) IsClosed() bool {
 // batch begins it, so no leader gate would guard its writes.
 var ErrDialledWrite = errors.New("platform/pg: a dialled connection opens read-only transactions only, since no leader gate guards its writes")
 
-// BeginTx opens a read-only transaction on the connection; a write it refuses with
-// ErrDialledWrite before it sends anything.
+// BeginTx opens a read-only transaction on the connection. Before it sends anything it refuses
+// options that carry SQL text pgx would send as given (refuseOptionsText), which could open the
+// transaction read-write or run a statement after its COMMIT, and a write (ErrDialledWrite).
 func (c *Conn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if err := refuseOptionsText(options); err != nil {
+		return nil, err
+	}
 	if options.AccessMode != pgx.ReadOnly {
 		return nil, ErrDialledWrite
 	}

@@ -156,8 +156,8 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
-		// The reads #8795's audit moved read-only (INFRA-8409 S0). The three that serialize with
-		// the tree's writes take the tree-lifecycle lock inside the read-only transaction.
+		// IssueSuspension, PodReleaseConfirmationNow and IssueRelease serialize with the tree's
+		// writes: each takes the tree-lifecycle lock inside its read-only transaction (locks: 1).
 		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
 			return err
