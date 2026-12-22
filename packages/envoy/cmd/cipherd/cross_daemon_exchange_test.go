@@ -75,14 +75,14 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 		return ""
 	}
 
-	if status, body := live.registerPodSession(t, enrolment("a-1"), session, daemonA); status != http.StatusOK || body["session"] != session {
+	if status, body := live.registerPodSession(t, enrolment("a-1"), session, "", daemonA); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("UNKNOWN: %s's registration of a-1 for %s = %d %v, want 200 naming %s", registrarAccount, session, status, body, session)
 	}
 	if failed := trades("a-1"); failed != "" {
 		t.Fatalf("UNKNOWN: a-1, which %s registered for %s, does not trade for a token read back live under %s: %s", registrarAccount, session, session, failed)
 	}
 
-	if status, body := live.registerPodSession(t, enrolment("a-2"), session, daemonA); status != http.StatusOK || body["session"] != session {
+	if status, body := live.registerPodSession(t, enrolment("a-2"), session, "", daemonA); status != http.StatusOK || body["session"] != session {
 		t.Fatalf("%s's registration of a second pod, a-2, for %s = %d %v, want 200 naming %s: the daemon holding a name registers the pod that replaces another under it", registrarAccount, session, status, body, session)
 	}
 	if failed := trades("a-2"); failed != "" {
@@ -91,7 +91,7 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 
 	// Each check below reports and goes on, so a registration wrongly admitted also shows whether
 	// its pod then trades.
-	status, body := live.registerPodSession(t, enrolment("b-1"), session, daemonB)
+	status, body := live.registerPodSession(t, enrolment("b-1"), session, "", daemonB)
 	t.Logf("%s's registration of b-1 for %s = %d %v", secondRegistrarAccount, session, status, body)
 	if status != http.StatusConflict || body["code"] != "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
 		t.Errorf("%s, listed for %s, registering b-1 for %s, which %s's pods trade under = %d %v; want 409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR: %s is %s's",

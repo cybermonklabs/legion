@@ -7,16 +7,16 @@
 -- the same request is answered the first request's stored status and body and runs nothing again;
 -- the key with another request is refused 422 KEY_REUSED; a repeat while the first still runs is
 -- 409 KEY_IN_FLIGHT. It replaces the two hand-written key tables: broadcast_idempotency_keys
--- (migration 0055), which this release neither reads nor writes and a later release drops, and the
--- single-session send's table, which this branch added and never shipped.
+-- (migration 0055), the broadcast's own key table before it, which from this release on nothing
+-- reads or writes, kept through this release so a deploy of it could roll back and dropped in a
+-- later release by 0141_drop_broadcast_idempotency_keys; and the single-session send's table,
+-- which this branch added and never shipped.
 --
--- login is whom the key belongs to: a person's canonical login (model.CanonicalLogin), whether they
--- write from the dashboard or through an agent's personal token, a service token's subject behind
--- `service:`, or `agent-token` for the shared agent token. request_digest is a SHA-256 of the method,
--- the route pattern, its path values, the query, the media type and the body (a multipart body with
--- its boundary set aside, which a client mints afresh for every attempt), so a key reused for
--- another request is told from a repeat. method and path are the first request's, which a 422
--- names.
+-- login is whom the key belongs to, as requestKeyLogin (api/request_keys.go) names a caller.
+-- request_digest is a SHA-256 of the fields writeRequestFields (api/request_keys.go) writes and
+-- then the body (a multipart body with its boundary set aside, which a client mints afresh for
+-- every attempt), so a key reused for another request is told from a repeat. method and path are
+-- the first request's, which a 422 names.
 --
 -- A row is in flight while status is null. attempt and leased_at are its lease: the attempt that
 -- holds the key, and when it took it. A repeat past the lease (IdempotencyLease, a minute) presumes
@@ -59,6 +59,7 @@
 -- replaces: 0137_request_keys.up.sql sha256:5195c7defd6a5a8fc5bbf293699381038bdecead9ecc2c5dcbe4d00d8c9d3319
 -- replaces: 0137_request_keys.up.sql sha256:3b22f31fd08eebcacb9cfac56bac2f6c39658e6d248f7afbb4d6668822abb1bf
 -- replaces: 0137_request_keys.up.sql sha256:e3f2de4fd26bc475abf418e40371508b926247c934c179f0218f2b30ba4ab998
+-- replaces: 0137_request_keys.up.sql sha256:98a0c7f66d3c426d0ebb04a37e53c1b7137ac59bf0d8a5ad03fc5e325bc784b0
 --
 -- It follows `0129_document_edit_notices`, `0130_comments_written_version`,
 -- `0131_asks_written_version`, `0132_component_facts`, `0133_comments_written_version_backfill`,

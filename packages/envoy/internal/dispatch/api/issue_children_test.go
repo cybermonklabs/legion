@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -161,13 +162,8 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// Every read the children statement makes is keyed, each issue it reads is reached through
-// issues_parent_key, and no read of an issue goes by its own key. Joining the walk's keys back
-// to issues for their status and updated_at is that second read: on a database with issues in
-// it the planner has no estimate of a recursive CTE's size, so it hashes the whole table under
-// a node that carries no index condition rather than key one issues_pkey lookup per walked
-// key, and on a fixture this small it keys them and the whole-table read hides. Naming the
-// index holds the statement to one read of each issue either way.
+// The walk must use the parent index without reading a walked child again by key. The one
+// issues_pkey lookup permitted here is for a blocker named by an issue_links target.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
@@ -179,18 +175,41 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	// keyed on; a scan carrying no condition at all is the check above's to name.
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
 		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
+	requireChildrenIssueScans(t, plan)
+
+	const answer = `issues i join rollup r on r.root = i.key`
+	control := strings.Replace(issueChildrenStatement, answer, answer+`
+		join lateral (select key from issues walked where walked.key = i.key offset 0) second_read on true`, 1)
+	if control == issueChildrenStatement {
+		t.Fatal("the control did not add a second read of a walked child")
+	}
+	controlPlan := planWithoutSeqScans(t, fixture.database, control, fixture.root)
+	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
+		"the blocker lookup from a second read of a walked child", controlPlan,
+		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
+}
+
+func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {
+	t.Helper()
 	const index = "issues_parent_key"
-	walked := false
+	walked, blocker := false, false
 	for _, scan := range explaintest.IndexScans(t, plan) {
 		switch scan.Index {
 		case index:
 			walked = true
 		case "issues_pkey":
-			t.Errorf("the children statement reads %s, a second read of an issue the walk already read:\n%s", scan, plan)
+			if strings.Contains(scan.Cond, "l.target_key") {
+				blocker = true
+			} else {
+				t.Errorf("the children statement reads %s by %s, not a blocker target:\n%s", scan, scan.Cond, plan)
+			}
 		}
 	}
 	if !walked {
 		t.Errorf("the children statement reads no issue through %s:\n%s", index, plan)
+	}
+	if !blocker {
+		t.Errorf("the children statement reads no blocker through issues_pkey keyed by l.target_key:\n%s", plan)
 	}
 }
 

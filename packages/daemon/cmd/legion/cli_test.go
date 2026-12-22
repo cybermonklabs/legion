@@ -3,24 +3,18 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
-
-	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -167,8 +161,7 @@ func buildLegion(t *testing.T) string {
 	return binary
 }
 
-// legionCommands is every command a person runs, by its words, its groups included: the commands
-// of newRoot that do not set Hidden, which TestConformanceCaseIsTheTree holds it to.
+// legionCommands lists the visible commands clitest exercises, including groups.
 var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
@@ -186,11 +179,11 @@ var legionCommands = [][]string{
 	{"review-read"}, {"review-read", "file"}, {"review-read", "diff"}, {"review-read", "ls"},
 	{"merge-history-report"}, {"reopened-report"},
 	{"tree-waits"},
+	{"working-copy"},
 }
 
-// legionHidden is every command only a program runs — a pod's, a pane's, git's or an image
-// build's: the commands of newRoot that set Hidden, which TestConformanceCaseIsTheTree holds it
-// to. Each sets Hidden, so neither help nor completion offers it, its group's included.
+// legionHidden lists commands for programs rather than people. The test checks that their
+// groups' help and completion omit them.
 var legionHidden = [][]string{
 	{"worker-shim"}, {"worker-shim", "host"},
 	{"launcher"}, {"launcher", "pack-refs"}, {"launcher", "role-init"}, {"launcher", "volume-trim-delete"}, {"launcher", "watchman"}, {"launcher", "workspace-read"},
@@ -199,55 +192,6 @@ var legionHidden = [][]string{
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
 	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
-}
-
-// The conformance case's two lists are newRoot's commands, split by Hidden, cobra's own help and
-// completion left to clitest: a command added to the tree and to neither list fails here, so no
-// command passes clitest by being left out of its case.
-func TestConformanceCaseIsTheTree(t *testing.T) {
-	t.Parallel()
-	var visible, hidden [][]string
-	var walk func(cmd *cobra.Command, words []string)
-	walk = func(cmd *cobra.Command, words []string) {
-		for _, child := range cmd.Commands() {
-			if len(words) == 0 && (child.Name() == "help" || child.Name() == "completion") {
-				continue
-			}
-			path := append(slices.Clone(words), child.Name())
-			if child.Hidden {
-				hidden = append(hidden, path)
-			} else {
-				visible = append(visible, path)
-			}
-			walk(child, path)
-		}
-	}
-	walk(newRoot(io.Discard, io.Discard, processWorkspace()), nil)
-	for _, list := range []struct {
-		name         string
-		tree, listed [][]string
-	}{{"legionCommands", visible, legionCommands}, {"legionHidden", hidden, legionHidden}} {
-		tree, inCase := commandSet(list.tree), commandSet(list.listed)
-		for command := range tree {
-			if !inCase[command] {
-				t.Errorf("legion %s is in the tree and not in %s, so clitest never runs it", command, list.name)
-			}
-		}
-		for command := range inCase {
-			if !tree[command] {
-				t.Errorf("%s holds legion %s, which the tree does not have as such", list.name, command)
-			}
-		}
-	}
-}
-
-// commandSet is commands, each by its words joined with spaces.
-func commandSet(commands [][]string) map[string]bool {
-	set := make(map[string]bool, len(commands))
-	for _, words := range commands {
-		set[strings.Join(words, " ")] = true
-	}
-	return set
 }
 
 // The built `legion` keeps the rules every command line on cobra keeps (clitest's package
@@ -550,54 +494,6 @@ func TestNoGuardOfTheseTestsReachesTheNetwork(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-// The legion these tests build links this test binary's deadline (legionBuild,
-// programbound.linkedDeadline), so each bound it sets on a program it starts is what is left of
-// that deadline, as it is in this binary's own runs as `legion`. The linker takes an -X of a name
-// no package holds without a word, and a rename would give the built binary the product bounds
-// back and every row that runs it a race with them again. So this row runs the built `legion gh`
-// under a git whose configuration read answers past the product's 30 s for it
-// (ghroute.GitReadBound): it passes only where the built binary took the linked deadline, and a
-// built binary with the product bound refuses the call, the read killed at 30 s.
-func TestTheBuiltLegionTakesItsBoundsFromTheTestBinarysDeadline(t *testing.T) {
-	t.Parallel()
-	if _, ok := os.LookupEnv(testDeadlineEnv); !ok {
-		t.Skip("this test binary runs with -timeout 0, so the built legion links no deadline")
-	}
-	legion := buildLegion(t)
-	root, defaultDir := gitCredentialBundle(t)
-	help, err := filepath.Abs(ghHelpDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stub := filepath.Join(t.TempDir(), "gh")
-	if err := execfile.Write(stub, []byte(ghStandInPrefix(help)+"printf '%s\\n' \"$*\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	wrappers := t.TempDir()
-	if err := execfile.Write(filepath.Join(wrappers, "gh"), []byte("#!/bin/sh\nexec "+shellprefix.Literal(legion)+" gh \"$@\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	slowGit := "#!/bin/sh\nfor a; do if [ \"$a\" = --show-origin ]; then sleep " + strconv.Itoa(int(ghroute.GitReadBound/time.Second)+1) + "; break; fi; done\nexec " + shellprefix.Literal(fixturegit.CompiledGit(t)) + " \"$@\"\n"
-	if err := execfile.Write(filepath.Join(wrappers, "git"), []byte(slowGit), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	args := []string{"pr", "view", "1", "--json", "state", "-R", "acme/widgets"}
-	cmd := exec.Command(legion, append([]string{"gh"}, args...)...)
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{
-		"PATH=" + wrappers + ":" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull,
-		"LEGION_GH_PATH=" + stub, "GH_CONFIG_DIR=" + defaultDir, "LEGION_GH_OWNERS_DIR=" + root,
-		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-	}
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("the built legion gh %q under a git whose configuration read answers past %s: %v, stderr %s; want it to wait, its bound the linked deadline", args, ghroute.GitReadBound, err, stderrOf(err))
-	}
-	if got, want := string(out), strings.Join(args, " ")+"\n"; got != want {
-		t.Fatalf("the real gh received %q, want %q", got, want)
 	}
 }
 

@@ -16,10 +16,10 @@ go_library(
 go_analysis_test(
     name = "v2rawquery_test",
     srcs = ["v2rawquery_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file or package directory the analyzer's data names.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    # The census test, which stats each file or package directory of the module the analyzer's
+    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":v2rawquery"],
     # resources:memory: its processes held 1,570 MB at once (run 50592398535's test-arm64 (6), its
     # leg's `ci-leg: machine` line at 06:49:52Z), with a tenth more (INFRA-6469).

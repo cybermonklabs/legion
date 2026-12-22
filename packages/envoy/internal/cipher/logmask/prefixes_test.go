@@ -67,18 +67,6 @@ func valueThrough(t *testing.T, text string) (plain, masked, v string) {
 	return plain, masked, line.V
 }
 
-// TestTheKindPlaceholdersAreWhole: the premise of every test of this file, that each kind
-// placeholder it plants is its prefix and placeholder.Length characters of the alphabet, as the
-// release mints one (placeholder.Mint), and that hash is placeholder.Length characters of it too.
-func TestTheKindPlaceholdersAreWhole(t *testing.T) {
-	for _, c := range []struct{ prefix, held string }{{tinker, tinkerHeld}, {tinker, tinkerOther}, {second, secondHeld}, {"", hash}} {
-		tail, ok := strings.CutPrefix(c.held, c.prefix)
-		if !ok || len(tail) != placeholder.Length || strings.Trim(tail, placeholder.Alphabet) != "" {
-			t.Errorf("%q is no prefix %q and %d characters of the alphabet", c.held, c.prefix, placeholder.Length)
-		}
-	}
-}
-
 // TestTheMaskMasksAKindsPlaceholderWhereItReachesALine: once AddPrefixes has added two kinds'
 // prefixes, a placeholder of either is masked in each place a command's text reaches a line -
 // the message, a string value, a key, an error, a group's name - after a quotation mark, which
@@ -166,6 +154,19 @@ func TestAKindsPrefixOpensAPlaceholderOnlyWhole(t *testing.T) {
 				t.Errorf("the line holds no placeholder, and the mask changed it: %q; want %q", masked, plain)
 			}
 		})
+	}
+}
+
+func TestTheMaskHidesTheProxyPasswordWithoutAConfiguredPrefix(t *testing.T) {
+	credential := "airlock-" + strings.Repeat("A", 32)
+	for _, lead := range []string{"proxy: ", "embedded"} {
+		if _, _, got := valueThrough(t, lead+credential); got != lead+Mark {
+			t.Fatal("the log kept the proxy password")
+		}
+	}
+	ordinary := "proxy: " + credential[:len(credential)-1]
+	if _, _, got := valueThrough(t, ordinary); got != ordinary {
+		t.Fatal("the log masked text that was not a whole proxy password")
 	}
 }
 

@@ -64,7 +64,7 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	if state.Paused, state.LastPause, err = api.PauseStateTx(ctx, tx, "LEGION", s.now()); err != nil {
 		return api.State{}, nil, err
 	}
-	claims, err := s.store.EveryClaimOfProjectTx(ctx, tx, "legion")
+	claims, err := testpg.ClaimSnapshotTx(ctx, s.store, tx, "legion")
 	return state, claims, err
 }
 
@@ -170,8 +170,9 @@ func stateLines(out, prefix string) []string {
 // and the roles it waits on while the project is paused, and one line with the last pause and who
 // ended it while it runs; and `legion config check` names each setting under which a daemon cannot
 // hold a pause.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestPauseCommands(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
 		// A live role of the project, whose stop the pause asks and waits on.

@@ -963,11 +963,15 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 // the document's room, which stays resident for at least a minute: so when the versions it takes
 // reach the cap again, the room is open and the upload is refused, 413 CAP_EXCEEDED with the
 // refusal's next step, leaving the versions and the stored history as they were.
+//
+// The test reads no memory, so both servers start as writers (startWriter), at Go's default
+// GOGC=100, as production runs. At a measured server's GOGC=25 the collector took about half of
+// the first server's CPU (INFRA-6469).
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
 	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
-	server := memory.start(t)
+	server := memory.startWriter(t)
 	numbered := func(format string) string {
 		var markdown strings.Builder
 		for index := range 16_000 {
@@ -1019,7 +1023,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	server.stop(t)
 
 	memory.env = nil
-	server = memory.start(t)
+	server = memory.startWriter(t)
 	for upload := versions; upload < 2*versions; upload++ {
 		markdown, _ := version(upload)
 		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)
@@ -1067,8 +1071,9 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 // paragraph carries a block id, so a walk that copied a row's cells for every id or laid the rows
 // above out for every cell would cost the square of the width in strings, and its cube in grid
 // steps.
+//
+//nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
-	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
 	for _, shape := range heaviestAdmittedShapes(t) {
 		if strings.HasSuffix(shape.name, "table") {
@@ -1137,8 +1142,9 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 // spans each fill that budget cost the walk one budget, not one each: six tables whose header cell
 // spans 1,000 columns and the 100 rows below it, which a budget per table laid out at well past
 // the bound.
+//
+//nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestTableRowsOfSpannedTablesShareOneSpanBudget(t *testing.T) {
-	// Not parallel: a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 	cell := func(kind, value string, colspan, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
 			Type: kind,

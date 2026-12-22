@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
+import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -26,6 +27,7 @@ import {
   EnvoySentLine,
   RunRow,
 } from "./scored-runs-contracts";
+import { rowLimit } from "./test-limit";
 
 const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
@@ -58,7 +60,8 @@ if (skip)
 const workRoot = temporaryDirectory("rig-controller-p0");
 
 // Bazel passes rlocationpaths, but the rig runs from a copy of the workspace rather than the
-// runfiles root. Outside Bazel, callers may continue to give absolute paths or leave them unset.
+// runfiles root. Outside Bazel, callers may give absolute paths, or give none and take the
+// programs the beforeAll below builds.
 const prebuilt = Object.fromEntries(
   [
     "SKILL_SCENARIOS_PREBUILT_TEXTS",
@@ -78,10 +81,8 @@ const prebuilt = Object.fromEntries(
   })
 );
 
-// Bind the prebuilt Go programs to the tree as this test process starts. A later control that
-// changes the same checkout must compile its own tree instead of using these executables.
-const prebuiltTree = (() => {
-  if (!process.env.TEST_SRCDIR && !Object.values(prebuilt).some(Boolean)) return undefined;
+/** The checkout's label-texts.sh key: rig.sh runs a prebuilt program only for the tree it names. */
+function treeKey(): string {
   const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
     cwd: root,
     env: process.env,
@@ -91,7 +92,121 @@ const prebuiltTree = (() => {
   if (result.exitCode !== 0)
     throw new Error(`cannot key the prebuilt rig programs: ${result.stderr.toString()}`);
   return result.stdout.toString().trim();
-})();
+}
+
+// Bind the prebuilt Go programs to the tree they were built from: given ones to the tree as this
+// test process starts, and the ones built below to the tree as their build starts. A later control
+// that changes the same checkout must compile its own tree instead of using these executables.
+const givenPrebuilt = Boolean(process.env.TEST_SRCDIR) || Object.values(prebuilt).some(Boolean);
+let prebuiltTree = givenPrebuilt ? treeKey() : undefined;
+
+/**
+ * How many times its slowest reading each build below may take. A reading is a cold build (an
+ * empty Go build cache), after the builds before it in this order, in a gVisor build-cluster Job;
+ * a build's slowest reading is the slowest over every such Job measured, on four kinds of node.
+ * The room holds a build 7 times as slow as its slowest reading on a kind of node whose builds
+ * take 1.6 times as long as another's (the most that one kind's median reading of a build exceeded
+ * another kind's): 7 times 1.6, rounded up. That is more than 9, twice the 4.5 times slower that
+ * pods ran this suite's rows than those Jobs, which
+ * docs/testing/a-bun-test-waits-for-its-fact-and-its-command-sets-its-one-guard.md asks of a
+ * process run's bound.
+ */
+const COLD_BUILD_ROOM = 12;
+
+/** One of the rig's Go programs, built in CWD by the command line ARGV gives for the directory the
+ *  programs go in, and the path PROGRAM gives for it there. */
+interface RigBuild {
+  readonly name: string;
+  readonly wait: Wait;
+  readonly cwd: string;
+  readonly argv: (programs: string) => string[];
+  readonly program: (programs: string) => string;
+}
+
+/** rig.sh's own build of NAME, `go build PKG` in packages/envoy (rig_program), which builds ./cmd/dispatch
+ *  with -tags testhooks, the test server every launcher of one builds. */
+function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
+  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  return {
+    name,
+    wait: {
+      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
+      boundMs: COLD_BUILD_ROOM * slowestMs,
+    },
+    cwd: path.join(root, "packages/envoy"),
+    argv: (programs) => [
+      "go",
+      "build",
+      "-o",
+      path.join(programs, path.basename(pkg)),
+      ...tags,
+      pkg,
+    ],
+    program: (programs) => path.join(programs, path.basename(pkg)),
+  };
+}
+
+// Outside Bazel, where no variable names them, the rig's six Go programs are built once before the
+// rows, so a row's runShell bound holds its run and not a cold compile, whose length is the
+// machine's and the tree's.
+const rigBuilds: readonly RigBuild[] = [
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
+    "./internal/dispatch/store/cmd/connections",
+    47_200
+  ),
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
+    "./internal/testnats/cmd/fixturebuckets",
+    18_300
+  ),
+  // label-texts.sh's compile, run as the build's own process so that its bound's kill ends the
+  // compile. label-texts.sh takes the directory's workflow.test, daemon.test and api.test.
+  {
+    name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
+    wait: {
+      part: "building SKILL_SCENARIOS_PREBUILT_TEXTS before the rows (go test -c -tags e2e in packages/daemon)",
+      boundMs: COLD_BUILD_ROOM * 235_700,
+    },
+    cwd: path.join(root, "packages/daemon"),
+    argv: (programs) => [
+      "go",
+      "test",
+      "-c",
+      "-tags",
+      "e2e",
+      "-o",
+      `${programs}/`,
+      "./internal/workflow",
+      "./internal/daemon",
+      "./internal/api",
+    ],
+    program: (programs) => programs,
+  },
+  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
+  // It takes fixturebuckets' reading, not its own (0.7 s at most): it builds after fixturebuckets
+  // and reuses its packages, so its own reading is no cold build.
+  envoyBuild(
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+    "./internal/testnats/cmd/loopbackhost",
+    18_300
+  ),
+];
+const rigBuildsLimit = rowLimit(...rigBuilds.map(({ wait }) => wait));
+
+beforeAll(async () => {
+  if (missing.length > 0 || givenPrebuilt) return;
+  const key = treeKey();
+  const programs = path.join(workRoot, "programs");
+  mkdirSync(programs);
+  for (const { name, wait, cwd, argv, program } of rigBuilds) {
+    const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
+    if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
+    prebuilt[name] = program(programs);
+  }
+  prebuiltTree = key;
+}, rigBuildsLimit);
 
 /** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
  *  the variables every run gets, and returns its output; a run that fails fails the row, with each

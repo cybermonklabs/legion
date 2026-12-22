@@ -148,7 +148,7 @@ func (f *fakeDialer) built() []Signer {
 
 // socketPath is this package's socket path: a socket named session.sock in a directory of the
 // test's own, placed by TMPDIR and falling back to /tmp for the socket path's length alone, so
-// that the bind fits the limit testtmp.Socket holds a unix socket path to (docs/testing.md).
+// that the bind fits the limit testtmp.Socket holds a unix socket path to (docs/testing/unix-sockets-in-go-tests.md).
 func socketPath(t *testing.T) string {
 	t.Helper()
 	return testtmp.Socket(t, "session.sock")
@@ -849,9 +849,9 @@ func TestAdmitIsGivenTheProcessThatConnects(t *testing.T) {
 	})
 }
 
-// admitted is the next peer that the proxy's Admit was given. Its one bound is the test binary's
-// deadline (testwait.Receive), so a child process a loaded machine starts slowly is still waited
-// for, and an Admit never asked fails the row by name.
+// admitted is the next peer that the proxy's Admit was given, waited for with testwait.Receive, so
+// a child process a loaded machine starts slowly is still waited for, and an Admit never asked
+// fails the row by name.
 func admitted(t *testing.T, asked <-chan Peer) Peer {
 	t.Helper()
 	return testwait.Receive(t, "the proxy's Admit to be asked about the connection", asked)

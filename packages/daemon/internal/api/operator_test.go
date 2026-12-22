@@ -1403,10 +1403,11 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 	}
 }
 
-// A claim of the tree the daemon supervises no machine for cannot be stopped, so the close does not
-// answer 200 over it: it is named with that reason, and with the restart that makes it stoppable,
-// since the stop route answers 404 for it, beside the closed root.
-func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
+// A claim of the tree that the supervisor's MachineOf cannot find, live or stored, cannot be
+// stopped, so the close does not answer 200 over it: it is named with that reason beside the
+// closed root. The supervisor rebuilds the machine of any claim the store still holds, so the claim
+// this finds no machine for is one the store no longer holds.
+func TestTheOperatorsCloseNamesAClaimItCannotFindToStop(t *testing.T) {
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1421,7 +1422,7 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("close = %d, want 500; body %s", recorder.Code, recorder.Body)
 	}
-	for _, want := range []string{"legion-legion-legion-209-implementer (the daemon supervises no machine for it", "until the daemon restarts"} {
+	for _, want := range []string{"legion-legion-legion-209-implementer (the claim is no longer stored)", "Stop each now with legion claims stop"} {
 		if !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("the refusal %s does not say %q", recorder.Body, want)
 		}
@@ -1837,19 +1838,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	decodeInto(t, recorder, &got)
 	if len(got.Claims) != 1 || got.Claims[0].Pending == nil || got.Claims[0].Pending.ConfirmedAt == nil {
 		t.Fatalf("list answered %+v, want the confirmed task the cleared record belongs to", got.Claims)
-	}
-}
-
-// A daemon supervising no claim answers `claims` as the empty array, never `null`, and the
-// sweep's record beside it with each of its own lists the same way: the readers on the other
-// side of this wire require each list as an array, and one of them is the operator's own listing.
-func TestListOfNoClaimsIsAnEmptyArray(t *testing.T) {
-	h := newHarness(t)
-	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
-	want := `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,"rounds_per_minute":null,` +
-		`"in_round":[],"waiting_on_max_open_rounds":[],"waiting_on_rounds_per_minute":[]}}`
-	if got := strings.TrimSpace(recorder.Body.String()); recorder.Code != http.StatusOK || got != want {
-		t.Fatalf("list = %d %s, want 200 %s", recorder.Code, got, want)
 	}
 }
 

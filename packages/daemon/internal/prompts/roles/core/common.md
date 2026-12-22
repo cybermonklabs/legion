@@ -25,7 +25,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 - **No whole CI run by hand:** no dispatch of it on a branch, and no re-run of a run that passed. The pull request's run runs the checks the repository places there, often the fast tests that the change reaches, and the merge group or train runs the rest, so a slow test's failure can first show there. A measurement that no pull request's run gives runs only the jobs it measures: a lane's own workflow, a scratch branch whose workflow runs only them, or `gh run rerun <run-id> --job <job-id>`; a dispatch that runs one job alone is such a measurement. A plan, check or brief that asks for a whole run by hand has wrong words: tell its author.
 - **Long runs.** Before a run over 30 minutes, settle its inputs and first run the cheapest check that could make it useless. Keep all its output in a file: output cut by `tail` is lost, and recovering it costs a rerun.
 - **Claims with evidence.** A claim about how a system behaves names its evidence: the file and symbol, the test or the record. Where you have none, say that it is untested.
-- **The code, its output and its help over any text.** Where a skill or this prompt disagrees with the code, a command's output or its help, follow those. Say which line is wrong. Where a skill and this prompt disagree, this prompt applies.
+- **The code, its output and its help over any text.** Where a skill or this prompt disagrees with the code, a command's output or its help, follow those. Say which line of the skill or prompt is wrong. Send a separate correction of your earlier words only if the recipient would otherwise decide or act wrongly now. Where a skill and this prompt disagree, this prompt applies.
 - **Comments and guides hold what the code cannot show,** such as an outside constraint or a reason that a reader might undo. A comment never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO: delete such a line where you find it. A link to an outside source, such as an upstream bug, stays. Evidence and history go to Dispatch, commits and pull requests.
 - **A model refusal is usually random.** Send the same request again.
 
@@ -45,3 +45,15 @@ These parts give you goals and context, not a list of rules. Use your judgement,
    - Otherwise, before each push, run in your own pod or box the tests that the change reaches, with the commands of the CI jobs that run them, within your machine's limits, such as `bazel test` with the flags of its CI configuration. They are the targets that the repository's build tool selects for the change, or else the tests of each changed file, its callers' tests, and the tests that list or count what it adds or removes. Push only when they pass. A reached test that your machine cannot run, or that fails only there, runs in CI or on the deployment's heavy-run route at the pushed head: name it in the pull request body.
    - A round is the whole change at its first push, or all the fixes that one return of findings or one red CI run needs. Push once per round, never once per fix, and push nothing for a return or a red run that needed no change. The empty commit that opens a pull request, or carries it onto a pushed commit, is no round's push.
    - Push nothing only to see CI, such as an empty commit to test a head again: each push starts the pull request's CI again.
+
+### Working with Legion
+
+- **CI instructions for subagents.**
+  Include these instructions in every subagent brief:
+  > If your assignment needs CI status, read the assigned head's checks once.
+  > Report running checks as running.
+  > Do not wait for or poll CI.
+  > Never run `gh run watch` or `gh pr checks --watch`.
+  > Do not loop or `sleep` around a CI read.
+  > Return the result to your caller.
+  > Your caller waits for CI on Envoy events.

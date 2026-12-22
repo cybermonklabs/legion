@@ -50,9 +50,9 @@ func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *test
 	// window the machine can outrun lets the machine decide a gap. consumerSpec's 200 ms is of the
 	// size of this consumer's own work outside the progress keeper: the redelivery note's
 	// transaction and the keeper's first tick before its first report, and the failure record's
-	// transaction after the keeper stops. So the window is what is left of the test binary's
-	// deadline (testwait.Remaining), and only the nak makes the message due again. The handler
-	// limit stays the one the 200 ms window derives, so no other bound of this test grows.
+	// transaction after the keeper stops. So the window is testwait.Remaining, and only the nak
+	// makes the message due again. The handler limit stays the one the 200 ms window derives, so no
+	// other bound of this test grows.
 	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
@@ -172,8 +172,9 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 // A message the stream would delete before its next delivery is given up at once, at its first
 // failure, with the reason retention; so is one whose first delivery a daemon stop ended, on a
 // context the stop does not end.
+//
+//nolint:paralleltest // its first delivery has to come before the stream's 3 s MaxAge deletes the message, a margin the load of tests beside it can eat.
 func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *testing.T) {
-	// Not parallel: its first delivery has to come before the stream's 3 s MaxAge deletes the message, a margin the load of tests beside it can eat.
 	for _, row := range []struct {
 		name string
 		stop bool
@@ -335,8 +336,9 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 // JetStream's count before the restart what it names, the two deliveries that failed, or a third
 // that a client takes after the stop and never handles, as a stopping one can. After the restart
 // the handler runs once for each delivery the bound has left.
+//
+//nolint:paralleltest // it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
 func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
-	// Not parallel: it stops and restarts its consumers mid-test and counts the handler's runs, work a broker may repeat, exactly at consumerSpec's 200 ms acknowledgement window; the margin such a count rests on (docs/testing.md, "A test asserts no count of work a broker may repeat") closes under the load of tests beside it.
 	for _, row := range []struct {
 		name string
 		// taken is how many deliveries a client takes after the stop and never handles.

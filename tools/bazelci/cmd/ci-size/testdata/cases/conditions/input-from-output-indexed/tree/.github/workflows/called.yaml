@@ -1,0 +1,12 @@
+on:
+  workflow_call:
+    inputs:
+      x:
+        type: string
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: gated
+        if: inputs['x'] == 'true'
+        run: echo gated

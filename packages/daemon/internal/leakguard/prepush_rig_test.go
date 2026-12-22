@@ -363,9 +363,13 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 // push runs p from repo and reads back what it did. Its environment is the rig's (environment).
 // Once it ends, no process that carries its mark may be left (leftOf), by ten seconds after its
 // end or by the kit's bound after the step's first line, whichever comes first, and git worktree
-// list in repo must name no worktree but repo's own and those p allows. The step's first line, where
-// it prints one, must name the kit's bound. A process of it that is still there when the test ends
-// is killed then (killMarked).
+// list in repo must name no worktree but repo's own and those p allows. A push started in a session
+// of its own (p.setsid) is read at the step's end instead: it must name, in
+// PREPUSH_HARNESS_HOOK_STATUS, the file gitKit's hook writes its status to once the step has
+// exited, and once that file is there no process of the push outside its own session may be alive,
+// at once; its output and every process it started are then waited for under testwait.Remaining.
+// The step's first line, where it prints one, must name the kit's bound. A process of it that is
+// still there when the test ends is killed then (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -400,19 +404,38 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		}
 		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// A push started in a session of its own (p.setsid) is one a case signals: git dies of the
+	// signal at once, and the hook it ran goes on to its cleanup. The step's stop exits only once
+	// kill_session's last pass finds no live process of the work's session, and gitKit's hook writes
+	// its status (status) only once the step has exited. So the file's being there is the moment at
+	// which no process of the push outside its own session may be alive, which is read at once: a
+	// later reading would pass a step that never ended the work's session, whose every process ends
+	// by itself sooner or later. The wait for that file gives up at one moment taken now (end,
+	// testwait.Remaining), naming the processes the push started. After it come the hook's own
+	// session's end and the push's: for `git push` the hook holds the push's output, and for
+	// `jj git push`, whose git has pipes of its own, it outlives the output. Both run to end as
+	// well, where a push whose output is still open fails the case naming its processes, and a
+	// process still there after it is named. There is no WaitDelay, whose timer starts only at git's
+	// exit, and the context outlives end by a second, so that the timer (expired), not the context's
+	// kill of the group, ends a push still open then, and its processes are listed alive.
+	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
+	var end time.Time
+	var expired <-chan time.Time
+	var status string
+	if p.setsid {
+		// gitKit's hook writes no status where the variable is empty, as where it is not there.
+		if status, _ = prepushLookup(env, prepushHarnessHookStatus); status == "" {
+			t.Fatalf("%s: a push in a session of its own names no file in %s, whose being there is the step's end its leak check is read at", strings.Join(p.args, " "), prepushHarnessHookStatus)
+		}
+		end = time.Now().Add(testwait.Remaining(t))
+		expired = time.After(time.Until(end))
+		span, attr, waitDelay = time.Until(end)+time.Second, &syscall.SysProcAttr{Setsid: true}, 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Dir, command.Env = repo, env
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Dir, command.Env, command.SysProcAttr, command.WaitDelay = repo, env, attr, waitDelay
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	if p.setsid {
-		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes.
-		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = time.Minute
-	}
 	started := time.Now()
 	var output prepushOutput
 	command.Stdout, command.Stderr = output.streams()
@@ -425,10 +448,48 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		running := &prepushRunning{pid: command.Process.Pid, dir: res.dir, standIn: standIn, output: &output, done: done}
 		acted.Go(func() { p.during(t, running) })
 	}
-	err := command.Wait()
+	// actedOut ends each wait of the case's and waits for what it does, before the push's reading
+	// goes on or the case fails.
+	actedOut := func() {
+		close(done)
+		acted.Wait()
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- command.Wait() }()
+	if p.setsid {
+		for {
+			if _, err := os.Stat(status); err == nil {
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				actedOut()
+				t.Fatal(err)
+			}
+			select {
+			case <-expired:
+				actedOut()
+				t.Fatalf("%s: the hook wrote no exit status before its testwait bound expired; the processes the push started:\n%s",
+					strings.Join(p.args, " "), strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		session := strconv.Itoa(command.Process.Pid)
+		outside := func(process prepushProcess) bool { return process.stat[3] != session }
+		if left := leftWhere(t, res.dir, time.Now(), outside); len(left) > 0 {
+			actedOut()
+			t.Fatalf("%s: processes the push started outside its own session are alive once the step has ended (the hook wrote its status):\n%s",
+				strings.Join(p.args, " "), strings.Join(left, "\n"))
+		}
+	}
+	var err error
+	select {
+	case err = <-waited:
+	case <-expired:
+		actedOut()
+		t.Fatalf("%s: the push's output did not close before its testwait bound expired; the processes the push started:\n%s",
+			strings.Join(p.args, " "), strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+	}
 	res.ended = time.Now()
-	close(done)
-	acted.Wait()
+	actedOut()
 	res.took = res.ended.Sub(started)
 	res.out, res.stdout = output.merged.String(), output.stdout.String()
 	var exited *exec.ExitError
@@ -454,6 +515,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		if bound := res.started.Add(time.Duration(kit.bound.bound) * time.Second); bound.Before(deadline) {
 			deadline = bound
 		}
+	}
+	if p.setsid {
+		deadline = end
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))

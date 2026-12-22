@@ -31,7 +31,6 @@ var (
 	outboxKeys          = record.OutboxKeys
 	rowsText            = record.RowsText
 	putRoot             = record.PutRoot
-	architectToken      = record.ArchitectToken
 	claimRow            = record.ClaimRow
 	claimHeldBy         = record.ClaimHeldBy
 	podWaitStart        = record.PodWaitStart

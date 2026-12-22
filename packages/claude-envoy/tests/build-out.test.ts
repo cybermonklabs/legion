@@ -3,13 +3,16 @@ import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const buildScript = join(packageRoot, "scripts", "build.ts")
+// bin/dispatch runs `exec bun` under a HOME of the row's own, where a version manager's shim of
+// bun exits 1, so the running bun's directory goes first on its PATH.
+const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
 
 /** Runs scripts/build.ts on the Bun running this test (the pinned one), from outside the repo. */
 async function build(...args: string[]): Promise<{ exitCode: number; stderr: string }> {
@@ -64,7 +67,7 @@ test("--out keeps bin/dispatch executable, and it runs the built CLI", async () 
   expect((await stat(shim)).mode & 0o111).toBe(0o111)
   const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
     cwd: scratch,
-    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
+    env: { PATH: bunFirstPath, HOME: scratch, ...NO_TRANSPILER_CACHE },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -76,7 +79,7 @@ test("--out keeps bin/dispatch executable, and it runs the built CLI", async () 
 test("bin/dispatch started by a relative path from the plugin's directory runs under an exported CDPATH", async () => {
   const run = Bun.spawn(["sh", "-c", 'cd "$1" && bin/dispatch --help', "sh", copy], {
     cwd: scratch,
-    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, CDPATH: "." },
+    env: { PATH: bunFirstPath, HOME: scratch, CDPATH: "." },
     stdout: "pipe",
     stderr: "pipe",
   })

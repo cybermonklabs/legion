@@ -48,10 +48,12 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
-	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
+	// Atomic coverage keeps each block's visit count exact. With cgo off, no host C compiler or
+	// linker runs, so the build opens no C header or start file that the target does not declare.
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build counted docs tests: %v\n%s", err, out)
 	}
@@ -138,8 +140,9 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 }
 
 // TestBlockPathCountedChild prepares the same fixture with and without the measured call.
+//
+//nolint:paralleltest // measures process-wide allocations with runtime.ReadMemStats.
 func TestBlockPathCountedChild(t *testing.T) {
-	// Not parallel: measures process-wide allocations with runtime.ReadMemStats.
 	arg := os.Getenv(blockPathProbeEnv)
 	if arg == "" {
 		t.Skip("the child process that counts BlockPath visits")

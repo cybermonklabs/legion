@@ -7,7 +7,9 @@
 // event that only other sessions' topics received, and no event that the session's topic
 // received before the window. Where the window holds far fewer of a person's events, the planner
 // can read them all through events_person_words_with_declines and keep the session's, which costs
-// fewer buffers there and is still bounded by the window (query).
+// fewer buffers there and is still bounded by the window (query). An after read (Changes) answers
+// what changed in that list since an earlier read's position, rendering the items the events after
+// it name as List renders them.
 package sessionanswers
 
 import (
@@ -42,17 +44,25 @@ const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is tr
 // event: its type, the id its payload names, and the resolution an ask.resolved carries.
 const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'resolution' as resolution`
 
-// destinationPredicate holds that arm to the events of query's S1: a person's events of the types
-// that carry a person's words to a session, created since the parameter since, whose
-// published_destinations hold the session's topic, the parameter topic. query and cutQuery name
-// them $2 and $3. cutPublicationQuery, which takes no session, names them $1 and $2.
+// personWords is the SQL predicate, on the event e, of a person's event of a type that carries a
+// person's words to a session (model.PersonWordsEventTypesSQL).
+const personWords = `e.actor->>'kind' = 'user'
+		  and e.type in ` + model.PersonWordsEventTypesSQL
+
+// destinationTest is the SQL predicate, on e, of query's S1: personWords, created since the
+// parameter since, whose published_destinations hold the session's topic, the parameter topic.
+func destinationTest(since, topic string) string {
+	return personWords + `
+		  and e.created_at >= ` + since + `
+		  and e.published_destinations @> array[` + topic + `::text]`
+}
+
+// destinationPredicate holds that arm to the events of query's S1 (destinationTest). query and
+// cutQuery name since and topic $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, topic string) string {
 	return `
 		from events e
-		where e.actor->>'kind' = 'user'
-		  and e.type in ` + model.PersonWordsEventTypesSQL + `
-		  and e.created_at >= ` + since + `
-		  and e.published_destinations @> array[` + topic + `::text]`
+		where ` + destinationTest(since, topic)
 }
 
 // query reads, in one statement, every item a person wrote that Dispatch delivered to the session
@@ -153,7 +163,7 @@ func currentQuery(commandOutcomes bool) string {
 	return `
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
-	), ` + itemSources(presentAnswerEvents, commandOutcomes) + itemRows + itemOrder
+	), ` + itemSources(presentAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
 }
 
 // cutPublicationQuery reads whether the items at the cut $3 are unknown: whether an event of the
@@ -192,7 +202,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes) + itemRows + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows + itemOrder
 }
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
@@ -209,21 +219,22 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 		where e.type = 'ask.answered'`
 
 // itemSources lists the items of each source of query and cutQuery, answerEvents being the from
-// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents).
+// item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents), and each
+// delivery arm narrowed by filter (sourceFilter).
 // Only readers that can mark commands include failed receipts.
-func itemSources(answerEvents string, commandOutcomes bool) string {
+func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
 		failedReceipts = `select distinct e.payload->>'message_id' as id
 		from events e
 		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
 		  and e.created_at >= $2 - interval '1 hour'
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
+		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'` + filter.failedReceipts
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
 		from comment_deliveries cd
-		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'
+		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'` + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
@@ -255,10 +266,19 @@ func itemSources(answerEvents string, commandOutcomes bool) string {
 		select md.message_id::text
 		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= $2 - interval '1 hour'
+		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
+}
+
+// sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
+// clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
+// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
+// narrows nothing, which every statement of List takes; an after read narrows each to the items it
+// touched (touchedFilter).
+type sourceFilter struct {
+	mentions, deliveries, failedReceipts string
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
@@ -416,6 +436,13 @@ const itemOrder = ` order by at desc, id desc`
 // the outbox's settlement does not confirm its publication by the cut (cutPublicationQuery). No
 // items are returned.
 var ErrPublicationAtCutUnknown = errors.New("session answers publication at the cut is unknown")
+
+// Window is the window a full read of a session's answers reads when it names no start (api's
+// sessionAnswersWindow). An after read re-reads the publications it may have missed
+// (touchedQuery's destination arm) from no further back than Window before its cursor's event:
+// an event the outbox has not settled for longer reads as one the session's default list no
+// longer holds.
+const Window = 72 * time.Hour
 
 // List lists what people wrote that Dispatch delivered to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
