@@ -153,29 +153,20 @@ theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentI
     rw [S6Judge.restartOut_awaitChildren_eq]
     let B : Stepping := { s, effects := [], «at» := at_ }
     let T := s.tasks.getD ti default
-    let Q := forgetRunningAgent B T.id
+    let Q : Stepping := { B with s.runningAgents := (forgetRunningAgent B T.id).s.runningAgents }
+    change AgentInv (awaitChildren (forgetRunningAgent B T.id)
+      ti T false default (S6Judge.childrenNotice s ti reason) reason).s
+    rw [show forgetRunningAgent B T.id = Q from forgetRunningAgent_spec B T.id]
     let Y := (awaitChildren Q ti T false default (S6Judge.childrenNotice s ti reason) reason).s
     change AgentInv Y
-    obtain ⟨hT, hK⟩ := StartAgentRelease.awaitChildren_fields Q ti T false default (S6Judge.childrenNotice s ti reason) reason
-    obtain ⟨ra, hQ⟩ := forgetRunningAgent_eq B T.id
-    have ht : Y.tasks = s.tasks.set ti { T with state := TaskAwaitingChildren } := hT.trans (by
-      show Q.s.tasks.set ti _ = s.tasks.set ti _
-      rw [show Q = _ from hQ])
-    have hk : Y.runningAgentsKnown = s.runningAgentsKnown := hK.known.trans (by
-      show Q.s.runningAgentsKnown = _
-      rw [show Q = _ from hQ])
-    have ha : Y.ownArchitect = s.ownArchitect := hK.arch.trans (by
-      show Q.s.ownArchitect = _
-      rw [show Q = _ from hQ])
-    have ho : Y.owed = s.owed := hK.owed.trans (by
-      show Q.s.owed = _
-      rw [show Q = _ from hQ])
+    obtain ⟨ht, hK⟩ := StartAgentRelease.awaitChildren_fields Q ti T false default (S6Judge.childrenNotice s ti reason) reason
     have hr : Y.runningAgents = forgotten s.runningAgents T.id :=
       hK.agents.trans (forget_runningAgents B T.id h.1.1)
     let X := { Y with runningAgents := s.runningAgents }
-    have hX : AgentInv X := calm_keeps (StartAgentMove.calm_set ht rfl hk ha rfl
-      (fun o hmem => by rw [ho] at hmem; exact hmem)
-      (fun _ hl _ => absurd hl.1 awaitingChildren_ne_running)) h
+    have hX : AgentInv X := calm_keeps
+      (StartAgentMove.calm_set (X := s) (Y := X) ht rfl hK.known hK.arch rfl
+        (fun o hmem => by rw [hK.owed] at hmem; exact hmem)
+        (fun _ hl _ => absurd hl.1 awaitingChildren_ne_running)) h
     have hne : ∀ u ∈ Y.tasks, LiveTask Y u → Reserves Y u → u.id ≠ T.id := by
       intro u hu hlu hru he
       by_cases hi : ti < s.tasks.length
