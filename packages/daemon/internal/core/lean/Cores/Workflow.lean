@@ -197,6 +197,10 @@ import Cores.Workflow.Faults.S6RetryStartsHeld
 import Cores.Workflow.Faults.S6FreshDropped
 import Cores.Workflow.Faults.S6LostWorkerSilent
 import Cores.Workflow.Faults.S6CountedTwice
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

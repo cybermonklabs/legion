@@ -345,6 +345,7 @@ go_test(
         "look_task_retire_test.go",
         "main_test.go",
         "memory_guard_test.go",
+        "merge_at_closed_pull_test.go",
         "merge_close_test.go",
         "merge_closes_other_tasks_test.go",
         "merge_forward_agree_test.go",
