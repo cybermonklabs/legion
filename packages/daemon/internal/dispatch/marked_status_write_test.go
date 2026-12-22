@@ -9,6 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // markedWriteID is the UUID of the marked status writes below.
@@ -50,7 +53,7 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 		_, _ = io.WriteString(w, `{"key":"ACME-1","status":"todo","last_seq":13}`)
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	read := Issue{Key: "ACME-1", Status: "testing", LastSeq: 12}
 
 	written, err := client.SetStatusMarked(context.Background(), read, "todo", markedWriteID, 2)
@@ -69,7 +72,7 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 	if _, err := client.SetStatusMarked(context.Background(), read, "todo", markedWriteID, 2); err != nil {
 		t.Fatalf("the same marked write again: %v", err)
 	}
-	if sent := <-made; sent != want {
+	if sent := testwait.Receive(t, "the repeated marked write's request", made); sent != want {
 		t.Fatalf("the same marked write sent again %+v, want %+v: one request goes under one key and one body", sent, want)
 	}
 	for _, tc := range []struct {
@@ -85,7 +88,7 @@ func TestTheMarkedStatusWriteSendsItsUUIDKeyedOnItsReadSequence(t *testing.T) {
 		if _, err := client.SetStatusMarked(context.Background(), read, "todo", markedWriteID, tc.round); err != nil {
 			t.Fatalf("the marked write %s: %v", tc.name, err)
 		}
-		if sent := <-made; sent.key != tc.key || !strings.Contains(sent.body, `"write_id":"`+markedWriteID+`"`) {
+		if sent := testwait.Receive(t, "the marked write's request "+tc.name, made); sent.key != tc.key || !strings.Contains(sent.body, `"write_id":"`+markedWriteID+`"`) {
 			t.Errorf("the marked write %s went under %q with %s, want the key %q and the same write_id", tc.name, sent.key, sent.body, tc.key)
 		}
 	}
@@ -123,7 +126,7 @@ func TestTheRoutersAnswerToTheMarkedStatusWriteIsNoRoute(t *testing.T) {
 				_, _ = io.WriteString(w, answer.body)
 			}))
 			defer server.Close()
-			client := New(server.URL, BearerTransport(dispatchToken, nil))
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 
 			_, err := client.SetStatusMarked(context.Background(), Issue{Key: "ACME-1", Status: "testing", LastSeq: 12}, "todo", markedWriteID, 0)
 			if err == nil {

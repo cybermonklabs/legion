@@ -589,15 +589,15 @@ func TestAGatewayClassRowRetriesAtItsOwnPaceUntilItLandsOrTheSandboxIsGone(t *te
 		rig.runner.marks = markRuntime(t, api, rig.st, rig.logger())
 		rig.queue(t, record.GatewayClass{Issue: key})
 		failing.blocks.Store(1)
-		started := time.Now()
-		rig.drain(t)
-		took := time.Since(started)
+		drained := make(chan error, 1)
+		go func() { drained <- rig.runner.RunOnce(context.Background()) }()
+		if err := testwait.ReceiveWithin(t, gatewayClassFinishTry+gatewayClassFinishPause+3*time.Second, "the end of the run whose first finish blocked",
+			fmt.Sprintf("the run does not end its blocked try at %s and commit the next one", gatewayClassFinishTry), drained); err != nil {
+			t.Fatal(err)
+		}
 		rows := gatewayRows(t, rig.pool)
 		if len(rows) != 1 || rows[0].target != (record.GatewayClass{Issue: key, SandboxUID: "uid-8"}) || rows[0].leased {
 			t.Fatalf("the run whose first finish blocked left %+v, want its pinned follow-up naming uid-8, unleased", rows)
-		}
-		if took > gatewayClassFinishTry+gatewayClassFinishPause+3*time.Second {
-			t.Fatalf("the run whose first finish blocked took %s, want its blocked try ended at %s and the next one committed", took, gatewayClassFinishTry)
 		}
 	})
 

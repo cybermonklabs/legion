@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestAnswerTimeBound gives the answer a short time bound and a stand-in slower than it: the engine's
@@ -287,7 +288,7 @@ func (r *rig) storeKey(provider, key string) {
 		t.Fatal(err)
 	}
 	p := r.engine.process(r.request(), t.TempDir())
-	command := exec.Command(r.omp, "auth", "import", "-")
+	command := exec.CommandContext(testwait.Context(t), r.omp, "auth", "import", "-")
 	command.Env, command.Dir, command.Stdin = p.env, p.dir, bytes.NewReader(credentials)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("omp auth import: %v: %s", err, output)

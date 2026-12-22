@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `decodeFrame(headers, body)` takes the received message's body beside its headers, and refuses a
+  body on a withheld gap (`forbidden_body`): each caller passes the message's data.
+  `roleCatchupSubject` builds `envoy.roles.v1.catchup.session.<sid>.<ctx>`
+  (`ENVOY_ROLE_SERVICE_PREFIX`), the role service's request subject, in place of
+  `envoy.catchup.v1.role.session.<sid>.<ctx>`, and `ENVOY_ROLE_CATCHUP_VERB` is removed.
+time: 2026-12-20T04:30:00Z
+custom:
+    Issue: INFRA-8631

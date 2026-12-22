@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // bigPromptBytes is the size of the role prompt the tests here launch: well over the 131072 bytes
@@ -61,7 +62,7 @@ func bigRolePrompt(t *testing.T) (path, text string) {
 func execAsThePane(t *testing.T, words string) []string {
 	t.Helper()
 	recorded := filepath.Join(t.TempDir(), "argv")
-	cmd := exec.Command(shell, "-c", words)
+	cmd := exec.CommandContext(testwait.Context(t), shell, "-c", words)
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "STUB_ARGV=" + recorded}
 	var stderr strings.Builder

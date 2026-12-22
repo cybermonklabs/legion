@@ -70,5 +70,5 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	release()
 	testwait.Eventually(t, "the second hold released by the same position", func() bool { return !admission.Held() })
 	cancel()
-	<-done
+	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 }

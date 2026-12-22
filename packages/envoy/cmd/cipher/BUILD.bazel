@@ -275,8 +275,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
+# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec and
+# chain tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
 # and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
 # renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
@@ -378,7 +378,7 @@ go_test(
         "out_printed_test.go",
         "pending_join_linux_test.go",
         "pending_join_test.go",
-        "pending_note_unix_test.go",
+        "pending_sessions_linux_test.go",
         "pod_broker_test.go",
         "pod_concurrent_e2e_test.go",
         "pod_enroll_test.go",

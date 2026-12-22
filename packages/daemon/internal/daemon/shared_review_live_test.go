@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const sharedReviewLiveIssue = "REVIEW-1"
@@ -323,7 +324,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	address := makerStream.Addr()
 	endMaker()
 	endListener()
-	<-makerStreamEnded
+	testwait.Receive(t, "the maker's stream to end", makerStreamEnded)
 	resuming, endResumer := context.WithCancel(l.ctx)
 	defer endResumer()
 	resumerStream, _ := l.listen(resuming, cfg, log, address)

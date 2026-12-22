@@ -16,10 +16,10 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
  * thousand cards in a few seconds, and without the hold every reference of every card would read
  * its target as it is drawn, though the reader has scrolled to none of them.
  *
- * One `IntersectionObserver` watches each top-level card of the list (`li[data-turn]`) as it is
+ * One `IntersectionObserver` watches each top-level card of the list as it is
  * drawn, which the list's own change of children says (a `MutationObserver` of the list, as
- * `use-follow-latest.ts` watches its newest card), with a margin of two screens above and below
- * the screen (`NEAR_MARGIN`). A card that comes inside it is near for good: it is watched no more,
+ * `use-follow-latest.ts` watches its newest card). Inbox panes observe their own scrollport,
+ * since its clip would cut off a margin around the window. A card that comes near is watched no more,
  * and its references read their targets, before a scroll brings it on screen. The list's first
  * cards (`FIRST_CARDS`) are never held, so a short conversation holds nothing, and neither does a
  * page whose browser reports no intersections (`IntersectionObserver` not defined).
@@ -29,14 +29,14 @@ import { ReferenceReadsHeld } from "../refs/reference-reads-held";
  *  references read their targets as they are drawn. */
 export const FIRST_CARDS = 20;
 
-/** How far above and below the screen a card counts as near: two screens each way. */
+/** Keep the Conversation's viewport margin for lists that do not supply a scrollport. */
 const NEAR_MARGIN = "200% 0px";
 
 /** The cards of one list that have come near the screen (`useNearCards`). */
 export interface NearCards {
   /** Whether any card can be held: the browser reports intersections. */
   readonly watches: boolean;
-  /** Whether the card whose `data-turn` is `id` has come near the screen, or was kept near. */
+  /** Whether card `id` has come near the screen, or was kept near. */
   near(id: string): boolean;
   /** Counts the card `id` near for good, as one of the list's first cards. */
   keep(id: string): void;
@@ -48,7 +48,7 @@ export interface NearCards {
 interface NearCardsStore extends NearCards {
   /** Watches the cards of `list`, those drawn now and each drawn later, until the function it
    *  answers is called. */
-  watch(list: HTMLElement): () => void;
+  watch(list: HTMLElement, idAttribute: string, root: HTMLElement | null): () => void;
 }
 
 function nearCardsStore(): NearCardsStore {
@@ -65,37 +65,58 @@ function nearCardsStore(): NearCardsStore {
     near: (id) => near.has(id),
     keep: comeNear,
     subscribe: listeners.subscribe,
-    watch: (list) => {
+    watch: (list, idAttribute, root) => {
       if (!watches) return () => {};
-      const screen = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            screen.unobserve(entry.target);
-            const id = entry.target.getAttribute("data-turn");
-            if (id !== null) comeNear(id);
-          }
-        },
-        { rootMargin: NEAR_MARGIN }
-      );
+      let screen: IntersectionObserver | undefined;
+      let rootMargin: string | undefined;
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
-        const id = card.getAttribute("data-turn");
-        if (id !== null && !near.has(id)) screen.observe(card);
+        const id = card.getAttribute(idAttribute);
+        if (id !== null && !near.has(id)) screen?.observe(card);
       };
-      for (const card of list.children) observe(card);
+      const watchSize = () => {
+        // Percent root margins are relative to width, even on the vertical edges.
+        const margin = root === null ? NEAR_MARGIN : `${2 * root.clientHeight}px 0px`;
+        if (margin === rootMargin) return;
+        rootMargin = margin;
+        screen?.disconnect();
+        const observer = new IntersectionObserver(
+          (entries) => {
+            if (observer !== screen) return;
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              observer.unobserve(entry.target);
+              const id = entry.target.getAttribute(idAttribute);
+              if (id !== null) comeNear(id);
+            }
+          },
+          root === null ? { rootMargin } : { root, rootMargin }
+        );
+        screen = observer;
+        for (const card of list.children) observe(card);
+      };
+      watchSize();
+      const resize =
+        root !== null && typeof ResizeObserver === "function"
+          ? new ResizeObserver(() => {
+              if (screen !== undefined) watchSize();
+            })
+          : undefined;
+      if (root !== null) resize?.observe(root);
       const drawn = new MutationObserver((records) => {
         for (const record of records) {
           record.addedNodes.forEach(observe);
           record.removedNodes.forEach((card) => {
-            if (card instanceof Element) screen.unobserve(card);
+            if (card instanceof Element) screen?.unobserve(card);
           });
         }
       });
       drawn.observe(list, { childList: true });
       return () => {
         drawn.disconnect();
-        screen.disconnect();
+        resize?.disconnect();
+        screen?.disconnect();
+        screen = undefined;
       };
     },
   };
@@ -104,9 +125,18 @@ function nearCardsStore(): NearCardsStore {
 /** The near cards of `list`, the Conversation's list of turns, watched for as long as it is
  *  mounted; one store for the tab's life, so a card that came near stays near while the list is
  *  drawn again. */
-export function useNearCards(list: HTMLElement | null): NearCards {
+export function useNearCards(
+  list: HTMLElement | null,
+  idAttribute = "data-turn",
+  scrollRootSelector?: string
+): NearCards {
   const [cards] = useState(nearCardsStore);
-  useEffect(() => (list === null ? undefined : cards.watch(list)), [cards, list]);
+  useEffect(() => {
+    if (list === null) return;
+    const root =
+      scrollRootSelector === undefined ? null : list.closest<HTMLElement>(scrollRootSelector);
+    return cards.watch(list, idAttribute, root);
+  }, [cards, idAttribute, list, scrollRootSelector]);
   return cards;
 }
 
@@ -120,15 +150,15 @@ export function useNearCards(list: HTMLElement | null): NearCards {
 export function HeldUntilNear({
   cards,
   children,
-  first,
+  first = false,
   id,
 }: {
   cards: NearCards;
   /** The card, as the list drew it. */
   children: ReactNode;
-  /** Whether the card is one of the list's first (`FIRST_CARDS`), which never holds. */
-  first: boolean;
-  /** The card's `data-turn`. */
+  /** Whether the card should read even before it comes near (the Conversation's first cards). */
+  first?: boolean;
+  /** The id the list's card names. */
   id: string;
 }): ReactNode {
   const subscribe = useCallback(

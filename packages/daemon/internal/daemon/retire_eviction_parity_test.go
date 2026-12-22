@@ -11,14 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// openClaimsStore opens a claims store of the test's own over pool.
+// openClaimsStore opens a claims store of the test's own over pool, its pool naming the project
+// whose barrier its tree lifecycle takes (testpg.OpenStore), as the daemon's store does.
 func openClaimsStore(t *testing.T, pool *store.Pool) *store.Store {
 	t.Helper()
-	st, err := store.Open(context.Background(), pool.Config().ConnString())
+	st, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +105,7 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 	if err := machine.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
 		t.Fatalf("keep=%t: stop the implementer: %v", keep, err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateRetired || c.Pending == nil || c.Pending.Task != stopped {
 		t.Fatalf("keep=%t: after the stop the implementer is %s holding %+v, want retired holding the phase's task", keep, c.State, c.Pending)
 	}
@@ -144,7 +147,7 @@ func retiredTaskOutcome(t *testing.T, keep bool) (*supervise.Delivery, []fake.Pr
 			t.Fatalf("keep=%t: handle %T: %v", keep, ev, err)
 		}
 	}
-	retried.Wait()
+	testwait.Returns(t, "the retried implementer's machine's decisions in flight to end", retried.Wait)
 	return held.Pending, conn.Prompts()
 }
 
