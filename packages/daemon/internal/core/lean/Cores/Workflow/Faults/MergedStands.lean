@@ -206,7 +206,7 @@ site 5 the copy records the pull request and changes nothing more at the passed 
 of which a plant fails (`site5_facts`): its own pull request open at the passed head, synchronized to another head and
 told, merged into another issue's branch at the passed head, merged to main at the passed head, and, with a reviewer's
 last step, synchronized to another head and told. Both plants are the copy where `b` still runs its step, which the
-event moves into its retro hold (two notices and the end of its step), and `stepOld` holds `b` on main. -/
+event moves into a native terminal child wait; `stepOld` holds `b` on main. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
@@ -222,8 +222,8 @@ theorem controls :
     step (passedReviewLast openElsewhere) (prEvent openElsewhere true) =
       (PullRequestRules.recorded (passedReviewLast openElsewhere) (prEvent openElsewhere true).pullRequest, []) ∧
     (step (runningBefore openAtHead) (prEvent openAtHead false)).2.map (·.kind) =
-      [EffectNotice, EffectNotice, EffectEndStep] ∧
-    ((step (runningBefore openAtHead) (prEvent openAtHead false)).1.tasks.map (·.state)) = [TaskHeldForChildren] ∧
+      [EffectNotice, EffectAwaitChildren, EffectNotice, EffectEndStep] ∧
+    ((step (runningBefore openAtHead) (prEvent openAtHead false)).1.tasks.map (·.state)) = [TaskAwaitingChildren] ∧
     stepOld (runningBefore openAtHead) (prEvent openAtHead false) =
       step (runningBefore openAtHead) (prEvent openAtHead false) ∧
     stepNoGuard (runningBefore openAtHead) (prEvent openAtHead false) =
@@ -268,17 +268,17 @@ theorem site5_facts :
     onMain ((passedReviewLast openElsewhere).tasks.getD 0 default) = false ∧
     onMain ((passedBefore mergedToMainPr).tasks.getD 0 default) = true ∧
     (stepOld (passedBefore openAtHead) (prEvent openAtHead false)).2.map (·.kind) =
-      [EffectNotice, EffectNotice, EffectEndStep] ∧
-    ((stepOld (passedBefore openAtHead) (prEvent openAtHead false)).1.tasks.map (·.state)) = [TaskHeldForChildren] ∧
+      [EffectNotice, EffectAwaitChildren, EffectNotice, EffectEndStep] ∧
+    ((stepOld (passedBefore openAtHead) (prEvent openAtHead false)).1.tasks.map (·.state)) = [TaskAwaitingChildren] ∧
     (stepOld (passedBefore openElsewhere) (prEvent openElsewhere true)).2.map (fun f => (f.kind, f.notice.kind)) =
       [(EffectNotice, NoticePullRequestMissing)] ∧
     (stepOld (passedReviewLast openElsewhere) (prEvent openElsewhere true)).2.map (fun f => (f.kind, f.notice.kind)) =
       [(EffectNotice, NoticePullRequestMissing)] ∧
     (stepOld (passedBefore mergedIntoIssue) (prEvent mergedIntoIssue false)).2.any (·.kind == EffectEndStep) = true ∧
     ((stepOld (passedBefore mergedIntoIssue) (prEvent mergedIntoIssue false)).1.tasks.map (·.state)) =
-      [TaskHeldForChildren] ∧
-    ((stepNoGuard (passedBefore mergedToMainPr) (prEvent mergedToMainPr false)).1.tasks.map (·.state)) =
-      [TaskHeldForChildren] := by
+      [TaskAwaitingChildren] ∧
+    (stepNoGuard (passedBefore mergedToMainPr) (prEvent mergedToMainPr false)).2.any
+      (fun f => f.kind == EffectOweTask && f.owe.task == "b" && f.owe.place == 2) = true := by
   decide +kernel
 
 /-- A plant whose site 5 facts hold holds no passed task there. -/

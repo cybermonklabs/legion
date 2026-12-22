@@ -421,8 +421,7 @@ where
 attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate (releaseVerifying st))
-    none)))
+  let st := returnLacking (joinCarried (endOverRuns (settleAttestationsGate gate (releaseVerifying st)) none))
   (st.s, st.effects)
 
 /-- `signOff` (`Step.lean`) over the gate `gate`. -/

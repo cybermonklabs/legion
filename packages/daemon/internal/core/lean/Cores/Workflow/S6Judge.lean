@@ -205,9 +205,6 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
   rename_i h1
   split at h
   · exact absurd h (by simp)
-  rename_i h2
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -221,18 +218,8 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
     subst hst
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
+    obtain ⟨-, ⟨⟨hon, hrole'⟩, hrun'⟩⟩ := h1
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hf
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
     exact ⟨index_of_onLine hon, hon, hrun', by simpa using hw, hrole', rfl, hf.1, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · repeat' (split at h)
     all_goals exact absurd h (by simp)
@@ -245,8 +232,6 @@ theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {los
       o.task = (s.tasks.getD (retryScope s r) default).id := by
   unfold retryJudge at h
   dsimp only at h
-  split at h
-  · simp at h
   split at h
   · simp at h
   split at h
@@ -293,9 +278,6 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
   rename_i h1
   split at h
   · exact absurd h (by simp)
-  rename_i h2
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -311,17 +293,7 @@ theorem retryJudge_enter {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {f
     subst hti
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
+    obtain ⟨-, ⟨⟨hon, hrole'⟩, hrun'⟩⟩ := h1
     exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hfr.symm, hre.symm, rfl⟩
   · repeat' (split at h)
     all_goals exact absurd h (by simp)
@@ -349,9 +321,6 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
   rename_i h1
   split at h
   · exact absurd h (by simp)
-  rename_i h2
-  split at h
-  · exact absurd h (by simp)
   split at h
   · exact absurd h (by simp)
   split at h
@@ -366,17 +335,7 @@ theorem retryJudge_awaitChildren {s : State} {at_ : Core.Time} {r : Retry} {ti :
     subst hti
     simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at h1
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at h1
-    obtain ⟨-, ⟨⟨hon, hrole⟩, hrun⟩⟩ := h1
-    have hrun' : (s.tasks.getD (retryScope s r) default).state = TaskRunning := by
-      rcases hrun with hrun | hrun
-      · exact hrun
-      · exact absurd (by simpa using hrun) h2
-    have hrole' : (stepAt (s.tasks.getD (retryScope s r) default)
-        (s.tasks.getD (retryScope s r) default).«at»).1.role = r.role := by
-      have hne : (TaskRunning == TaskHeldForChildren) = false := by decide
-      unfold retryRole at hrole
-      simp only [hrun', hne, Bool.false_eq_true, ↓reduceIte] at hrole
-      exact hrole
+    obtain ⟨-, ⟨⟨hon, hrole'⟩, hrun'⟩⟩ := h1
     exact ⟨index_of_onLine hon, hon, hrun', by simpa using hfree, hrole', hch, hre.symm, rfl⟩
   · repeat' (split at h)
     all_goals exact absurd h (by simp)
