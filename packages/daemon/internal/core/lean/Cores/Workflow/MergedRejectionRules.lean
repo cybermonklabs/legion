@@ -30,9 +30,11 @@ def RejectionRule (rej : Stepping → Task → Row → Bool × Stepping) : Prop 
   ∀ st t row, (rej st t row).1 = true →
     onMain t = false ∧ (implements t = true ∨ ¬ AllOnMain st.s (attestedInputs st.s t t.«at»))
 
-/-- Where `rejectionTell` names a case, a told record of its kind stands after the tell. -/
-def TellRule (tell : Stepping → Task → Row → Nat → Stepping) : Prop :=
-  ∀ st t row other k, rejectionTell st.s t row other = some k → ∃ m ∈ (tell st t row other).s.told, m.kind = k.1
+/-- A rejection records its tell, unless its completion would ask the reviewer to clarify (`core/workflow/review.go:834–850`). -/
+def TellRule (tell : Stepping → Task → Row → Nat → String → Stepping) : Prop :=
+  ∀ st t row other by_ k, rejectionTell st.s t row other = some k →
+    (k.1 = ToldFailureClarification → by_ ≠ byCompletion) →
+    ∃ m ∈ (tell st t row other by_).s.told, m.kind = k.1
 
 theorem onMain_of_all {s : State} {ids failed : List String} (hall : AllOnMain s ids)
     (hsub : ∀ x ∈ failed, x ∈ ids) (hne : failed ≠ []) : onMainFailure s failed = true :=
@@ -124,10 +126,77 @@ theorem tellReviewerOnce_told (st : Stepping) (t : Task) (row : Row) (other : Na
     · exact ⟨_, mem_putTold_self _ _, rfl⟩
 
 theorem tellRejection_rule : TellRule tellRejection := by
-  intro st t row other k hk
+  rintro st t row other by_ ⟨kind, failed⟩ hk hby
   unfold tellRejection
   rw [hk]
-  exact tellReviewerOnce_told _ _ _ _ _ _
+  split
+  · rename_i hc
+    have he : kind = ToldFailureClarification := beq_iff_eq.mp hc
+    rw [if_pos (bne_iff_ne.mpr (hby he))]
+    unfold tellClarification
+    dsimp only [Id.run, pure, bind]
+    split
+    · rename_i told
+      exact ⟨_, List.contains_iff_mem.mp told, he.symm⟩
+    · split
+      · rw [told_emit]
+        exact ⟨_, mem_putTold_self _ _, he.symm⟩
+      · exact ⟨_, mem_putTold_self _ _, he.symm⟩
+  · exact tellReviewerOnce_told _ _ _ _ _ _
+
+def OnMainOutsideStays
+    (settle : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
+  ∀ st ti row by_ «at» c n w, by_ ≠ byCompletion →
+    (reviewRound st.s (st.s.tasks.getD ti default) row «at»).outcome = .roundRejected →
+    onMain (st.s.tasks.getD ti default) = true → (settle st ti row by_ «at» c n w).s.tasks = st.s.tasks
+
+theorem settleRound_onMain_outside_stays :
+    OnMainOutsideStays (fun st ti row by_ «at» c n w => settleRound st ti row by_ «at» c n w) := by
+  intro st ti row by_ at_ c n w hby hr hm
+  rw [settleRound_mergedRejected_outside hm hby hr]
+  unfold tellRejection
+  split
+  · split
+    · split
+      · unfold tellClarification
+        dsimp only [Id.run, pure, bind]
+        repeat' split <;> rfl
+      · rfl
+    · unfold tellReviewerOnce
+      dsimp only [Id.run, pure, bind]
+      repeat' split <;> rfl
+  · rfl
+
+def CompletionAsksNoClarification (tell : Stepping → Task → Row → Nat → String → Stepping) : Prop :=
+  ∀ st t row other, ∀ m ∈ (tell st t row other byCompletion).s.told,
+    m.kind = ToldFailureClarification → m ∈ st.s.told
+
+private theorem tellReviewerOnce_told_mem (st : Stepping) (t : Task) (row : Row) (other : Nat)
+    (kind : String) (words : String → String → String) {m : Told}
+    (hm : m ∈ (tellReviewerOnce st t row other kind words).s.told) : m ∈ st.s.told ∨ m.kind = kind := by
+  unfold tellReviewerOnce at hm
+  dsimp only [Id.run, pure, bind] at hm
+  split at hm
+  · exact Or.inl hm
+  · have hput : ∀ {v : Told}, v.kind = kind → m ∈ putTold st.s.told v → m ∈ st.s.told ∨ m.kind = kind :=
+      fun hv hp => (mem_put_cases hp).elim (fun e => Or.inr (by rw [e]; exact hv)) Or.inl
+    split at hm
+    · rw [told_emit] at hm
+      exact hput rfl hm
+    · exact hput rfl hm
+
+theorem tellRejection_completion_asks_no_clarification : CompletionAsksNoClarification tellRejection := by
+  intro st t row other m hm hk
+  unfold tellRejection at hm
+  split at hm
+  · rename_i kind failed _
+    split at hm
+    · simpa only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] using hm
+    · rename_i hkc
+      rcases tellReviewerOnce_told_mem _ _ _ _ _ _ hm with h | h
+      · exact h
+      · exact absurd (beq_iff_eq.mpr (h.symm.trans hk)) hkc
+  · exact hm
 
 /-- info: 'Workflow.MergedRejectionRules.rejectedAttestation_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rejectedAttestation_rule
