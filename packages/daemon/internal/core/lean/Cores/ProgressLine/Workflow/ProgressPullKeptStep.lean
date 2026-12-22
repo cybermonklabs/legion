@@ -185,12 +185,8 @@ theorem pqOut_report (s : State) (t : Core.Time) (r : Report) (hK : PullKept s) 
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     exact pqOut_refuse hk rfl
-  · obtain ⟨hW, hsup⟩ := h
-    have f0 := (Fresh.bools hW.1.1.1).1
-    obtain ⟨g1, g2, g3⟩ := OfTask.bools hW.1
-    have fwk := OfTheWorker.bool hW
-    simp only [Case.worker] at fwk
-    navigate [↓ite_serves hW.1.1, f0, g1, g2, g3, fwk, hsup]
+  · obtain ⟨w, hw⟩ := report_superseded_c5 (t := t) h
+    rw [hw]
     exact pqOut_refuse hk rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
