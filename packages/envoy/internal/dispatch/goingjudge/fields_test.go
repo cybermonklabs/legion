@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -399,14 +398,15 @@ type fieldRig struct {
 	scopeAsked            bool
 
 	kindAsked, schemaRead, fieldBatch, peopleRead, completed bool
-	issueReads                                            map[string]bool
+	issueReads                                               map[string]bool
 }
 
 func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarification, error) {
 	r.t.Helper()
 	r.issueReads = make(map[string]bool)
 	ports := Ports{
-		ReadType: r.readType, ReadCandidates: r.readIssue, Decide: r.decide, ReadPeopleCandidates: r.readPeople,
+		ActingLogin: r.actingLogin,
+		ReadType:    r.readType, ReadCandidates: r.readIssue, Decide: r.decide, ReadPeopleCandidates: r.readPeople,
 		ReadCompleteChildren: func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, bool, error) {
 			r.t.Fatal("field instruction requested split-only child evidence")
 			return agentwire.CallAnswer{}, false, nil
@@ -415,14 +415,6 @@ func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarificati
 			r.t.Fatal("field instruction must not ask prose to select a change")
 			return agentloop.Result{}, nil
 		},
-	}
-	if r.actingLogin != "" {
-		// Keep the red test buildable before the planner has an actor port.
-		// Once bound, replace this with the typed port in the fixture.
-		login := reflect.ValueOf(&ports).Elem().FieldByName("ActingLogin")
-		if login.IsValid() {
-			login.SetString(r.actingLogin)
-		}
 	}
 	return Plan(r.t.Context(), r.input, ports, threshold)
 }
@@ -490,7 +482,7 @@ func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agent
 	var state struct {
 		Words   string
 		Fields  map[string]json.RawMessage `json:"selected_fields"`
-		Targets []struct{ Key string }    `json:"targets"`
+		Targets []struct{ Key string }     `json:"targets"`
 	}
 	if err := json.Unmarshal(req.State, &state); err != nil || state.Words != r.input.Words {
 		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)

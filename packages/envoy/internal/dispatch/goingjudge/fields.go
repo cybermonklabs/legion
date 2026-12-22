@@ -224,6 +224,9 @@ func (p planningRun) fieldAssignee(state planningState) (string, error) {
 	}
 	// A self-reference identifies the acting person, not a directory alias.
 	if strings.EqualFold(mention, "me") || strings.EqualFold(mention, "myself") {
+		if p.ports.ActingLogin != "" {
+			return p.ports.ActingLogin, nil
+		}
 		return "", askAbout("Who should be assigned to the issues? Give their name or email.")
 	}
 	if p.ports.ReadPeopleCandidates == nil {

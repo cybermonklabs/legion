@@ -24,6 +24,9 @@ type Input struct {
 // Ports are bound by the caller to the same person and active run. The planner
 // never supplies an identity, provider, budget override or write callback.
 type Ports struct {
+	// ActingLogin is the canonical login from the run's authenticated caller.
+	// When it is absent, a self-assignment requires clarification.
+	ActingLogin    string
 	Decide         func(context.Context, agentloop.DecideRequest) (agentloop.DecideResult, error)
 	ReadType       func(context.Context, string) (agentwire.CallAnswer, error)
 	ReadCandidates func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, error)
