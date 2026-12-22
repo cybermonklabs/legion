@@ -22,7 +22,7 @@ import (
 // its tester's step, and b stopped at its planner's step, which the planner's own claim ran and
 // ended. Then b's rows go, as a version that removes b writes them (record.Store.DeleteTasks), so
 // the planner's latest run names a task the plan no longer holds. A version that removes a task
-// also closes its pull request and deletes its row (closeRemovedPullRequests), so nobody owes that
+// also tells the owner of its open pull request and deletes its row (dropRemovedPullRequests), so nobody owes that
 // task's merge forward: the ready asks and holds nothing and tells nobody, the failure's
 // worker-died notice names no owed merge, and each skipped step writes one WARN line through the
 // engine's logger naming task b and the planner's claim.

@@ -287,14 +287,16 @@ webhook or a separate read:
   the task's branch on GitHub again, judges the wait of the merge again, and tells
   `pr-closed-unmerged` only where that read finds none open that holds the close and no merge
   moves the issue on.
-  The merge of the pull request of the task that merges, into a branch that is not another
-  issue's, closes each other task's open pull request, with the comment `Merged in #<n>.`. Its
-  merge into another issue's branch closes them, with the same comment, once a later merge carries
-  it to a branch that is not another issue's (the base's merge into the default branch), whether
-  the issue is done by then or not; a path through another issue's join branch closes none. A
-  close of such a pull request after that merge, or after the merge that carried it on, tells the
-  architect nothing and reads no branch, since the work it holds merged.
-  The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
+  The daemon closes no pull request and writes no comment on one. The merge
+  of the pull request of the task that merges, into a branch that is not another issue's, tells
+  the architect once, in a `pr-obsolete` notice, of each other task's pull request still open: its
+  work merged there. Its merge into another issue's branch tells them once a later merge carries it
+  to a branch that is not another issue's (the base's merge into the default branch), whether the
+  issue is done by then or not; a path through another issue's join branch tells nobody. A plan
+  version that removes a task tells the architect the same of that task's open pull request. The
+  architect reads each one on GitHub and closes it, with a comment that says why, if its work is no
+  longer needed. A close of such a pull request after that merge, or after the merge that carried
+  it on, tells the architect nothing and reads no branch, since the work it holds merged.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict

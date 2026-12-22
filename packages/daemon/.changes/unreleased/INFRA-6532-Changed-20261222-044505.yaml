@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The daemon closes no pull request and writes no comment on one. Where it closed a task's open
+  pull request with `Merged in #<n>.` after the issue's merge, or with `Task <id> was removed from
+  the plan.` after a plan version, it now tells the architect once, in a `pr-obsolete` notice, for
+  each task, pull request and head, and the architect decides whether to close it. A store migration
+  turns each queued close into one such notice for each pull request it names that the record does
+  not hold closed or merged, and drops the `close_comments` table those closes wrote. A passing
+  production check no longer finishes an issue while a task's own pull request is open at a head
+  that no read proved on the default branch since the last push of that branch the daemon
+  processed: the issue stays in verifying, `close-wait.md` lists the pull request under `Pull
+  requests`, and the architect is told once for each task, pull request and head
+  (`close-unmerged-task-head`). The read of the checks reads each task's pull request from GitHub,
+  the closed ones included, so a reopen whose webhook has not arrived holds the close; a read
+  GitHub does not answer for a pull request the record holds closed is made again before it counts.
+time: 2026-12-22T04:45:05Z
+custom:
+  Issue: INFRA-6532

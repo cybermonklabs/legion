@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -56,34 +55,35 @@ func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	}
 }
 
-// The merge of the pull request of the task that merges queues the close of each other task's open
-// pull request, and Legion closes them itself (closeOtherTaskPullRequests). The close GitHub then
-// reports for each is no close without a merge: the work it holds merged in #42. So neither the
-// close of #45, while #46 is still open, nor the close of #46, the last one, tells the architect
-// anything, and neither queues the read of the task branches that decides a close without a merge.
-// A person's close of #45 before the merge is a close without a merge, and the architect is told as
-// before, in pr-closed-others-open, naming #45 closed and #42 and #46 still open.
+// The merge of the pull request of the task that merges tells the owner that each other task's
+// open pull request is obsolete (tellOtherTaskPullRequestsObsolete), and the owner closes them. The
+// close GitHub then reports for each is no close without a merge: the work it holds merged in #42.
+// So neither the close of #45, while #46 is still open, nor the close of #46, the last one, tells
+// the architect anything, and neither queues the read of the task branches that decides a close
+// without a merge. A person's close of #45 before the merge is a close without a merge, and the
+// architect is told as before, in pr-closed-others-open, naming #45 closed and #42 and #46 still
+// open.
 //
-// The fault it catches is the close of a pull request that the merge queued, told to the owner as
-// a close without a merge, and the last one decided as one (its control is the person's close,
-// which a closed handler that told nobody of any close would also leave untold).
-func TestLegionsCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
+// The fault it catches is the owner's close of a pull request the merge called obsolete, told to
+// the owner as a close without a merge, and the last one decided as one (its control is the
+// person's close before the merge, which a closed handler that told nobody of any close would also
+// leave untold).
+func TestTheOwnersCloseOfTheOtherTasksPullRequestsAfterTheMergeTellsNobody(t *testing.T) {
 	t.Parallel()
 
-	t.Run("Legion's own close after the merge", func(t *testing.T) {
+	t.Run("the owner's close after the merge", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := mergesAfterTwo(t)
 		mustTake(t, "the merge of #42", apply("merged-42", ownMergedFact()))
-		want := []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{45, 46}, Comment: "Merged in #42."}}
-		if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, want) {
-			t.Fatalf("premise: the rows that close pull requests after the merge of #42 = %+v, want %+v", closes, want)
+		if told := obsoleteNotices(t, pool, "LEGION-208"); len(told) != 2 {
+			t.Fatalf("premise: the pr-obsolete notices after the merge of #42 = %+v, want one for #45 and one for #46", told)
 		}
-		mustTake(t, "Legion's close of #45", apply("closed-45", closeOf(45, 2)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #45")
-		mustTake(t, "Legion's close of #46", apply("closed-46", closeOf(46, 3)))
-		toldNoClose(t, pool, "LEGION-208", "Legion's close of #46")
+		mustTake(t, "the owner's close of #45", apply("closed-45", closeOf(45, 2)))
+		toldNoClose(t, pool, "LEGION-208", "the owner's close of #45")
+		mustTake(t, "the owner's close of #46", apply("closed-46", closeOf(46, 3)))
+		toldNoClose(t, pool, "LEGION-208", "the owner's close of #46")
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 46); pr == nil || pr.State != record.PullRequestClosed {
-			t.Fatalf("after Legion's close of #46 the record holds %+v, want it closed", pr)
+			t.Fatalf("after the owner's close of #46 the record holds %+v, want it closed", pr)
 		}
 	})
 

@@ -271,7 +271,7 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 // task's merged row is saved as the issue's snapshot first (clearedMerge), and every deleted row's
 // clock is kept, so a late opened of one of its pull requests brings no row back. It is the
 // removal of the pull requests of a task a later version of the plan removed (workflow's
-// closeRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
+// dropRemovedPullRequests), where DeletePullRequest deletes one pull request and keeps no clock.
 func (s *Postgres) DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error {
 	noteIssueWrite(ctx, issue)
 	return s.clearPullRequests(ctx, tx, "issue = $1 and branch = $2", fmt.Sprintf("delete the pull requests of %s on %s", issue, branch), "", 0, issue, branch)

@@ -156,6 +156,27 @@ func (rig *taskBranchRig) branch(t *testing.T, id string) string {
 	return rig.task(t, id).BranchOf(taskBranchIssue.Key)
 }
 
+// queuedPayloadsOf is the payload of each row of kind the outbox holds, in the order they were queued,
+// each decoded as a T.
+func queuedPayloadsOf[T any](t *testing.T, rig *taskBranchRig, kind record.OutboxKind) []T {
+	t.Helper()
+	rows, err := rig.pool.Query(context.Background(), `select payload from outbox where kind = $1 order by id`, string(kind))
+	var payloads [][]byte
+	if err == nil {
+		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
+	}
+	if err != nil {
+		t.Fatalf("read the %s rows: %v", kind, err)
+	}
+	decoded := make([]T, len(payloads))
+	for i, payload := range payloads {
+		if err := json.Unmarshal(payload, &decoded[i]); err != nil {
+			t.Fatalf("decode a %s row: %v", kind, err)
+		}
+	}
+	return decoded
+}
+
 // run executes a new task_branch row of task id at the issue's first generation once, as a lane
 // does, as a later start of the task queues one, and fails the test where the executor answers an
 // error. The row it finishes is gone, so the next run is a row of its own.

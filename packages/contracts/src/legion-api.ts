@@ -997,9 +997,11 @@ const legionCloseWaitIssue = z.object({
   since: timestamp.optional(),
 });
 
-/** One pull request of the issue's set that holds its close (`closeWait.pullRequests`, entry
- * 20261204221307 (pull-requests)): its repository and number as the issue's link names them, why it
- * holds the close (`open`, `unread`, `unserved` or `unreadable`) and since when. */
+/** One pull request that holds the issue's close (`closeWait.pullRequests`, entry 20261204221307
+ * (pull-requests)): its repository and number, why it holds the close and since when. `hold` is a
+ * string, not an enum. For a linked pull request it is `open`, `unread`, `unserved` or `unreadable`.
+ * For a task's own pull request it names the task and the open head not proved on the default
+ * branch. */
 const legionCloseWaitPullRequest = z.object({
   repo: z.string().optional(),
   number: z.number().int().positive().optional(),
@@ -1018,9 +1020,9 @@ const legionCloseWaitProduction = z.object({
 
 /** `api.CloseWaitView` — what the close of an issue waits for (the verifying entry), each item
  * with its start time. An issue in `verifying` carries every item: since when the close
- * waits; each issue beneath it still in the workflow and each open Dispatch child; each pull request
- * of its set that holds the close (the pull-requests entry); each check of
- * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
+ * waits; each issue beneath it still in the workflow and each open Dispatch child; each linked or
+ * task pull request that holds the close (`pullRequests`); each check of its Verification document
+ * whose state is no pass, with its `when` and Dispatch's answer and
  * reason; the production checks that hold the close (`productionChecks`), with their generation,
  * merge commit, opening, and outcome or next look; each open reported defect, with its id as a decimal
  * string, its kind, the role that reported it, its text, the head it was seen at and the check it

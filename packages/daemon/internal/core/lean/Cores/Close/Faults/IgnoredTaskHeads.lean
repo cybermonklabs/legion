@@ -1,0 +1,64 @@
+import Cores.Close.TaskHeads
+
+namespace Close.Faults.IgnoredTaskHeads
+
+open Close.TaskHeads
+
+private def currentHead : Head := ⟨"t", "owner/repo", 44, "head-t", "main"⟩
+
+private def countedRead : PositiveRead := ⟨"LEG-1", 3, 101, []⟩
+
+private inductive OwnPullRequest where
+  | isOpen (head : Head)
+  | isClosed (head : Head)
+  | isMerged (head : Head)
+
+private structure Selection where
+  ownPullRequests : List OwnPullRequest
+
+-- This projects the selected state, not any tester's pass.
+private def factsFor (plan : Selection) (read : PositiveRead) : Facts :=
+  let openHeads := plan.ownPullRequests.filterMap fun
+    | .isOpen head => some head
+    | _ => none
+  ⟨"LEG-1", 3, 100, openHeads, some read⟩
+
+-- The existing check gate has counted after m's pull request #42 merged. The tester's
+-- pass at old-t is not ancestry evidence for t's current head on open pull request #44.
+private def plan : Selection := ⟨[.isOpen currentHead]⟩
+private def stale : Facts := factsFor plan countedRead
+private def staleProof : Facts :=
+  factsFor plan { countedRead with headsOnDefault := [{ currentHead with head := "old-t" }] }
+private def exactProof : Facts := factsFor plan { countedRead with headsOnDefault := [currentHead] }
+private def noOwn : Facts := factsFor { plan with ownPullRequests := [] } countedRead
+private def explicitlyClosed : Facts :=
+  factsFor { plan with ownPullRequests := [.isClosed currentHead] } countedRead
+private def merged : Facts := factsFor { plan with ownPullRequests := [.isMerged currentHead] } countedRead
+
+/-- The old rule drops the open-head term, leaving the already counted check gate alone. -/
+def oldClose (f : Facts) : Bool := closeOnChecks { f with openTaskHeads := [] }
+
+/-- The plant closes the stale case that the real guard holds. Both close the unchanged
+controls: no own pull request, explicit unmerged closure, merge, and exact ancestry.
+Positive evidence at old-t is also insufficient. -/
+theorem control :
+    oldClose stale = true ∧ closeOnChecks stale = false ∧
+    oldClose noOwn = true ∧ closeOnChecks noOwn = true ∧
+    oldClose explicitlyClosed = true ∧ closeOnChecks explicitlyClosed = true ∧
+    oldClose merged = true ∧ closeOnChecks merged = true ∧
+    oldClose exactProof = true ∧ closeOnChecks exactProof = true ∧
+    closeOnChecks staleProof = false := by
+  decide +kernel
+
+theorem refutes : ¬ NoCloseOverUnproved oldClose := by
+  intro safe
+  exact Bool.noConfusion (safe stale currentHead (by decide +kernel) (by decide +kernel))
+
+open Lean in
+run_cmd do
+  for name in [``control, ``refutes] do
+    for used in ← collectAxioms name do
+      unless used == ``propext || used == ``Classical.choice || used == ``Quot.sound do
+        throwError "the planted close rule proof {name} uses an unexpected axiom: {used}"
+
+end Close.Faults.IgnoredTaskHeads

@@ -137,7 +137,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 // a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
 // AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
 // the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
+// before the task it gives starts (the workflow's dropRemovedPullRequests), to know that task
 // goes on on the issue's branch and its pull request.
 func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
 	var alone bool

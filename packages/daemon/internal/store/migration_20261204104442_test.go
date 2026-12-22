@@ -21,7 +21,6 @@ func queueAndDecodeTaskAndWaitKinds(t *testing.T, st *Store) {
 	t.Helper()
 	ctx, records := t.Context(), record.NewStore()
 	for _, payload := range []record.OutboxPayload{
-		record.TaskPullRequestsClose{Generation: 1, Numbers: []int{42}, Comment: "Merged in #43."},
 		record.TaskCopyRemove{Task: "removed", Branch: "legion/LEGION-208.removed"},
 		record.WaitDue{ID: "a5984ee7-c342-4250-a534-cd58d340ef16"},
 	} {

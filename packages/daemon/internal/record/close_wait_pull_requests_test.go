@@ -51,3 +51,46 @@ func TestAPullRequestOfTheSetHoldsTheClose(t *testing.T) {
 		t.Fatalf("close-wait.md of ACME-1 is %q, want it to hold %q", doc, line)
 	}
 }
+
+func TestCloseTaskHeadProofBindsEachPartOfTheCurrentRead(t *testing.T) {
+	t.Parallel()
+	entered := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	open := CloseTaskHead{Task: "t", Repo: "acme/widgets", Number: 44, Head: "head-t", DefaultBranch: "main"}
+	for _, tc := range []struct {
+		name   string
+		change func(*CloseTaskHead, *CheckRead)
+		done   bool
+	}{
+		{name: "exact proof", done: true},
+		{name: "another generation", change: func(_ *CloseTaskHead, read *CheckRead) { read.Generation++ }},
+		{name: "another issue", change: func(_ *CloseTaskHead, read *CheckRead) { read.Issue = "ACME-2" }},
+		{name: "not after entry", change: func(_ *CloseTaskHead, read *CheckRead) { read.ReadAt = entered }},
+		{name: "failed read", change: func(_ *CloseTaskHead, read *CheckRead) { read.Failure = "upstream error" }},
+		{name: "another task", change: func(h *CloseTaskHead, _ *CheckRead) { h.Task = "m" }},
+		{name: "another repository", change: func(h *CloseTaskHead, _ *CheckRead) { h.Repo = "acme/other" }},
+		{name: "another pull request", change: func(h *CloseTaskHead, _ *CheckRead) { h.Number++ }},
+		{name: "another head", change: func(h *CloseTaskHead, _ *CheckRead) { h.Head = "old-t" }},
+		{name: "another branch", change: func(h *CloseTaskHead, _ *CheckRead) { h.DefaultBranch = "release" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proof := open
+			read := CheckRead{Issue: "ACME-1", Generation: 3, ReadAt: entered.Add(time.Second)}
+			if tc.change != nil {
+				tc.change(&proof, &read)
+			}
+			var err error
+			read.Answer, err = json.Marshal(CheckReadAnswer{TaskHeadsOnDefault: []CloseTaskHead{proof}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait := CloseWaitOf(CloseFacts{Issue: "ACME-1", Generation: 3, Entered: entered, Read: &read, OpenTaskHeads: []CloseTaskHead{open}})
+			var want []CloseTaskHead
+			if !tc.done {
+				want = []CloseTaskHead{open}
+			}
+			if wait.Done() != tc.done || !slices.Equal(wait.UnmergedTaskHeads, want) {
+				t.Fatalf("wait = %+v, want done %t and task-head holds %+v", wait, tc.done, want)
+			}
+		})
+	}
+}

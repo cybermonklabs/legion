@@ -2,8 +2,11 @@ package workflow
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/commitid"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -69,6 +72,9 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 	if e.cfg.BasePushed != nil {
 		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
 	}
+	if err := e.refreshTaskHeadsOnBase(ctx, tx, fact); err != nil {
+		return intake.Result{}, err
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
@@ -122,6 +128,44 @@ func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) 
 		pg.OnCommit(ctx, func() { e.cfg.ReadBaseMergeStates(repo, base, owed) })
 	}
 	return intake.Result{}, nil
+}
+
+// refreshTaskHeadsOnBase counts the push of a default branch, so a proof read before it no longer
+// counts (record.AdvanceDefaultRef), and asks each verifying issue with a task head held or proved
+// on that branch to read its checks again: the push can move a held head onto the branch, or a
+// proved one off it.
+func (e *Engine) refreshTaskHeadsOnBase(ctx context.Context, tx pgx.Tx, fact intake.BasePush) error {
+	repo := record.CloseRefRepository(fact.Repo, e.cfg.RepositoryRenames)
+	if repo == "" || fact.Branch == "" || fact.Before == fact.After {
+		return nil
+	}
+	if err := record.AdvanceDefaultRef(ctx, tx, repo, fact.Branch); err != nil {
+		return fmt.Errorf("record movement of %s's %s for close ancestry: %w", repo, fact.Branch, err)
+	}
+	names := []string{strings.ToLower(fact.Repo)}
+	if other, ok := e.cfg.RepositoryRenames.Partner(fact.Repo); ok {
+		names = append(names, strings.ToLower(other.String()))
+	}
+	keys, err := record.VerifyingTaskHeadsOnBase(ctx, tx, fact.Repo, fact.Branch, names)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		issue, err := e.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			continue
+		}
+		if err := record.ForgetTaskHeadProofs(ctx, tx, key); err != nil {
+			return err
+		}
+		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // BaseRead identifies a pull request by its repository and number for a read of its merge state

@@ -589,8 +589,8 @@ func (e *Engine) toldPullRequests(ctx context.Context, tx pgx.Tx, issue record.I
 // and it names after that what the move leaves for that architect to act on
 // (dispatch://INFRA-3178/spec R4). The first is each pull request of the child's set that is
 // still open, names (leave's read, toldPullRequests): the leave closes no pull request, and a
-// merge of one later closes only the open pull requests of the issue's other tasks (merged,
-// closeOtherTaskPullRequests). The second is each recorded issue under the child that is not
+// merge of one later tells the owner of the open pull requests of the issue's other tasks (merged,
+// tellOtherTaskPullRequestsObsolete). The second is each recorded issue under the child that is not
 // done, with its status, in key order: the move ends the child alone, so an issue under it in the
 // workflow runs on, and one out of the workflow stays out (record.Beneath, over members, the
 // tree's records). A child with nothing to name gets the first sentence alone, so every reader of
@@ -844,7 +844,7 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
 // branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
 // change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
-// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
+// also tells the owner of the other tasks' open pull requests (tellOtherTasksOnceCarried), for a
 // carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
 // applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
@@ -866,7 +866,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			}
 		case path.carrier != nil:
 			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
+				if err := e.tellOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
 					return err
 				}
 			}

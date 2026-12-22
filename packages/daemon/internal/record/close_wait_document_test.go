@@ -63,3 +63,32 @@ func TestCloseWaitDocumentRendersDispatchsWordsAsText(t *testing.T) {
 		}
 	}
 }
+
+// Publishing the task hold under a new heading would make the previous reader reject the whole
+// version, including the next change. The published suffix is also the fixture the previous reader
+// test parses.
+func TestCloseWaitDocumentKeepsTaskHeadHoldsUnderPullRequests(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	wait, err := json.Marshal(StoredWait{
+		Entered: since,
+		UnmergedTaskHeads: []WaitTaskHead{
+			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 44, Task: "revise", Head: "abc123", DefaultBranch: "main"}, Since: since},
+			{CloseTaskHead: CloseTaskHead{Repo: "acme/widgets", Number: 45, Task: "export", Head: "bcd234", DefaultBranch: "main"}, Since: since},
+		},
+		NextChange: &WaitChange{Generation: 4, Since: since, Reasons: []WaitReason{
+			{ID: 17, Kind: DefectKindRequest, Text: "The export dropped a column.", Since: since},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document, err := CloseWaitDocument(Issue{Key: "ACME-1", CloseWait: wait})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sections, ok := strings.Cut(document, "\n## ")
+	if !ok || "\n## "+sections != taskHeadWaitPublished {
+		t.Fatalf("close-wait.md =\n%s\nwant the published sections:\n%s", document, taskHeadWaitPublished)
+	}
+}

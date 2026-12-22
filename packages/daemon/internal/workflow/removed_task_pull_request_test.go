@@ -1,8 +1,8 @@
 package workflow
 
 import (
-	"encoding/json"
-	"reflect"
+	"regexp"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,25 +15,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
-// in the order it was queued.
-func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
+// obsoleteLink is the link a pr-obsolete notice gives the pull request it names.
+var obsoleteLink = regexp.MustCompile(`\[([^\]]+#\d+)\]\(https://github\.com/`)
+
+// obsoleteTold is the pull request each pr-obsolete notice the outbox holds names, of any issue,
+// sorted: the pull requests whose owner Legion told that they are no longer needed.
+func obsoleteTold(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
-	var payloads [][]byte
+	rows, err := pool.Query(t.Context(), `select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pr-obsolete'`)
+	var reasons []string
 	if err == nil {
-		payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		reasons, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	if err != nil {
-		t.Fatalf("read the rows that close pull requests: %v", err)
+		t.Fatalf("read the pr-obsolete notices: %v", err)
 	}
-	closes := make([]record.TaskPullRequestsClose, len(payloads))
-	for i, payload := range payloads {
-		if err := json.Unmarshal(payload, &closes[i]); err != nil {
-			t.Fatalf("decode a row that closes pull requests: %v", err)
+	told := []string{}
+	for _, reason := range reasons {
+		named := obsoleteLink.FindStringSubmatch(reason)
+		if named == nil {
+			t.Fatalf("a pr-obsolete notice names no pull request: %q", reason)
 		}
+		told = append(told, named[1])
 	}
-	return closes
+	slices.Sort(told)
+	return told
 }
 
 // pullRequestRows is how many rows of pull_requests hold the pull request number.
@@ -63,23 +69,23 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 	return pr
 }
 
-// A task that a later version removes closes its pull request, and its row goes in the version's
-// transaction. Task a runs its tester's step on the issue's branch, b stopped at its implementer's
-// step with its open pull request #2 on its own branch, and z, the task that merges, waits on
-// both. Version 2 removes b: one row closes #2 with the comment `Task b was removed from the plan.`,
+// A task that a later version removes has its owner told that its open pull request is obsolete,
+// and its row goes in the version's transaction. Task a runs its tester's step on the issue's
+// branch, b stopped at its implementer's step with its open pull request #2 on its own branch, and
+// z, the task that merges, waits on both. Version 2 removes b: one pr-obsolete notice names #2,
 // and the record holds no row of #2. Version 3 adds b back: b is a new task, which starts on
 // a second branch, one the generation gave to no task before. GitHub's close of #2,
-// which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
+// a second branch, one the generation gave to no task before. The owner's close of #2,
 // moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
 //
-// The fault it catches is a removed task's pull request left open on GitHub with its row in the
-// record (its control: writeVersion without closeRemovedPullRequests, so no row closes #2 and #2's
-// row stands). A fact of #2 reaches b added back only where b also took #2's branch again, since a
+// The fault it catches is a removed task's pull request left with its row in the record and its
+// owner not told (its control: writeVersion without dropRemovedPullRequests, so no notice names #2
+// and #2's row stands). A fact of #2 reaches b added back only where b also took #2's branch again, since a
 // row is keyed by its branch and its task is read from that branch (record.PullRequest.Task); the
 // generation gives a branch name once (record.Store.AssignTaskBranch). The row that reaches
 // another task without that is the one on the issue's branch
 // (TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks).
-func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
+func TestARemovedTasksOwnerIsToldOfItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -104,9 +110,8 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 		aBlock, keyed(t, "z", "", []string{"reviewer:z"}, "a"))))
-	want := record.TaskPullRequestsClose{Generation: root.Generation, Numbers: []int{2}, Comment: "Task b was removed from the plan."}
-	if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, []record.TaskPullRequestsClose{want}) {
-		t.Fatalf("the rows that close pull requests after version 2 removed b = %+v, want the one %+v", closes, want)
+	if told := obsoleteTold(t, pool); !slices.Equal(told, []string{"sjawhar/legion#2"}) {
+		t.Fatalf("the pull requests the owner was told are obsolete after version 2 removed b = %q, want #2", told)
 	}
 	if rows := pullRequestRows(t, pool, 2); rows != 0 {
 		t.Fatalf("the record holds %d rows of b's pull request #2 after version 2 removed b, want none", rows)
@@ -149,23 +154,23 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 // own. Task a holds the issue's branch, where its pull request #42 is open or
 // closed, and stopped at its implementer's step; b runs its tester's step on its own branch;
 // z, the task that merges, waits on both, with no branch yet. Version 2 removes a: #42's row goes,
-// so neither z's pull request nor the issue's merge reads #42, and the open #42 alone is closed,
-// with the comment `Task a was removed from the plan.`.
+// so neither z's pull request nor the issue's merge reads #42, and the owner is told of the open
+// #42 alone.
 //
 // The fault it catches is a removed task's row on the issue's branch read as the pull request of a
 // task that waits, since a task with no branch of its own holds the issue's branch while no task's
 // row holds it (record.StoredPlan.TaskOfBranch), and so as the pull request of the issue's merge
-// where that task merges (its controls: closeRemovedPullRequests with the close but without the
+// where that task merges (its controls: dropRemovedPullRequests with the notice but without the
 // delete, where z reads #42 in both rows; and a delete of the open row alone, where z reads the
 // closed #42).
 func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state  record.PullRequestState
-		closes []record.TaskPullRequestsClose
+		state record.PullRequestState
+		told  []string
 	}{
-		{record.PullRequestOpen, []record.TaskPullRequestsClose{{Generation: 1, Numbers: []int{42}, Comment: "Task a was removed from the plan."}}},
-		{record.PullRequestClosed, []record.TaskPullRequestsClose{}},
+		{record.PullRequestOpen, []string{"sjawhar/legion#42"}},
+		{record.PullRequestClosed, []string{}},
 	} {
 		t.Run(string(tc.state), func(t *testing.T) {
 			t.Parallel()
@@ -184,8 +189,8 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 
 			mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "b", "", []string{"tester:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
-			if closes := pullRequestCloses(t, pool); !reflect.DeepEqual(closes, tc.closes) {
-				t.Fatalf("the rows that close pull requests after version 2 removed a = %+v, want %+v", closes, tc.closes)
+			if told := obsoleteTold(t, pool); !slices.Equal(told, tc.told) {
+				t.Fatalf("the pull requests the owner was told are obsolete after version 2 removed a = %q, want %q", told, tc.told)
 			}
 			var merge *record.PullRequest
 			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
@@ -209,13 +214,13 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 // request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
 // the issue's branch, the one its start gave it as the one task of a plan of one
 // (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
-// version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
+// version 2 gives task y in its place. No notice names #42, #42's row stands, y starts on
 // that branch, and #42 is y's pull request and the issue's merge: the issue goes on on its
 // branch and its pull request, as an issue of one task does whose version replaces its task.
 //
-// The fault it catches is a replacement that closes the one pull request of an issue of one task
-// (its control: closeRemovedPullRequests closing the pull request of every removed task, so one
-// row closes #42 and its row goes).
+// The fault it catches is a replacement that calls the one pull request of an issue of one task
+// obsolete (its control: dropRemovedPullRequests telling of the pull request of every removed task,
+// so one notice names #42 and its row goes).
 func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -239,8 +244,8 @@ func TestAVersionThatReplacesThePlansOneTaskKeepsItsPullRequest(t *testing.T) {
 	}
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, keyed(t, "y", "", []string{"implementer:y"}))))
-	if closes := pullRequestCloses(t, pool); len(closes) != 0 {
-		t.Fatalf("the rows that close pull requests after version 2 replaced the one task x = %+v, want none", closes)
+	if told := obsoleteTold(t, pool); len(told) != 0 {
+		t.Fatalf("the pull requests the owner was told are obsolete after version 2 replaced the one task x = %q, want none", told)
 	}
 	if rows := pullRequestRows(t, pool, 42); rows != 1 {
 		t.Fatalf("the record holds %d rows of #42 after version 2 replaced x, want its one row", rows)
