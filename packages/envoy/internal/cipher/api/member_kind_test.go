@@ -50,8 +50,9 @@ func TestAnUncheckableMemberKindIsAnsweredUnderItsOneCode(t *testing.T) {
 // fixed words, but it writes no line and is counted cancelled, as every route counts a caller that
 // hung up (answer.Recorder.NoteCallerEnded): it says nothing of Dispatch. A failure to ask
 // Dispatch is logged at ERROR and counted failed, as before.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestACallerThatEndedIsNoDispatchFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	for _, row := range []struct {
 		name    string
 		failure error
