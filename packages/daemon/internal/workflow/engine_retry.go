@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/escalation"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -228,8 +229,8 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	if !standsHeld(s) {
 		if fact.Decision == intake.EscalateDecision {
-			a := Escalation{Issue: issue, By: fact.By, To: fact.To}
-			refusal, err := a.parentRefusal(ctx, tx, e.store, a.architectIssue())
+			a := escalation.Request{Issue: issue, By: fact.By, To: fact.To}
+			refusal, err := a.ParentRefusal(ctx, tx, e.store)
 			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 		}
 		return intake.Result{}, nil

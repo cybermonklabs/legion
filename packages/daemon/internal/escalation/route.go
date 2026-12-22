@@ -107,6 +107,11 @@ func (a Request) architectIssue() string {
 	return a.Issue.Key
 }
 
+// ParentRefusal checks whether an escalation could reach a parent even when no hold is left.
+func (a Request) ParentRefusal(ctx context.Context, tx pgx.Tx, records record.Store) (*intake.Refusal, error) {
+	return a.parentRefusal(ctx, tx, records, a.architectIssue())
+}
+
 func (a Request) parentRefusal(ctx context.Context, tx pgx.Tx, records record.Store, key string) (*intake.Refusal, error) {
 	if a.To != intake.EscalationParent {
 		return nil, nil

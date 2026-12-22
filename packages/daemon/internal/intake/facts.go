@@ -2747,7 +2747,10 @@ type ClaimFailed struct {
 	// holds the issue, and only the failure of a look's claim ends that look (workflow's
 	// claimFailed). A fact that names none stands for Role's own token (record.ClaimOrOwn), as a
 	// fact from a daemon before the claim was carried does.
-	Claim        claim.Token
+	Claim claim.Token
+	// Launch and StartRow fence the observation to the attempt that actually ended.
+	Launch       uint64
+	StartRow     int64
 	Reason       string
 	Death        string
 	StartFailure string
@@ -2798,7 +2801,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	if openedAt.IsZero() {
 		openedAt = c.ServingCheck().OpenedAt
 	}
-	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
+	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Launch: c.Generation, StartRow: c.LastStartRow, Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
 }

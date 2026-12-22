@@ -379,12 +379,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 			noticeRow = &id
 		}
 		if stall.acceptanceRestartFailed {
-			if err := record.EnqueuePersonAsk(ctx, a.store, tx, stall.root.Key, record.PersonAsk{
-				Question: fmt.Sprintf("The architect for %s stopped during acceptance. Legion tried to restart it, but the restart failed. "+
-					"Do you want to park this issue? If so, set %s to backlog.", stall.root.Key, stall.root.Key),
-				Urgency: "med",
-				Episode: key,
-			}, stall.at); err != nil {
+			if err := workflow.EnqueueAcceptanceParkAsk(ctx, a.store, tx, stall.root, stall.at); err != nil {
 				return err
 			}
 		}
