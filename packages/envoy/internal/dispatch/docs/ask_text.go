@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // AskedText is a document as the text routes serve it (TextWithAsks, KeptText): its canonical
@@ -176,16 +177,19 @@ func (s *Service) askedTexts(ctx context.Context, artifactIDs []string, withBloc
 
 // askedRead is what askedText has read of a document before it answers (askedFrom): served, the
 // answer itself, where the latest version's stored text, holding no ask block's opener, is the
-// document's own (storedText); else stored, that text where it holds an opener, and the
-// document's read as readDocument answers it - read and tree, or err - or, where cold, none of
-// them yet: neither a transaction's fork nor a room of this process holds the document, so its
-// read is the cold read of the stamp the store answers (coldRead, coldReadAt).
+// document's own (storedText); else stored, that version where its text holds an opener, with
+// token, the token it stored, and the document's read as readDocument answers it - read and tree,
+// or err - or, where cold, none of them yet: neither a transaction's fork nor a room of this
+// process holds the document, so its read is the cold read of the stamp the store answers
+// (coldRead, coldReadAt).
 type askedRead struct {
-	served, stored *AskedText
-	read           *documentRead
-	tree           *pmdoc.Node
-	err            error
-	cold           bool
+	served *AskedText
+	stored *versions.Stored
+	token  string
+	read   *documentRead
+	tree   *pmdoc.Node
+	err    error
+	cold   bool
 }
 
 // failed reports whether askedFrom answers held with the error its read met: it does for every
@@ -202,16 +206,16 @@ func (held askedRead) failed() bool {
 func (s *Service) heldAskedRead(ctx context.Context, artifactID string, withBlocks bool) askedRead {
 	var held askedRead
 	if !withBlocks {
-		markdown, token, served, err := s.storedText(ctx, artifactID)
+		version, versionToken, served, err := s.storedText(ctx, artifactID)
 		if err != nil {
 			return askedRead{err: err}
 		}
 		if served {
-			if !pmdoc.HoldsWaitingOpener(markdown) {
+			if !pmdoc.HoldsWaitingOpener(version.Text) {
 				// kept for one release: stored-ask-state
-				return askedRead{served: &AskedText{Markdown: markdown, Kept: markdown, Token: token}}
+				return askedRead{served: &AskedText{Markdown: version.Text, Kept: version.Text, Token: versionToken}}
 			}
-			held.stored = &AskedText{Markdown: markdown, Token: token}
+			held.stored, held.token = &version, versionToken
 		}
 	}
 	read, tree, isHeld, err := s.heldDocument(ctx, artifactID, readRenderedWithAsks)
@@ -233,7 +237,7 @@ func (s *Service) askedFrom(ctx context.Context, artifactID string, withBlocks, 
 	read, tree, err := held.read, held.tree, held.err
 	if err != nil {
 		// The one error failed lets through: a history that does not decode, under a stored text.
-		return s.storedAskedText(ctx, artifactID, *held.stored, err, kept)
+		return s.storedAskedText(ctx, artifactID, *held.stored, held.token, err, kept)
 	}
 	// text is the rendering of tree where the read holds one: the cache's, whose blocks are every
 	// reader's. For a resident room, heldAskedRead supplies the owned tree alongside read
@@ -310,46 +314,56 @@ func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) 
 	return documentMarkdown(keptTree)
 }
 
-// storedAskedText is askedText for stored, the markdown and the token of the document's latest
-// version, which a room of this process holds, where the history the room stands behind does not
-// decode (unloadable, the read's error): the version's markdown read back into a tree
-// (pmdoc.ParseRendering), rendered again only where an ask block of it held an attribute the
-// read takes off (servedAskTree), with the version's own token, and the asks of the tree it
-// serves. A markdown that does not read back answers unloadable.
-func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored AskedText, unloadable error, kept bool) (AskedText, error) {
-	tree, err := pmdoc.ParseRendering(stored.Markdown)
+// storedAskedText is askedText for stored, the document's latest version, and token, the token it
+// stored, which a room of this process holds, where the history the room stands behind does not
+// decode (unloadable, the read's error): the version's markdown read back into a tree, admitted
+// first by the schema version that version declares (ReadStoredVersion), rendered again only where
+// an ask block of it held an attribute the read takes off (servedAskTree), with the version's own
+// token, and the asks of the tree it serves. A version that declares a schema version this build
+// does not read, or holds an element it does not know, is newer content (NewerContentError), as
+// every other read of the document answers it; any other markdown that does not read back answers
+// unloadable.
+func (s *Service) storedAskedText(ctx context.Context, artifactID string, stored versions.Stored, token string, unloadable error, kept bool) (AskedText, error) {
+	tree, err := ReadStoredVersion(stored)
+	if errors.Is(err, ErrDocNewerContent) {
+		return AskedText{}, err
+	}
 	if err != nil {
 		return AskedText{}, unloadable
 	}
-	return s.servedText(ctx, artifactID, stored, tree, false, kept)
+	return s.servedText(ctx, artifactID, AskedText{Markdown: stored.Text, Token: token}, tree, false, kept)
 }
 
-// VersionAskedText is markdown, the text of a version of document artifactID, as the text routes
-// serve a document (TextWithAsks, or KeptText where kept), with its blocks beside it when
-// withBlocks. A markdown that holds no ask block's opener (pmdoc.HoldsWaitingOpener) is served without
-// blocks as it is stored, with no parse, as askedText serves such a document. Every other read
-// reads the markdown back into a tree (pmdoc.ParseRendering) once, with each CR LF and each lone
-// carriage return read as a line feed (pmdoc.LineFeeds), as VersionRenderingBlocks reads a
-// version, and serves it from that tree (servedText): rendered again where withBlocks, with its
-// blocks, which for a version that holds no ask block are the version's rendering and its blocks
-// as VersionRenderingBlocks gives them but for the id of a block whose stored text names none,
-// which this parse mints from the process's generator rather than from the version's text, or
-// where an ask block of it held an attribute the read takes off (servedAskTree), and else as it
-// is stored; with the asks of the tree it serves (textAsks); and with the markdown as it is
-// stored, line endings and all, as its kept text (AskedText.Kept). A version that this read
-// cannot read back is refused as its blocks are (documentSchemaError): a NewerContentError for an
-// element this build does not know, an OutsideSchemaError for any other schema refusal. A version
-// that holds an ask block is never served its stored bytes in place of that refusal, since they
-// can hold an answer's words and selection, which the text routes take off. The token is the
-// caller's. The text route reads a version so at a cut (api's artifactTextAtTheCut), where every
-// statement reads the asks as the shadows give them at the cut, so each ask reads its answer as
-// the ask's newest state event at the cut carries it.
-func (s *Service) VersionAskedText(ctx context.Context, artifactID, markdown string, withBlocks, kept bool) (AskedText, error) {
+// VersionAskedText is stored, a version of document artifactID, as the text routes serve a
+// document (TextWithAsks, or KeptText where kept), with its blocks beside it when withBlocks. A
+// markdown that holds no ask block's opener (pmdoc.HoldsWaitingOpener) is served without blocks as
+// it is stored, with no parse, as askedText serves such a document. Every other read reads the
+// markdown back into a tree once (ReadStoredVersion, which admits it by the schema version it
+// declares before the parse), with each CR LF and each lone carriage return read as a line feed
+// (pmdoc.LineFeeds), as VersionRenderingBlocks reads a version, and serves it from that tree
+// (servedText): rendered again where withBlocks, with its blocks, which for a version that holds
+// no ask block are the version's rendering and its blocks as VersionRenderingBlocks gives them but
+// for the id of a block whose stored text names none, which this parse mints from the process's
+// generator rather than from the version's text, or where an ask block of it held an attribute
+// the read takes off (servedAskTree), and else as it is stored; with the asks of the tree it
+// serves (textAsks); and with the markdown as it is stored, line endings and all, as its kept
+// text (AskedText.Kept). A version that this read cannot read back is refused as its blocks are
+// (documentSchemaError): a NewerContentError for a version that declares a schema version this
+// build does not read or holds an element it does not know, an OutsideSchemaError for any other
+// schema refusal. A version that holds an ask block is never served its stored bytes in place of
+// that refusal, since they can hold an answer's words and selection, which the text routes take
+// off. The token is the caller's. The text route reads a version so at a cut (api's
+// artifactTextAtTheCut), where every statement reads the asks as the shadows give them at the
+// cut, so each ask reads its answer as the ask's newest state event at the cut carries it.
+func (s *Service) VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error) {
+	markdown := stored.Text
 	if !withBlocks && !pmdoc.HoldsWaitingOpener(markdown) {
 		// kept for one release: stored-ask-state
 		return AskedText{Markdown: markdown, Kept: markdown}, nil
 	}
-	tree, err := pmdoc.ParseRendering(pmdoc.LineFeeds(markdown))
+	lineFed := stored
+	lineFed.Text = pmdoc.LineFeeds(markdown)
+	tree, err := ReadStoredVersion(lineFed)
 	if err != nil {
 		return AskedText{}, fmt.Errorf("read a version of document %s back into a tree: %w", artifactID, documentSchemaError(err))
 	}
