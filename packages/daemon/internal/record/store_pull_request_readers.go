@@ -1031,7 +1031,7 @@ func rowNamed(rows []pullRequestRow, named *RunPullRequest) int {
 }
 
 // RunPullRequestRow is what the latest ordinary run of a task's place names at its issue's
-// generation (TaskRunPullRequestRows): the pull request it names (Run.PullRequest), nil where it
+// generation (PlanPullRequests.Run): the pull request it names (Run.PullRequest), nil where it
 // names none, and the row of that pull request among its issue's rows, nil where they hold none of
 // it.
 type RunPullRequestRow struct {
@@ -1039,39 +1039,65 @@ type RunPullRequestRow struct {
 	Row   *PullRequest
 }
 
-// TaskRunPullRequestRows reads, by task, what the latest ordinary run of the place each task of
-// issue's plan stands at names at the issue's generation, open or ended (taskRunPullRequests, the
-// run ProjectionPullRequests and MergeRunPullRequestRow read for a task), with its row among the
-// issue's rows (rowNamed), read once and only where a run names a pull request. A task whose place
-// has no run of the generation, a task that has not started among them, has no entry. It reads
-// rows alone, whose records PutPullRequest refuses.
-func TaskRunPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) (map[string]RunPullRequestRow, error) {
-	describe := fmt.Sprintf("read the pull requests the runs of the tasks of %s name", issue)
+// PlanPullRequests is what one read of an issue's pull requests answers of each task of its plan
+// at its generation (ReadPlanPullRequests): the issue's rows, read once, of which it answers each
+// task's own pull request as the read of one task's ranks it (Ranked), and what the latest
+// ordinary run of the place each task stands at names there (Run). It holds rows alone, whose
+// records PutPullRequest refuses.
+type PlanPullRequests struct {
+	// rows is every row of the issue, in branch and number order (issueRows); tasks is those the
+	// reads of the tasks' pull requests answer, in their order (taskPullRequestsOf).
+	rows, tasks []pullRequestRow
+	// runs is what the run of each task's place names (taskRunPullRequests): no entry for a place
+	// with no run of the generation, nil for a run that names none.
+	runs map[string]*RunPullRequest
+}
+
+// ReadPlanPullRequests reads issue's pull request rows once (issueRows) and, in one statement, the
+// pull request the latest ordinary run of the place each task of its plan at its generation stands
+// at names there, open or ended (taskRunPullRequests, the run ProjectionPullRequests and
+// MergeRunPullRequestRow read for a task).
+func ReadPlanPullRequests(ctx context.Context, tx pgx.Tx, issue string) (PlanPullRequests, error) {
+	describe := fmt.Sprintf("read the pull requests of the tasks of %s and what their runs name", issue)
+	byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "ReadPlanPullRequests")
+	if err != nil {
+		return PlanPullRequests{}, err
+	}
 	runs, err := taskRunPullRequests(ctx, tx, []string{issue}, "", describe)
-	if err != nil || len(runs[issue]) == 0 {
-		return nil, err
+	if err != nil {
+		return PlanPullRequests{}, err
 	}
-	var rows []pullRequestRow
-	read := false
-	selected := make(map[string]RunPullRequestRow, len(runs[issue]))
-	for task, named := range runs[issue] {
-		run := RunPullRequestRow{Named: named}
-		if named != nil {
-			if !read {
-				byIssue, err := issueRows(ctx, tx, []string{issue}, describe, "TaskRunPullRequestRows")
-				if err != nil {
-					return nil, err
-				}
-				rows, read = byIssue[issue], true
-			}
-			if at := rowNamed(rows, named); at >= 0 {
-				row := rows[at].PullRequest
-				run.Row = &row
-			}
-		}
-		selected[task] = run
+	rows := byIssue[issue]
+	return PlanPullRequests{rows: rows, tasks: taskPullRequestsOf(rows), runs: runs[issue]}, nil
+}
+
+// Ranked is the own pull request of task, a task of the plan at the issue's generation, as
+// PullRequestRowOfTask ranks it (ownPullRequest among the rows TaskPullRequests answers), nil for
+// none.
+func (p PlanPullRequests) Ranked(task string) *PullRequest {
+	at := ownPullRequest(p.tasks, task)
+	if at < 0 {
+		return nil
 	}
-	return selected, nil
+	pr := p.tasks[at].PullRequest
+	return &pr
+}
+
+// Run is what the latest ordinary run of the place task stands at names at the issue's
+// generation, with its row among the issue's rows (rowNamed), and whether that place has such a
+// run. A task whose place has no run of the generation, a task that has not started among them,
+// has none, which is not a run that names none (Named nil).
+func (p PlanPullRequests) Run(task string) (RunPullRequestRow, bool) {
+	named, ran := p.runs[task]
+	if !ran {
+		return RunPullRequestRow{}, false
+	}
+	run := RunPullRequestRow{Named: named}
+	if at := rowNamed(p.rows, named); at >= 0 {
+		row := p.rows[at].PullRequest
+		run.Row = &row
+	}
+	return run, true
 }
 
 // MergeRunPullRequestRow reads the row alone of the own pull request of the task of issue whose

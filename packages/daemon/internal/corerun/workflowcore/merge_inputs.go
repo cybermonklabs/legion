@@ -2,7 +2,6 @@ package workflowcore
 
 import (
 	"context"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,22 +17,16 @@ import (
 // (MergeNoticePhase, record.StandingOfTask; the issue's own phase for a run with no plan rows),
 // which only the words of the early merge notice read; and
 // the pull request the run at its present place selected (DepartingPull), by the rule every reader
-// of a task's run reads it by (record.TaskRunPullRequestRows, one read for the issue): the latest
-// ordinary run of its place at the issue's generation, open or ended, as the engine's
-// runPullRequestRow reads it — the row that run names, or its recorded absence where it names none
-// or names a row its issue left behind — and not Known where the place has no run of the generation,
-// so the core ranks the task's branch. A run with no plan rows reads the issue's merge pull request
-// where its task stands at its merge, as the engine's scope of it does.
-func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task) error {
+// of a task's run reads it by (record.PlanPullRequests.Run, of the load's one read of the issue's
+// pull requests): the latest ordinary run of its place at the issue's generation, open or ended, as
+// the engine's runPullRequestRow reads it — the row that run names, or its recorded absence where it
+// names none or names a row its issue left behind — and not Known where the place has no run of the
+// generation, so the core ranks the task's branch. A run with no plan rows reads the issue's merge
+// pull request where its task stands at its merge, as the engine's scope of it does.
+func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, pulls record.PlanPullRequests) error {
 	taken, err := record.TakenMerges(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
-	}
-	var selections map[string]record.RunPullRequestRow
-	if slices.ContainsFunc(lines, func(l line) bool { return l.planned }) {
-		if selections, err = record.TaskRunPullRequestRows(ctx, tx, issue.Key); err != nil {
-			return err
-		}
 	}
 	for i := range tasks {
 		t, l := &tasks[i], lines[i]
@@ -54,7 +47,7 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 		}
 		at, _ := record.StandingOfTask(issue, l.task, l.phases)
 		t.MergeNoticePhase = workflow.Phase(at)
-		run, ran := selections[l.task.Task]
+		run, ran := pulls.Run(l.task.Task)
 		if !ran {
 			continue
 		}
