@@ -465,35 +465,6 @@ func TestJobRowTheNearBoundDocumentsSlowedPastH(t *testing.T) {
 	}
 }
 
-// uploadAnswer is uploadRequest's upload of markdown, answering the refusal its last try met
-// rather than failing on it.
-func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (string, error) {
-	t.Helper()
-	var answer string
-	var tryErr error
-	err := service.SpellingTries(context.Background(), func(ctx context.Context) {
-		service.SpellUploadBeforeLock(ctx, artifactID, markdown, false)
-	}, func(ctx context.Context) {
-		tryErr = func() error {
-			tx, err := service.store.Pool.Begin(ctx)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			if answer, err = service.ReplaceText(joined, artifactID, markdown, spellRunAuthor, nil); err != nil {
-				return err
-			}
-			return ledger.Commit(ctx)
-		}()
-	})
-	if err != nil {
-		t.Fatalf("the upload request ended with %v, want its tries run", err)
-	}
-	return answer, tryErr
-}
-
 // The near-bound crafted documents of 25 and 40 paragraphs, each holding a planted paragraph that
 // no rendering of the hold path lets the reader take (every reading refused, withPlantedRefusal),
 // slowed past H through a room edit and an upload: once on the normal path, the refusal naming no
@@ -501,22 +472,32 @@ func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (
 // hold path ends, and once with both passes forced, the refusal naming the paragraph's line. The
 // hold path ends in the release before's outcome (pmdoc.HeldSpelling.Base), and each line prints
 // its work after H, the same Job's unslowed reference room write of the document under the raised
-// H (referenceRoomWrite), their ratio, and the document's ratio (slowedRatios) it is judged by.
-// The room's settlement stores the release before's bytes with no read-back (pmdoc.BaseBytes),
-// names every top-level block held, logs cause=hold-bound once and is counted. The upload is
-// answered as the release before answers it (pmdoc.BaseOutcome): stored in its bytes, named and
-// counted as the room's, or refused in its words, which stores, logs and counts nothing.
+// H (referenceRoomWrite), their ratio, the document's ratio (slowedRatios) it is judged by, and the
+// readings the write made past H (pmdoc.ReadingsPastDeadlineForTest), whose count it holds: the
+// settlement reads the hold path's readings alone, two on the normal path and three forced, and
+// reads the release before's bytes not at all; the upload reads them once more, three and four.
+// The room's settlement stores the release before's bytes with no read-back (pmdoc.BaseBytes). The
+// upload is answered as the release before answers it (pmdoc.BaseOutcome): stored in its bytes, or
+// refused in its words (pmdoc.HeldRefusal), which stores nothing. Either way the write names every
+// top-level block held, logs cause=hold-bound once and is counted once.
 func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.T) {
 	// Not parallel: it records every spelling and owner-lock hold of the process (recordJob:
-	// SpellingsForTest, OwnerLockHoldsForTest), slows every spelling of it and plants a refusal of
-	// its hold path (pmdoc.PlantHoldRefusalForTest).
+	// SpellingsForTest, OwnerLockHoldsForTest), slows every spelling of it, plants a refusal of its
+	// hold path (pmdoc.PlantHoldRefusalForTest) and counts its readings past H.
 	record := recordJob(t)
+	// heldWriteReadings is heldWrite of write with the readings it made past H.
+	heldWriteReadings := func(t *testing.T, write func() time.Duration, registry *metrics.Registry) (time.Duration, map[string]int, uint64) {
+		t.Helper()
+		readings := pmdoc.ReadingsPastDeadlineForTest()
+		took, counts := heldWrite(t, write, registry)
+		return took, counts, pmdoc.ReadingsPastDeadlineForTest() - readings
+	}
 	// fields are the line's fields of a write that took took, before of it before its place,
-	// judged by ratio times reference.
-	fields := func(outcome string, took, before, reference time.Duration, ratio float64, blocks int) string {
+	// judged by ratio times reference, that read readings times past H where it should want.
+	fields := func(outcome string, took, before, reference time.Duration, ratio float64, blocks int, readings, want uint64) string {
 		afterH, bound := took-before-holdBound, time.Duration(ratio*float64(reference))
-		return fmt.Sprintf("outcome=%s before_ms=%d %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d held_blocks=%d", outcome, before.Milliseconds(),
-			referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds(), blocks)
+		return fmt.Sprintf("outcome=%s before_ms=%d %s after_h_ms=%d ratio=%.3f ratio_bound=%.3f bound_ms=%d held_blocks=%d readings_after_h=%d readings_after_h_want=%d", outcome, before.Milliseconds(),
+			referenceFields(reference), afterH.Milliseconds(), float64(afterH)/float64(reference), ratio, bound.Milliseconds(), blocks, readings, want)
 	}
 	// requireAsBase fails unless each spelling the hold path held of the write's kept spellings is
 	// the release before's outcome, and one is.
@@ -535,6 +516,17 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 			t.Fatal("the write kept no spelling the hold path held as the release before's outcome")
 		}
 	}
+	// requireHeldBlocks fails unless the write's one hold-bound line names every top-level block of
+	// written, and the write read want times past H.
+	requireHeldBlocks := func(t *testing.T, blocks []string, written *pmdoc.Node, readings, want uint64) {
+		t.Helper()
+		if len(blocks) != len(written.Children) {
+			t.Fatalf("the hold-bound line names %d blocks, want every top-level block, %d", len(blocks), len(written.Children))
+		}
+		if readings != want {
+			t.Fatalf("the write read %d times past H, want %d", readings, want)
+		}
+	}
 	for _, crafted := range []int{25, 40} {
 		doc := plantedNearBound(t, crafted)
 		ratio := slowedRatios[crafted]
@@ -549,6 +541,8 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 		})
 		for _, forced := range []bool{false, true} {
 			name := fmt.Sprintf("crafted=%d forced=%t", crafted, forced)
+			// readings is the hold path's whole readings past H: its first and one after each pass.
+			readings := map[bool]uint64{false: 2, true: 3}[forced]
 			t.Run(name+"/room", func(t *testing.T) {
 				if reference == 0 {
 					t.Fatal("the document has no reference write to judge the slowed write by")
@@ -561,7 +555,7 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 					t.Fatal(err)
 				}
 				record.take()
-				took, counts := heldWrite(t, withPlantedRefusal(func() time.Duration {
+				took, counts, read := heldWriteReadings(t, withPlantedRefusal(func() time.Duration {
 					started := time.Now()
 					settleBrowserWrite(t, service, artifactID)
 					return time.Since(started)
@@ -569,14 +563,12 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 				holds, spellings := record.take()
 				blocks, _ := heldLine(t, logs, artifactID)
 				printRow("hold-path/unreadable-near-bound", jobWrite{path: "room", took: took, holds: holds, spellings: spellings}, name,
-					fields("base-bytes", took, 0, reference, ratio, len(blocks)), countsField(counts))
+					fields("base-bytes", took, 0, reference, ratio, len(blocks), read, readings), countsField(counts))
 				requireHeld(t, took, 0, time.Duration(ratio*float64(reference)), counts)
 				requireAsBase(t, spellings)
+				requireHeldBlocks(t, blocks, written, read, readings)
 				if stored := latestVersionMarkdown(t, service, artifactID); stored != base {
 					t.Fatalf("the settlement versioned %d bytes, want the release before's bytes, %d", len(stored), len(base))
-				}
-				if len(blocks) != len(written.Children) {
-					t.Fatalf("the hold-bound line names %d blocks, want every top-level block, %d", len(blocks), len(written.Children))
 				}
 			})
 			t.Run(name+"/upload", func(t *testing.T) {
@@ -596,42 +588,35 @@ func TestJobRowTheNearBoundDocumentsWithAnUnreadableBlockSlowedPastH(t *testing.
 				record.take()
 				var answer string
 				var refusal error
-				took, counts := heldWrite(t, withPlantedRefusal(func() time.Duration {
+				took, counts, read := heldWriteReadings(t, withPlantedRefusal(func() time.Duration {
 					started := time.Now()
 					answer, refusal = uploadAnswer(t, service, artifactID, markdown)
 					return time.Since(started)
 				}, -1, forced), registry)
 				holds, spellings := record.take()
-				bound := time.Duration(ratio * float64(reference))
+				blocks, _ := heldLine(t, logs, artifactID)
+				outcome := map[bool]string{false: "base-bytes", true: "base-refusal"}[baseErr != nil]
+				printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
+					fields(outcome, took, before, reference, ratio, len(blocks), read, readings+1), countsField(counts))
+				requireHeld(t, took, before, time.Duration(ratio*float64(reference)), counts)
+				requireHeldBlocks(t, blocks, written, read, readings+1)
 				if baseErr != nil {
-					printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
-						fields("base-refusal", took, before, reference, ratio, 0), countsField(counts))
 					// The upload's answer is the release before's refusal in its words after the
 					// write's own refusal (renderTreeError), which keeps no kind of it.
 					if refusal == nil || !strings.HasSuffix(refusal.Error(), baseErr.Error()) {
 						t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
 					}
-					if refusal == nil || took < holdBound || took > before+holdBound+bound {
-						t.Fatalf("the upload took %s, %s of it before its place, and answered %v, want the release before's refusal within %s after H (%s)", took, before, refusal, bound, holdBound)
-					}
-					if lines := jobLines(logs, holdBoundStopMessage, artifactID); len(lines) != 0 || counts[spellingEventHoldBound] != 0 || latestVersionNumber(t, service, artifactID) != number {
-						t.Fatalf("the refused upload logged %q, counted %v and left version %d, want nothing stored, logged or counted", lines, counts, latestVersionNumber(t, service, artifactID))
+					if after := latestVersionNumber(t, service, artifactID); after != number {
+						t.Fatalf("the refused upload left version %d as the latest, want %d: nothing stored", after, number)
 					}
 					return
 				}
-				blocks, _ := heldLine(t, logs, artifactID)
-				printRow("hold-path/unreadable-near-bound", jobWrite{path: "upload", took: took, holds: holds, spellings: spellings}, name,
-					fields("base-bytes", took, before, reference, ratio, len(blocks)), countsField(counts))
 				if refusal != nil {
 					t.Fatalf("the upload answered %v, want the release before's bytes stored", refusal)
 				}
-				requireHeld(t, took, before, bound, counts)
 				requireAsBase(t, spellings)
 				if answer != base {
 					t.Fatalf("the upload answered %d bytes, want the release before's bytes, %d", len(answer), len(base))
-				}
-				if len(blocks) != len(written.Children) {
-					t.Fatalf("the hold-bound line names %d blocks, want every top-level block, %d", len(blocks), len(written.Children))
 				}
 			})
 		}

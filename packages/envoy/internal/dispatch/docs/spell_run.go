@@ -60,9 +60,12 @@ type spellRun struct {
 	settlement bool
 	// wanted is the tree the try running now found unspelled under its lock, nil while it found
 	// none; refused is a tree whose spelling before the lock failed, whose failure the next try
-	// answers under its lock as that spelling would have.
-	wanted  *wantedSpelling
-	refused *refusedSpelling
+	// answers under its lock as that spelling would have. answered is, by document, the release
+	// before's refusal the hold path took (pmdoc.HeldRefusal) that the try running now answered
+	// (answer), which the run logs once its last try ends (logAnswered).
+	wanted   *wantedSpelling
+	refused  *refusedSpelling
+	answered map[string]answeredRefusal
 	// memo is the run's renders, read-backs, parses and stamps of block ids beside its spellings
 	// (writeSearches), and needs each search the try running now found missing from it under its
 	// lock, which the run makes before its next try (spellMissed). document and path are the
@@ -115,6 +118,14 @@ type refusedSpelling struct {
 	err error
 }
 
+// answeredRefusal is the release before's refusal of a write that the hold path took, which a try
+// answered (spellRun.answered): the document's issue as the try read it, the write path and the
+// refusal.
+type answeredRefusal struct {
+	issue, path string
+	err         error
+}
+
 type spellRunKey struct{}
 
 // withSpellRun is ctx carrying run, and run's observer of every owner lock a take on ctx makes
@@ -137,7 +148,8 @@ func spellRunFrom(ctx context.Context) *spellRun {
 // Ledger.Commit refuses it too), and both are made before the next try; after maxSpellingTries
 // spellings the next try spells and searches under its lock, once, so no write is refused for its
 // tree changing under it. Its error is a wait for a place or a spelling that ctx ended; a
-// spelling's own refusal is the next try's to answer.
+// spelling's own refusal is the next try's to answer, and the release before's refusal that the
+// hold path took, which the last try answered, is logged once when that try ends (logAnswered).
 func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error {
 	run := &spellRun{service: s}
 	defer run.end()
@@ -153,6 +165,7 @@ func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Co
 		try(ctx)
 		run.endTry()
 		if !run.missed() {
+			run.logAnswered()
 			return nil
 		}
 		if err := run.spellMissed(ctx); err != nil {
@@ -182,6 +195,8 @@ func (s *Service) spellInRun(ctx context.Context, artifactID, path string, form 
 	spelling, err := s.spellWithin(place, path, form, tree)
 	if err == nil {
 		s.logBounds(issueOf(ctx, artifactID), artifactID, path, spelling)
+	} else {
+		s.logHeldRefusal(issueOf(ctx, artifactID), artifactID, path, err)
 	}
 	return spelling, err
 }
@@ -223,6 +238,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		return spelling, nil
 	}
 	if refused := r.refused; refused != nil && refused.form.In(nil) == form.In(nil) && refused.tree.EqualWithBlockIDs(tree) {
+		r.answer(ctx, artifactID, path, refused.err)
 		return pmdoc.DocumentSpelling{}, refused.err
 	}
 	switch {
@@ -242,6 +258,8 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		logUnderLock(r.service.log(), artifactID, issueOf(ctx, artifactID), alertPath(path), time.Since(started))
 		if err == nil {
 			r.used = append(r.used, index)
+		} else {
+			r.answer(ctx, artifactID, path, err)
 		}
 		return spelling, err
 	}
@@ -505,10 +523,11 @@ func (r *spellRun) resetTry() {
 	r.mu.Unlock()
 }
 
-// resetLocked forgets what the try before found missing, took and stamped, and when it held a
-// lock, for the try that starts now (startTry, resetTry). Its caller holds r.mu.
+// resetLocked forgets what the try before found missing, took, stamped and answered, and when it
+// held a lock, for the try that starts now (startTry, resetTry). Its caller holds r.mu.
 func (r *spellRun) resetLocked() {
 	r.wanted, r.needs, r.used, r.lockTaken, r.lockEnded, r.freshStamps = nil, nil, nil, time.Time{}, time.Time{}, 0
+	r.answered = nil
 }
 
 // missed reports whether the try running now found a tree unspelled or a search missing under its
@@ -638,6 +657,42 @@ func (s *Service) logBounds(issue, artifactID, path string, spelling pmdoc.Docum
 		logHoldBoundStop(s.log(), artifactID, issue, alertPath(path), held.Blocks, held.Passes)
 		s.countSpellingEvent(spellingEventHoldBound)
 	}
+}
+
+// logHeldRefusal writes the hold-bound line and count of err where it is the release before's
+// refusal that the hold path took (pmdoc.HeldRefusal), naming every top-level block, as logBounds
+// writes them for a spelling a write stored at H.
+func (s *Service) logHeldRefusal(issue, artifactID, path string, err error) {
+	var refusal *pmdoc.HeldRefusal
+	if errors.As(err, &refusal) {
+		s.logBounds(issue, artifactID, path, pmdoc.DocumentSpelling{Held: refusal.Held})
+	}
+}
+
+// answer records err, the answer a try gave for artifactID's tree on path, where it is the release
+// before's refusal that the hold path took (pmdoc.HeldRefusal), one for each document however
+// often the try asks for it. A spelling before the lock answers no try: the try that meets its
+// refusal does. Its caller holds r.mu.
+func (r *spellRun) answer(ctx context.Context, artifactID, path string, err error) {
+	var refusal *pmdoc.HeldRefusal
+	if !r.locked.Load() || !errors.As(err, &refusal) {
+		return
+	}
+	if r.answered == nil {
+		r.answered = make(map[string]answeredRefusal)
+	}
+	r.answered[artifactID] = answeredRefusal{issue: issueOf(ctx, artifactID), path: path, err: err}
+}
+
+// logAnswered logs each refusal the run's last try answered (answer), once: that try ended the
+// write, which runs no try after it, whether its transaction committed or rolled back.
+func (r *spellRun) logAnswered() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for artifactID, answered := range r.answered {
+		r.service.logHeldRefusal(answered.issue, artifactID, answered.path, answered.err)
+	}
+	r.answered = nil
 }
 
 // issueOf is the issue of the document artifactID as the transaction ctx joined read it under its

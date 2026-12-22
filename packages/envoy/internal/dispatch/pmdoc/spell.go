@@ -217,8 +217,8 @@ func (f Form) IsUnspelled() bool { return f.unspelled }
 // Spell is Spell of f's tree of tree (Form.Tree) within f's room, or where f is Unspelled the tree
 // as written beside that rendering. It validates the tree first. It spells within f's place (In):
 // past the place's deadline the hold path stores the tree (HeldSpelling), and where no rendering
-// of it reads back, the write takes the release before's outcome for tree, or its refusal
-// (HeldSpelling.Base).
+// of it reads back, the write takes the release before's outcome for tree (HeldSpelling.Base), or
+// its refusal (HeldRefusal).
 func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
@@ -227,9 +227,10 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	if !HoldsCandidate(valid.doc) {
 		return DocumentSpelling{Tree: valid.doc, Fits: true}, nil
 	}
-	spelling, _, _, err := spellWithBudget(valid.doc, f.room, newSpellBudget(f.place))
+	budget := newSpellBudget(f.place)
+	spelling, _, _, err := spellWithBudget(valid.doc, f.room, budget)
 	if errors.Is(err, errHoldUnreadable) {
-		return baseHeld(tree, f.settles())
+		return baseHeld(tree, f.settles(), budget)
 	}
 	if err != nil || !f.unspelled {
 		return spelling, err

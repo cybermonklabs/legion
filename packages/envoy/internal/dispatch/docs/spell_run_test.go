@@ -637,6 +637,17 @@ func documentAnchors(t *testing.T, service *Service, artifactID string) []string
 // It answers the upload's answer, the markdown it stored.
 func uploadRequest(t *testing.T, service *Service, artifactID, markdown string) string {
 	t.Helper()
+	answer, err := uploadAnswer(t, service, artifactID, markdown)
+	if err != nil {
+		t.Fatalf("the upload request's last try ended with %v, want it stored", err)
+	}
+	return answer
+}
+
+// uploadAnswer is uploadRequest's upload of markdown, answering the refusal its last try met
+// rather than failing on it.
+func uploadAnswer(t *testing.T, service *Service, artifactID, markdown string) (string, error) {
+	t.Helper()
 	var answer string
 	var tryErr error
 	err := service.SpellingTries(context.Background(), func(ctx context.Context) {
@@ -656,19 +667,22 @@ func uploadRequest(t *testing.T, service *Service, artifactID, markdown string) 
 			return ledger.Commit(ctx)
 		}()
 	})
-	if err != nil || tryErr != nil {
-		t.Fatalf("the upload request ended with %v, its last try with %v, want it stored", err, tryErr)
+	if err != nil {
+		t.Fatalf("the upload request ended with %v, want its tries run", err)
 	}
-	return answer
+	return answer, tryErr
 }
 
 // A spelling slowed past H takes the hold path and is stored, never refused, logged once with
 // cause=hold-bound and counted once, and the document owes no settlement after it. An upload's
 // answer and its room hold the parse of the stored bytes; a settlement versions the held bytes
-// while its room keeps the tree written into it.
+// while its room keeps the tree written into it. Where no rendering of the hold path reads back
+// and the release before refuses the write, the write is refused as that release refuses it, and
+// its stop is logged and counted once all the same.
 func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T) {
 	// Not parallel: it slows every spelling the package makes within a place
-	// (pmdoc.SlowSpellingsForTest).
+	// (pmdoc.SlowSpellingsForTest), plants a refusal of the hold path's readings
+	// (pmdoc.PlantHoldRefusalForTest) and counts the readings past H of the process.
 	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond
 	pastHold := func(t *testing.T) (*Service, string, *storetest.LockedLog, *metrics.Registry) {
 		t.Helper()
@@ -742,6 +756,56 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 			t.Fatal("the settlement changed the room's tree, want it kept as written")
 		}
 		requireOwesNothing(t, service, artifactID)
+	})
+
+	// An upload holding a block no rendering of the hold path lets the reader take (every reading
+	// refused, pmdoc.PlantHoldRefusalForTest), whose title's second line opens a heading, which
+	// the release before's bytes read back otherwise: it is refused as that release refuses it
+	// (pmdoc.HeldRefusal) and stores nothing, logs its stop at the hold bound once, naming every
+	// top-level block, and counts it once, retrying nothing; past H it reads the hold path's two
+	// readings and the release before's bytes once more (pmdoc.ReadingsPastDeadlineForTest).
+	t.Run("an upload whose hold path finds no readable rendering and whose base bytes misread", func(t *testing.T) {
+		service, artifactID, logs, registry := pastHold(t)
+		seedRoom(t, service, artifactID, "Start.\n", nil)
+		number := latestVersionNumber(t, service, artifactID)
+		const planted = "Planted."
+		markdown := "See [x](https://u.test \"a&#10;# b\").\n\n" + planted + "\n"
+		written, err := pmdoc.ParseForWrite(markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, baseErr := pmdoc.BaseOutcome(written)
+		if baseErr == nil {
+			t.Fatal("control: the release before takes the upload's bytes, so it plants no refusal")
+		}
+		restorePlant := sync.OnceFunc(pmdoc.PlantHoldRefusalForTest(planted, -1, false))
+		testcleanup.Add(t, restorePlant)
+		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
+		testcleanup.Add(t, restore)
+		readings := pmdoc.ReadingsPastDeadlineForTest()
+
+		_, refusal := uploadAnswer(t, service, artifactID, markdown)
+		readings = pmdoc.ReadingsPastDeadlineForTest() - readings
+		restore()
+		restorePlant()
+
+		if refusal == nil || !strings.HasSuffix(refusal.Error(), baseErr.Error()) {
+			t.Fatalf("the upload answered %v, want the release before's refusal %v", refusal, baseErr)
+		}
+		requireOneHoldStop(t, logs, registry, "upload")
+		line := linesHolding(logs.String(), holdBoundStopMessage)
+		if blocks := strings.Split(strings.Trim(lossField(line, "blocks"), `"`), ","); len(blocks) != len(written.Children) {
+			t.Fatalf("the hold-bound line names blocks %v, want every top-level block, %d", blocks, len(written.Children))
+		}
+		if counts := spellingEventCounts(t, registry); counts[spellingEventRetry] != 0 {
+			t.Fatalf("the series counts %v, want no retry", counts)
+		}
+		if readings != 3 {
+			t.Fatalf("the upload read %d times past H, want the hold path's two readings and the release before's one", readings)
+		}
+		if after := latestVersionNumber(t, service, artifactID); after != number {
+			t.Fatalf("the refused upload left version %d as the latest, want %d", after, number)
+		}
 	})
 
 	// A room holding a block no rendering of the hold path lets the reader take, a plan task of

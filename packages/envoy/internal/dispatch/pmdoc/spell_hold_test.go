@@ -128,27 +128,33 @@ func TestAHeldSpellingTakesARefusedBlockToItsLastRungs(t *testing.T) {
 }
 
 // heldPastDeadline is tree spelled in form within a place whose deadline has passed, every
-// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In or SettlingIn).
-func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (DocumentSpelling, error) {
+// spelling slowed past it (SlowSpellingsForTest), as a write's place gives it (In or SettlingIn),
+// with how many readings it made past the deadline (ReadingsPastDeadlineForTest).
+func heldPastDeadline(t *testing.T, within func(Place) Form, tree *Node) (DocumentSpelling, uint64, error) {
 	t.Helper()
 	restore := SlowSpellingsForTest(time.Hour)
 	defer restore()
-	return within(&testPlace{deadline: time.Now()}).Spell(tree)
+	before := ReadingsPastDeadlineForTest()
+	spelling, err := within(&testPlace{deadline: time.Now()}).Spell(tree)
+	return spelling, ReadingsPastDeadlineForTest() - before, err
 }
 
 // A block that no rendering of the hold path lets the reader take ends the hold path after its
 // passes (errHoldUnreadable), and the write takes the release before's outcome for the tree as
 // written (Form.Spell): its bytes as that release read them back (BaseOutcome), or its refusal of
-// them, and for a settlement (Form.SettlingIn) its bytes unread (BaseBytesWithOffsets). Every
-// top-level block is named held, by its id or else its index, and no pass, work, bound, stop or
-// fit is counted. The block is a typed block naming the id another typed block names: each writes
-// its id on its opening line, and the write's parse refuses an id two blocks name
-// (RepeatedBlockID) whatever the candidates write. The refusal names no line, so the first pass
-// takes every candidate, and nothing is left for a second. A title whose second line opens a
-// heading is one that release's bytes read back otherwise, and a write in the base's form keeps
-// the tree as written, the link around its image with it.
+// them (HeldRefusal), in its words and kinds, and for a settlement (Form.SettlingIn) its bytes
+// unread (BaseBytesWithOffsets). Every top-level block is named held, by its id or else its index,
+// the refusal's too, and no pass, work, bound, stop or fit is counted. Past the deadline the write
+// reads the hold path's two readings and, where it is no settlement, the release before's bytes
+// once more. The block is a typed block naming the id another typed block names: each writes its
+// id on its opening line, and the write's parse refuses an id two blocks name (RepeatedBlockID)
+// whatever the candidates write. The refusal names no line, so the first pass takes every
+// candidate, and nothing is left for a second. A title whose second line opens a heading is one
+// that release's bytes read back otherwise, and a write in the base's form keeps the tree as
+// written, the link around its image with it.
 //
-// Not parallel: SlowSpellingsForTest slows every spelling within a place in the process.
+// Not parallel: SlowSpellingsForTest slows every spelling within a place in the process, whose
+// readings past the deadline the test counts.
 func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *testing.T) {
 	callout := func() *Node {
 		return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("twice"), Block: BlockValues{"kind": "note", "title": "T"}}, Children: []*Node{seededParagraph(seededText("x"))}}
@@ -197,15 +203,25 @@ func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *te
 		{"a write in the base's form of a linked image", BaseForm.In, linked, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			spelling, err := heldPastDeadline(t, row.within, row.tree)
+			spelling, readings, err := heldPastDeadline(t, row.within, row.tree)
+			if want := map[bool]uint64{false: 3, true: 2}[row.settles]; readings != want {
+				t.Fatalf("the write read %d times past the deadline, want %d", readings, want)
+			}
+			held := &HeldSpelling{Blocks: []string{"twice", "twice", "2"}, Base: true}
 			markdown, offsets, baseErr := BaseBytesWithOffsets(row.tree)
 			if baseErr != nil {
 				t.Fatal(baseErr)
 			}
 			if !row.settles {
 				if markdown, baseErr = BaseOutcome(row.tree); baseErr != nil {
-					if err == nil || err.Error() != baseErr.Error() {
-						t.Fatalf("Spell() = %v, want the release before's refusal %v", err, baseErr)
+					var refusal *HeldRefusal
+					if !errors.As(err, &refusal) || err.Error() != baseErr.Error() || !reflect.DeepEqual(refusal.Held, held) {
+						t.Fatalf("Spell() = %v (%T), want the release before's refusal %v naming every block", err, err, baseErr)
+					}
+					for _, kind := range []error{ErrSchema, ErrMisreadRendering, ErrRenderingRefused} {
+						if errors.Is(err, kind) != errors.Is(baseErr, kind) {
+							t.Fatalf("Spell() = %v, whose kind %v is not the release before's refusal's", err, kind)
+						}
 					}
 					return
 				}
@@ -217,8 +233,7 @@ func TestAHeldSpellingNoRenderingOfWhichReadsTakesTheReleaseBeforesOutcome(t *te
 			if err != nil {
 				t.Fatalf("Spell() = %v, want the release before's bytes", err)
 			}
-			want := DocumentSpelling{Tree: row.tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true,
-				Held: &HeldSpelling{Blocks: []string{"twice", "twice", "2"}, Base: true}}
+			want := DocumentSpelling{Tree: row.tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: held}
 			if spelling.Tree != row.tree || !reflect.DeepEqual(spelling, want) {
 				t.Fatalf("Spell() = %+v (held %+v), want the release before's outcome %+v (held %+v), its tree the tree as written", spelling, spelling.Held, want, want.Held)
 			}

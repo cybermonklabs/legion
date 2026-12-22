@@ -20,9 +20,9 @@ import (
 // top-level block take the last rung of their ladders and the document is read again, and where
 // it still refuses, every candidate node does; then the write takes the release before's outcome
 // (baseHeld). So it reads the whole document at most three times and no block alone, and the
-// release before's outcome reads its own bytes back once more where the write is no settlement.
-// Past the deadline the stored text can read back as another tree, which HeldSpelling names block
-// by block.
+// release before's outcome reads its own bytes back once more where the write is no settlement,
+// each counted past the deadline (ReadingsPastDeadlineForTest). Past the deadline the stored text
+// can read back as another tree, which HeldSpelling names block by block.
 
 // errHoldUnreadable is the hold path's answer where no rendering it may store reads back in both
 // parses, which Form.Spell answers with the release before's outcome (baseHeld).
@@ -83,28 +83,35 @@ func holdSpelling(tree *Node, room int, budget *spellBudget) (DocumentSpelling, 
 
 // baseHeld is the spelling a write of tree takes where the hold path found no rendering the reader
 // takes (errHoldUnreadable): what the release before stores for tree, as a spelling the hold path
-// held. That release versioned a settlement's room in its bytes, reading nothing back
-// (BaseBytesWithOffsets), so a settlement (settles) is never refused for them and reads nothing
-// more past H; it stored another write's bytes or refused them (BaseOutcome), their offsets then a
-// render's with no search where that render writes the same bytes. Its tree is the tree as
-// written, which that release keeps, and every top-level block is named held (HeldSpelling.Base).
-func baseHeld(tree *Node, settles bool) (DocumentSpelling, error) {
-	var markdown string
-	var offsets []BlockOffset
-	var err error
-	if settles {
-		markdown, offsets, err = BaseBytesWithOffsets(tree)
-	} else if markdown, err = BaseOutcome(tree); err == nil {
-		if rendered, unsearched, renderErr := RenderUnsearched(tree); renderErr == nil && rendered == markdown {
-			offsets = unsearched
-		}
-	}
-	if err != nil {
-		return DocumentSpelling{}, err
-	}
+// held, or that release's refusal of it (HeldRefusal). That release versioned a settlement's room
+// in its bytes, reading nothing back (BaseBytesWithOffsets), so a settlement (settles) is never
+// refused for them and reads nothing more past H; it stored another write's bytes or refused them
+// (BaseOutcome), its read-back of them one more reading past H in budget, the spelling's
+// (searching), and the offsets then a render's with no search where that render writes the same
+// bytes. Its tree is the tree as written, which that release keeps, and every top-level block is
+// named held (HeldSpelling.Base).
+func baseHeld(tree *Node, settles bool, budget *spellBudget) (DocumentSpelling, error) {
 	held := &HeldSpelling{Base: true}
 	for index, block := range tree.Children {
 		held.Blocks = append(held.Blocks, heldBlockID(block, index))
+	}
+	if settles {
+		markdown, offsets, err := BaseBytesWithOffsets(tree)
+		if err != nil {
+			return DocumentSpelling{}, err
+		}
+		return DocumentSpelling{Tree: tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: held}, nil
+	}
+	if err := budget.searching(); err != nil {
+		return DocumentSpelling{}, err
+	}
+	markdown, err := BaseOutcome(tree)
+	if err != nil {
+		return DocumentSpelling{}, &HeldRefusal{Held: held, err: err}
+	}
+	var offsets []BlockOffset
+	if rendered, unsearched, renderErr := RenderUnsearched(tree); renderErr == nil && rendered == markdown {
+		offsets = unsearched
 	}
 	return DocumentSpelling{Tree: tree, Markdown: markdown, Offsets: offsets, Rendered: true, Fits: true, Held: held}, nil
 }

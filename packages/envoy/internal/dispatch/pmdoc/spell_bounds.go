@@ -129,6 +129,20 @@ type HeldSpelling struct {
 	Base   bool
 }
 
+// HeldRefusal is Form.Spell's answer where no rendering of the hold path reads back and the release
+// before refuses the write (BaseOutcome): that refusal as it stands, its words its own and its
+// kinds through Unwrap, with Held naming every top-level block, as the release before's bytes do
+// where it takes them (HeldSpelling.Base), so the write logs it as a stop at H. A settlement never
+// meets it: it takes those bytes unread (Form.SettlingIn).
+type HeldRefusal struct {
+	Held *HeldSpelling
+	err  error
+}
+
+func (e *HeldRefusal) Error() string { return e.err.Error() }
+
+func (e *HeldRefusal) Unwrap() error { return e.err }
+
 // BaseOutcome is what the release before this change stores for a write of tree, or its refusal of
 // that write, in that release's words: the write's outcome where the hold path finds no rendering
 // that reads back (HeldSpelling.Base). That release stored its bytes (BaseBytes) and refused a
@@ -171,6 +185,15 @@ var slowSpellings atomic.Int64
 func FitSearchesAfterStopForTest() uint64 { return fitSearchesAfterStop.Load() }
 
 var fitSearchesAfterStop atomic.Uint64
+
+// ReadingsPastDeadlineForTest is how many readings the spellings of this process made past their
+// places' deadlines, once their hold path began: each whole reading of the hold path, the release
+// before's read-back of its bytes where the write takes its outcome (baseHeld), and any search or
+// block reading such a spelling makes there. A test reads it before and after one write. It is a
+// test switch: no server path calls it.
+func ReadingsPastDeadlineForTest() uint64 { return readingsPastDeadline.Load() }
+
+var readingsPastDeadline atomic.Uint64
 
 // errHoldBound unwinds a spelling whose place reached its deadline, which then takes the hold path
 // (holdSpelling).
@@ -424,7 +447,7 @@ func (u *spellBudget) firstReading() error {
 	if err := u.atDeadline(); err != nil {
 		return err
 	}
-	u.readings++
+	u.read()
 	return nil
 }
 
@@ -438,7 +461,7 @@ func (u *spellBudget) searching() error {
 	if err := u.atDeadline(); err != nil {
 		return err
 	}
-	u.readings++
+	u.read()
 	u.searches++
 	if u.fitting && u.stopped {
 		fitSearchesAfterStop.Add(1)
@@ -449,6 +472,15 @@ func (u *spellBudget) searching() error {
 		u.recordRefusal(err)
 	}
 	return nil
+}
+
+// read counts a reading, past the place's deadline among them once the hold path began
+// (ReadingsPastDeadlineForTest).
+func (u *spellBudget) read() {
+	u.readings++
+	if u.hold {
+		readingsPastDeadline.Add(1)
+	}
 }
 
 // waitIfSlowed is the wait SlowSpellingsForTest set, of a spelling within a place, ended at its
