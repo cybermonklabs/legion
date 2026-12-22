@@ -61,7 +61,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	if err != nil || plan == nil || plan.State != "approved" {
 		return nil, err
 	}
-	if err := a.s.confirmGoingApproval(ctx, pool, run, plan.Number, caller.actor.ID); err != nil {
+	if err := a.s.renewGoingApproval(ctx, run, plan.Number, caller.actor.ID, nil); err != nil {
 		return nil, err
 	}
 	reader, err := a.s.goingPlanReader(ctx, pool, caller.actor)
@@ -82,13 +82,18 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller resolvedCal
 	return rows, nil
 }
 
-func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	var none agentwire.CallAnswer
 	denied := func(reason string) (agentwire.CallAnswer, *agentwire.Error) {
 		return none, goingAgentRefusal(agentwire.CodeWriteNotApproved, "%s", reason)
 	}
 	if request.Row == nil || request.Step < 1 || request.Call < 1 {
 		return denied("a write needs an approved row and a positive call key")
+	}
+	// A token can keep the run alive, but only the person who approved it can
+	// renew the sign-in that permits the write. Do that outside the write lock.
+	if err := a.s.renewGoingApproval(ctx, request.Run, request.Row.Plan, admitted.actor.ID, &request.Row.Row); err != nil {
+		return denied("the reviewer's sign-in is no longer current")
 	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
@@ -359,18 +364,44 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 // The original grant still limits the worker. The presenter's separate sign-in
 // must also remain live; a bearer that started the run cannot approve itself.
 func (s *server) confirmGoingApproval(ctx context.Context, q queryer, run string, plan int, login string) error {
-	approval := goingGrant{login: model.CanonicalLogin(login)}
-	var kind *string
-	err := q.QueryRow(ctx, `select approver_kind, approver_generation, approver_expires_at
-		from going_plans where run_id = $1::uuid and plan = $2`, run, plan).Scan(&kind, &approval.generation, &approval.expires)
+	approval, err := readGoingApproval(ctx, q, run, plan, login, nil)
 	if err != nil {
 		return err
 	}
+	return s.confirmGoingSignInOn(ctx, q, approval)
+}
+
+func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, login string, row *int) error {
+	pool := s.deps.Store.Pool
+	approval, err := readGoingApproval(ctx, pool, run, plan, login, row)
+	if row != nil && errors.Is(err, pgx.ErrNoRows) {
+		// A replay or a call without an approved row needs no renewal.
+		// The transactional checks still decide whether to answer it.
+		return nil
+	}
+	if err != nil || approval.kind != goingGrantSignIn {
+		return err
+	}
+	return s.goingSignInStands(ctx, pool, approval, true, refreshGoingMembership)
+}
+
+func readGoingApproval(ctx context.Context, q queryer, run string, plan int, login string, pendingRow *int) (goingGrant, error) {
+	approval := goingGrant{login: model.CanonicalLogin(login)}
+	var kind *string
+	err := q.QueryRow(ctx, `select p.approver_kind, p.approver_generation, p.approver_expires_at
+		from going_plans p where p.run_id = $1::uuid and p.plan = $2
+		and ($3::int is null or (p.state = 'approved' and exists (
+			select 1 from going_plan_rows r where r.run_id = p.run_id and r.plan = p.plan
+			and r.row = $3 and r.state = 'approved'
+		)))`, run, plan, pendingRow).Scan(&kind, &approval.generation, &approval.expires)
+	if err != nil {
+		return goingGrant{}, err
+	}
 	if kind == nil {
-		return errGoingMutation
+		return goingGrant{}, errGoingMutation
 	}
 	approval.kind = *kind
-	return s.confirmGoingSignInOn(ctx, q, approval)
+	return approval, nil
 }
 
 func (s *server) serveGoingWrite(ctx context.Context, caller resolvedCaller, call goingplan.Call, mutation *goingRouteMutation) agentwire.CallAnswer {

@@ -189,7 +189,7 @@ func goingAgentReadRoute(pattern string) bool {
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
 	if request.Row != nil || goingWriteTool(request.Tool) {
-		return a.callApprovedRow(ctx, request)
+		return a.callApprovedRow(ctx, request, caller)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {
