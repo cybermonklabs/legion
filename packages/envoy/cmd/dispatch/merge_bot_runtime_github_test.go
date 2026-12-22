@@ -327,6 +327,10 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case strings.HasPrefix(path, runtimeRepoPath+"/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(path, "/runs"):
+		// The delivery reconcile's CI-results repair lists the CI-results workflows' runs each pass,
+		// with or without delivery settings; the merge bot's runs are of ci.yaml, so it lists none.
+		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
