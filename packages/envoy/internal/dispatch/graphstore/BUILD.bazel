@@ -64,6 +64,7 @@ go_test(
         "project_check_plan_test.go",
         "project_test.go",
         "restating_write_test.go",
+        "run_withdrawn_test.go",
         "supertag_check_test.go",
         "wider_than_parent_test.go",
         "writer_encoder_test.go",

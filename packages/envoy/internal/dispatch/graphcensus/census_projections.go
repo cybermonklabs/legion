@@ -233,8 +233,8 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
-		" asks.author, ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
+	table: "comments.author, going_requests.author, comment_deliveries, comment_fallback_copies, asks.author," +
+		" ask_followers, block_refs.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
@@ -252,7 +252,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindRole,
 	nodeKind: graphstore.KindRole,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "no table projects a role, so the row side is the roles those tables address now and every role" +
 		" an issue event's route, a message event's target, a new comment's mention or an answer's text ever named",
 	rows: `
@@ -266,7 +266,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindPage,
 	nodeKind: graphstore.KindPage,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "a role's page, whose id is its role's: the row side is the pages of the roles those tables address" +
 		" now and the event log ever named, and a session's own page is no part of this census",
 	rows: `

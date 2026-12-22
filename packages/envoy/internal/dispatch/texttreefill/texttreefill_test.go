@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -165,9 +166,9 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 // which no latest-mode row of it stands beside, and every other text in the latest mode - so a
 // read of it after the pass copies them and parses nothing. The pass takes one row a batch, so it
 // crosses from each kind to the next at a batch's edge and reads every kind past a key, the
-// component's pair of a project and an id among them: ten rows, two of them asks and one the
-// comment the mirror keeps beside the issue message, a moved post, whose body it takes as a text
-// again, and a last batch that finds none past the component.
+// component's pair of a project and an id among them: nine rows, two of them asks, the issue
+// message's body read once, through the comment the mirror keeps of it, and a last batch that
+// finds none past the component.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -181,8 +182,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	if !done.finished {
 		t.Errorf("the pass did not finish; it took %d texts in %d batches", done.texts, done.batches)
 	}
-	if done.texts != len(texts)+1 || done.rows != 10 || done.batches != 11 {
-		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded and the message's body again for its comment, of 10 rows in 11 batches",
+	if done.texts != len(texts) || done.rows != 9 || done.batches != 10 {
+		t.Errorf("the pass took %d texts of %d rows in %d batches, want the %d seeded, the moved post's body once, of 9 rows in 10 batches",
 			done.texts, done.rows, done.batches, len(texts))
 	}
 	for _, text := range texts {
@@ -411,6 +412,47 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	if want := seeded - first.texts; done.texts != want {
 		t.Errorf("the pass after the restart took %d texts, want the %d past the cursor: it started again rather than resuming",
 			done.texts, want)
+	}
+}
+
+// A pass of the build before this one walked messages right after comments, under the cursor of
+// the same version, so this build can find the cursor on a message. Each message past that key is
+// the comment of the same id past it, so the pass resumes on the comments past the key: the moved
+// posts past it get their trees, the one at the key, which that pass stored, is not read again, and
+// the pass finishes.
+func TestAPassResumesOnTheCommentsPastACursorTheBuildBeforeLeftOnAMessage(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	seed(t, database,
+		`insert into projects (key, name, default_assignee) values ('TEST', 'Test', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('TEST-1', 'TEST', 1, 'Test issue', '{"kind":"user","id":"alice"}', 'U')`)
+	bodies := map[string]string{}
+	for _, body := range []string{"The *first* moved post.", "The **second** moved post.", "The ~~third~~ moved post."} {
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into messages (issue_key, author, body) values ('TEST-1', '{"kind":"user","id":"alice"}', $1) returning id::text
+		`, body).Scan(&id); err != nil {
+			t.Fatalf("write the message %q: %v", body, err)
+		}
+		bodies[id] = body
+	}
+	ids := slices.Sorted(maps.Keys(bodies))
+	version := pmdoc.DisplayTreeVersionNow()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into text_tree_rebuild (version, through, kind, after_owner, after_id) values ($1, now(), $2, '', $3)
+	`, version, kindMessage, ids[0]); err != nil {
+		t.Fatalf("leave the cursor on message %s: %v", ids[0], err)
+	}
+
+	done, err := fillVersion(ctx, fill, version, unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("resume the pass from the message %s: finished=%v, %v", ids[0], done.finished, err)
+	}
+	for _, id := range ids {
+		if _, held := storedTreeOf(t, fill, pmdoc.DisplayBody, bodies[id]); held != (id != ids[0]) {
+			t.Errorf("the moved post %s has a tree: %v, want %v", id, held, id != ids[0])
+		}
 	}
 }
 

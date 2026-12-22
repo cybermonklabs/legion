@@ -219,8 +219,7 @@ type ReturnDeclined func(ctx context.Context, q store.Queryer, work RestoreWork)
 var ErrNoReturnDeclined = errors.New("the restore owes a return and the dangling-citation counter was given no test of which returns it declines (docs.ReturnDeclined)")
 
 // DanglingCitation is one citation the counter counted: the set it is in, the node whose text
-// cites the target - a document (its uuid), an ask, a comment or a message - and the target's
-// block address.
+// cites the target - a document (its uuid), an ask or a comment - and the target's block address.
 type DanglingCitation struct {
 	Set, SourceKind, SourceID, Target string
 }
@@ -260,12 +259,13 @@ func (r DanglingReport) Count(set string) int64 {
 // and a block an edit deleted, before this release or since, resolves to none for good, so a count
 // of every unresolved citation of the instance is non-zero on a healthy one.
 //
-// A citation is the node whose text cites a target, read off the five tables a citation of a block
+// A citation is the node whose text cites a target, read off the four tables a citation of a block
 // is stored in, each through its index on (to_kind, to_id): refs, by its source, and block_refs,
-// ask_block_refs, comment_block_refs and message_block_refs, by the document, ask, comment or
-// message that holds the citing block. A source that cites one target from its own text and from
-// one of its blocks, or from two blocks, is one citation, so each set counts the nodes that cite
-// each target.
+// ask_block_refs and comment_block_refs, by the document, ask or comment that holds the citing
+// block. A moved post cites as its comment: the mirror gives its own references and its blocks'
+// links the comment side too, so the refs rows out of the message it was are left out. A source
+// that cites one target from its own text and from one of its blocks, or from two blocks, is one
+// citation, so each set counts the nodes that cite each target.
 var danglingRead = `
 	with recursive ` + statedOutOfNodes("moved", []string{refs.BlockNodeKind}, []string{graphstore.TupleMovedTo}) + `,
 	targets (address, counted) as (
@@ -287,7 +287,7 @@ var danglingRead = `
 	from dangling d
 	cross join lateral (
 		select r.from_kind as kind, r.from_id as id from refs r
-		where r.to_kind = '` + refs.BlockNodeKind + `' and r.to_id = d.address
+		where r.to_kind = '` + refs.BlockNodeKind + `' and r.to_id = d.address and r.from_kind <> '` + graphstore.KindMessage + `'
 		union all
 		select '` + graphstore.KindArtifact + `', b.artifact_id::text from block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
@@ -296,9 +296,6 @@ var danglingRead = `
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
 		union all
 		select '` + graphstore.KindComment + `', b.comment_id::text from comment_block_refs b
-		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
-		union all
-		select '` + graphstore.KindMessage + `', b.message_id::text from message_block_refs b
 		where b.to_kind = '` + refs.BlockNodeKind + `' and b.to_id = d.address
 	) cited
 	order by d.counted, d.address, cited.kind, cited.id`

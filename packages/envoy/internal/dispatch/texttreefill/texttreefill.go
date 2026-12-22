@@ -30,7 +30,7 @@
 // run's words whole, so those wait for that raise.
 //
 // It is a package of its own for the reason texttrees is: the texts it reads back belong to api
-// (comments, messages, broadcasts, asks, reviews, results and node-model texts), to docs (document
+// (comments, broadcasts, asks, reviews, results and node-model texts), to docs (document
 // versions) and to architecture (component prose), and no one of those three can import the
 // other two. It reads the rows directly, which also reaches texts no API list answers.
 package texttreefill
@@ -132,14 +132,15 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 	return pacer{now: c.Now, rest: c.Sleep, logger: logger}
 }
 
-// The kinds of row that hold a stored text, one per write path: comments and messages
-// (api/comment_create.go, api/messages.go), broadcasts (api/broadcasts.go), asks - the question,
-// each option's label and description, the text of the answer and the reason of the resolution
-// (api/asks.go, api/ask_transitions.go) - document versions (docs/ledger.go), review reasons
-// (api/reviews.go), a result's observed text (api/results.go) and component prose
-// (architecture/importer.go). Each of those writes stores its texts' trees but a document
-// version's, whose tree the first display read of it stores (api/text_trees.go). The first three
-// are bodies, whose trees are stored in the body mode (texttrees.ModeOfKind).
+// The kinds of row that hold a stored text, one per write path: comments (api/comment_create.go),
+// a moved post's among them, whose message the mirror keeps equal to it, broadcasts
+// (api/broadcasts.go), asks - the question, each option's label and description, the text of the
+// answer and the reason of the resolution (api/asks.go, api/ask_transitions.go) - document
+// versions (docs/ledger.go), review reasons (api/reviews.go), a result's observed text
+// (api/results.go) and component prose (architecture/importer.go). Each of those writes stores its
+// texts' trees but a document version's, whose tree the first display read of it stores
+// (api/text_trees.go). The first two are bodies, whose trees are stored in the body mode
+// (texttrees.ModeOfKind).
 //
 // The last six are rows of graph_nodes, each named by the kind the graph addresses it by, whose
 // texts are read in the latest mode: a risk, a constraint, a lens, a run of the command bar (an
@@ -150,7 +151,6 @@ func newPacer(c clock.Clock, logger *slog.Logger) pacer {
 // (findingSource, refs.FindingTextSQL; api/reasoning_routes.go).
 const (
 	kindComment     = "comment"
-	kindMessage     = "message"
 	kindBroadcast   = "broadcast"
 	kindAsk         = "ask"
 	kindVersion     = "version"
@@ -164,6 +164,10 @@ const (
 	kindLensKind    = graphstore.KindLensKind
 	kindFinding     = graphstore.KindLensBlock
 )
+
+// kindMessage is the kind a pass of the build before this one walked messages under, right after
+// comments, and so a kind this build can find its cursor on (openCursor).
+const kindMessage = "message"
 
 // treeSource is one kind of row that holds stored texts, as the pass walks it: by keyset over the
 // table's primary key, the one index every such table has. No time index covers all rows the pass
@@ -250,7 +254,6 @@ func scanNodeTexts(rows pgx.Rows) (owner, id string, texts []string, err error) 
 // treeSources is every kind of row that holds stored texts, in the order the pass walks them.
 var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
-	textSource(kindMessage, "messages", "body"),
 	textSource(kindBroadcast, "broadcasts", "body"),
 	{kind: kindAsk, columns: `'', stored.id::text, stored.question, stored.options, stored.answer, stored.resolution`,
 		from: `asks stored`, filter: `stored.created_at < $1`,
@@ -604,6 +607,11 @@ func openCursor(ctx context.Context, fill *store.Pool, version int) (cursor, err
 		  from text_tree_rebuild where version = $1
 	`, version).Scan(&at.through, &at.kind, &at.owner, &at.id, &at.done); err != nil {
 		return cursor{}, fmt.Errorf("read the display tree fill's cursor at version %d: %w", version, err)
+	}
+	// Each message past the key the build before this one left is the comment of the same id past
+	// it, and that build walked every comment before its first message.
+	if at.kind == kindMessage {
+		at.kind = kindComment
 	}
 	return at, nil
 }

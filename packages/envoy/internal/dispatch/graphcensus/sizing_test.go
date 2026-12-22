@@ -1403,6 +1403,89 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
+// Every stored message is a comment with the same id, so the census and its sizing read the moved
+// posts of the sized history through their comments alone: with every message table gone, they
+// print what they printed with the tables there.
+func TestTheCensusAndItsSizingPrintTheSameWithTheMessageTablesGone(t *testing.T) {
+	database := storetest.Open(t)
+	seedSizedHistory(t, database)
+	before := sizingCensus(t, database)
+	hideTheMessageTables(t, database)
+	if after := sizingCensus(t, database); after != before {
+		t.Errorf("with the message tables gone the census prints\n%s\nwant what it printed with them there:\n%s", after, before)
+	}
+}
+
+// A moved post is one post, its comment, to the sizing as to every reader: the two body blocks of
+// a moved issue message, one of them taken out, and the link out of the other count once each, on
+// the comment side. A post release 1 writes has no message side at all, so the marks a person
+// leaves on it count where the comment side is read: alice's dismissal of her direct post and her
+// read of the session's reply to it. Her dismissal of a moved direct message counts once, on the
+// comment side the mirror carries it to. Every author of an issue post is a session and every
+// person's post has no issue, so no write here moves a person's read_through on a thread.
+func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	id := func(what, statement string, args ...any) string {
+		t.Helper()
+		var written string
+		if err := database.Pool.QueryRow(ctx, statement, args...).Scan(&written); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return written
+	}
+	exec("seed issue CORE-1", `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`)
+	indexed := id("write the indexed message", `
+		insert into messages (issue_key, author, body)
+		values ('CORE-1', '{"kind":"session","id":"ses_sized_writer"}', 'The block cites CORE-1.') returning id::text`)
+	exec("write the message's block state", `
+		insert into message_block_state (message_id, body_sha256) values ($1::uuid, 'sum')
+		on conflict (message_id) do update set body_sha256 = excluded.body_sha256, owed_at = null`, indexed)
+	exec("write the message's blocks", `
+		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'The block cites', now(), now(), null),
+		       ($1::uuid, 'b2', 'message/' || $1::uuid || '#b2', null, 'paragraph', 'sha-b2', 'A block taken out.', now(), now(), now())`,
+		indexed)
+	exec("write the block's link", `
+		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
+		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', 'CORE-1')`, indexed)
+	moved := id("write the moved direct message", `
+		insert into messages (author, body, target)
+		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:ses_sized_moved') returning id::text`)
+	exec("write alice's dismissal of the moved direct message", `
+		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`, moved)
+	post := id("write alice's direct post", `
+		insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_sized_direct') returning id::text`)
+	reply := id("write the session's reply", `
+		insert into comments (author, body, direct_session_id, reply_to, answers)
+		values ('{"kind":"session","id":"ses_sized_direct"}', 'The reply.', 'ses_sized_direct', $1::uuid, $1::uuid) returning id::text`,
+		post)
+	exec("write alice's dismissal of her direct post", `
+		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'alice', now())`, post)
+	exec("write alice's read of the reply", `
+		insert into user_agent_reply_read (login, session_id, reply_id) values ('alice', 'ses_sized_direct', $1::uuid)`, reply)
+
+	terms := sizedTerms(t, sizingCensus(t, database))
+	for name, writes := range map[string]int64{
+		"body_block": 2, "body_block_gone": 1, "body_block_ref": 1, "dismissal": 2, "read_mark": 1,
+	} {
+		if got := terms[name].writes; got != writes {
+			t.Errorf("the sizing counts %d write(s) of %s, want %d", got, name, writes)
+		}
+	}
+}
+
 // The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
 // claim, a typed block the store declares and the file this binary embeds does not, holding two
 // paragraphs beside one of the document's own; then the same document with the claim's second

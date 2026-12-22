@@ -224,22 +224,23 @@ func RunNextSequenceSQL(run string) string {
 	return `coalesce((select max(e.sequence) from going_events e where e.request_id = ` + run + `), 0) + 1`
 }
 
-// RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
-// issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's recordGoingPosts) that no comments or messages row answers with deleted_at unset,
-// which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
-// run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf), and the
-// graph read of the run's own address reads it to answer what the stream answers (refs'
-// interactionFrames). It reads no verdict of a run whose going_requests row is gone
-// (RunRowGoneSQL): the run's going_request_posts rows went with the row. The graph read answers
-// no frame of such a run, and reads this only of a run whose row is there.
+// RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a post whose text it
+// gave its model no longer stands: a going_request_posts row of the run (api's recordGoingPosts)
+// whose comment no comments row answers with deleted_at unset, which is a deleted post and a post
+// whose row is gone alike. A moved post is read through its comment alone: the mirror names it on
+// a comment_id row beside the message_id row a build before this one wrote, and carries its
+// delete to the comment. It is the one test of a withdrawn run (api's goingWithdrawal): the stream
+// reads it on every poll (api's goingRunStateOf), and the graph read of the run's own address
+// reads it to answer what the stream answers (refs' interactionFrames). It reads no verdict of a
+// run whose going_requests row is gone (RunRowGoneSQL): the run's going_request_posts rows went
+// with the row. The graph read answers no frame of such a run, and reads this only of a run whose
+// row is there.
 func RunWithdrawnSQL(run string) string {
 	return `exists (
 	         select 1
 	         from going_request_posts p
 	         left join comments c on c.id = p.comment_id and c.deleted_at is null
-	         left join messages m on m.id = p.message_id and m.deleted_at is null
-	         where p.request_id = ` + run + ` and c.id is null and m.id is null
+	         where p.request_id = ` + run + ` and p.comment_id is not null and c.id is null
 	       )`
 }
 
