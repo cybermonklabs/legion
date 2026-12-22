@@ -111,6 +111,9 @@ type Provider struct {
 	// reservations are the session names the exchange's entries fix, each mapped to the
 	// principal it belongs to, which reserveSessions holds before this provider's first exchange.
 	reservations map[string]string
+	// childPrincipals is ExchangeConfig.PodChildAccounts as the pod provider spells each account's
+	// principal: the principals whose pods may trade for a child session (podSessionChild).
+	childPrincipals map[string]struct{}
 	// holderProofs checks a read trade's DPoP-Holder proof (oauthwire.HeaderDPoPHolder) with the
 	// library's own DPoP strategy on the provider's configuration and store: the DPoP skew and
 	// lifespan the token endpoint's own proof check uses, and the same replay table
@@ -352,6 +355,12 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
 		reservations[reservation.Session] = reservation.Principal
 	}
+	childPrincipals := map[string]struct{}{}
+	for _, account := range c.Exchange.PodChildAccounts {
+		if principal := c.Exchange.Registry.PodPrincipal(account); principal != "" {
+			childPrincipals[principal] = struct{}{}
+		}
+	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
@@ -360,10 +369,11 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		// Read from the configuration the provider was composed with rather than written down
 		// again here, so the document names what the proof check will take. The library's own
 		// configuration ignores the context this lookup takes.
-		dpopAlgorithms: cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
-		reservations:   reservations,
-		holderProofs:   rfc9449.NewDefaultStrategy(cfg, store),
-		holderNonce:    cfg.GetDPoPNonceRequired(context.Background()),
+		dpopAlgorithms:  cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
+		reservations:    reservations,
+		childPrincipals: childPrincipals,
+		holderProofs:    rfc9449.NewDefaultStrategy(cfg, store),
+		holderNonce:     cfg.GetDPoPNonceRequired(context.Background()),
 	}
 	// A provider built with no store serves no request at all and is only ever inspected, as the
 	// broker's route wiring test inspects it, so there is nothing there to give the decision, the

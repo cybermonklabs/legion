@@ -19,11 +19,18 @@ alter table pod_session_registrars add constraint pod_session_registrars_child c
 -- that table clears the marks. A trigger rather than the registration's own statement, so a write
 -- by a broker replica of a build before this migration, which knows nothing of the marks, clears
 -- them too while the broker rolls: otherwise that registration would lapse and be swept and leave
--- the stale marks to admit the child again. The sweep's delete clears nothing, and needs not.
+-- the stale marks to admit the child again. Where it clears marks it also deletes the name's claim
+-- (oauth_session_bindings), which only the child's own trades wrote (a child's claim takes no name
+-- another principal holds), so the registered pod's first trade claims the name whatever account
+-- it runs as, and a pod that bound another pod's id as its child before that pod was registered
+-- cannot keep it from that pod. The sweep's delete clears nothing, and needs not.
 create function pod_session_registrars_clear_child() returns trigger language plpgsql as $$
 begin
 	update pod_session_registrars set child_pod_uid = null, parent_session = null
 		where session_name = new.session and child_pod_uid is not null;
+	if found then
+		delete from oauth_session_bindings where session = new.session;
+	end if;
 	return null;
 end;
 $$;

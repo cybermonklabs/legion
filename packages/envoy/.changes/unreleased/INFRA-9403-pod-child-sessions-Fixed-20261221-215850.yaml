@@ -1,18 +1,20 @@
 kind: Fixed
 body: |-
-  A session pod's child sessions trade for a broker token. An Oh My Pi that a session pod's agent
-  starts, a subagent's process or an `omp -p` review, is a session of its own under a fresh id that
-  no registrar registered, and the token exchange refused its trade `pod_session_not_registered:`,
-  so it had no Envoy or Dispatch identity. The exchange now admits a pod's trade under a name shaped
-  as Oh My Pi mints a session id (a lowercase UUID) that no registrar has bound, no registration and
+  A session pod's child sessions trade for a broker token, for pods of an account the new setting
+  `BROKER_POD_CHILD_ACCOUNTS` lists. An Oh My Pi that a session pod's agent starts, a subagent's
+  process or an `omp -p` review, is a session of its own under a fresh id that no registrar
+  registered, and the token exchange refused its trade `pod_session_not_registered:`, so it had no
+  Envoy or Dispatch identity. The exchange now admits a listed pod's trade under a name shaped as
+  Oh My Pi mints a session id (a lowercase UUID) that no registrar has bound, no registration and
   no declared handover names, and no principal holds, while the pod holds exactly one live
   registration that names no key (a session pod's own session), and binds the name to that
   registration's registrar as that pod's child (migration 0067). The child's token names the pod's
   own subject, person and projects, it trades only while that registration is live, another pod is
   refused its name, its claim takes no name another principal holds, and its token never gains
-  `issue-create`. Any registration of the name, by a broker of any build, ends the child (a
-  trigger clears the marks). A pod whose registration names a key, as a Legion issue pod's role
-  has, trades for no child.
+  `issue-create`. Any registration of the name, by a broker of any build, ends the child and frees
+  its claim (a trigger on `oauth_pod_sessions`). Unset, no pod trades for a child: list only an
+  account whose pods cannot read another pod's recorded session id before its registration lands,
+  which a legacy agent-sessions pod can.
 time: 2026-12-21T21:58:50Z
 custom:
   Issue: INFRA-9403

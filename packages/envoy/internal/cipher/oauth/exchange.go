@@ -219,6 +219,10 @@ type ExchangeConfig struct {
 	// again (hold.Gate.Decide), built on the Dispatch client Projects is, so the two share one
 	// cache of person answers. Nil is a broker with no Dispatch to ask, which holds nobody.
 	Hold *hold.Gate
+	// PodChildAccounts is BROKER_POD_CHILD_ACCOUNTS: the ServiceAccount subjects whose session
+	// pods may trade for a child session (registeredPodSession, oauthstore.Store.PodSessionChild).
+	// Nil lets no pod trade for one.
+	PodChildAccounts []string
 	// Clock is the clock the exchange reads the moment its project check returned, the moment a
 	// lifetime its decision held a token to counts from (StartAccessLifetime). Nil is the real
 	// clock, which every deployment uses; a test sets a fake one.
@@ -2377,10 +2381,12 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // session of its own under a fresh id that no registrar registered (oauthstore.Store.PodSessionChild
 // says which pod and which name). It is admitted under the registrar of the pod's one live
 // registration that names no key, a session pod's own session, so a declared handover matches it
-// as it matches that registration, and its token never gains issue-create. A name the
-// configuration fixes or reserves is no child's: the store is not asked, and the claim decides it
-// as it decides any. A trade the child rule does not admit keeps the refusal of a pod no
-// registration names.
+// as it matches that registration, and its token never gains issue-create. Only a pod of an
+// account BROKER_POD_CHILD_ACCOUNTS lists (ExchangeConfig.PodChildAccounts) has children: a pod
+// that can read another pod's recorded id before its registration lands could otherwise mint
+// under it first. A name the configuration fixes or reserves is no child's: the store is not
+// asked, and the claim decides it as it decides any. A trade the child rule does not admit keeps
+// the refusal of a pod no registration names.
 func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) error {
 	if session.Instance == "" {
 		return nil
@@ -2417,7 +2423,7 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	if registered == "" {
-		child, parent, first, childErr := p.podSessionChild(ctx, session.Instance, name)
+		child, parent, first, childErr := p.podSessionChild(ctx, session.Principal, session.Instance, name)
 		if childErr != nil {
 			return oauth2.ErrServerError.WithWrap(childErr).WithDebugError(childErr)
 		}
@@ -2435,9 +2441,13 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 	return nil
 }
 
-// podSessionChild is oauthstore.Store.PodSessionChild for a name the configuration neither fixes
-// nor reserves (p.reservations), and "" for one it does.
-func (p *Provider) podSessionChild(ctx context.Context, pod, name string) (registrar, parent string, first bool, err error) {
+// podSessionChild is oauthstore.Store.PodSessionChild for a pod whose principal is one
+// BROKER_POD_CHILD_ACCOUNTS lists (p.childPrincipals) and a name the configuration neither fixes
+// nor reserves (p.reservations), and "" for any other.
+func (p *Provider) podSessionChild(ctx context.Context, principal, pod, name string) (registrar, parent string, first bool, err error) {
+	if _, listed := p.childPrincipals[principal]; !listed {
+		return "", "", false, nil
+	}
 	if _, fixed := p.reservations[name]; fixed {
 		return "", "", false, nil
 	}

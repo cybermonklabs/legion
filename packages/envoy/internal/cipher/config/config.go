@@ -821,6 +821,20 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_POD_CHILD_ACCOUNTS: the Kubernetes accounts whose session pods may trade for their
+	// child sessions, whitespace-separated ServiceAccount subjects
+	// (system:serviceaccount:<namespace>:<name>, named exactly), such as
+	// system:serviceaccount:engineering:agent-session. A child session is an Oh My Pi a session
+	// pod's agent starts, under a fresh id no registrar registered; the token exchange admits a
+	// pod's trade under such an id only for a pod of an account this lists
+	// (oauthstore.Store.PodSessionChild). List only an account whose pods cannot read another
+	// pod's recorded session id before its registration lands: a pod that reads it could mint a
+	// child token under that id first. A pod whose token reaches the Kubernetes API and reads
+	// other pods' annotations, as a legacy agent-sessions pod does, is not such an account.
+	// Refused at start, naming the setting and the entry: an account of any other form (a
+	// google: one included), a namespace's default account, and an account given twice; the
+	// list set without BROKER_K8S_OIDC_ISSUER. Unset or empty, no pod trades for a child.
+	PodChildAccounts []string
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -1615,6 +1629,28 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
+}
+
+// parsePodChildAccounts reads setting's whitespace-separated ServiceAccount subjects,
+// BROKER_POD_CHILD_ACCOUNTS, in the order given. Each is held to the rule BROKER_SERVICE_LOGINS
+// holds its accounts to (boot.ParseServiceAccount). It refuses, naming setting and the entry, an
+// account of any other form, a namespace's default account and an account given twice. No
+// entries answer nil, as an unset setting does.
+func parsePodChildAccounts(setting, value string) ([]string, error) {
+	var accounts []string
+	for _, text := range strings.Fields(value) {
+		if _, err := boot.ParseServiceAccount(setting, text, text); err != nil {
+			if errors.Is(err, boot.ErrAccountForm) {
+				return nil, fmt.Errorf("%s must be ServiceAccount subjects, each %s, got %q", setting, boot.PodAccountForm(), text)
+			}
+			return nil, err
+		}
+		if slices.Contains(accounts, text) {
+			return nil, fmt.Errorf("%s names the account %q twice; name each account once", setting, text)
+		}
+		accounts = append(accounts, text)
+	}
+	return accounts, nil
 }
 
 // parseSessionAccountPairs reads setting's whitespace-separated <account>=<account> entries, the
@@ -3751,6 +3787,14 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if len(cfg.PodRegistrars) > 0 {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
+			return Config{}, err
+		}
+	}
+	if cfg.PodChildAccounts, err = parsePodChildAccounts("BROKER_POD_CHILD_ACCOUNTS", getenv("BROKER_POD_CHILD_ACCOUNTS")); err != nil {
+		return Config{}, err
+	}
+	if len(cfg.PodChildAccounts) > 0 {
+		if err := cfg.Identity.PodsServed("BROKER_POD_CHILD_ACCOUNTS"); err != nil {
 			return Config{}, err
 		}
 	}

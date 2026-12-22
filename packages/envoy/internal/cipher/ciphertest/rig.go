@@ -335,6 +335,25 @@ type providerConfig struct {
 	// as a broker with BROKER_SESSION_ACCOUNT_PAIRS and BROKER_SESSION_HANDOVERS unset does.
 	pairs     [][2]string
 	handovers []oauthstore.SessionHandover
+	// childAccounts is WithPodChildAccounts's; nil lists none, as a broker with
+	// BROKER_POD_CHILD_ACCOUNTS unset does, so no pod trades for a child session.
+	childAccounts []string
+	// listings is WithExchangeListings's: settings that replace newIdentities's own, nil for none.
+	listings map[string]string
+}
+
+// WithExchangeListings replaces, for the identity registry NewOAuthProvider builds, each setting
+// listings names with the value it gives, such as a BROKER_EXCHANGE_ACCOUNTS that lists one more
+// entry; an empty value keeps the rig's own.
+func WithExchangeListings(listings map[string]string) ProviderOption {
+	return func(c *providerConfig) { c.listings = listings }
+}
+
+// WithPodChildAccounts lists accounts as the provider's BROKER_POD_CHILD_ACCOUNTS
+// (oauth.ExchangeConfig.PodChildAccounts): the accounts whose session pods may trade for a child
+// session.
+func WithPodChildAccounts(accounts ...string) ProviderOption {
+	return func(c *providerConfig) { c.childAccounts = accounts }
 }
 
 // WithSessionClaims gives the provider's own store the account pairs and declared handovers its
@@ -971,7 +990,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster).Registry
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.listings).Registry
 	}
 	// The enrollment service the provider revokes a reused login's credential through and, given
 	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
@@ -992,6 +1011,8 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		Registry: identities,
 		Projects: config.projectAccess,
 		Hold:     config.hold,
+		// BROKER_POD_CHILD_ACCOUNTS (WithPodChildAccounts); none by default.
+		PodChildAccounts: config.childAccounts,
 	}
 	if config.google != nil {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()

@@ -932,18 +932,26 @@ name registered that pod. Of two daemons' first writes of one name at the same m
 is applied, since the second write's binding of the name waits for the first's to commit and then
 finds the first registrar.
 
-A session pod also trades for its child sessions. An Oh My Pi that the pod's agent starts, a
-subagent's process or an `omp -p` review, is a session of its own, under a fresh id that no
-registrar registered. The token exchange admits the pod's trade under such a name while the pod
-holds exactly one live registration that names no key and that its registrar has not released,
-as a session watch registers a session pod's one session. It admits it only for a name shaped as
-Oh My Pi mints a session's id, a lowercase UUID, that no registrar has bound, that no
-registration names, that no principal holds, live or lapsed, that no declared handover names
-(`BROKER_SESSION_HANDOVERS`, whose names are moving sessions' ids), and that the configuration
-neither fixes nor reserves. Such an id is random, so no pod can bind as its child a name that
-another registrar or a person will use before they use it; a name of any other shape, such as a
-role name, is no child. A session pod mounts no Kubernetes token, so it cannot read another
-pod's recorded id from that pod's annotation. The first such trade binds the name in
+A session pod of an account `BROKER_POD_CHILD_ACCOUNTS` lists also trades for its child sessions.
+An Oh My Pi that the pod's agent starts, a subagent's process or an `omp -p` review, is a session
+of its own, under a fresh id that no registrar registered. The setting is whitespace-separated
+ServiceAccount subjects, such as `system:serviceaccount:engineering:agent-session`; unset or
+empty, no pod trades for a child, and the broker refuses at start an entry that is no
+ServiceAccount subject, a namespace's default account, an account given twice, and the list set
+without `BROKER_K8S_OIDC_ISSUER`. List only an account whose pods cannot read another pod's
+recorded session id before its registration lands. A session watch writes a new pod's id on the
+pod as an annotation before it registers the pod, so a pod that can read other pods'
+annotations, as a legacy `agent-sessions` pod can through its Google identity, could mint a child
+token under that id first. A pod of the engineering account mounts no Kubernetes token and reads
+only its own annotations.
+
+The token exchange admits such a pod's trade under a child's name while the pod holds exactly one
+live registration that names no key and that its registrar has not released, as a session watch
+registers a session pod's one session. It admits it only for a name shaped as Oh My Pi mints a
+session's id, a lowercase UUID, that no registrar has bound, that no registration names, that no
+principal holds, live or lapsed, that no declared handover names (`BROKER_SESSION_HANDOVERS`,
+whose names are moving sessions' ids), and that the configuration neither fixes nor reserves. A
+name of any other shape, such as a role name, is no child. The first such trade binds the name in
 `pod_session_registrars` to that registration's registrar, and records the pod and the session
 it is a child of (migration 0067). From then on the name is that pod's: the pod trades under it
 while its registration of that session is live, and another pod is refused it,
@@ -957,11 +965,18 @@ person, service and projects the pod's own token names, writes no registration o
 never gains `issue-create`. A pod whose registration names a key, as each role of a Legion issue
 pod has, or that holds two registrations that name none, trades for no child. Any write of a
 registration of a child's name, of any pod and by a broker of any build, makes the binding an
-ordinary one of its registrar's (a trigger on `oauth_pod_sessions` clears the child marks), so
-that registration alone decides which pods write under it, also once it lapses and is swept. The
-broker logs a child's first trade at INFO, `broker: bound a session pod's child session name
-under its session's registration`, naming the principal, the pod, the session, the parent
-session and the registrar.
+ordinary one of its registrar's and frees the child's claim on the name (a trigger on
+`oauth_pod_sessions`), so that registration alone decides which pods write under it, the
+registered pod claims the name whatever account it runs as, and the child's pod is refused it,
+also once that registration lapses and is swept. The broker logs a child's first trade at INFO,
+`broker: bound a session pod's child session name under its session's registration`, naming the
+principal, the pod, the session, the parent session and the registrar.
+
+Two limits remain. A pod of a listed account that learns a fresh id another way before that id's
+registration lands could bind it as its child; the registration then ends the child and frees the
+name. And a child's token, like every token the exchange mints, lives to its own expiry, at most
+`BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default) after its parent's registration ends or a
+registration of its name lands: the end refuses the next trade and revokes no token.
 
 The token exchange refuses a pod's trade under a live registration that another registrar wrote,
 or under a name bound to no registrar, `invalid_grant`, with a description that begins

@@ -191,6 +191,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_CLICKHOUSE_ISSUER": givesNone("a public key, which admits a NATS user JWT it signed and no Kubernetes account"),
 
 	"BROKER_POD_REGISTRARS":            givesARole("a BROKER_POD_REGISTRARS entry names it as its registrar"),
+	"BROKER_POD_CHILD_ACCOUNTS":        givesNone("narrows the exchange's child rule to pods of these accounts; a child trades only under its pod's own keyless registration, so it gives no account a role that registration did not"),
 	"BROKER_POD_REGISTRATION_AUDIENCE": givesNone("an audience"),
 	"BROKER_POD_OPERATORS":             givesNone("the mapping itself"),
 	"BROKER_PERSON_ROSTER_GROUPS":      givesNone("namespaces and their roster groups; an account a setting names is that setting's, whatever namespace it is in (podperson.Persons.Rostered)"),

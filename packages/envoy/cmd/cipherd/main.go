@@ -637,7 +637,8 @@ func main() {
 	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens that the readers it names alone read
 	// back: listed callers, and the NATS auth service where an entry names nats.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors,
+		PodChildAccounts: cfg.PodChildAccounts}
 	logIntrospectors(cfg)
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers

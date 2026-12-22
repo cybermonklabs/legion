@@ -2203,6 +2203,70 @@ func TestRegistrarSettings(t *testing.T) {
 	}
 }
 
+// TestPodChildAccountsSetting pins BROKER_POD_CHILD_ACCOUNTS. Unset or white space alone, the
+// broker loads with no account, so no pod trades for a child session. An entry that is no
+// ServiceAccount subject (a service's name, a google: account), a namespace's default account and
+// an account given twice are refused naming the setting and the entry, and the list is refused
+// with no cluster issuer, naming both. Two accounts separated by white space of any kind load as
+// exactly those accounts, in the order given.
+func TestPodChildAccountsSetting(t *testing.T) {
+	const (
+		engineering = "system:serviceaccount:engineering:agent-session"
+		other       = "system:serviceaccount:example-ns:other-session"
+	)
+	withIssuer := func(value string) map[string]string {
+		e := withK8sIssuer()
+		e["BROKER_POD_CHILD_ACCOUNTS"] = value
+		return e
+	}
+	for _, row := range []struct {
+		name     string
+		env      map[string]string
+		refused  []string
+		accounts []string
+	}{
+		{name: "unset", env: validEnv()},
+		{name: "white space alone", env: withIssuer(" \n\t ")},
+		{name: "a service's name", env: withIssuer("agent-session"), refused: []string{"BROKER_POD_CHILD_ACCOUNTS", strconv.Quote("agent-session")}},
+		{name: "a Google account", env: withIssuer(google.AccountTag + exampleListenerAccount), refused: []string{"BROKER_POD_CHILD_ACCOUNTS"}},
+		{
+			name: "a namespace's default account", env: withIssuer("system:serviceaccount:engineering:default"),
+			refused: []string{"BROKER_POD_CHILD_ACCOUNTS", "default service account"},
+		},
+		{
+			name: "an account given twice", env: withIssuer(engineering + " " + engineering),
+			refused: []string{"BROKER_POD_CHILD_ACCOUNTS", strconv.Quote(engineering), "twice"},
+		},
+		{
+			name: "the list with no cluster issuer", env: func() map[string]string {
+				e := validEnv()
+				e["BROKER_POD_CHILD_ACCOUNTS"] = engineering
+				return e
+			}(),
+			refused: []string{"BROKER_POD_CHILD_ACCOUNTS", "BROKER_K8S_OIDC_ISSUER"},
+		},
+		{name: "two accounts", env: withIssuer(" " + engineering + "\n" + other + "\t"), accounts: []string{engineering, other}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg, err := Load(env(row.env))
+			for _, name := range row.refused {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("Load = %v, want a refusal naming %s", err, strings.Join(row.refused, " and "))
+				}
+			}
+			if len(row.refused) > 0 {
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load = %v, want no refusal", err)
+			}
+			if !slices.Equal(cfg.PodChildAccounts, row.accounts) {
+				t.Fatalf("Load read the accounts %q, want exactly %q", cfg.PodChildAccounts, row.accounts)
+			}
+		})
+	}
+}
+
 // TestThePodTokenAudienceSettingIsAList pins BROKER_K8S_OIDC_AUDIENCE as a list: one or more
 // audiences, separated by white space of any kind, read in the order given, one alone read as it
 // is today. With the issuer set, white space alone is refused naming the setting, and an
