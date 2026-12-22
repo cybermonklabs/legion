@@ -245,7 +245,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 			t.Fatal("no publish of the pass failed, want the held one ended at the transaction bound")
 		}
 		held := records[index]
-		code := pgErrorCode(held.err)
+		code := store.ReadSQLState(held.err).Code()
 		if code != "25P04" {
 			t.Errorf("the held publish ended with %v (code %q), want the server's transaction timeout, 25P04", held.err, code)
 		}

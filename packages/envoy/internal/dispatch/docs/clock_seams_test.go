@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,13 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 		}
 	})
 	return service
+}
+
+// sessionsNamed is a count of the test database's sessions under one application_name, with the
+// error of the read that counted them.
+type sessionsNamed struct {
+	count int
+	err   error
 }
 
 // requireDueAt waits until what is armed on fake for due, moves fake to a nanosecond short of due,

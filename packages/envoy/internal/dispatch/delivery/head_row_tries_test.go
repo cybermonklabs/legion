@@ -91,7 +91,7 @@ func headRowTryWrites() []headRowTryWrite {
 			wrote: `select due_at > '2000-01-01T00:00:00Z' from pull_request_link_reads where repo = 'acme/widgets' and number = 7`},
 		{site: "leave-closed-heads-unread", checked: &read,
 			call: func(ctx context.Context, pool *store.Pool) error {
-				_, err := (&Attributor{}).LeaveClosedHeadsUnread(ctx, pool, "acme/widgets", "topic", deletedRef, "")
+				_, err := (&Attributor{}).LeaveClosedHeadsUnread(ctx, pool, "acme/widgets", "topic", "0000000000000000000000000000000000000000", "")
 				return err
 			},
 			left:  `select checked_at is not null from pull_request_heads where repo = 'acme/widgets' and number = 7`,

@@ -225,6 +225,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// flagGiven answers whether the command line set the flag name, so a flag whose empty value
+// means nothing is told apart from one given empty.
+func flagGiven(flags *flag.FlagSet, name string) bool {
+	given := false
+	flags.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return given
+}
+
 // Options are one run of the seed: the database it fills, how much of the full data set it writes
 // (Scale), which rows get a vector (EmbeddedFraction: 0 is the seed's own rule, embeddingShare),
 // the model every vector carries (EmbeddingModel: empty is defaultEmbeddingModel), whether it
