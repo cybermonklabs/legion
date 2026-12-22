@@ -69,7 +69,7 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     (external). A run cut or crashed before a target leaves it no result: false. Under
 //     --config=ci's --keep_going a failed build stops no target it does not reach.
 //     A missing field reads false.
-//   - targets_only: the targets came from Bazel's test summaries without input files.
+//   - targets_only: the Bazel event stream named failures but not their input files.
 //     They name no member and cannot show the run's failures are unrelated to its changes.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty

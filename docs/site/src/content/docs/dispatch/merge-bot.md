@@ -115,7 +115,10 @@ each check main's ruleset requires, the whole-CI check (`ci-ok` or `ci`) first, 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check.
+`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
+every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
+run. A same-name commit status or a run from any other App does not count. When no rule pins a
+check to an App, every producer of its name must succeed, including a commit status.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
@@ -364,7 +367,8 @@ that did not test it.
 In the split workflow, the reader takes each failed test leg's `failed-targets.json` from the
 `bazel-failed-<check run id>` artifact.
 In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
-It can report failed Bazel targets, but their labels alone cannot identify which member broke them.
+It can report failed tests and targets that failed to build.
+Their labels alone cannot identify which member broke them.
 Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
 Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
 For one unit, readable failed target labels end the staging as `failed_alone`.
@@ -745,6 +749,8 @@ retains the collected evidence, including an unsuccessful check.
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
   must require the check from App 5341305.
+  The `pull_request` rule must require code-owner review in either case.
+  `require_code_owner_review: false` fails; a missing setting gives UNKNOWN.
   The check also requires that only the repository Admin role can bypass the ruleset, through a
   pull request. It checks for linear history and squash-only merges, no strict up-to-date policy,
   no `merge_queue` or `workflows` rule, and no required status checks from classic branch
