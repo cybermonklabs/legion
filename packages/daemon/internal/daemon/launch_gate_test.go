@@ -52,16 +52,18 @@ func newOwedRelaunchRig(t *testing.T) *ownedWaitRig {
 	return r
 }
 
-// A child moved to backlog while the boot's relaunch of its claim waits launches nothing, and the
-// end of the claim's session the move writes (end_session) ends the boot's relaunch owed in the
-// row (supervise.Claim.RelaunchOwedAt): a restart then reads no relaunch owed either. The boot
-// released the claim's unfinished launch to queued with the mark, and its relaunch's admission got
-// no answer, so the machine waits to make it again (TimerBootRelaunch). The claim is queued and
-// runs nothing, which is no reason for the move's end to change nothing.
+// A child moved to Dispatch backlog while the boot's relaunch of its claim waits launches nothing,
+// and the backlog stop the move queues (record.BacklogStop, the outbox's stopForBacklog) ends the
+// claim's session, which ends the boot's relaunch owed in the row (supervise.Claim.RelaunchOwedAt):
+// a restart then reads no relaunch owed either. The boot released the claim's unfinished launch to
+// queued with the mark, and its relaunch's admission got no answer, so the machine waits to make it
+// again (TimerBootRelaunch). The claim is queued and runs nothing, which is no reason for the
+// stop's end to change nothing.
 //
-// The negative control is the outbox's end of a claim that runs nothing finishing without asking
-// its machine (claimToStop), under which the relaunch the boot owed starts a process in the
-// backlog and the row keeps the mark.
+// The negative control is the machine's end of a claim that runs nothing changing nothing
+// (supervise's endRunsNothing returning before its write), under which the relaunch the boot owed
+// starts a process in the backlog (this rig's store reads no issue at the launch gate) and the row
+// keeps the mark.
 func TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark(t *testing.T) {
 	t.Parallel()
 	r := newOwedRelaunchRig(t)
@@ -78,10 +80,13 @@ func TestABacklogMoveWhileTheBootsRelaunchWaitsLaunchesNothingAndEndsTheMark(t *
 		t.Fatalf("%d retries of the boot's relaunch are armed after its admission got no answer, want one", n)
 	}
 
-	r.issue.Status = "backlog"
-	putOutboxIssue(t, r.pool, r.records, r.issue)
-	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "end_session", Tree: r.issue.Tree,
-		Role: claim.RoleImplementer, Generation: r.issue.Generation, Reason: "LEGION-208 moved to backlog"}, r.clock.Now()))
+	moved := r.clock.Now()
+	if _, err := r.pool.Exec(r.ctx, `update issues set dispatch_status = 'backlog', backlog_at = $2, backlog_stopped = false where key = $1`,
+		r.issue.Key, moved); err != nil {
+		t.Fatalf("move %s to Dispatch backlog: %v", r.issue.Key, err)
+	}
+	enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, r.issue.Key, record.BacklogStop{Tree: r.issue.Tree,
+		Generation: r.issue.Generation, At: moved}, r.clock.Now()))
 	r.runOutbox()
 	r.clock.advance(time.Hour)
 	r.clock.fireKind(supervise.TimerBootRelaunch)
@@ -168,13 +173,15 @@ func (r *spawnHeldRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (r
 	return r.Runtime.Spawn(ctx, spec)
 }
 
-// A move of the issue to backlog that commits while its claim's start is being spawned, after the
-// launch gate read the issue in the workflow (supervise's gateTry), is met by the move's own end:
-// the end_session row the move writes runs through the outbox behind the start and stops the
-// process the start launched, so the claim is queued with no process.
+// A move of the issue to Dispatch backlog that commits while its claim's start is being spawned,
+// after the launch gate read the issue in the workflow (supervise's gateTry), is met by the move's
+// own stop: the backlog stop the move queues (record.BacklogStop) runs through the outbox after the
+// start and ends the claim's session, which stops the process the start launched, so the claim is
+// queued with no process.
 //
-// The negative control is to omit the end_session emission in workflow's beginLinger. The
-// backlog move still commits, but the process the start launched keeps running.
+// The negative control is the outbox's backlog stop asking no claim of the issue to end
+// (stopForBacklog's ends). The backlog move still commits, but the process the start launched
+// keeps running.
 func TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted(t *testing.T) {
 	t.Parallel()
 	held := &spawnHeldRuntime{entered: make(chan struct{}), release: make(chan struct{})}
@@ -212,8 +219,8 @@ func TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted(t *testing.T)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the backlog move: refusal %+v, error %v", result.Refusal, err)
 	}
-	if got := readIssue(t, r.pool, r.issue.Key); got == nil || got.Status != "backlog" || got.Phase != phase.Done {
-		t.Fatalf("the move recorded %+v, want the issue in backlog at phase done", got)
+	if got := readIssue(t, r.pool, r.issue.Key); got == nil || got.DispatchStatus != "backlog" || got.BacklogAt == nil {
+		t.Fatalf("the move recorded %+v, want the issue in Dispatch backlog with its stop open", got)
 	}
 	r.machine.Wait()
 	launched := r.machine.Claim().Locator

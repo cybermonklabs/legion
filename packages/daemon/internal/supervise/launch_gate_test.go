@@ -246,48 +246,76 @@ func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
 }
 
 // leavesWhileTheSpecIsBuilt builds every launch as testSpecs does, and has the claim's issue move
-// to backlog while it builds the first one, as a person's move that commits while a launch's spec
-// is built.
+// while it builds the first one, as a person's move that commits while a launch's spec is built:
+// into Dispatch backlog where backlog is set, which leaves the issue in the workflow, and out of the
+// workflow, to icebox, where it is not.
 type leavesWhileTheSpecIsBuilt struct {
 	*testSpecs
-	store *memStore
-	leave bool
+	store   *memStore
+	leave   bool
+	backlog bool
 }
 
 func (s *leavesWhileTheSpecIsBuilt) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
 	spec, err := s.testSpecs.SpawnSpec(ctx, c)
 	if s.leave {
 		s.leave = false
-		s.store.setIssueStatus(c.Issue, "backlog")
+		if s.backlog {
+			s.store.setIssueBacklogged(c.Issue)
+		} else {
+			s.store.setIssueStatus(c.Issue, "icebox")
+		}
 	}
 	return spec, err
 }
 
-// An issue moved out of the workflow while its claim's launch builds its spec launches nothing:
-// the launch gate reads the issue's status right before the runtime is asked to start the
-// process, after the spec is built (start, gateTry). A move that lands after that read is met by
-// the move's own end, which stops the process the launch started (internal/daemon's
-// TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted).
+// An issue moved out of the workflow, or into Dispatch backlog, while its claim's launch builds its
+// spec launches nothing: the launch gate reads the issue right before the runtime is asked to start
+// the process, after the spec is built (start, gateTry). A move that lands after that read is met by
+// the move's own stop, which stops the process the launch started (internal/daemon's
+// TestABacklogMoveAfterALaunchsGateReadStopsTheProcessItStarted). The Dispatch backlog's wait
+// answers ErrLaunchWaits and ends no start (StoppedStartRow stays 0), so the start that asked for
+// the launch tries it again once the issue returns.
 //
-// The negative control is the gate read before the spec is built, under which the launch starts a
-// process.
+// The negative controls are the gate read before the spec is built, under which the launch starts a
+// process, and, for the backlog, admitTry without its Backlogged case.
 func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 	t.Parallel()
-	holds := true
-	h := newBareHarness(t)
-	stepStandsAnswering(&holds, nil)(&h.deps)
-	h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
-	h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: true}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-		t.Fatal(err)
-	}
-	h.start(queuedClaim())
+	for _, tc := range []struct {
+		name    string
+		backlog bool
+	}{
+		{name: "a move into Dispatch backlog", backlog: true},
+		{name: "a move out of the workflow"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			holds := true
+			h := newBareHarness(t)
+			stepStandsAnswering(&holds, nil)(&h.deps)
+			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
+			h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: true, backlog: tc.backlog}
+			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+				t.Fatal(err)
+			}
+			h.start(queuedClaim())
+			if tc.backlog {
+				// The start row is recorded on the claim, so an end of its start would raise the fence to it.
+				h.startedBy(h.m, 7)
+			}
 
-	_ = h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
-	h.wantStarts(testToken, 0)
-	if got := h.claim(); got.State != StateQueued || got.Locator != nil {
-		t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
-			got.State, got.Locator)
+			err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
+			h.wantStarts(testToken, 0)
+			got := h.claim()
+			if got.State != StateQueued || got.Locator != nil {
+				t.Fatalf("after the launch over the issue moved while its spec was built the claim is %s with process %+v, want it queued with none",
+					got.State, got.Locator)
+			}
+			if tc.backlog && (!errors.Is(err, ErrLaunchWaits) || got.StoppedStartRow != 0) {
+				t.Fatalf("the launch over the issue moved into Dispatch backlog answered %v with stop fence %d, want ErrLaunchWaits and no start ended",
+					err, got.StoppedStartRow)
+			}
+		})
 	}
 }
 

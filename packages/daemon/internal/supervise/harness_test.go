@@ -309,8 +309,10 @@ type memStore struct {
 	// issueStatus is the status each issue's record holds (the issues table's status), by issue
 	// key; an issue it holds none of has no record.
 	issueStatus map[string]string
-	tryToken    claim.Token
-	tryFacts    TryFacts
+	// backlogged is each issue Dispatch backlog stops (TryFacts.Backlogged), by issue key.
+	backlogged map[string]bool
+	tryToken   claim.Token
+	tryFacts   TryFacts
 }
 
 func newMemStore() *memStore {
@@ -321,6 +323,7 @@ func newMemStore() *memStore {
 		failures:    map[string]error{},
 		holds:       map[Hold]claim.Token{},
 		issueStatus: map[string]string{},
+		backlogged:  map[string]bool{},
 	}
 }
 
@@ -332,8 +335,16 @@ func (s *memStore) setIssueStatus(issue, status string) {
 	s.issueStatus[issue] = status
 }
 
-// AdmitTry answers the row held for token and the status of that row's issue, or the error
-// a test injected (fail("AdmitTry")).
+// setIssueBacklogged has Dispatch backlog stop issue, as a person's move of it into backlog
+// reaches the record: its status stays as it was.
+func (s *memStore) setIssueBacklogged(issue string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.backlogged[issue] = true
+}
+
+// AdmitTry answers the row held for token and the status and backlog of that row's issue, or the
+// error a test injected (fail("AdmitTry")).
 func (s *memStore) AdmitTry(_ context.Context, token claim.Token) (TryFacts, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -342,7 +353,7 @@ func (s *memStore) AdmitTry(_ context.Context, token claim.Token) (TryFacts, err
 	}
 	row := s.claims[token]
 	facts := TryFactsOf(row)
-	facts.IssueStatus = s.issueStatus[row.Issue]
+	facts.IssueStatus, facts.Backlogged = s.issueStatus[row.Issue], s.backlogged[row.Issue]
 	s.tryToken, s.tryFacts = token, facts
 	return facts, nil
 }
