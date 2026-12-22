@@ -189,8 +189,8 @@ func TestALauncherThatRefusesTheReadIsAReadThatCouldNotBeMade(t *testing.T) {
 }
 
 // The read through a pod's launcher asks the launcher to read within the runtime's
-// slow-command budget (Options.SlowCommandTimeout), the budget of the adoption, which snapshots
-// the same working copy.
+// slow-command budget (Options.SlowCommandTimeout), the budget of the same read through a role's
+// shim.
 func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 	t.Parallel()
 	const commit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -200,9 +200,9 @@ func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 }
 
 // An old shim or launcher may answer the workspace-work frame without counting side heads. The
-// daemon must not accept its clean answer as proof that deleting the pod preserves its work. This
-// daemon asks no all-head read, so a reply that also carries an older reader's allHeads member is
-// still a clean answer that did not count side heads.
+// daemon must not accept its clean answer as proof that deleting the pod preserves its work. An old
+// launcher's all-head read, which the daemon asks in its place, affirms its scope (allHeads) and
+// stands.
 func TestWorkspaceReadRequiresSideHeadCoverageBeforeACleanAnswer(t *testing.T) {
 	t.Parallel()
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
@@ -216,7 +216,7 @@ func TestWorkspaceReadRequiresSideHeadCoverageBeforeACleanAnswer(t *testing.T) {
 		{name: "old read finding a change", extra: `,"changed":true`, wantWork: true},
 		{name: "old read finding a commit", extra: `,"count":1`, wantWork: true},
 		{name: "new clean read", extra: `,"sideHeads":true`},
-		{name: "old all-head read", extra: `,"allHeads":true`, wantErr: true},
+		{name: "old all-head read", extra: `,"allHeads":true`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			line := fmt.Sprintf(`{"type":"workspace-work-result","id":"read","ok":true,"head":%q%s}`, head, tc.extra)
@@ -242,27 +242,106 @@ func TestWorkspaceReadRequiresSideHeadCoverageBeforeACleanAnswer(t *testing.T) {
 	}
 }
 
-// An old launcher may answer an ordinary read without counting side heads, and this daemon has no
-// all-head read to ask it for in its place. Its clean answer is a read that could not be made, an
-// ordinary error that names the pod, never no reader, so the daemon keeps the pod. The control is
-// the same answer affirming side heads, a clean read.
-func TestAnOldLaunchersCleanReadWithoutSideHeadsKeepsThePod(t *testing.T) {
+// An old launcher may answer the ordinary read clean without counting side heads. The daemon then
+// asks the same launcher for its all-head read in its place (shimwire.WorkspaceWork.AllHeads), and
+// that reply must affirm its scope: one that does is the read, and one that does not is an ordinary
+// failed read, never no reader, so the daemon keeps the pod. The control is a launcher that affirms
+// side heads, whose clean answer to the ordinary read stands with no all-head read asked.
+func TestAnOldLauncherFallsBackToTheAllHeadRead(t *testing.T) {
 	t.Parallel()
 	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
-	for _, affirm := range []bool{false, true} {
-		t.Run(fmt.Sprintf("side heads affirmed=%t", affirm), func(t *testing.T) {
-			work, _, err := readThroughALauncher(t, shimwire.WorkspaceWorkResult{OK: true, Head: head, SideHeads: affirm})
+	for _, tc := range []struct {
+		name string
+		// replies answers each read in turn: the ordinary read's, then the all-head read's.
+		replies []shimwire.WorkspaceWorkResult
+	}{
+		{"control:_side_heads_affirmed", []shimwire.WorkspaceWorkResult{{OK: true, Head: head, SideHeads: true}}},
+		{"all-head_scope_affirmed", []shimwire.WorkspaceWorkResult{
+			{OK: true, Head: head},
+			{OK: true, Head: head, AllHeads: true, Count: 1, Commits: []string{head}},
+		}},
+		// The second reply proves ordinary side-head coverage, but not the all-head scope the
+		// fallback asked for.
+		{"all-head_scope_not_affirmed", []shimwire.WorkspaceWorkResult{
+			{OK: true, Head: head},
+			{OK: true, Head: head, SideHeads: true},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launchers := testLaunchers()
+			session := launchers.accept(claim.Token("legion-legion-legion-208-planner"), testTree, time.Time{},
+				shimwire.LauncherHello{PodUID: "pod-a", LauncherID: "reader", ReadsWorkspace: true})
+			server, peer := net.Pipe()
+			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the pod's workspace reader", func() bool {
+				reader, _ := launchers.podLaunchers(testTree, "pod-a")
+				return reader != nil
+			})
+			answered := make(chan error, 1)
+			go func() {
+				reader := shimwire.NewReader(bufio.NewReader(peer))
+				writer := shimwire.NewWriter(peer)
+				for i := 0; ; i++ {
+					line, err := reader.ReadLine()
+					if err != nil {
+						// The test closes the connection once the read has answered.
+						if i == len(tc.replies) {
+							err = nil
+						}
+						answered <- err
+						return
+					}
+					if i == len(tc.replies) {
+						_ = peer.Close()
+						answered <- fmt.Errorf("read %d was sent, want %d: %s", i+1, len(tc.replies), line)
+						return
+					}
+					frame, err := shimwire.Decode(line)
+					if err != nil {
+						answered <- err
+						return
+					}
+					allHeads := i > 0
+					request, ok := frame.(shimwire.WorkspaceWork)
+					if !ok || request.AllHeads != allHeads {
+						_ = peer.Close()
+						answered <- fmt.Errorf("read request %d = %#v, want allHeads=%t", i+1, frame, allHeads)
+						return
+					}
+					reply := tc.replies[i]
+					reply.ID = request.ID
+					if err := writer.WriteFrame(reply); err != nil {
+						answered <- err
+						return
+					}
+				}
+			}()
+			work, err := (&Runtime{launchers: launchers, slowCommandTimeout: testSlowCommandTimeout}).
+				launcherWorkspaceWork(testwait.Context(t), testTree, "pod-a", nil)
+			_ = peer.Close()
+			if sent := <-answered; sent != nil {
+				t.Fatalf("the launcher answered: %v", sent)
+			}
 			if work.PodUID != "pod-a" {
 				t.Fatalf("the read names pod %q, want pod-a, the pod it read", work.PodUID)
 			}
-			if affirm {
+			switch tc.name {
+			case "control:_side_heads_affirmed":
 				if err != nil || work.HoldsWork() || work.Head != head {
 					t.Fatalf("the read of a launcher that counted side heads = %+v, %v; want a clean read at %s", work, err, head)
 				}
-				return
-			}
-			if !errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) || errors.Is(err, runtime.ErrNoWorkspaceReader) || work.HoldsWork() {
-				t.Fatalf("the launcher did not affirm it counted side heads, but answered %+v, %v; want an ordinary failed read", work, err)
+			case "all-head_scope_affirmed":
+				if err != nil || work.Head != head || work.Count != 1 || !slices.Equal(work.Commits, []string{head}) {
+					t.Fatalf("the all-head read = %+v, %v; want commit %s in pod-a", work, err, head)
+				}
+			default:
+				if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || work.HoldsWork() {
+					t.Fatalf("the launcher did not affirm its all-head read, but answered %+v, %v; want an ordinary failed read", work, err)
+				}
 			}
 		})
 	}
