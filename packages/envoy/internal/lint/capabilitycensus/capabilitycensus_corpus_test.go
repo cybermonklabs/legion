@@ -588,6 +588,16 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "base64-encoder-module-writer", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "context-afterfunc-module-parent", check: ckWrites, tree: "writeshanded"},
 	{kind: "writes", form: "binary-read-module-byteorder", check: ckWrites, tree: "writeshanded"},
+	// A value of the module reaches such a call through any field, element, key or pointee of a
+	// value of another module's type it is handed, also one converted to any alone, and a value of
+	// the standard library built over one, made where the walk does not run, carries it to each
+	// later call of its methods, each in a tree of its own: http.Request's Body, which
+	// httputil.DumpRequest reads; the slice of writers a gob encoder writes into; the writer a
+	// bufio.Writer flushes into; and a value of a map[string]any a gob encoder encodes.
+	{kind: "writes", form: "request-body-module-reader", check: ckWrites, tree: "writesrequest"},
+	{kind: "writes", form: "slice-of-module-writers", check: ckWrites, tree: "writesslice"},
+	{kind: "writes", form: "bufio-writer-made-earlier", check: ckWrites, tree: "writeskept"},
+	{kind: "writes", form: "map-of-any-module-value", check: ckWrites, tree: "writesboxed"},
 	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
 	{kind: "writes", form: "value-method-called-directly", check: ckWrites},
 	{kind: "writes", form: "admitted-value-method", check: ckAdmitted},

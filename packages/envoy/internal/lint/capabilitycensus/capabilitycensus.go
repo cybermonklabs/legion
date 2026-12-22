@@ -103,12 +103,14 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 }
 
 // census is the reading of package api's test pass the rule judges; atCallRules are the rules each
-// ruleAtCallOf call names (readAtCalls).
+// ruleAtCallOf call names (readAtCalls); and written is what every walk of the writes reads alike,
+// built at the first (newWritesWalk).
 type checker struct {
 	*reader
 	files, tests []*ast.File
 	read         *routes.Result
 	atCallRules  map[*ast.CallExpr][]*node
+	written      *writeTables
 }
 
 // finding is one thing the rule reports: at a place of the pass's own files, or at site, a place

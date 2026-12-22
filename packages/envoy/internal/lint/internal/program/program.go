@@ -204,13 +204,14 @@ type Package struct {
 	// outside the module can be its value.
 	Conversions []Conversion
 	// Converted is each named type of the module that a declaration of the package's non-test
-	// files converts to an interface, its own or its pointer, implicitly or not
-	// (refactor/satisfy's constraints, which equal ssa's MakeInterface and ChangeInterface), or
-	// gives a generic function or type as a type argument, which its body may convert. Func is the
-	// declared function that holds it, a Value's Func, also for a conversion in a function literal
-	// of its body; 0 for a package-level declaration and for a function no summary keeps. The
-	// capability census admits such a type as the value of an interface declared outside the
-	// module only where a function the route walks, or one no route walks, converts it.
+	// files converts to an interface, its own or its pointer, implicitly or not, the empty interface
+	// among them (refactor/satisfy's constraints and convertedToAny, which equal ssa's MakeInterface
+	// and ChangeInterface), or gives a generic function or type as a type argument, which its body
+	// may convert. Func is the declared function that holds it, a Value's Func, also for a
+	// conversion in a function literal of its body; 0 for a package-level declaration and for a
+	// function no summary keeps. The capability census admits such a type as the value of an
+	// interface declared outside the module only where a function the route walks, or one no route
+	// walks, converts it.
 	Converted []Converted
 	// Stores is each variable or field the package's non-test files store a function in, and the
 	// functions stored there that the summaries keep.
