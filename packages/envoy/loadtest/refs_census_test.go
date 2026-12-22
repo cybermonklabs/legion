@@ -30,6 +30,7 @@ import (
 )
 
 func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
+	t.Parallel()
 	const id = "30303030-3030-4030-8030-303030303030"
 	const commentRef = "dispatch://CENS-1/comment/" + id
 	const messageRef = "dispatch://CENS-1/message/" + id
@@ -84,6 +85,7 @@ func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
 }
 
 func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
 	exec := func(sql string, args ...any) {

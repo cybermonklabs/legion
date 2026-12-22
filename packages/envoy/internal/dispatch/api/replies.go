@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -835,15 +836,29 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	// Each row's subject carries the reading of its own line, for the caller that asked for the
-	// trees. The Inbox draws that line through the one renderer every body is drawn with
-	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
-	// whole text it starts where it starts the root's text, and as a piece of it otherwise
-	// (firstLineIn). A subject is the thread root's first line cut by refs.FirstLine, which no
-	// writer stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the
-	// table nor stored in it.
+	// The rows of one issue share its gate, so each gate's reasons are registered once; the rows
+	// hold the same approvals, which resolve fills.
+	reader := s.readDisplayTrees(ctx, read.trees)
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
+	reader.resolve()
+	// Each row's subject and the first line of the reply under it carry the reading of their own
+	// line, for the caller that asked for the trees. The Inbox draws both through the one
+	// renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx), so the reading
+	// goes out beside each and no browser parses it. Both are read in the mode of the text they
+	// were cut from (texttrees.ModeOfKind). The subject is the thread root's first line: an ask's
+	// question, read in the latest mode as every ask's text is, or a post's body, read in the
+	// body mode, an Agent row's root being an agent's comment; it is read by the rule it was cut
+	// by (SubjectPiece): as the whole text it starts where it starts the root's text, and as a
+	// piece of it otherwise (firstLineIn). The reply is the newest write somebody else made,
+	// which is either the ask's own answer (answerReplyRows, kind answer), read in the latest mode
+	// too, or a post of the thread, read in the body mode: a message under a message row and a
+	// comment under every other, an ask's thread holding comments and an Agent row's reply being
+	// an agent's comment; its line starts the reply's own text, so it is read as the whole text it
+	// starts. Both are cuts - the subject by refs.FirstLine, the line of the reply's own text -
+	// which no writer stores a tree of, so each is read where it stands (shapeBuilt), neither
+	// asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -851,7 +866,14 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
+			// A post's line is read in the body mode, a message's and a comment's alike, and the
+			// ask's own answer in the latest mode, as every ask's text is.
+			mode := pmdoc.DisplayBody
+			if row.Reply.Kind == "answer" {
+				mode = pmdoc.DisplayLatest
+			}
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	for index := range response.Rows {

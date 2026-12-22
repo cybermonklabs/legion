@@ -536,7 +536,7 @@ func (s *server) readAskV2(r *http.Request, who model.Actor, id string, include 
 	}
 	applyAskRewrites(asks, rewrites)
 	if include.thread {
-		row.Rewrite = thread.rewrite
+		row.Ask.Rewrite = thread.rewrite
 	}
 	if err := s.anchorAsksV2(ctx, rows); err != nil {
 		return askV2{}, err

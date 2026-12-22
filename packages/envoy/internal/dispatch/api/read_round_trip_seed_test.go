@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -326,33 +327,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 		}
 	})
 	t.Run("display-trees", func(t *testing.T) {
-		target := targetAt(ask.target(corpus))
-		for _, cache := range []string{"cold", "warm"} {
-			response, trips := rig.request(t, target, true)
-			measurement := measureRead(t, names, descriptions, trips)
-			label := ask.label() + " (Dispatch-Trees: 1, " + cache + ")"
-			reportReadResponse(t, table, label, n, when, cache, response, measurement, http.StatusOK, "")
-			stages := slices.Concat(ask.gateStages(), ask.stages)
-			if atCut {
-				_, _, stages = ask.atCut()
-			}
-			if cache == "cold" {
-				stages = slices.Concat(stages, []readStage{{"texttrees.ReadKeysQuery"}})
-			}
-			if atCut {
-				requireCutStages(t, measurement, ask.gateStages(), stages)
-			} else {
-				requireReadStages(t, measurement, stages)
-			}
-			compareRoundTripSizes(t, counts, label, n, measurement)
-			if response.Code == http.StatusOK {
-				read := decodeBody[askRead](t, response)
-				requireSeedCount(t, "replies with Dispatch-Trees", len(read.Replies), n)
-				if !bytes.Contains(response.Body.Bytes(), []byte(`"body_tree":`)) {
-					t.Error("Dispatch-Trees answer contains no reply tree")
-				}
-			}
-		}
+		testDisplayTreeRoundTrips(t, rig, corpus, cut, n, table, names, descriptions, counts)
 	})
 	if atCut {
 		return
@@ -456,4 +431,108 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 			}
 		}
 	}
+}
+
+// testDisplayTreeRoundTrips reads each row of roundTripRoutes again with Dispatch-Trees: 1, twice:
+// cold, with the process holding no display tree (pmdoc.ForgetDisplayTreesForTest, safe here since
+// the round-trip tests run alone), then warm. A read with the header resolves the trees of the
+// stored texts it answers after its own stages, in one read of the stored trees
+// (texttrees.ReadKeysQuery) for every text this process holds no tree of, whatever the number of
+// texts. So the cold read sends the row's stages and then exactly that one statement, none for a
+// row that registers no stored text (routesThatReadNoStoredTree), and the warm read sends the row's
+// stages alone; each is compared at 1 and at 1,000 items. An answer that holds rows carries at
+// least one tree.
+func testDisplayTreeRoundTrips(t *testing.T, rig readWireRig, corpus threadCorpus, cut asof.Cut, n int,
+	table *strings.Builder, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
+	t.Helper()
+	atCut := !cut.Time().IsZero()
+	when := "present"
+	if atCut {
+		when = "cut"
+	}
+	for _, row := range roundTripRoutes {
+		t.Run(row.label(), func(t *testing.T) {
+			target := row.target(corpus)
+			if atCut {
+				target = withAsOf(t, target, cut)
+			}
+			stages, status, code := slices.Concat(row.gateStages(), row.stages), http.StatusOK, ""
+			if atCut {
+				status, code, stages = row.atCut()
+			}
+			for _, cache := range []string{"cold", "warm"} {
+				if cache == "cold" {
+					pmdoc.ForgetDisplayTreesForTest()
+				}
+				response, trips := rig.request(t, target, true)
+				measurement := measureRead(t, names, descriptions, trips)
+				label := row.label() + " (Dispatch-Trees: 1, " + cache + ")"
+				reportReadResponse(t, table, label, n, when, cache, response, measurement, status, code)
+				own, keyReads, last := treeKeysTakenOut(measurement)
+				want := 0
+				if cache == "cold" && status == http.StatusOK && !routesThatReadNoStoredTree[row.pattern] {
+					want = 1
+				}
+				switch {
+				case keyReads != want:
+					t.Errorf("%s read the stored trees %d times, want %d: %v", label, keyReads, want, measurement.exchanges)
+				case keyReads == 1 && !last:
+					t.Errorf("%s read the stored trees before its own stages ended: %v", label, measurement.exchanges)
+				}
+				if atCut && status == http.StatusOK {
+					requireCutStages(t, own, row.gateStages(), stages)
+				} else {
+					requireReadStages(t, own, stages)
+				}
+				compareRoundTripSizes(t, counts, label, n, measurement)
+				if response.Code != http.StatusOK {
+					continue
+				}
+				if body := response.Body.Bytes(); !bytes.Contains(body, []byte(`"rows":[]`)) && !bytes.Contains(body, []byte(`_tree":`)) {
+					t.Errorf("%s answered rows with no tree: %.500s", label, body)
+				}
+				if row.pattern == singleAskRoute {
+					read := decodeBody[askRead](t, response)
+					requireSeedCount(t, "replies with Dispatch-Trees", len(read.Replies), n)
+					if !bytes.Contains(response.Body.Bytes(), []byte(`"body_tree":`)) {
+						t.Error("Dispatch-Trees answer contains no reply tree")
+					}
+				}
+			}
+		})
+	}
+}
+
+// routesThatReadNoStoredTree are the routes whose read over the seeded corpus registers no stored
+// text, so a read of them with Dispatch-Trees: 1 reads no stored tree: the Reply reads build the
+// trees of each thread's subject and its reply's first line where they stand (shapeBuilt), since
+// each is a cut of a stored text that no writer stores a tree of, and register only the reasons of
+// approval gates, which no issue of the corpus has.
+var routesThatReadNoStoredTree = map[string]bool{myRepliesRoute: true, myThreadsRoute: true}
+
+// treeKeysTakenOut is read without its reads of the stored display trees (texttrees.ReadKeysQuery),
+// how many it held, and whether each was the last statement the read sent. At a cut the statement
+// runs in a read-only transaction of its own, which goes out with it. The exchanges stay whole, so
+// each preparation is still held to its execution.
+func treeKeysTakenOut(read readMeasurement) (readMeasurement, int, bool) {
+	own := read
+	own.stages, own.stageConnections = nil, nil
+	taken, last := 0, true
+	for index := 0; index < len(read.stages); index++ {
+		if !sameReadStage(read.stages[index], readStage{"texttrees.ReadKeysQuery"}) {
+			own.stages = append(own.stages, read.stages[index])
+			own.stageConnections = append(own.stageConnections, read.stageConnections[index])
+			continue
+		}
+		taken++
+		end := len(read.stages) - 1
+		previous := len(own.stages) - 1
+		if previous >= 0 && sameReadStage(own.stages[previous], readStage{beginRead}) &&
+			index+1 < len(read.stages) && sameReadStage(read.stages[index+1], readStage{rollbackRead}) {
+			own.stages, own.stageConnections = own.stages[:previous], own.stageConnections[:previous]
+			index++
+		}
+		last = last && index == end
+	}
+	return own, taken, last
 }

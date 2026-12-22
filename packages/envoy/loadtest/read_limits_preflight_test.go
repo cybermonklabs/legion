@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -181,5 +183,16 @@ func preflightFixtureCensus() asksCensus {
 		Open:       censusOpenAsks{Total: 2, Human: 1, Agent: 1, People: 2, Projects: 1},
 		Largest:    censusLargestBytes{Ask: 500, Comment: 480, Issue: 600, Inbox: 650, Reader: 450},
 		References: &referenceCensus{Ordinary: distribution(0, 1, 3), Largest: largest},
+	}
+}
+
+func writeFixtureJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

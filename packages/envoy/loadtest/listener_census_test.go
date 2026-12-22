@@ -18,6 +18,7 @@ import (
 )
 
 func TestTheListenerCensusCountsEachShape(t *testing.T) {
+	t.Parallel()
 	productionSessions := censusFixture[listenerwire.SessionInfo](t, "listener-sessions.json")
 	productionInterests := censusFixture[listenerwire.InterestRow](t, "listener-interests.json")
 	stackSessions := censusFixture[listenerwire.SessionInfo](t, "listener-sessions-unresponsive.json")

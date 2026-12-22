@@ -61,8 +61,9 @@ func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
 // key held by another session, says so, and tries again on its fixed interval: on a fake clock the
 // test moves past one interval it finds the key held again; once the key is free, the next
 // interval's try drops the graph, logs the removal with the index it dropped, and the task ends.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the task's lines.
 	_, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	rebuildRetiredIndexes(t, database)
@@ -141,8 +142,9 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 // error, and each is tried again an interval later; the try that answers drops nothing more and
 // ends the task, and one that dropped nothing logs no removal. The tries' answers are the test's
 // own, so each kind of try is one the task meets.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault) to read the task's lines.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	answers := []error{

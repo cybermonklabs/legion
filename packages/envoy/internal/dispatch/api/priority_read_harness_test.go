@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,11 +120,13 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 // counted makes one GET of target as alice on a context the trace counts, holds it to 200 OK,
 // and answers the response, every statement the server sent for it, in the order it sent them,
 // each with the arguments it was sent with, and the round trips it sent them in, as the trace of
-// TestPrioritiesReadSpeed counts them (speedTrace).
+// TestPrioritiesReadSpeed counts them (speedTrace). Every read of the harness sends
+// `Dispatch-Trees: 1`, as the dashboard sends every read of the priorities, so each gives every
+// description its display tree and its references (readPriorityTrees, readPriorityReferences).
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []speedStatement, int) {
 	t.Helper()
 	s.trace.take()
-	response := listRead(t, s.handler, target, listReadOptions{counted: true})
+	response := listRead(t, s.handler, target, listReadOptions{counted: true, trees: true})
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
 	}
@@ -133,12 +137,13 @@ func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.Re
 	return response, sent, roundTrips
 }
 
-// read is one GET of target as alice, held to 200 OK, and the time the server took to answer it,
-// from the request's start to the last byte the recorder took.
+// read is one GET of target as alice, as the dashboard sends it (counted), held to 200 OK, and
+// the time the server took to answer it, from the request's start to the last byte the recorder
+// took.
 func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	t.Helper()
 	began := time.Now()
-	response := dispatchRequest(t, s.handler, http.MethodGet, target, nil, "alice")
+	response := listRead(t, s.handler, target, listReadOptions{trees: true})
 	took := time.Since(began)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s under %s: status=%d body=%.300s", target, s.plan.called, response.Code, response.Body.String())
@@ -146,11 +151,14 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	return took
 }
 
-// warm makes the first, counted read of target and the reads after it, prioritiesReadWarmReads
-// in all, and answers the first's response, the statements it sent, named
-// (prioritiesReadStatements), and the round trips it sent them in.
+// warm makes one read of target, which reads every description's display tree into the process
+// (displayTreeReader.resolve), as a deployment's first read after it starts does, then the
+// counted read and the reads after it, prioritiesReadWarmReads in all, and answers the counted
+// read's response, the statements it sent, named (prioritiesReadStatements), and the round trips
+// it sent them in.
 func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, []prioritiesReadStatement, int) {
 	t.Helper()
+	s.read(t, target)
 	response, sent, roundTrips := s.counted(t, target)
 	for range prioritiesReadWarmReads - 1 {
 		s.read(t, target)
@@ -186,16 +194,31 @@ func prioritiesReadStatements(sent []speedStatement) []prioritiesReadStatement {
 // requirePlansRun stops the test unless the connection ran each statement at least runs times,
 // every time under the plan it forces: a reading of a run under another plan is no reading of
 // this one. Every statement of the read takes a parameter, so plan_cache_mode decides each of
-// its plans.
+// its plans. A statement the store sent in a one-trip batch (store.Pool.SendBatchInOneTrip, the
+// description references' node loads) is unnamed, so pg_prepared_statements holds no row of it:
+// PostgreSQL plans it under the connection's plan_cache_mode at each run, which
+// newPrioritiesReadServer holds to the forced mode, and pg_stat_statements counts its runs
+// (measurePrioritiesRead), so it is held to taking a parameter and to the connection's mode.
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
 	ctx := context.Background()
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		if err := s.store.Pool.QueryRow(ctx,
+		err := s.store.Pool.QueryRow(ctx,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
-			statement.sql).Scan(&generic, &custom, &parameters); err != nil {
+			statement.sql).Scan(&generic, &custom, &parameters)
+		if errors.Is(err, pgx.ErrNoRows) {
+			if !strings.Contains(statement.sql, "$1") {
+				t.Fatalf("the connection of %s holds no prepared statement of %s, which takes no parameter, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
+			}
+			var mode string
+			if err := s.store.Pool.QueryRow(ctx, "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
+				t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatalf("read how the connection of %s planned %s: %v", s.plan.called, statement.name, err)
 		}
 		ran, other := custom, generic

@@ -69,7 +69,7 @@ type inboxAsk struct {
 	PriorityFrom     *string             `json:"priority_from"`
 	LastReply        *model.AskLastReply `json:"last_reply"`
 	// A project document's ask has no issue and no gate.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// SnoozedUntil is the caller's own snooze on this row, null when they have not snoozed it.
 	// It is surfaced, never filtered: the row stays in everyone's inbox including its snoozer's,
 	// who folds it away while this moment is still ahead and sees it again once it passes.
@@ -232,7 +232,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	var threads listedAskThreadRows
-	var gates map[string][]model.ApprovalGateLine
+	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(asks) != 0 {
 		ids := distinctAskIDs(askPointers)
 		var details pgx.Batch
@@ -257,6 +257,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	threads.resolveRoutes(s.askRouteReachReader(ctx))
 	reader := s.readDisplayTrees(ctx, trees)
+	// The rows of one issue share its gate, so each gate's reasons are registered once.
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
 	at := elementsOf("")
 	gated := 0
 	for index := range asks {

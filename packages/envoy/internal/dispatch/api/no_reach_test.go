@@ -1540,9 +1540,12 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // The block read also reads projects: the document check reads the project of the document its
 // path names and that project's visibility (withinSeenDocument, artifactProject), and what the
 // caller sees (access.Resolve), before the handler runs, so a hidden document answers as a missing one.
+// Its read of the document (loadArtifact) sends the document's versions and approvals as one batch
+// (loadArtifactDetails), which this recorder reads, and the versions' size reads
+// artifact_version_forms (versions.SizeOf in versionColumns).
 var readRelations = map[string][]string{
 	"GET /api/v1/comments/{id}":         {"artifact_deletions", "artifacts", "ask_blocks", "asks", "comment_blocks", "comment_deliveries", "comment_mentions", "comments", "doc_updates", "graph_nodes"},
-	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples", "projects"},
+	"GET /api/v1/artifacts/{id}/blocks": {"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_forms", "artifact_versions", "artifacts", "asks", "comments", "doc_updates", "embeddings", "graph_tuples", "projects"},
 }
 
 // readAnswerPaths are the fields each of the two reads answers for the seed readsUnchanged

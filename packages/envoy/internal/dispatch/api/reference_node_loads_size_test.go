@@ -29,9 +29,9 @@ import (
 // them by running them before the cold pass explains them.
 // CI leaves DISPATCH_BENCH_DATABASE_URL unset, so the test skips there
 // (database-skips.sh's EXPECTED_SKIPS names it).
+//
+//nolint:paralleltest // it times statement planning and execution on the database openReadSize opens; another test could compete for CPU and PostgreSQL's shared buffers.
 func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
-	// Not parallel: it times statement planning and execution on the database openReadSize opens;
-	// another test could compete for CPU and PostgreSQL's shared buffers.
 	b := openReadSize(t)
 	rows, err := b.conn.Query(t.Context(), `
 		with counts as materialized (

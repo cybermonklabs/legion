@@ -424,6 +424,7 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 }
 
 func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	database := Open(t)
 	acquire := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
@@ -618,6 +619,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 }
 
 func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent, func(config *pgxpool.Config) {
@@ -652,6 +654,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 }
 
 func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent)
@@ -684,6 +687,7 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 }
 
 func TestSentStatementStringsReadsABoundArray(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	database := Open(t)
 	rawIDs := make([][16]byte, len(ids))

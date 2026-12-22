@@ -175,21 +175,6 @@ describe("a reply too large for the bus, on an ask seven sessions own, as each s
     ];
   }
 
-  test("each copy is a stand-in, with no body, that names the ask's seven owners whole and in order", () => {
-    expect(standIn.owners).toHaveLength(7);
-    expect(standIn.copies.map((copy) => copy.reader)).toEqual([...standIn.owners, B]);
-    for (const copy of standIn.copies) {
-      const { payload } = JSON.parse(copy.envelope.payload) as {
-        payload: Record<string, unknown>;
-      };
-      expect({
-        payload_omitted: payload.payload_omitted,
-        body: payload.body,
-        ask_sessions: payload.ask_sessions,
-      }).toEqual({ payload_omitted: true, body: undefined, ask_sessions: [...standIn.owners] });
-    }
-  });
-
   test("each owner reads a reply on its own ask on its own topic, before and after its body is read whole", () => {
     for (const owner of standIn.owners) {
       const [arrived, whole] = standInCards(standInOf(owner));

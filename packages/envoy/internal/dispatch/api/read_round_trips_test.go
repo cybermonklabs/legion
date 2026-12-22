@@ -721,13 +721,13 @@ func reportRead(table *strings.Builder, label string, n int, when, read string, 
 		statusText, m.executing, m.preparing, m.describing, m.other, m.statements, strings.ReplaceAll(strings.Join(wire, "; "), "|", "\\|"))
 }
 
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and both round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsInboxAndThreadsSendEachStageInOneRoundTrip(t *testing.T) {
-	// Not parallel: the two round-trip tests append to the same ROUND_TRIP_REPORT file.
 	testRoundTripReads(t, false)
 }
 
+//nolint:paralleltest // it empties the process's display-tree cache (pmdoc.ForgetDisplayTreesForTest), and both round-trip tests append to one ROUND_TRIP_REPORT file.
 func TestTheAskReadsInboxAndThreadsSendAFixedNumberOfStatementsAtACut(t *testing.T) {
-	// Not parallel: the two round-trip tests append to the same ROUND_TRIP_REPORT file.
 	testRoundTripReads(t, true)
 }
 

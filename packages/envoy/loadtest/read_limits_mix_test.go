@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
+	t.Parallel()
 	// The GET rows of the baseline day's mix (2026-11-30), with
 	// the census's three absent rows. Count trees from caller_kind=user, not from
 	// whether the route needs a person credential in order to answer.
@@ -206,6 +208,7 @@ const floorMix = `# route=GET /api/v1/asks/open
 `
 
 func TestTheReadLimitsMixDrivesARouteUnder1000WindowRequestsAt1PerSecond(t *testing.T) {
+	t.Parallel()
 	mux := http.NewServeMux()
 	for _, pattern := range []string{"GET /api/v1/asks/open", "GET /api/v1/comments/{id}", "GET /api/v2/asks/{id}"} {
 		if err := registerVerdictPattern(mux, pattern); err != nil {
@@ -250,6 +253,7 @@ func TestTheReadLimitsMixDrivesARouteUnder1000WindowRequestsAt1PerSecond(t *test
 }
 
 func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing.T) {
+	t.Parallel()
 	const subscriber = "/api/v2/artifacts/{doc_id}/subscribers"
 	for _, tc := range []struct {
 		name, template, mode, code string
@@ -302,6 +306,7 @@ func TestReadLimitsPreflightNeeds200ExceptForReportedListenerRefusals(t *testing
 }
 
 func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
+	t.Parallel()
 	p, err := readListenerPopulation("listener-census-2026-12-03.json", 2300, 30*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -317,4 +322,13 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	if err := p.checkCounts(got); err == nil || !strings.Contains(err.Error(), "ended_rows") {
 		t.Fatalf("expected short ended row refusal, got %v", err)
 	}
+}
+
+func writeTemp(t *testing.T, name, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
