@@ -93,6 +93,11 @@ The protected Job runs the verified bundle against the read-only capture without
 They save `case.json` in each private issue directory and use the same assertions as the standalone reader.
 Pass one issue directory, such as `<guidance-root>/guided`, not the parent directory passed to the writer.
 
+For the role-order check on one node, run `bash scripts/e2e/single-node-acceptance.sh --scenario order-judge --source CHECKOUT` after the deterministic order controls.
+The scenario gives its four issues to the same Dispatch and daemon, captures the completed worker's local session through the daemon's claim record, and judges each issue before cleaning up its branches and pull requests.
+If no review App is supplied, both roles use the implement App.
+In that case the proof human opens the pull request in each fixture with a reviewer, so GitHub can accept the implement App's review.
+
 ```sh
 bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guidance-guided
 ```

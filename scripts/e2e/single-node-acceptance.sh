@@ -13,9 +13,10 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|order-judge --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
-    '  counter-control: the counter'\''s own controls; takes no --expect'
+    '  counter-control: the counter'\''s own controls; takes no --expect' \
+    '  order-judge:     four ordered role fixtures; takes no --expect'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -34,7 +35,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | order-judge:) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -473,13 +474,16 @@ role_app_entry() {
     "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
 }
 
-# Both role Apps are broker secrets. The review App is another App than the implement App, since
-# GitHub refuses an App's approval of a pull request that App opened.
+# The review App is distinct when the scenario requires approving an App-authored pull request.
 write_role_apps() {
   {
     printf 'github_apps:\n'
     role_app_entry implement "$implement_app_id" "$implement_app_secret"
-    role_app_entry review "$review_app_id" "$review_app_secret"
+    if [ "$review_app_id" = "$implement_app_id" ]; then
+      printf '  one_app_for_both_roles: true\n'
+    else
+      role_app_entry review "$review_app_id" "$review_app_secret"
+    fi
   } >"$work/github-apps.yaml"
 }
 
@@ -534,6 +538,7 @@ runner_in() {
   fi
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
+    STAGING_RUN_TRANSCRIPT_READER="${order_reader:-}" ORDER_RIG_WORK="$work" ORDER_RIG_SESSIONS="$profile_agent/sessions" \
     bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@" &
   # The runner the driver waits on, which the teardown ends and takes the lock of (stop_runner)
   # where the run stops before it does.
@@ -708,12 +713,16 @@ review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
-[[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
-  fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
-[ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+if [ "$scenario" = order-judge ] && [ -z "$review_app_id$review_app_secret" ]; then
+  review_app_id=$implement_app_id
+else
+  [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
+    fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
+  [ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+fi
 # No process the run starts inherits an App credential: the two broker secrets and their read
 # profiles, a review App key command or key, and every *PRIVATE_KEY* variable (lib/github-apps.sh).
-app_credential_unsets "$implement_app_secret" "$review_app_secret"
+app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
@@ -799,6 +808,54 @@ note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemo
 pass
 
 # ---- the scenarios -------------------------------------------------------------------------------
+# GitHub refuses a review by the pull request's author. For an order fixture with no
+# second App, the proof human opens the issue's pull request before the implementer pushes.
+seed_order_pull() {
+  local branch=legion/$issue api=repos/$repo head pull
+  head=$(timeout 120 gh api "$api/git/ref/heads/main" --jq .object.sha)
+  [[ $head =~ ^[a-f0-9]{40}$ ]] || fail "the order fixture could not read the default head in $repo"
+  timeout 120 gh api -X POST "$api/git/refs" -f "ref=refs/heads/$branch" -f "sha=$head" >/dev/null
+  runner track-branch --name "$branch"
+  timeout 120 gh api -X PUT "$api/contents/order-fixtures/$issue.txt" \
+    -f "branch=$branch" -f "message=test: seed pull request for $issue" \
+    -f "content=$(printf '%s\n' "$issue" | base64 -w0)" >/dev/null
+  pull=$(timeout 120 gh api -X POST "$api/pulls" -f "head=$branch" -f base=main \
+    -f "title=$issue: order fixture" --jq .number)
+  runner track-pr --number "$pull"
+}
+
+run_order_judge() {
+  local role dir
+  order_reader=$work/read-order-session
+  cat >"$order_reader" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$#" = 2 ] && [ "$1" = --session ]
+file=$("$ORDER_RIG_WORK/legion" claims list --json --config "$ORDER_RIG_WORK/legion.yaml" \
+  --operator-token-file "$ORDER_RIG_WORK/operator-token" |
+  jq -er --arg session "$2" '[.claims[] | select(.session == $session and (.sessionFile // "") != "") | .sessionFile] | unique | if length == 1 then .[0] else empty end')
+case "$(realpath "$file")" in "$ORDER_RIG_SESSIONS/"*) ;; *) exit 1 ;; esac
+jq -cs '{entries: .}' "$file"
+EOF
+  chmod 0700 "$order_reader"
+  for role in reviewer tester implementer planner; do
+    dir=$evidence/runs/order-$role-input
+    bun "$root/scripts/e2e/staging-order-run.ts" prepare "$role" "$dir"
+    new_run "order-$role" "$dir/spec.md" "$dir/plan.md"
+    if [ "$review_app_id" = "$implement_app_id" ] && [[ $role = reviewer || $role = tester ]]; then
+      seed_order_pull
+    fi
+    runner start >/dev/null
+    if ! runner watch --until-role "$role" --completed; then
+      runner capture --label incomplete >/dev/null || true
+      fail "$issue did not complete its $role step"
+    fi
+    runner capture --label completed >/dev/null
+    STAGING_RUN_REPOSITORY=$repo bun "$root/scripts/e2e/staging-order-run.ts" verify "$role" "$dir" "$run_dir" "$issue"
+    runner cleanup
+  done
+}
+
 run_two_merges() {
   local started verdict answer judged control run_open='' plan_refused=''
   two_merges_spec
@@ -899,6 +956,7 @@ run_counter_control() {
 case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
+  order-judge) begin order-judge; run_order_judge; pass ;;
 esac
 
 begin teardown

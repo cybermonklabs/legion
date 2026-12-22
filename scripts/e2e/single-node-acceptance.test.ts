@@ -225,3 +225,54 @@ describe("the agents' stop and the GitHub read-back", () => {
     expect(r.err).toContain("legion/SN1-1");
   });
 });
+
+test("order-judge enters single-node prerequisites without a two-merges expectation", () => {
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(import.meta.dir, "single-node-acceptance.sh"),
+      "--scenario",
+      "order-judge",
+      "--source",
+      join(import.meta.dir, "..", ".."),
+    ],
+    {
+      env: {
+        ...process.env,
+        TMPDIR: dir,
+        SINGLE_NODE_EVIDENCE_DIR: join(dir, "order-prerequisites"),
+        LEGION_E2E_MODEL_ROUTE: "",
+      },
+      timeout: 20_000,
+    }
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain("FAIL prerequisites: LEGION_E2E_MODEL_ROUTE");
+});
+
+test("the proof human seeds and tracks a pull before the one-App review", () => {
+  const head = "a".repeat(40);
+  const script = `
+set -euo pipefail
+repo=sjawhar/legion-smoke
+issue=SNFIX-1
+timeout() { shift; "$@"; }
+gh() {
+  printf 'gh %s\\n' "$*" >&2
+  case "$*" in
+    *git/ref/heads/main*) printf '%s\\n' '${head}' ;;
+    *repos/sjawhar/legion-smoke/pulls*) printf '17\\n' ;;
+  esac
+}
+runner() { printf 'runner %s\\n' "$*"; }
+${fn("seed_order_pull")}
+seed_order_pull
+`;
+  const result = Bun.spawnSync(["bash", "-c", script]);
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toContain(`-f ref=refs/heads/legion/SNFIX-1 -f sha=${head}`);
+  expect(result.stderr.toString()).toContain("-f head=legion/SNFIX-1 -f base=main");
+  expect(result.stdout.toString()).toBe(
+    "runner track-branch --name legion/SNFIX-1\nrunner track-pr --number 17\n"
+  );
+});

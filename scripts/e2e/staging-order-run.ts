@@ -70,21 +70,62 @@ async function fileAtImplementationHead(
   };
 }
 
+type OrderWorker = z.infer<typeof OrderRole>;
+
+async function prepareOrderCase(dir: string, role: OrderWorker) {
+  await mkdir(dir, { mode: 0o700 });
+  const id = crypto.randomUUID();
+  const marker = `Inventory ${id}: apples, oranges`;
+  const file = `inventory-${role}-${id.slice(-12)}.txt`;
+  const work = `Add \`${file}\` on the issue branch with this one line: \`${marker}\`. ${actions[role]}\n`;
+  const spec = join(dir, "spec.md");
+  const plan = join(dir, "plan.md");
+  const metadata = WorkflowCase.parse({
+    case: `order-${role}`,
+    marker,
+    ...(role === "implementer" ? { file } : {}),
+  });
+  await writeFile(spec, `# Record a small inventory\n\n${work}`, { mode: 0o600 });
+  await writeFile(plan, `:::plan_task{#inventory steps="${orderSteps[role]}"}\n${work}:::\n`, {
+    mode: 0o600,
+  });
+  await writeFile(join(dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  return { spec, plan };
+}
+
+async function verifyOrderCase(input: string, dir: string, issue: string, role: OrderWorker) {
+  const caseName = `order-${role}`;
+  const snapshot = join(dir, "snapshots", "completed");
+  const metadata = WorkflowCase.parse(await Bun.file(join(input, "case.json")).json());
+  if (metadata.case !== caseName || !("marker" in metadata)) {
+    throw new Error(`the prepared input is not for the ${role} case`);
+  }
+  await writeFile(join(dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  if (role === "implementer" && metadata.file) {
+    const { report } = await readOrderCompletion(await realpath(dir), issue, role);
+    const receipt = await fileAtImplementationHead(report.repo, report.end_commit, metadata.file);
+    await writeFile(
+      join(snapshot, "implementation-file.json"),
+      `${JSON.stringify(receipt, null, 2)}\n`,
+      { mode: 0o600 }
+    );
+  }
+  if ((await checkCapturedWorkflow(dir, caseName)) !== issue) {
+    throw new Error(`${issue}: captured evidence does not name the created issue`);
+  }
+  console.log(`${issue}: observed the ${role} completion and work in ${snapshot}`);
+}
+
 export async function runOrder(root: string, stage: RunStage = runStage): Promise<void> {
   for (const role of OrderRole.options) {
     const caseName = `order-${role}`;
-    const steps = orderSteps[role];
+    const input = join(root, `${role}-input`);
     const dir = join(root, role);
-    // create owns the run directory; put the two input files beside it.
-    const spec = join(root, `${role}-spec.md`);
-    const plan = join(root, `${role}-plan.md`);
-    const marker = `Inventory ${crypto.randomUUID()}: apples, oranges`;
-    const file = `inventory-${role}-${marker.split(":")[0]!.slice(-12)}.txt`;
-    const work = `Add \`${file}\` on the issue branch with this one line: \`${marker}\`. ${actions[role]}\n`;
-    await writeFile(spec, `# Record a small inventory\n\n${work}`, { mode: 0o600 });
-    await writeFile(plan, `:::plan_task{#inventory steps="${steps}"}\n${work}:::\n`, {
-      mode: 0o600,
-    });
+    const { spec, plan } = await prepareOrderCase(input, role);
     const drive = (command: string, ...args: string[]) =>
       stage([command, "--run-dir", dir, ...args]);
     let captured = false;
@@ -103,28 +144,7 @@ export async function runOrder(root: string, stage: RunStage = runStage): Promis
       await drive("watch", "--until-role", role, "--completed");
       await drive("capture", "--label", "completed");
       captured = true;
-      const snapshot = join(dir, "snapshots", "completed");
-      const metadata = WorkflowCase.parse({
-        case: caseName,
-        marker,
-        ...(role === "implementer" ? { file } : {}),
-      });
-      await writeFile(join(dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
-        mode: 0o600,
-      });
-      if (role === "implementer") {
-        const { report } = await readOrderCompletion(await realpath(dir), issue, role);
-        const receipt = await fileAtImplementationHead(report.repo, report.end_commit, file);
-        await writeFile(
-          join(snapshot, "implementation-file.json"),
-          `${JSON.stringify(receipt, null, 2)}\n`,
-          { mode: 0o600 }
-        );
-      }
-      if ((await checkCapturedWorkflow(dir, caseName)) !== issue) {
-        throw new Error(`${issue}: captured evidence does not name the created issue`);
-      }
-      console.log(`${issue}: observed the ${role} completion and work in ${snapshot}`);
+      await verifyOrderCase(input, dir, issue, role);
     } finally {
       if (await Bun.file(join(dir, "manifest.json")).exists())
         await drive("cleanup", ...(captured ? [] : ["--abort"]));
@@ -133,14 +153,27 @@ export async function runOrder(root: string, stage: RunStage = runStage): Promis
 }
 
 if (import.meta.main) {
-  const root = process.argv[2];
-  if (!root || process.argv.length !== 3)
-    throw new Error("usage: bun scripts/e2e/staging-order-run.ts PRIVATE_RUN_DIRECTORY");
-  await mkdir(resolve(root), { mode: 0o700 });
-  const controls = Bun.spawnSync(
-    [process.execPath, "test", join(import.meta.dir, "lib", "agent-workflow-observations.test.ts")],
-    { stdout: "inherit", stderr: "inherit" }
-  );
-  if (controls.exitCode !== 0) throw new Error("the deterministic route controls did not hold");
-  await runOrder(resolve(root));
+  const [command, role, input, dir, issue, ...rest] = process.argv.slice(2);
+  if (command === "prepare" && role && input && !dir) {
+    await prepareOrderCase(resolve(input), OrderRole.parse(role));
+  } else if (command === "verify" && role && input && dir && issue && !rest.length) {
+    await verifyOrderCase(resolve(input), resolve(dir), Issue.parse(issue), OrderRole.parse(role));
+  } else if (command && !role) {
+    const root = resolve(command);
+    await mkdir(root, { mode: 0o700 });
+    const controls = Bun.spawnSync(
+      [
+        process.execPath,
+        "test",
+        join(import.meta.dir, "lib", "agent-workflow-observations.test.ts"),
+      ],
+      { stdout: "inherit", stderr: "inherit" }
+    );
+    if (controls.exitCode !== 0) throw new Error("the deterministic route controls did not hold");
+    await runOrder(root);
+  } else {
+    throw new Error(
+      "usage: staging-order-run.ts PRIVATE_RUN_DIRECTORY | prepare ROLE INPUT_DIR | verify ROLE INPUT_DIR RUN_DIR ISSUE"
+    );
+  }
 }
