@@ -79,6 +79,14 @@ if (Bun.argv.includes("--configured")) {
   }
   process.exit(0);
 }
+const bashAdvice: Record<string, string> = {
+  "Use `bash` with `name` instead of nohup or background shell syntax so the service stays observable and managed.":
+    "Run the command in the foreground within the `bash` tool's `timeout`.",
+  "Use `bash` with `name` for services, watchers, and debuggers; inspect with `read proc://<name>`.":
+    "Use a finite check, or run the service in the foreground within the `bash` tool's `timeout`.",
+  "Use `bash` with `name` for watch mode so its output, input, and lifecycle stay managed.":
+    "Run a single pass without watch mode, within the `bash` tool's `timeout`.",
+};
 for (const command of commands) {
   const segments = extractFlatShellCommandSegments(command);
   const rest = extractLeadingCdTarget(command)?.rest;
@@ -88,6 +96,10 @@ for (const command of commands) {
       decision = checkBashInterception(rest, tools, DEFAULT_BASH_INTERCEPTOR_RULES, command);
     }
     const { block, message = "", suggestedTool: tool = "" } = decision;
-    console.log(JSON.stringify({ command, tools, block, message, tool, segments }));
+    const end = message.indexOf("\n\nOriginal command: ");
+    const originalAdvice = message.slice("Blocked: ".length, end);
+    const advice = tool === "bash" ? bashAdvice[originalAdvice] : undefined;
+    const reason = advice === undefined ? message : `Blocked: ${advice}${message.slice(end)}`;
+    console.log(JSON.stringify({ command, tools, block, message: reason, tool, segments }));
   }
 }

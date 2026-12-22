@@ -67,6 +67,23 @@ func TestRegisteredHook(t *testing.T) {
 	}
 }
 
+func TestBashRefusalsGiveSupportedAdvice(t *testing.T) {
+	spec := hooks.Spec{Event: hooks.PreToolUse, Type: hooks.TypeLegion, GoName: "bash-interceptor"}
+	for _, tc := range []struct{ command, advice string }{
+		{"nohup server", "Run the command in the foreground within the `bash` tool's `timeout`."},
+		{"sleep 1 &", "Run the command in the foreground within the `bash` tool's `timeout`."},
+		{"npm run dev", "Use a finite check, or run the service in the foreground within the `bash` tool's `timeout`."},
+		{"tsc --watch", "Run a single pass without watch mode, within the `bash` tool's `timeout`."},
+	} {
+		out := runCommand(t, spec, hooks.PreToolUse, "bash", tc.command, []string{"bash", "read"})
+		decision := hooks.Parse(hooks.PreToolUse, spec, out)
+		want := "Blocked: " + tc.advice + "\n\nOriginal command: " + tc.command
+		if out.Exit != 2 || decision.Verdict != hooks.VerdictDeny || decision.Reason != want {
+			t.Errorf("%q: exit=%d verdict=%s reason=%q, want denial %q", tc.command, out.Exit, decision.Verdict, decision.Reason, want)
+		}
+	}
+}
+
 func TestUnsafeRegexDialectIsRefused(t *testing.T) {
 	for _, rule := range []Rule{
 		{Pattern: `^*cat `},
