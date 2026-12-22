@@ -696,3 +696,29 @@ step_test(
         "requires-network",
     ],
 )
+
+test_suite(
+    name = "formal_model_legs",
+    tests = [
+        ":formal_model_delivery_promise",
+        ":formal_model_delivery_promise_notifications_restore_direct",
+        ":formal_model_delivery_promise_notifications_restore_topic",
+        ":formal_model_delivery_promise_restart_fanout_restore_direct",
+        ":formal_model_delivery_promise_restart_fanout_restore_topic",
+        ":formal_model_delivery_promise_restart_restore_direct_kept",
+        ":formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0",
+        ":formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1",
+        ":formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up",
+        ":formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost",
+        ":formal_model_delivery_promise_restart_restore_direct_older_unregistered",
+        ":formal_model_delivery_promise_restart_restore_topic_kept",
+        ":formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0",
+        ":formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up",
+        ":formal_model_delivery_promise_restart_restore_topic_older_copy_lost",
+        ":formal_model_delivery_promise_restore_fanout",
+        ":formal_model_delivery_promise_restore_streams_direct_registered",
+        ":formal_model_delivery_promise_restore_streams_direct_unregistered",
+        ":formal_model_delivery_promise_restore_streams_topic",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)

@@ -156,3 +156,12 @@ step_test(
         "requires-network",
     ],
 )
+
+test_suite(
+    name = "formal_model_legs",
+    tests = [
+        ":formal_model_stall_notice_envoy_go_tests",
+        ":formal_model_stall_notice_envoy_quint",
+    ],
+    visibility = ["//tests/models:__pkg__"],
+)

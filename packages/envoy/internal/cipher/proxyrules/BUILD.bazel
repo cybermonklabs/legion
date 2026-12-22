@@ -141,3 +141,9 @@ filegroup(
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+test_suite(
+    name = "formal_model_legs",
+    tests = [":formal_model_airlock"],
+    visibility = ["//tests/models:__pkg__"],
+)

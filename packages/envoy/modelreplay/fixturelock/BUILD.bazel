@@ -131,3 +131,9 @@ tool_step_test(
     ],
     tools = ["pyyaml"],
 )
+
+test_suite(
+    name = "formal_model_legs",
+    tests = [":formal_model_fixture"],
+    visibility = ["//tests/models:__pkg__"],
+)

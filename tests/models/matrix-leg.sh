@@ -15,8 +15,8 @@
 #     directory of this test's own, and LEGION_TEST_PG_DSN and DISPATCH_TEST_DATABASE_URL empty
 #     unless the leg takes Postgres. The events and the summary go to the test's undeclared
 #     outputs.
-#   tests/models/matrix-leg.sh listed <models> <leg id>...
-#     Fails, naming each, unless the ids `models select --depth ci` gives are the ids given.
+#   tests/models/matrix-leg.sh listed <models> <leg-list file>
+#     Fails unless the ids selected by models match those the Bazel test suites run.
 #   <models>  the models command (//tools/models/cmd/models).
 #   <leg id>  a leg's id in the matrix: its model's id, or <model>/<leg> for a leg of a depth's legs.
 #
@@ -24,7 +24,7 @@
 # (a usage error, or no single leg of the given id).
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> | matrix-leg.sh listed <models> <leg id>...'
+usage='usage: matrix-leg.sh run <models> <leg id> | matrix-leg.sh listed <models> <leg-list file>'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -57,8 +57,12 @@ case $mode in
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
     ;;
   listed)
+    [[ $# -eq 1 ]] || {
+      echo "matrix-leg.sh: $usage" >&2
+      exit 2
+    }
     selected=$("$models" select --depth ci | jq -r '.[].id' | sort)
-    given=$(printf '%s\n' "$@" | sort)
+    given=$(LC_ALL=C sort -- "$1")
     if [[ $selected != "$given" ]]; then
       echo "matrix-leg.sh: models select --depth ci gives the legs on the left, and the targets run the legs on the right; give each leg a target:" >&2
       diff <(printf '%s\n' "$selected") <(printf '%s\n' "$given") >&2 || true
