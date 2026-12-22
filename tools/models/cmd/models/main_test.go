@@ -191,7 +191,7 @@ func runRepo(t *testing.T, catalog string) string {
 	for name, content := range map[string]string{
 		manifest.Path:     catalog,
 		"tools/go.mod":    "module example.com/tools\n",
-		"MODULE.bazel":    "",
+		".bazelversion":   "",
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
 		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",

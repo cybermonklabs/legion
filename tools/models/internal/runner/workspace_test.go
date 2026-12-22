@@ -47,7 +47,6 @@ func TestGoTreeCarriesModelControlInputs(t *testing.T) {
 	s, m, _ := fixture(t)
 	inputs := map[string]string{
 		manifest.Path:   `{"schema":1,"models":[]}`,
-		"MODULE.bazel":  "control input",
 		".bazelversion": "control input",
 	}
 	for p, content := range inputs {

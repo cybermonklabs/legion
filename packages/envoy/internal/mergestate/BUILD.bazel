@@ -105,7 +105,7 @@ with_tools_test(
     tags = [
         "block-network",
         "cpu:16",
-        "resources:memory:14000",
+        "resources:memory:20000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
@@ -176,6 +176,7 @@ with_tools_test(
     tags = [
         "block-network",
         "cpu:16",
+        "merge-group-excluded",
         "resources:memory:28000",
     ],
     test = "//bazel/sh:checkout.sh",

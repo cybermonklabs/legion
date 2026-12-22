@@ -1,10 +1,11 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
     ":manifest_paths",
-    "//:MODULE.bazel",
+    "//:bazel_pins",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",
@@ -25,7 +26,6 @@ filegroup(
     testonly = True,
     srcs = _MANIFEST_READS + [
         "matrix-leg.sh",
-        "//:bazel_pins",
         "//packages/envoy/internal/mergestate:formal_model_go_srcs",
         "//packages/envoy/modelreplay/fixturelock:fixture_go_srcs",
     ],
@@ -75,10 +75,11 @@ step_test(
 
 # Airlock's deep target follows #10718, which owns its BUILD file.
 # keep
-step_test(
+with_tools_test(
     name = "formal_models_listed_deep",
     size = "small",
-    command = [
+    args = [
+        "--",
         "bash",
         "tests/models/matrix-leg.sh",
         "listed",
@@ -89,7 +90,12 @@ step_test(
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
     env = {"FORMAL_MODELS_PENDING_DEEP": "airlock"},
-    tags = ["no-sandbox"],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "jq",
+        "source_tree",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
