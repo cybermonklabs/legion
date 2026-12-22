@@ -14,8 +14,8 @@
 // the task (take_merge) or a hold of its issue-final take (tell_close_holds), each with the pull
 // request it names (MergeDecision.Merge), which the engine reads under the configured renames as the
 // take does (Engine.TakeMerge); the early notice of an own merge (pr-merged); and, for a
-// merge_recheck that names no task, the issue-final decision of an issue none of whose tasks stands
-// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that recheck
+// merge_final, which names no task, the issue-final decision of an issue none of whose tasks stands
+// at its merge: enter_verifying (Verified) or merge_waiting (Held). The engine asks that decision
 // where no task awaits its merge: at a link's change, at the boot, and after a version of the plan.
 //
 // # What each State field is read from and written to

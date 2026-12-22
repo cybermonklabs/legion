@@ -298,10 +298,10 @@
 //     engine's observation of a merge outside a batch; merge_batch, that observation at a batch's
 //     trigger; merge_batch_round, the implementing gate of a merge_batch whose effects held the
 //     early own merge notice, at the batch's flush; merge_recheck, the recheck of Task at its merge
-//     place, or, where Task is "", the issue-final decision of an issue none of whose tasks stands
-//     at its merge; and merge_entry, the engine's handed merge entry, right after its own move
-//     wrote Task into its merge with no merger started, carrying the pull request that move
-//     selected.
+//     place, task "" of a run with no plan rows among them; merge_entry, the engine's handed merge
+//     entry, right after its own move wrote Task into its merge with no merger started, carrying the
+//     pull request that move selected; and merge_final, the issue-final decision of an issue none of
+//     whose tasks stands at its merge, which names no task.
 //
 // # Effects
 //
@@ -415,7 +415,7 @@
 //     verifying with what that move writes: the change it ends, the stored wait, the merge forward
 //     cleared, the row that writes close-wait.md, the first read of the checks and the close-waits
 //     notice. It opens no wait.
-//   - enter_verifying: the issue-final decision with no take (a merge_recheck that names no task):
+//   - enter_verifying: the issue-final decision with no take (merge_final):
 //     the runner enters the issue into verifying over Step.Task, the task whose taken merge it
 //     stands over (the engine's Engine.EnterVerifyingAtNoTake): the issue's merge snapshot at the
 //     newest merge of its run, the change it ends, its own state verifying over Step.Task, the
@@ -878,7 +878,8 @@
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
-// A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names:
+// A PullRequest event p of a merge cause (S5, INFRA-3570) at time t, of task T that p.Task names
+// (task "" of a run with no plan rows among them):
 //
 //   - Where T stands at its merge place (running there, or held there for a cause other than its
 //     children), merge and merge_batch decide only the merge of the pull request T's merge run
@@ -901,12 +902,12 @@
 //   - merge_entry: where T stands at its merge place, p's pull request (the zero pull request for a
 //     known absence) becomes T's selection (DepartingPull, Known), decided as merge_recheck decides
 //     it; where nothing is taken, the engine starts the merger.
-//   - merge_recheck that names no task (p.Task ""), the issue-final decision the engine asks where
-//     no task stands at its merge (s5-plan.md:74,103): where OwnState is "", every task is finished
-//     (lastToFinish of no task) and a task stands done at a merge step of its line holding a
-//     TakenMerge (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no
-//     take), enter_verifying names the last such task in plan order, or, where CloseHeld holds the
-//     move, merge_waiting. Nothing else follows, and no state changes.
+//   - merge_final, the issue-final decision the engine asks where no task stands at its merge
+//     (s5-plan.md:74,103), which names no task: where OwnState is "", every task is finished
+//     (stepsPassed) and a task stands done at a merge step of its line holding a TakenMerge
+//     (tookMergeAtMergePlace; a witness alone, kept where a task stood elsewhere, is no take),
+//     enter_verifying names the last such task in plan order, or, where CloseHeld holds the move,
+//     merge_waiting. Nothing else follows, and no state changes.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

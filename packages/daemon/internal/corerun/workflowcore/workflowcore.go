@@ -260,16 +260,20 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
 // one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
 // one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Nor do the two merge causes the engine raises of itself, observing nothing on GitHub
-// (Events.Merge: merge_entry and merge_recheck, S5): a second entry on the same pull request and a
-// recheck under another hold decide again on the record, whose stored take a later one finds.
-// Every other event always spends its key.
+// finds. Nor do the three merge causes the engine raises of itself, observing nothing on GitHub
+// (Events.Merge: merge_entry, merge_recheck and merge_final, S5): a second entry on the same pull
+// request, and a recheck or an issue-final decision under another hold, decide again on the record,
+// whose stored take or verifying a later one finds. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
 	case workflow.EventPullRequest:
-		return e.PullRequest.Cause != workflow.CauseMergeEntry && e.PullRequest.Cause != workflow.CauseMergeRecheck
+		switch e.PullRequest.Cause {
+		case workflow.CauseMergeEntry, workflow.CauseMergeRecheck, workflow.CauseMergeFinal:
+			return false
+		}
+		return true
 	case workflow.EventReport:
 	default:
 		return true

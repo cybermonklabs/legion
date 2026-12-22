@@ -27,10 +27,13 @@ type CoreEvents interface {
 	// Merge applies the core's pull_request event of a merge under key to issue for task (S5,
 	// INFRA-3570), cause one of coreworkflow's merge causes: the observation of a merge outside a
 	// batch (CauseMerge) or at a batch's trigger (CauseMergeBatch), that batch's flush
-	// (CauseMergeBatchRound), the recheck of task at its merge place (CauseMergeRecheck), or the
-	// engine's own entry of task into its merge (CauseMergeEntry). pr is the row the record holds,
-	// nil for none: a recheck observes nothing, and an entry carries its known absence. It answers
-	// what the core decided of task's merge, which the engine reads and never decides again.
+	// (CauseMergeBatchRound), the recheck of task at its merge place (CauseMergeRecheck; task "" of
+	// a run with no plan rows among them), the engine's own entry of task into its merge
+	// (CauseMergeEntry), or the issue-final decision of an issue none of whose tasks stands at its
+	// merge (CauseMergeFinal), with task "". pr is the row the record holds, nil for none: a recheck
+	// and the issue-final decision observe nothing, and an entry carries its known absence. It
+	// answers what the core decided of task's merge or of the issue, which the engine reads and never
+	// decides again.
 	Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, pr *record.PullRequest, cause string, at time.Time) (record.MergeDecision, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, and its own

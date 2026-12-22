@@ -1057,15 +1057,16 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 
 // recheckMerges has the workflow core recheck the merge of each task of issue that awaits it at its
 // merge place (TaskScope.awaitsMerge, a hold from merging among them), in the plan's task order, each
-// in its own merge_recheck (S5, INFRA-3570: Events.Merge), on the record the recheck before it left:
-// the core reads that task's own selected pull request and the holds of the issue's close, takes the
-// merge or holds the issue's last take, and the engine judges neither. applied, the pull request
+// in its own merge_recheck (S5, INFRA-3570: Events.Merge) that names that task, task "" of a run with
+// no plan rows among them, on the record the recheck before it left: the core reads that task's own
+// selected pull request and the holds of the issue's close, takes the merge or holds the issue's last
+// take, and the engine judges neither. applied, the pull request
 // whose fact asks (nil for none), breaks the tie of the merge the close reads at a take
 // (appliedMergeOf). A merge the core held still completes an incomplete merge snapshot from the row
 // of the pull request the core held (mergeRow of record.MergeDecision.Merge, read as the take reads
 // it; completeSnapshotFromRow), as its take would, so every reading of the close at that merge reads
 // the merge the close will read. Where no task of an issue still in the workflow awaits its merge,
-// the core makes its issue-final decision instead, in one merge_recheck that names no task
+// the core makes its issue-final decision instead, in one merge_final, which names no task
 // (s5-plan.md:74): the issue enters verifying with no take where every selected task is finished
 // and no hold stands, or is held where a hold stands. The engine asks it only where it can decide
 // anything (finalMayDecide); an issue whose tasks still work asks the core nothing and loads no
@@ -1112,8 +1113,8 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	if !candidates && finalMayDecide(issue, scopes) {
-		key := fmt.Sprintf("merge_recheck:%s:%d:", issue.Key, issue.Generation)
-		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, "", nil, coreworkflow.CauseMergeRecheck, e.now())
+		key := fmt.Sprintf("merge_final:%s:%d", issue.Key, issue.Generation)
+		decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue.Key, applied), tx, issue.Key, key, "", nil, coreworkflow.CauseMergeFinal, e.now())
 		if err = pastTheSinksHold(err); err != nil {
 			return judgedMerge{}, err
 		}
@@ -1136,7 +1137,7 @@ func (e *Engine) recheckMerges(ctx context.Context, tx pgx.Tx, issue record.Issu
 // finalMayDecide says whether the core's issue-final decision can decide anything for issue, no task
 // of which awaits its merge (recheckMerges): the issue holds no state of its own, and each task of its
 // plan rows has finished its steps, passed, done or left (Walk.placePhase at done), as the core reads
-// it (core/workflow's issueFinal, lastToFinish). Anywhere else that decision decides nothing, so the
+// it (core/workflow's issueFinal). Anywhere else that decision decides nothing, so the
 // engine does not load the core to ask it. A run with no plan rows and no state of its own is one task
 // the core reads running or held, which is never finished.
 func finalMayDecide(issue record.Issue, scopes []TaskScope) bool {

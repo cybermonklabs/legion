@@ -601,15 +601,18 @@ type PullRequestEvent struct {
 // The causes of a pull_request event of a merge (S5, INFRA-3570): merge, the engine's observation of
 // a merge outside a batch; merge_batch, that observation at its trigger inside a batch; and
 // merge_batch_round, the implementing gate of a merge_batch whose effects held the early own merge
-// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of a task at
-// its merge place and the engine's handed merge entry: internal causes, which observe nothing on
-// GitHub.
+// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of the
+// event's task at its merge place and the engine's handed merge entry, and merge_final is the core's
+// issue-final decision of an issue none of whose tasks stands at its merge, which names no task:
+// internal causes, which observe nothing on GitHub. The task of a run with no plan rows is "", so a
+// merge_recheck of task "" is that task's recheck, never the issue-final decision.
 const (
 	CauseMerge           = "merge"
 	CauseMergeBatch      = "merge_batch"
 	CauseMergeBatchRound = "merge_batch_round"
 	CauseMergeRecheck    = "merge_recheck"
 	CauseMergeEntry      = "merge_entry"
+	CauseMergeFinal      = "merge_final"
 )
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
