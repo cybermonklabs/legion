@@ -1035,7 +1035,10 @@ It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked i
 `config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
 stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
 `clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
-variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+variables, each required. `RIG_NATS_SERVER` names the nats-server `packages/envoy` links, built
+with `GOWORK=off go -C packages/envoy build -o <out> github.com/nats-io/nats-server/v2`, never a
+box's own, which may be the stock release. Each line is PASS, FAIL or UNKNOWN, and the last counts
+them.
 `clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
 
 ## backend-count.sh
