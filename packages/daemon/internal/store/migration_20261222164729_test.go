@@ -8,9 +8,9 @@ import (
 )
 
 // statePublishedVersion is the version of the migration this file tests.
-const statePublishedVersion = 20261222035103
+const statePublishedVersion = 20261222164729
 
-// 20261222035103 adds state_published. Its way back, the last paragraph of the migration's header
+// 20261222164729 adds state_published. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), is one transaction that deletes each queued worker_event row carrying a
 // tick, which the release before cannot decode (a tick after another event in one message among
 // them), drops the table and deletes the migration's version row, and runs again with no error.
@@ -63,7 +63,7 @@ func TestTheStatePublishedMigrationsWayBackKeepsEveryRowTheReleaseBeforeReads(t 
 	if got := rowsAsText(t, store, `select coalesce(to_regclass('state_published')::text, '<none>')`); !reflect.DeepEqual(got, []string{"<none>"}) {
 		t.Fatalf("after the way back state_published is %v, want it dropped", got)
 	}
-	const versionQuery = `select count(*)::text from schema_version where version = 20261222035103`
+	const versionQuery = `select count(*)::text from schema_version where version = 20261222164729`
 	if got := rowsAsText(t, store, versionQuery); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("version rows after the way back = %v, want none", got)
 	}

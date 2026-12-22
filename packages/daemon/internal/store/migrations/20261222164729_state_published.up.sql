@@ -1,4 +1,4 @@
--- 20261222035103_state_published.up.sql — keep the highest state-lane sequence the outbox has
+-- 20261222164729_state_published.up.sql — keep the highest state-lane sequence the outbox has
 -- published for each project, for the tick the daemon publishes on its worker lane every five
 -- minutes (record.Store.PublishedStateSeq). The row is raised in the transaction that finishes a
 -- state message the listener took (record.Store.FinishStateRows), and never lowered, so a sequence
@@ -11,7 +11,7 @@
 -- begin;
 -- delete from outbox where kind = 'worker_event' and payload @> '{"events":[{"kind":"tick"}]}';
 -- drop table if exists state_published;
--- delete from schema_version where version = 20261222035103;
+-- delete from schema_version where version = 20261222164729;
 -- commit;
 create table state_published (
     project text primary key,

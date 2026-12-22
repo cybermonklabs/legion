@@ -1,4 +1,4 @@
--- 20261222035102_worker_send_backs.up.sql — a move back is kept until the prompt that starts the
+-- 20261222164728_worker_send_backs.up.sql — a move back is kept until the prompt that starts the
 -- work again is recorded, so the worker lane records it once as a send_back.
 --
 -- worker_send_backs holds one move back of a task: the role that sent it (sender), its phases and
@@ -27,7 +27,7 @@
 -- delete from outbox where kind = 'worker_event' and
 --     (payload @> '{"events":[{"kind":"notice"}]}' or payload @> '{"events":[{"kind":"send_back"}]}');
 -- drop table if exists worker_send_backs;
--- delete from schema_version where version = 20261222035102;
+-- delete from schema_version where version = 20261222164728;
 -- commit;
 create table worker_send_backs (
     issue text not null references issues(key) on delete cascade,
