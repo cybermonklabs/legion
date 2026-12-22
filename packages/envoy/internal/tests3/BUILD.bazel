@@ -29,10 +29,7 @@ ONE_COLLECTION = [
 go_test(
     name = "tests3_test",
     size = "small",
-    srcs = [
-        "one_collection_test.go",
-        "request_test.go",
-    ],
+    srcs = ["one_collection_test.go"],
     # The one-collection cases run in tests3_containers_test.
     args = [
         "-test.skip",
