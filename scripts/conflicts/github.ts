@@ -69,7 +69,7 @@ async function listOnce(
   return prs;
 }
 
-export function unionByNumber<T extends { number: number }>(...lists: T[][]): T[] {
+function unionByNumber<T extends { number: number }>(...lists: T[][]): T[] {
   const byNumber = new Map<number, T>();
   for (const list of lists) {
     for (const pr of list) if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
