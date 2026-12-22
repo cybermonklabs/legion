@@ -93,18 +93,11 @@ test("a known loss's records give main's losses, duplicates and extras, and a ca
   expect([...results]).toEqual([
     ["L-checked-bullet-list-only a-first", { duplicated: [], extra: [], lost }],
   ]);
-  const alphaBack = baseRecord("L-checked-bullet-list-only", "b-first", tree, lost);
-  const judgement = alphaBack.judgement;
-  if (judgement === null || judgement.verdict === "not producible") throw new Error("unjudged");
-  alphaBack.judgement = {
-    ...judgement,
-    extra: judgement.surfaces.map((surface) => ({
-      kind: "deleted word",
-      surface,
-      text: "ALPHA",
-      within: "ALPHA",
-    })),
-  };
+  const alphaBack = holding(
+    baseRecord("L-checked-bullet-list-only", "b-first", tree, lost),
+    "extra",
+    ["stored", "live:a"]
+  );
   expect(measureMergeBase([alphaBack]).get("L-checked-bullet-list-only b-first")?.extra).toEqual([
     "deleted word ALPHA within ALPHA",
   ]);
@@ -115,3 +108,53 @@ test("a known loss's records give main's losses, duplicates and extras, and a ca
     ])
   ).toThrow("two records disagree");
 });
+
+/** `record` whose judgement holds on each of `surfaces` one entry of `list`: ALPHA kept, which a
+ *  step deletes, or DELTA twice. */
+function holding(
+  record: WitnessRecord,
+  list: "duplicated" | "extra",
+  surfaces: readonly string[]
+): WitnessRecord {
+  const judgement = record.judgement;
+  if (judgement === null || judgement.verdict === "not producible") throw new Error("unjudged");
+  return {
+    ...record,
+    judgement:
+      list === "extra"
+        ? {
+            ...judgement,
+            extra: surfaces.map((surface) => ({
+              kind: "deleted word" as const,
+              surface,
+              text: "ALPHA",
+              within: "ALPHA",
+            })),
+          }
+        : {
+            ...judgement,
+            duplicated: surfaces.map((surface) => ({
+              kind: "word" as const,
+              of: "DELTA",
+              surface,
+              text: "DELTA",
+              within: "DELTA DELTA",
+            })),
+          },
+  };
+}
+
+for (const list of ["extra", "duplicated"] as const) {
+  test(`a known loss's records that disagree on its ${list} list, two records or one record's surfaces, give no result`, () => {
+    const tree = fixture("witness-L-checked-bullet-list-only").pm_json;
+    const lost = ["mark strong of DELTA", "word CHARLIE", "word DELTA"];
+    const record = () => baseRecord("L-checked-bullet-list-only", "a-first", tree, lost);
+    const everySurface = () => holding(record(), list, ["stored", "live:a"]);
+    const agreed = measureMergeBase([everySurface(), everySurface()]);
+    expect(agreed.get("L-checked-bullet-list-only a-first")?.[list]).toHaveLength(1);
+    expect(() => measureMergeBase([record(), everySurface()])).toThrow("two records disagree");
+    expect(() => measureMergeBase([holding(record(), list, ["stored"])])).toThrow(
+      `the surfaces show different ${list} lists`
+    );
+  });
+}

@@ -193,7 +193,7 @@ test("a case knownLoss lists, which this change does not fix, keeps main's measu
   }
 });
 
-test("a known loss's row fails where the head brings back a deleted paragraph on one surface, or loses one thing fewer than main", () => {
+test("a known loss's row fails where the head brings back a deleted paragraph or holds other text on one surface, or loses one thing fewer than main", () => {
   const witnessCase = named("L-checked-bullet-list-only");
   const seed = fixture(witnessCase.seed).pm_json;
   const [intro] = seed.content ?? [];
@@ -203,21 +203,28 @@ test("a known loss's row fails where the head brings back a deleted paragraph on
     type: "paragraph",
   });
   const itemLost: DocumentJSON = { ...seed, content: [intro] };
-  const alphaBack = judge({
-    ...netChange(witnessCase.steps),
-    fixture: witnessCase.fixture,
-    surfaces: [
-      { name: "stored", tree: itemLost },
-      { name: "reloaded:A", tree: { ...seed, content: [intro, paragraph("ALPHA")] } },
-      { name: "live:b", tree: itemLost },
-    ],
-  });
+  // `reloaded:A` holds `text` beside main's document; the other two surfaces hold main's alone.
+  const besideMain = (text: string) =>
+    judge({
+      ...netChange(witnessCase.steps),
+      fixture: witnessCase.fixture,
+      surfaces: [
+        { name: "stored", tree: itemLost },
+        { name: "reloaded:A", tree: { ...seed, content: [intro, paragraph(text)] } },
+        { name: "live:b", tree: itemLost },
+      ],
+    });
+  const alphaBack = besideMain("ALPHA");
+  const zuluKept = besideMain("ZULU");
   const charlieKept = judged(witnessCase, { ...seed, content: [intro, paragraph("CHARLIE")] });
   for (const row of everyRow(witnessCase)) {
     const wanted = rowExpectation(row);
     const where = `${row.order} ${row.topology.processes} ${row.mergeBase}`;
     expect(resultFailures(wanted, alphaBack), where).toEqual([
       'extra ["reloaded:A: deleted word ALPHA within ALPHA"], wanted []',
+    ]);
+    expect(resultFailures(wanted, zuluKept), where).toEqual([
+      'extra ["reloaded:A: other ZULU within ZULU"], wanted []',
     ]);
     expect(resultFailures(wanted, charlieKept), where).toEqual([
       `lost ${JSON.stringify(
