@@ -45,7 +45,7 @@ func zzUploadTry(t *testing.T, service *Service, artifactID, markdown string) zz
 	if err != nil {
 		return zzUploadAnswer{Error: err.Error()}
 	}
-	return zzUploadAnswer{Stored: answer}
+	return zzUploadAnswer{Stored: answer.Markdown}
 }
 
 func TestZZMainUploadAnswers(t *testing.T) {
