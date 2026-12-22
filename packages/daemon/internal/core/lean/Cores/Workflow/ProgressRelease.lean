@@ -457,18 +457,17 @@ theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry
   dsimp only [Id.run]
   split <;> rfl
 
-/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the
-implementer reported (`EngineWrite.gitHub`), and the core's own pull-request event, which carries the pull request the
-write left (`EventOK`), moves the implementing task on: an open pull request at the reported head ends no hold
-(`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation (`appliesImplementation`), so the
-core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the task) unless the merge's gate holds
-it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
+/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the task's
+implementing step reported in its own row (`stepRow`, `EngineWrite.gitHub`), and the core's own pull-request event,
+which carries the pull request the write left (`EventOK`), moves the implementing task on: an open pull request at the
+reported head ends no hold (`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation
+(`appliesImplementation`), so the core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the
+task) unless the merge's gate holds it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
 theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time) (pr : PullRequest) (hI : Inv s)
     (hi : i < s.tasks.length) (hidle : Idle (s.tasks.getD i default))
     (himp : phaseAt (s.tasks.getD i default) = Implementing)
     (hstep : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true)
-    (hhead : (rowAt s.rows (s.tasks.getD i default).id (rolePlace (s.tasks.getD i default) Implementer)
-      Implementer).commit = pr.head)
+    (hhead : (stepRow s (s.tasks.getD i default)).commit = pr.head)
     (hcommit : pr.head ≠ "") (hopen : pr.state = PullRequestOpen) (hmib : pr.mergedIntoIssueBase = false)
     (hnm : s.pullRequest.state ≠ PullRequestMerged) :
     let t := s.tasks.getD i default
@@ -486,7 +485,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hidleT : Idle t := hidle
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
-  have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
+  have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
   obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
@@ -518,8 +518,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
-        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
+        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>

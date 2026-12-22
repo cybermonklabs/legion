@@ -117,7 +117,7 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp, serverTag)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
 	return current, files
