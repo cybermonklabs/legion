@@ -1,0 +1,164 @@
+import Cores.Workflow.Step
+
+/-! The two ready doors and the ready operations appended after the workflow's inner transition. -/
+
+namespace Workflow
+
+def waitsAtMergeGate (t : Task) : Bool :=
+  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+    t.«at» < Int64.ofNat t.line.length
+
+def attestsInput (s : State) (t : Task) (input : String) : Bool := Id.run do
+  let mut place : Int64 := 1
+  for _ in t.line do
+    if (attestedInputs s t place).contains input then return true
+    place := place + 1
+  return false
+
+def needLets (s : State) (t need : Task) : Bool :=
+  if !merges need then isDone need || (s.attests && need.state == TaskPassed)
+  else if attestsInput s t need.id then isDone need || waitsAtMergeGate need || need.«at» > stepCount need
+  else onMain need
+
+def needsDone (s : State) (t : Task) : Bool :=
+  t.needs.all fun id =>
+    let (need, found) := taskOf s.tasks id
+    found && !need.recordLeft && needLets s t need
+
+def readyTasks (s : State) : List Task :=
+  (s.tasks.filter fun t => t.waitingForNeeds && needsDone s t).mergeSort fun a b => compare a.id b.id != .gt
+
+def restartWaits (s : State) (task : String) : Bool :=
+  let (t, found) := taskOf s.tasks task
+  !found || !t.needs.isEmpty
+
+def readyHeld (s : State) (source : String) : Bool :=
+  aTaskVerifies s.tasks || (s.ownState == "done" && (source == "pass" || source == "completion"))
+
+private def readyEffects (r : Ready) (opening : Bool) (last : Core.EffectID) : List Task → List Effect
+  | [] => []
+  | t :: ts =>
+    let lost := t.firstStepAvailability == "lost"
+    let place := if stepCount t > 0 then 1 else 0
+    let step := (stepAt t place).1
+    let op : ReadyOp := { (default : ReadyOp) with
+      act := if lost then "stop" else "prepare"
+      task := t.id, place, role := step.role, phase := step.phase, source := r.source, trigger := r.trigger
+      completedTask := r.completedTask, completedRole := r.completedRole, cause := r.cause
+      opening := !lost && opening }
+    { (default : Effect) with id := last + 1, kind := EffectStartReady, ready := op } ::
+      readyEffects r (lost && opening) (last + 1) ts
+
+def selectReady (s : State) (effects : List Effect) (r : Ready) : State × List Effect :=
+  let suffix := readyEffects r (r.source == "gate") s.lastEffect (readyTasks s)
+  ({ s with lastEffect := s.lastEffect + Int64.ofNat suffix.length }, effects ++ suffix)
+
+def ready (s : State) (r : Ready) : State × List Effect :=
+  if r.generation != s.generation || readyHeld s r.source then (s, []) else selectReady s [] r
+
+private def passedOrDone (t : Task) : Bool := t.state == TaskPassed || t.state == TaskDone
+
+private def firstCompletion (before after : List Task) : Option (Task × Task) :=
+  after.foldl (fun first t =>
+    let was := (taskOf before t.id).1
+    if (passedOrDone t && !passedOrDone was) || (merges t && onMain t && !onMain was) then
+      match first with
+      | none => some (t, was)
+      | some (old, _) => if compare t.id old.id == .lt then some (t, was) else first
+    else first) none
+
+def selectAfter (s next : State) (effects : List Effect) : State × List Effect :=
+  if readyHeld next "completion" then (next, effects)
+  else match firstCompletion s.tasks next.tasks with
+    | none => (next, effects)
+    | some (t, was) => selectReady next effects { (default : Ready) with
+        generation := next.generation, source := "completion", completedTask := t.id
+        completedRole := (stepAt was was.«at»).1.role
+        cause := s!"task {t.id} passed its last step" }
+
+def readyFirstStart (s : State) (r : ReadyFirstStart) : State × List Effect := Id.run do
+  let (t, found) := taskOf s.tasks r.task
+  if r.generation != s.generation || !found || r.place < 1 || r.place > stepCount t then
+    return (s, [])
+  if r.origin == "restart" then
+    let stands := if r.waiting then t.waitingForNeeds else t.state == TaskHeld
+    if !stands || t.«at» != r.stoppedAt || t.pass != r.pass || restartWaits s t.id then
+      return (s, [])
+  else if !t.waitingForNeeds || !needsDone s t || readyHeld s r.source then
+    return (s, [])
+  let step := (stepAt t r.place).1
+  let hold := r.source != "gate" && !s.openChildren.isEmpty && childrenAreTaskInputs s &&
+    s.childrenWait.start == "" && openChildHolds step.phase
+  let op : ReadyOp := { (default : ReadyOp) with
+    act := if hold then "hold" else "start"
+    task := t.id, place := r.place, role := step.role, phase := step.phase, origin := r.origin
+    source := r.source, trigger := r.trigger, completedRole := r.completedRole, cause := r.cause
+    opening := !hold && r.opening, stoppedAt := r.stoppedAt, waiting := r.waiting, pass := r.pass
+    children := if hold then s.openChildren else [] }
+  let last := s.lastEffect + 1
+  return ({ s with lastEffect := last }, [{ (default : Effect) with id := last, kind := EffectStartReady, ready := op }])
+
+/-- Adds the outer ready doors to an inner workflow transition, including those used by the fault comparisons. -/
+def withReady (stepFn : State → Event → State × List Effect) (s : State) (e : Event) : State × List Effect :=
+  if e.kind == EventReady then ready s e.ready
+  else if e.kind == EventReadyFirstStart then readyFirstStart s e.firstStart
+  else
+    let (next, effects) := stepFn s e
+    selectAfter s next effects
+
+/-- Go's complete `Step`. -/
+def stepWithReady : State → Event → State × List Effect := withReady step
+
+private theorem readyEffects_kind (r : Ready) (opening : Bool) (last : Core.EffectID) (ts : List Task) :
+    ∀ f ∈ readyEffects r opening last ts, f.kind = EffectStartReady := by
+  induction ts generalizing opening last with
+  | nil => simp [readyEffects]
+  | cons t ts ih =>
+    intro f hf
+    simp only [readyEffects, List.mem_cons] at hf
+    rcases hf with rfl | hf
+    · rfl
+    · exact ih _ _ _ hf
+
+/-- Selection appends only ready operations, advances the effect counter once per operation, and
+keeps the entire state produced by the inner transition apart from that counter. -/
+theorem selectAfter_frame (s next : State) (effects : List Effect) :
+    ∃ suffix : List Effect,
+      selectAfter s next effects =
+        ({ next with lastEffect := next.lastEffect + Int64.ofNat suffix.length }, effects ++ suffix) ∧
+      ∀ f ∈ suffix, f.kind = EffectStartReady := by
+  unfold selectAfter
+  split
+  · exact ⟨[], by simp, by simp⟩
+  · split
+    · exact ⟨[], by simp, by simp⟩
+    · exact ⟨_, rfl, readyEffects_kind _ _ _ _⟩
+
+private theorem readyEffects_tasks (r : Ready) (opening : Bool) (last : Core.EffectID) (ts : List Task) :
+    (readyEffects r opening last ts).map (·.ready.task) = ts.map (·.id) := by
+  induction ts generalizing opening last with
+  | nil => rfl
+  | cons t ts ih => simp [readyEffects, ih]
+
+/-- The ready effects name exactly the selected tasks in task key order. -/
+theorem selectReady_tasks (s : State) (effects : List Effect) (r : Ready) :
+    ((selectReady s effects r).2.drop effects.length).map (·.ready.task) = (readyTasks s).map (·.id) := by
+  unfold selectReady
+  simp only [List.drop_left, readyEffects_tasks]
+
+/-- The completion that made the task ready names its last role, without changing the task or its place. -/
+example :
+    let plan : LineStep := { (default : LineStep) with phase := Planning, role := Planner }
+    let a : Task := { (default : Task) with
+      id := "a", «at» := 1, state := TaskRunning, line := [plan] }
+    let b : Task := { (default : Task) with
+      id := "b", waitingForNeeds := true, state := TaskRunning, needs := ["a"], line := [plan] }
+    let before : State := { (default : State) with tasks := [a, b], lastEffect := 20 }
+    let after := { before with tasks := [{ a with state := TaskDone }, b] }
+    let out := selectAfter before after []
+    out.1 = { after with lastEffect := 21 } ∧
+      out.2.map (fun f => (f.id, f.ready.act, f.ready.task, f.ready.completedTask, f.ready.completedRole)) =
+        [(21, "prepare", "b", "a", Planner)] := by
+  decide +kernel
+
+end Workflow
