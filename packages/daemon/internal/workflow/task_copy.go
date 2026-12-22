@@ -156,7 +156,7 @@ func (e *Engine) taskPullRequestRead(ctx context.Context, tx pgx.Tx, fact intake
 		return err
 	}
 	if newRow {
-		err = e.pullRequestWritten(ctx, tx, *pr, nil, true)
+		err = e.pullRequestWritten(ctx, tx, pr, nil, true)
 	} else {
 		err = e.putPullRequest(ctx, tx, *pr)
 	}

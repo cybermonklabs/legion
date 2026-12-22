@@ -104,14 +104,14 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
-	return e.pullRequestWritten(ctx, tx, pr, recorded, recording)
+	return e.pullRequestWritten(ctx, tx, &pr, recorded, recording)
 }
 
 // pullRequestWritten publishes the write after the row and any task binding are visible.
 // A new row can replace the pull request whose approval kept an admission slot.
-func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, pr record.PullRequest, recorded *record.PullRequest, recording bool) error {
+func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, pr, recorded *record.PullRequest, recording bool) error {
 	if recorded == nil {
-		if err := e.endSlotBindingForNewPullRequest(ctx, tx, pr); err != nil {
+		if err := e.endSlotBindingForNewPullRequest(ctx, tx, *pr); err != nil {
 			return err
 		}
 	}
@@ -120,7 +120,7 @@ func (e *Engine) pullRequestWritten(ctx context.Context, tx pgx.Tx, pr record.Pu
 			return err
 		}
 	}
-	if recorded != nil && !pullRequestNews(*recorded, pr) {
+	if recorded != nil && !pullRequestNews(*recorded, *pr) {
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
