@@ -536,7 +536,9 @@ func (d Deployment) Lists(model string) bool {
 	return model == "" || slices.Contains(d.Models, model)
 }
 
-// Listed is the deployment's already-safe display list as a refusal or task-stop reason writes it.
+// Listed is the deployment's already-safe display list as a refusal writes it: register_plan's
+// refusal of a model (modelReasons), and the refused start of a step whose model the deployment no
+// longer lists (workflow's Walk.lostWork and Engine.refuseLostStart).
 func (d Deployment) Listed() string {
 	if len(d.ModelsShown) == 0 {
 		return "it lists none"
