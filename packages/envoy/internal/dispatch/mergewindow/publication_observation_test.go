@@ -452,21 +452,7 @@ func TestALostCreateAndTheNextPassMakeOneRun(t *testing.T) {
 
 			h.Pass()
 
-			requireFoundLines(t, logged, foundLine(lost, true))
-			if got := h.GitHub.Attempts(); got != writes {
-				t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-writes, h.Posted()[posted:])
-			}
-			var id int64
-			var conclusion, title string
-			var confirmed bool
-			if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
-				mergewindowtest.Repo, x.p).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != "success" || title != freeTitle(1) || !confirmed {
-				t.Fatalf("P's posted run = %d %s %q confirmed %t (%v), want the lost create's run %d, confirmed", id, conclusion, title, confirmed, err, lost.ID)
-			}
-			var unresolved int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, x.p).Scan(&unresolved); err != nil || unresolved != 0 {
-				t.Fatalf("P's unresolved check writes = %d (%v), want the lost create's attempt retired", unresolved, err)
-			}
+			requireLostCreateAdopted(t, h, logged, lost, writes, posted)
 		})
 	}
 }
@@ -493,6 +479,32 @@ func requireFoundLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the runs of lost creates logged\n  %s\nwant\n  %s\nlog:\n%s", strings.Join(got, "\n  "), strings.Join(want, "\n  "), logged.String())
+	}
+}
+
+// requireLostCreateAdopted fails the test unless the pass just run took lost, the run of a create
+// whose answer was lost, as its head's posted run: GitHub received no write since the pass began,
+// when it had received attempts writes and posted runs; the pass logged lost's found line, adopted;
+// the head's verdict row names lost's run, conclusion and title, confirmed; and no write at the head
+// is left unresolved. The writes come first, so a pass that makes the run again fails naming the
+// second write.
+func requireLostCreateAdopted(t *testing.T, h *mergewindowtest.Harness, logged *logtest.Buffer, lost mergewindowtest.PostedCheckRun, attempts, posted int) {
+	t.Helper()
+	if got := h.GitHub.Attempts(); got != attempts {
+		t.Fatalf("the pass after the lost create made %d writes, want none: %+v", got-attempts, h.Posted()[posted:])
+	}
+	requireFoundLines(t, logged, foundLine(lost, true))
+	var id int64
+	var conclusion, title string
+	var confirmed bool
+	if err := h.Store.Pool.QueryRow(t.Context(), `select check_run_id, conclusion, title, confirmed from merge_window_verdicts where repo = $1 and head_sha = $2`,
+		mergewindowtest.Repo, lost.Head).Scan(&id, &conclusion, &title, &confirmed); err != nil || id != lost.ID || conclusion != lost.Conclusion || title != lost.Title || !confirmed {
+		t.Fatalf("the posted run at %s = %d %s %q confirmed %t (%v), want the lost create's run %d %s %q, confirmed",
+			lost.Head, id, conclusion, title, confirmed, err, lost.ID, lost.Conclusion, lost.Title)
+	}
+	var unresolved int
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where head_sha = $1 and unresolved`, lost.Head).Scan(&unresolved); err != nil || unresolved != 0 {
+		t.Fatalf("the unresolved check writes at %s = %d (%v), want the lost create's attempt retired", lost.Head, unresolved, err)
 	}
 }
 

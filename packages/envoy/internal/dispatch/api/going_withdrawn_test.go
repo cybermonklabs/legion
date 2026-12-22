@@ -84,8 +84,8 @@ func askQuotingPostFound(t *testing.T, rig goingRoutesRig, answerer *fakeAnswere
 		t.Fatalf("the run stored %v, want the three frames it answered", stored)
 	}
 	_, _, bodies := answerer.read()
-	if body := bodies[going.Hit{Kind: kind, ID: id}.Key()]; !strings.Contains(body, phrase) {
-		t.Fatalf("the run was given %q for %s %s, want that post's text: bodies %v", body, kind, id, bodies)
+	if body := bodies[going.Hit{Kind: kind, ID: id}.Key()]; !strings.Contains(body.Passage, phrase) {
+		t.Fatalf("the run was given %+v for %s %s, want that post's text: bodies %v", body, kind, id, bodies)
 	}
 	return run
 }
@@ -187,7 +187,7 @@ func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 	standing := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + phrase + " drifted."}, "alice")
 	deleted := createThreadComment(t, rig.handler, issue.Key, map[string]any{"body": "The " + other + " drifted."}, "alice")
 	run := askQuotingPost(t, rig, answerer, "GWS", "comment", standing.ID, phrase)
-	if _, _, bodies := answerer.read(); bodies[going.Hit{Kind: "comment", ID: deleted.ID}.Key()] != "" {
+	if _, _, bodies := answerer.read(); bodies[going.Hit{Kind: "comment", ID: deleted.ID}.Key()] != (going.Body{}) {
 		t.Fatalf("the run was given the comment this row deletes, %v: the control decides nothing", bodies)
 	}
 
@@ -449,7 +449,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	// What a run does before it stores a frame of the text it read: it records the post it is given
 	// (goingBodies), and then stores the frame.
 	given := going.Hit{Kind: "comment", ID: comment.ID}
-	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]string{given.Key(): body}); err != nil {
+	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
 	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {

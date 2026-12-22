@@ -252,9 +252,10 @@ type PullRequest struct {
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
-	// mergeability. A read that finds the same head mergeable clears it; a read of
-	// MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue, neither writes
-	// nor clears it. "" means no head is held conflicting.
+	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
+	// the pull request's merge (workflow's markMerged), since a merged pull request merges nothing
+	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
+	// neither writes nor clears it. "" means no head is held conflicting.
 	//
 	// Mergeability cannot carry this fact, because GitHub can answer UNKNOWN after the daemon
 	// confirms a conflict. A recorded conflict alone does not exempt a move from any counter.
@@ -279,12 +280,19 @@ type PullRequest struct {
 	// clears the next CONFLICTING read is a first read again. A read made before the one the record
 	// holds (StateReadAt above) neither writes, confirms nor clears it: it is dropped whole with its
 	// time, as one about a head the record has moved past is, so a MERGEABLE answer read before the
-	// first read and applied after it leaves the first read standing.
+	// first read and applied after it leaves the first read standing. A merge also clears it
+	// (workflow's markMerged), since a completed merge needs no confirmation.
 	//
-	// Who reads it: mergeability, to tell a confirming read from a first one; the conflict_confirm
-	// row's executor in internal/daemon, which finishes without a read once the record no longer
-	// holds the row's first read, of its head and made at its time; and the log line of the read
-	// that releases it, which names both reads.
+	// Who reads it: mergeability, to tell a confirming read from a first one; workflow's
+	// conflictConfirmDone, which releases it only while it is the row's own first read; the
+	// conflict_confirm row's executor in internal/daemon, which finishes without a read once the
+	// record no longer holds the row's first read, of its head and made at its time; the daemon's
+	// read of a CONFLICTING answer (readMergeabilityAnswer), which asks GitHub for the head's
+	// checks while it stands; classify.FirstConflictReadWaits, so an approval of the head waits for
+	// the second read (MergeOutcomeOf) and a settlement of the head's checks owes a read
+	// (workflow's settlementRedecidesConflict); the workflow core, which loads its head
+	// (corerun/workflowcore) for the same wait; and the log line of the read that releases it,
+	// which names both reads.
 	//
 	// It is GitHub's answer about a head and a base, as ConflictingHead is, not the issue's run's,
 	// so a new generation keeps it (Store.ClearGeneration). It is no part of a head run's
@@ -318,7 +326,7 @@ type PullRequest struct {
 	// the row's head; the workflow core's report (mergedForwardRefusal), which refuses a completion at MergeForward.Head once the
 	// record's head has moved off it, or at the head of any merge forward of Earlier the record's
 	// head is not (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed
-	// head as the head to merge as MergedHeadApproval says.
+	// head as the head to merge as MergedHeadApproval says, while the pull request is open.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
@@ -349,7 +357,8 @@ type PullRequest struct {
 	//
 	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
 	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
-	// Reopening the same head keeps only a delivered assignment.
+	// A merge clears it with the conflict it tells of (workflow's markMerged), since a merged pull
+	// request merges nothing more. Reopening the same head keeps only a delivered assignment.
 	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
 	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
 	// (workflow's conflictNoticesAtLaunch).
@@ -362,7 +371,8 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
-	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// MergedIntoIssueBase records whether the merge went into another Legion issue's branch
+	// (workflow's Engine.OtherIssueBase), whether or not that issue had a pull request then.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its

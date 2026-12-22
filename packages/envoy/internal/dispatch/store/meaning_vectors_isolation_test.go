@@ -2,12 +2,11 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,9 +32,8 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 		if err := tx.Rollback(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(copyErr, &pgErr) || pgErr.Code != "25001" {
-			t.Fatalf("repeatable-read copy %q returned %v, want isolation error 25001", statement, copyErr)
+		if !ReadSQLState(copyErr).Is(pgerrcode.ActiveSQLTransaction) {
+			t.Fatalf("repeatable-read copy %q returned %v, want isolation error SQLSTATE %s", statement, copyErr, pgerrcode.ActiveSQLTransaction)
 		}
 	}
 	// Controls: the same copy paths remain available at the default isolation.
@@ -53,14 +51,14 @@ func TestMeaningVectorCopiesRequireReadCommitted(t *testing.T) {
 func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 	t.Parallel()
 	const newGuard = `if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
   end if;`
 	const oldGuard = `if current_setting('transaction_isolation') <> 'read committed' then
     if exists (
       select 1 from public.embeddings e where e.kind = p_kind and e.id = p_id
         and e.embedding is not null and e.model is not null
     ) then
-      raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+      raise exception 'meaning vector copies require read committed isolation' using errcode = '` + pgerrcode.ActiveSQLTransaction + `';
     end if;
   end if;`
 	for _, operation := range []struct{ name, sql string }{
@@ -155,10 +153,9 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					t.Fatal(err)
 				}
 				writeErr := testwait.Receive(t, "writer after the fill commits", done)
-				var pgErr *pgconn.PgError
 				if mode.iso == pgx.RepeatableRead && !mode.legacy {
-					if !errors.As(writeErr, &pgErr) || pgErr.Code != "25001" {
-						t.Fatalf("fixed-snapshot %s returned %v, want 25001", operation.name, writeErr)
+					if !ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction) {
+						t.Fatalf("fixed-snapshot %s returned %v, want SQLSTATE %s", operation.name, writeErr, pgerrcode.ActiveSQLTransaction)
 					}
 					if err := writer.Rollback(ctx); err != nil {
 						t.Fatal(err)
@@ -242,10 +239,9 @@ func TestMeaningVectorFixedSnapshotWriteOfNoVectorIsAllowed(t *testing.T) {
 				if err := tx.Rollback(context.Background()); err != nil {
 					t.Fatal(err)
 				}
-				var pgErr *pgconn.PgError
-				refused := errors.As(writeErr, &pgErr) && pgErr.Code == "25001"
+				refused := ReadSQLState(writeErr).Is(pgerrcode.ActiveSQLTransaction)
 				if control && !refused {
-					t.Fatalf("control: %q returned %v, want 25001", statement, writeErr)
+					t.Fatalf("control: %q returned %v, want SQLSTATE %s", statement, writeErr, pgerrcode.ActiveSQLTransaction)
 				}
 				if !control && writeErr != nil {
 					t.Fatalf("%q at repeatable read returned %v, want no error", statement, writeErr)

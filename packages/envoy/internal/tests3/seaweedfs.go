@@ -48,23 +48,26 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc4807319078
 
 // The variables an opted-in target gives this package. TESTS3_WEED is the runfiles path of
 // SeaweedFS's weed, supplied as $(rlocationpath //bazel/seaweedfs:weed) with that label in data.
-// The other four describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
-// service: its S3 endpoint, its master's and filer's weed addresses, and its log.
+// The other five describe //bazel/seaweedfs:server for a target that opts into the seaweedfs
+// service: its S3 endpoint, its master's and filer's weed addresses, its -filer.collection, and
+// its log.
 const (
-	weedEnv     = "TESTS3_WEED"
-	endpointEnv = "TESTS3_ENDPOINT"
-	masterEnv   = "TESTS3_MASTER"
-	filerEnv    = "TESTS3_FILER"
-	logEnv      = "TESTS3_LOG"
+	weedEnv            = "TESTS3_WEED"
+	endpointEnv        = "TESTS3_ENDPOINT"
+	masterEnv          = "TESTS3_MASTER"
+	filerEnv           = "TESTS3_FILER"
+	filerCollectionEnv = "TESTS3_FILER_COLLECTION"
+	logEnv             = "TESTS3_LOG"
 )
 
-// collection holds every object the server stores. one-collection.sh gives the server one rule,
-// every path into this collection, and grows its volumes before anything is written, so no write
-// grows a collection; that file says why a write must not.
+// collection is the -filer.collection of each server this package starts itself, in a container
+// or from the runfiles weed: the collection the filer writes its own files into, and never a
+// bucket's name. one-collection.sh grows it and the bucket's collection before anything is
+// written, so no write grows a collection; that file says why a write must not.
 const collection = "tests3"
 
-// oneCollection is one-collection.sh, the one implementation of that rule, which the shard job of
-// .github/workflows/dispatch-browser.yaml runs for the browser suite's server too.
+// oneCollection is one-collection.sh, the one implementation of that rule, which
+// .github/scripts/dispatch-browser-wait-for-store.sh runs for the browser suite's server too.
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -78,14 +81,15 @@ const (
 
 // scriptDeadline bounds one run of a step of one-collection.sh. The script bounds each wait of its
 // own and fails by name when one runs out, and the head of that file says how. A prepare whose
-// waits each ran to the end of their bounds would take at most 333 s: 71 s for the volume server
-// (its 60 s, a second's pause and one request's 10 s), 21 s for the grow, three shells of 60 s and
-// 61 s for the rule in force; a check, 70 s. On a store that stops answering, the first wait that
-// meets it fails by name within its own bound, 71 s at most. prepare ended within seconds of the S3
-// port answering in this script's runs on a dev box, and 11 to 12 s after it with the volume
-// server held back 10 s. So a step still running at 6 minutes is one the script did not end, a
-// stuck docker exec among them, and it fails the test by name, where the Go timeout that rules_go
-// sets from the target's Bazel timeout would end the whole package with no name.
+// waits each ran to the end of their bounds would take at most 233 s: 71 s for the volume server
+// (its 60 s, a second's pause and one request's 10 s), 21 s for each of the two grows, and 60 s for
+// each of two shells, the one that makes the bucket and the one that lists the collections; a
+// check, 70 s. On a store that stops answering, the first wait that meets it fails by name within
+// its own bound, 71 s at most. prepare ended within seconds of the S3 port answering in this
+// script's runs on a dev box, and 11 to 12 s after it with the volume server held back 10 s. So a
+// step still running at 6 minutes is one the script did not end, a stuck docker exec among them,
+// and it fails the test by name, where the Go timeout that rules_go sets from the target's Bazel
+// timeout would end the whole package with no name.
 const scriptDeadline = 6 * time.Minute
 
 // requestDeadline bounds one request to the server. Its answers come within a second, and a
@@ -96,22 +100,23 @@ const requestDeadline = time.Minute
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
 // .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
-// port answers; its 2 minutes decide only a store that never does, and come from the shard job's
-// budget rule over the slowest store start read in CI, 66.2 s
-// (.github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object).
+// port answers; its 2 minutes decide only a store that never does, and are the slowest store start
+// read in CI, 66.2 s, plus 15 per cent, rounded up to the next whole minute.
 const portDeadline = 2 * time.Minute
 
 // stopDeadline bounds the wait for a server startWeedServer started to exit once it was killed,
 // and for a step of one-collection.sh to give up its output once its deadline killed it.
 const stopDeadline = 10 * time.Second
 
-// server is a SeaweedFS server one-collection.sh runs against. A container keeps the existing
-// Docker script path and Exec route. A runfiles server has its master's and filer's addresses in
-// weed's form, <host>:<port>.<gRPC port>, its log, its weed, and a directory for its scripts.
-// A process start also records its ports in portFlags' order.
+// server is a SeaweedFS server one-collection.sh runs against, and collection its
+// -filer.collection. A container keeps the existing Docker script path and Exec route. A runfiles
+// server has its master's and filer's addresses in weed's form, <host>:<port>.<gRPC port>, its
+// log, its weed, and a directory for its scripts. A process start also records its ports in
+// portFlags' order.
 type server struct {
 	endpoint, master, filer, log string
 	weed, dir                    string
+	collection                   string
 	ports                        []int
 	container                    testcontainers.Container
 }
@@ -121,6 +126,7 @@ type server struct {
 // reaches it exactly as a deployment's reaches its bucket, and returns the endpoint for a caller
 // that hands it to another process. The default is the container; TESTS3_ENDPOINT or TESTS3_WEED
 // explicitly opts into a runfiles route (serverFor). t.Setenv makes it unusable in a parallel test.
+// A bucket named as the server's own collection fails prepare by name.
 func Start(t testing.TB, bucket string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -132,15 +138,13 @@ func Start(t testing.TB, bucket string) string {
 	if s.container == nil {
 		path = s.script(t, "one-collection.sh", oneCollection)
 	}
+	// prepare makes the bucket and grows its collection and the server's own.
+	collections := s.collection + "," + bucket
 	t.Log("tests3: the S3 port answers")
-	if code, output := runServerScript(ctx, t, s, path, "prepare"); code != 0 {
-		t.Fatalf("give the S3-compatible server its one collection: exit %d:\n%s", code, output)
+	if code, output := runServerScript(ctx, t, s, path, "prepare", collections); code != 0 {
+		t.Fatalf("give the S3-compatible server the bucket and its collections: exit %d:\n%s", code, output)
 	}
 	t.Log("tests3: prepare ended")
-	// The server creates a bucket on an anonymous PUT of its name.
-	if status, body := call(ctx, t, http.MethodPut, endpoint+"/"+bucket, ""); status != http.StatusOK {
-		t.Fatalf("create bucket %s: %d %s", bucket, status, body)
-	}
 	// The first object, written, read back and deleted, which proves the server takes one.
 	object := endpoint + "/" + bucket + "/tests3-readiness"
 	if status, body := call(ctx, t, http.MethodPut, object, "ready"); status != http.StatusOK {
@@ -153,14 +157,14 @@ func Start(t testing.TB, bucket string) string {
 		t.Fatalf("delete the first object: %d %s", status, body)
 	}
 	t.Log("tests3: the first object written, read back and deleted")
-	if code, output := runServerScript(ctx, t, s, path, "check"); code != 0 {
+	if code, output := runServerScript(ctx, t, s, path, "check", collections); code != 0 {
 		t.Fatalf("check the S3-compatible server after its first write: exit %d:\n%s", code, output)
 	}
 	t.Log("tests3: check ended")
 	// The same check when the test is done with the server, so a write of the test's own that
 	// grew storage fails it by name. A cleanup registered after the server's runs before it.
 	t.Cleanup(func() {
-		if code, output := runServerScript(ctx, t, s, path, "check"); code != 0 {
+		if code, output := runServerScript(ctx, t, s, path, "check", collections); code != 0 {
 			t.Errorf("check the S3-compatible server after the test: exit %d:\n%s", code, output)
 		}
 		t.Log("tests3: the check after the test ended")
@@ -180,7 +184,7 @@ func serverFor(t testing.TB) server {
 			return startWeedServer(t)
 		}
 		container, endpoint := startServer(context.Background(), t, oneCollection)
-		return server{endpoint: endpoint, container: container}
+		return server{endpoint: endpoint, collection: collection, container: container}
 	}
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
@@ -189,9 +193,9 @@ func serverFor(t testing.TB) server {
 	for _, given := range []struct {
 		name string
 		into *string
-	}{{masterEnv, &s.master}, {filerEnv, &s.filer}, {logEnv, &s.log}} {
+	}{{masterEnv, &s.master}, {filerEnv, &s.filer}, {filerCollectionEnv, &s.collection}, {logEnv, &s.log}} {
 		if *given.into = os.Getenv(given.name); *given.into == "" {
-			t.Fatalf("%s names the target's S3-compatible server, and %s is unset, which bazel/go/defs.bzl's seaweedfs service gives with it",
+			t.Fatalf("%s names the target's S3-compatible server, and %s is unset, which bazel/go/services.bzl's seaweedfs service gives with it",
 				endpointEnv, given.name)
 		}
 	}
@@ -243,7 +247,7 @@ var portFlags = []string{
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
-	s := server{weed: weedPath(t), dir: t.TempDir(), ports: make([]int, len(portFlags))}
+	s := server{weed: weedPath(t), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
 	for i := range portFlags {
 		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
@@ -262,7 +266,7 @@ func startWeedServer(t testing.TB) server {
 	sockets := testtmp.Dir(t, "seaweedfs-filer.sock")
 	args := []string{"server", "-dir=" + data, "-ip=127.0.0.1", "-s3",
 		"-volume.max=0", "-master.volumePreallocate", "-master.volumeSizeLimitMB=1024",
-		"-master.raftHashicorp", "-master.raftBootstrap",
+		"-master.raftHashicorp", "-master.raftBootstrap", "-filer.collection=" + s.collection,
 		"-filer.localSocket=" + filepath.Join(sockets, "seaweedfs-filer.sock"), "-s3.localSocket=" + filepath.Join(sockets, "seaweedfs-s3.sock"),
 	}
 	for i, flag := range portFlags {
@@ -339,27 +343,28 @@ func (s server) script(t testing.TB, name, text string) string {
 	return path
 }
 
-// runServerScript runs one step for any route. The container keeps runScriptWithin's Exec and
-// output handling; a runfiles server runs sh beside it, with its own weed first on PATH.
-func runServerScript(ctx context.Context, t testing.TB, s server, path, step string) (int, string) {
+// runServerScript runs one step for any route, for collections, one-collection.sh's list. The
+// container keeps runScriptWithin's Exec and output handling; a runfiles server runs sh beside
+// it, with its own weed first on PATH.
+func runServerScript(ctx context.Context, t testing.TB, s server, path, step, collections string) (int, string) {
 	t.Helper()
 	if s.container != nil {
-		return runScript(ctx, t, s.container, step)
+		return runScript(ctx, t, s.container, step, collections)
 	}
-	code, output, err := runWeedScriptWithin(ctx, s, path, step, scriptDeadline)
+	code, output, err := runWeedScriptWithin(ctx, s, path, step, collections, scriptDeadline)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return code, output
 }
 
-// runWeedScriptWithin runs the script for collection and s's log, master and filer. At the
+// runWeedScriptWithin runs the script for collections and s's log, master and filer. At the
 // deadline its whole process group is killed, including weed shell, timeout and wget, so no
 // step the deadline ended is left running.
-func runWeedScriptWithin(ctx context.Context, s server, path, step string, deadline time.Duration) (int, string, error) {
+func runWeedScriptWithin(ctx context.Context, s server, path, step, collections string, deadline time.Duration) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	script := exec.CommandContext(ctx, "sh", path, step, collection, s.log, s.master, s.filer)
+	script := exec.CommandContext(ctx, "sh", path, step, collections, s.log, s.master, s.filer)
 	script.Env = append(os.Environ(), "PATH="+filepath.Dir(s.weed)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var output bytes.Buffer
 	script.Stdout, script.Stderr = &output, &output
@@ -391,6 +396,9 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			// The one-node master bootstraps its own HashiCorp Raft at once instead of
 			// waiting for the default Raft election.
 			"-master.raftHashicorp", "-master.raftBootstrap",
+			// The filer's own files, its log among them, go into collection, which
+			// one-collection.sh grows before the filer stores its first entry.
+			"-filer.collection="+collection,
 		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
 			Reader:            strings.NewReader(script),
@@ -420,11 +428,11 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 	return container, endpoint
 }
 
-// runScript runs step of one-collection.sh inside c, for collection and serverLog, and answers
+// runScript runs step of one-collection.sh inside c, for collections and serverLog, and answers
 // its exit code and its output; a step that has not ended within scriptDeadline fails t.
-func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step string) (int, string) {
+func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step, collections string) (int, string) {
 	t.Helper()
-	code, output, err := runScriptWithin(ctx, c, scriptPath, step, scriptDeadline)
+	code, output, err := runScriptWithin(ctx, c, scriptPath, step, collections, scriptDeadline)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +441,7 @@ func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, st
 
 // runScriptWithin is runScript with the script's path in c and the deadline given, which answers
 // an error naming the step when it could not run or had not ended by then.
-func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step string, deadline time.Duration) (int, string, error) {
+func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step, collections string, deadline time.Duration) (int, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	type result struct {
@@ -447,7 +455,7 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	// when the container is removed with t.
 	done := make(chan result, 1)
 	go func() {
-		code, reader, err := c.Exec(ctx, []string{path, step, collection, serverLog}, tcexec.Multiplexed())
+		code, reader, err := c.Exec(ctx, []string{path, step, collections, serverLog}, tcexec.Multiplexed())
 		if err != nil {
 			done <- result{err: err}
 			return

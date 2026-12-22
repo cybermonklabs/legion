@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The worker image's `/usr/bin/tar`, a system binary, is root's (mode 0755).
+    The tar stage builds as uid 1000, the image's runtime user, and the runtime stage copied the
+    binary without `--chown`, so it kept that owner.
+time: 2026-12-20T14:16:10Z
+custom:
+    Issue: INFRA-759
