@@ -9,6 +9,19 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const (
+	treeScopeHeadsVersion  = 20261222045321
+	projectBarriersVersion = 20261222045352
+)
+
+// rollBackC3TreeLocks removes the replacement triggers and signatures before a fixture rolls
+// back the earlier write fence or a table that fence protects.
+func rollBackC3TreeLocks(t *testing.T, st *Store) {
+	t.Helper()
+	execAll(t, st, wayBackOf(t, projectBarriersVersion, "the barriers of other projects"),
+		wayBackOf(t, treeScopeHeadsVersion, "the head parameters"))
+}
+
 func TestTreeScopeRefusesAnUnrecordedIssueOrPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedStore(t).Pool()
@@ -86,7 +99,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withProjects) {
 		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
 	}
-	rollBack(20261222045352, "the barriers of other projects")
+	rollBack(projectBarriersVersion, "the barriers of other projects")
 	withHeads := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[])",
@@ -95,7 +108,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withHeads) {
 		t.Fatalf("functions after the way back of the barriers of other projects = %v, want %v", got, withHeads)
 	}
-	rollBack(20261222045321, "the head parameters")
+	rollBack(treeScopeHeadsVersion, "the head parameters")
 	c1 := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[])",
