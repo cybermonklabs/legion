@@ -185,7 +185,7 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 // project listed the check must pass, and with it unlisted it must fail on what it judges; the
 // outcome line says which happened, and a run of the wrong outcome fails the test. A check that
 // could not judge (parentRuleOnUnjudged) fails in both runs, so a control never passes on a
-// command that was not sent or a read that did not answer.
+// command Dispatch did not answer or a read that did not answer.
 func (p *parentRuleOnRun) check(name string, run func() error) {
 	p.t.Helper()
 	full := p.name + "/" + name
@@ -211,8 +211,8 @@ func (p *parentRuleOnRun) check(name string, run func() error) {
 	}
 }
 
-// parentRuleOnUnjudged is a check's failure that says nothing of the rule: the CLI refused its own
-// call and sent nothing, or a read of Dispatch did not answer.
+// parentRuleOnUnjudged is a check's failure that says nothing of the rule: Dispatch answered no
+// command of the check, or a read of Dispatch did not answer.
 type parentRuleOnUnjudged struct{ error }
 
 // repairCounted: Dispatch's log of this start names the repair with one issue reopened, the
@@ -406,19 +406,24 @@ func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 }
 
 // run runs `dispatch <args>` as the person, keeps what it printed and its exit code in the run's
-// evidence as <name>.txt, and answers them. Where the command refused its own arguments and sent
-// nothing (`... was not called`), it answers that as parentRuleOnUnjudged too.
+// evidence as <name>.txt, and answers them. A command that Dispatch did not answer, one that exits
+// neither 0 nor 1 with a refusal code of Dispatch's, it answers as parentRuleOnUnjudged too.
 func (p *parentRuleOnRun) run(name string, args ...string) (string, int, error) {
 	p.t.Helper()
 	out, code := p.cli.bun(nil, dispatchCLI(p.checkout), args...)
 	printed := string(out.stdout) + string(out.stderr)
 	p.keep(name+".txt", fmt.Sprintf("$ dispatch %s\nexit %d\n%s", strings.Join(args, " "), code, printed))
 	p.note("dispatch %s: exit %d: %s", strings.Join(args, " "), code, strings.TrimSpace(printed))
-	if strings.Contains(printed, " was not called") {
-		return printed, code, parentRuleOnUnjudged{fmt.Errorf("`dispatch %s` sent nothing: %s", strings.Join(args, " "), printed)}
+	if code != 0 && (code != 1 || !parentRuleOnDispatchCode.MatchString(printed)) {
+		return printed, code, parentRuleOnUnjudged{fmt.Errorf("Dispatch answered no `dispatch %s`: exit %d: %s", strings.Join(args, " "), code, printed)}
 	}
 	return printed, code, nil
 }
+
+// parentRuleOnDispatchCode is the line of a refusal Dispatch answered. The CLI prints Dispatch's
+// code and exits 1 for it, exits 1 too where it reached no Dispatch or its token trade failed, and
+// exits 2 for a call it refused before any request (packages/envoy-client/README.md).
+var parentRuleOnDispatchCode = regexp.MustCompile(`(?m)^[A-Z][A-Z0-9_]+: `)
 
 // issue is key as Dispatch shows it to the person.
 func (p *parentRuleOnRun) issue(key string) (scratchIssue, error) {
