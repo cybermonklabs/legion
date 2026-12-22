@@ -48,7 +48,7 @@ type IssueEvent = {
 };
 type DaemonIssue = {
   tree: string;
-  closeWait?: { openChildren: string[] } | null;
+  closeWait?: { openChildren?: { key: string }[] } | null;
   tasks: { id: string }[];
 };
 type CheckResult = {
@@ -684,18 +684,13 @@ function views(capture: Capture): string {
     parentState && childState,
     `transition/state.json must list both ${enclosing} and ${adopted}`
   );
-  if (parentState.closeWait == null) {
-    requireEvidence(
-      childState.tree === adopted,
-      `transition/state.json has no close wait and ${adopted}'s tree does not name ${adopted}`
-    );
-  } else {
-    const { openChildren } = parentState.closeWait;
-    requireEvidence(
-      textList(openChildren) && openChildren.includes(adopted),
-      `transition/state.json close wait of ${enclosing} does not name ${adopted}`
-    );
-  }
+  const waitsFor = (parentState.closeWait?.openChildren ?? []).some(
+    (child) => child?.key === adopted
+  );
+  requireEvidence(
+    waitsFor || childState.tree === enclosing,
+    `transition/state.json: neither ${enclosing}'s close wait nor ${adopted}'s tree names the other`
+  );
   sameTasks(issueTasks(capture, "end", adopted), childState, `transition/state.json: ${adopted}`);
   return `Dispatch shows the parent and child on both issues, and the transition state agrees on the work`;
 }

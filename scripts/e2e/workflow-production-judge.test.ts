@@ -111,9 +111,11 @@ function capture(operation: Operation, omit?: string): string {
   };
   const state = {
     issues: {
-      [enclosing]: { closeWait: takeover ? null : { openChildren: [adopted] } },
+      [enclosing]: {
+        closeWait: takeover ? null : { openChildren: [{ key: adopted, status: "in_progress" }] },
+      },
       [adopted]: {
-        tree: takeover ? adopted : enclosing,
+        tree: enclosing,
         tasks: [{ id: "readers" }, { id: "writers" }],
       },
     },
@@ -308,7 +310,7 @@ test("a takeover acknowledgment that refuses the operation fails ownership", () 
   expect(run.status).toBe(1);
 });
 
-test("an existing close wait must name the adopted child even if its tree does", () => {
+test("a close wait that does not name the adopted child, and a tree of its own, fail views", () => {
   const directory = capture("takeover");
   put(directory, "transition/state.json", {
     issues: {

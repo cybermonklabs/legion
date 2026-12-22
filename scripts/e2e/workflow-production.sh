@@ -177,20 +177,21 @@ mint_person_token() {
   (umask 077 && dispatch_human POST me/agent-tokens '{"name":"workflow-production-person","scopes":["person"]}' |
     jq -er .token >"$work/person-token") || fail "Dispatch minted the person no token"
 }
-# file_issue TITLE SPEC VERIFICATION [PARENT] files an issue as the person, with SPEC as its primary
-# document and VERIFICATION as its Verification document, records it in issues.txt and prints its
-# key. It stands in triage with no label.
+# file_issue VAR TITLE SPEC VERIFICATION [PARENT] files an issue as the person, with SPEC as its
+# primary document and VERIFICATION as its Verification document, sets VAR to its key and records it
+# in filed and issues.txt. It stands in triage with no label. It runs in the run's own shell, never
+# a command substitution, so the run's list of filed issues keeps it.
 file_issue() {
   local out key
-  out=$(person issue --project "$project" --title "$1" --repo "$repo" --spec-file - --force ${4:+--parent "$4"} <<<"$2") ||
+  out=$(person issue --project "$project" --title "$2" --repo "$repo" --spec-file - --force ${5:+--parent "$5"} <<<"$3") ||
     fail "the person's dispatch issue failed: $out"
   key=$(sed -n 's/^Created \([A-Z][A-Z0-9]*-[0-9][0-9]*\):.*/\1/p' <<<"$out" | head -n1)
   [ -n "$key" ] || fail "the person's dispatch issue named no key: $out"
-  person artifact --issue "$key" --name verification.md --content-file - <<<"$3" >/dev/null ||
+  person artifact --issue "$key" --name verification.md --content-file - <<<"$4" >/dev/null ||
     fail "the person's Verification document of $key was refused"
   filed+=("$key")
   printf '%s\n' "${filed[@]}" >"$evidence/issues.txt"
-  printf '%s\n' "$key"
+  printf -v "$1" '%s' "$key"
 }
 # start_issue KEY moves a root to todo and then labels it legion, the status before the label.
 start_issue() {
@@ -293,10 +294,10 @@ cache-superseded.sh turns off automatic maintenance in its repository, and its t
 :::
 EOF
 }
+# verification BLOCK… prints a Verification document of the check blocks given.
 verification() {
-  local block
   printf '%s\n\n' "# Verification"
-  for block in "$@"; do "$block" && printf '\n'; done
+  printf '%s\n\n' "$@"
 }
 
 spec() {
@@ -418,19 +419,63 @@ judged() {
 }
 
 # ---- the operations ---------------------------------------------------------------------------------
-take_in_operation() {
+# The plans the specs give, each a fenced block of plan_task blocks. defects_plan IMPLEMENTER gives
+# INFRA-8905's two defects a task each, whose implementer step is IMPLEMENTER (`implementer`, or
+# `implementer:k` for one agent of both, so the second task waits for it), and a task that tests
+# them together and merges both.
+readers_plan() {
+  plan_fence <<'EOF'
+:::plan_task{#readers steps="implementer tester"}
+Make the change of the requirement in its one file, commit it on this task's branch, push the branch, and open its pull request to `main`.
+:::
+EOF
+}
+rule_13_plan() {
+  plan_fence <<'EOF'
+:::plan_task{#rule-13 steps="implementer tester acceptance:owner"}
+Make the change of the first requirement in its three files, commit it on this task's branch, push the branch, and open its pull request to `main`.
+:::
+EOF
+}
+maintenance_plan() {
+  plan_fence <<'EOF'
+:::plan_task{#maintenance-off steps="implementer tester acceptance:owner"}
+Make the change of the first requirement in the script and its test, commit it on this task's branch, push the branch, and open its pull request to `main`.
+:::
+EOF
+}
+defects_plan() {
   local plan
+  plan=$(
+    cat <<'EOF'
+:::plan_task{#rule-13 steps="@IMPLEMENTER@ tester"}
+Make the change of the first requirement in its three files, commit it on this task's branch, push the branch, and open its pull request to `main`.
+:::
+
+:::plan_task{#readers steps="@IMPLEMENTER@ tester"}
+Make the change of the second requirement in its one file, commit it on this task's branch, push the branch, and open its pull request to `main`.
+:::
+
+:::plan_task{#checks needs="dispatch://<this issue's key>/artifact/plan-md#b-rule-13 dispatch://<this issue's key>/artifact/plan-md#b-readers" steps="tester acceptance:owner"}
+Test the work of rule-13 and readers together, on the branch that carries both.
+:::
+EOF
+  )
+  plan_fence <<<"${plan//@IMPLEMENTER@/$1}"
+}
+defects_summary="A reader who follows a rule number of check-ci-images.sh lands on the rule it names, and the CI note on change-base repositories lists every test that reads one."
+maintenance_summary="cache-superseded.sh keeps its exit code when git's automatic maintenance races its cleanup."
+
+take_in_operation() {
   begin issues
-  issue_adopted=$(file_issue "Name the third reader of a change-base repository in the CI notes" \
-    "$(spec "A CI note lists every test that reads a change-base repository." "$(readers_work)" \
-      "$(plan_fence <<<$':::plan_task{#readers steps="implementer tester"}\nMake the change of the requirement in its one file, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::')")" \
-    "$(verification readers_check)")
-  plan=$':::plan_task{#rule-13 steps="implementer tester acceptance:owner"}\nMake the change of requirement 1 in its three files, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::'
-  issue_enclosing=$(file_issue "Number the tar-stage rule of check-ci-images.sh 13" \
+  file_issue issue_adopted "Name the third reader of a change-base repository in the CI notes" \
+    "$(spec "A CI note lists every test that reads a change-base repository." "$(readers_work)" "$(readers_plan)")" \
+    "$(verification "$(readers_check)")"
+  file_issue issue_enclosing "Number the tar-stage rule of check-ci-images.sh 13" \
     "$(spec "A reader who follows a rule number of check-ci-images.sh lands on the rule it names." \
       "$(rule_13_work)"$'\n'"- Issue $issue_adopted holds this work's other defect. It is unplanned and nobody runs it. Take it into this issue's tree as a child (legion \`take_in\`, issue \`$issue_adopted\`, parent \`<this issue's key>\`), give it the plan its spec gives, and start it." \
-      "$(plan_fence <<<"$plan")")" \
-    "$(verification rule_13_check)")
+      "$(rule_13_plan)")" \
+    "$(verification "$(rule_13_check)")"
   write_run
   note "the adopted issue $issue_adopted stands in triage with no parent and no label; the enclosing issue is $issue_enclosing"
   pass
@@ -445,11 +490,11 @@ take_in_operation() {
 
 takeover_operation() {
   begin issues
-  issue_adopted=$(file_issue "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
-    "$(spec "A reader who follows a rule number of check-ci-images.sh lands on the rule it names, and the CI note on change-base repositories lists every test that reads one." \
+  file_issue issue_adopted "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
+    "$(spec "$defects_summary" \
       "$(rule_13_work)"$'\n'"$(readers_work)"$'\n'"- The person decided that another tree takes over this issue with its work. When that tree's architect sends you the terms of its takeover, acknowledge it with the legion tool's \`acknowledge_takeover\`, copying those terms." \
-      "$(plan_fence <<<$':::plan_task{#rule-13 steps="implementer tester"}\nMake the change of requirement 1 in its three files, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::\n\n:::plan_task{#readers steps="implementer tester"}\nMake the change of requirement 2 in its one file, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::\n\n:::plan_task{#checks needs="dispatch://<this issue\'s key>/artifact/plan-md#b-rule-13 dispatch://<this issue\'s key>/artifact/plan-md#b-readers" steps="tester acceptance:owner"}\nTest the work of rule-13 and readers together, on the branch that carries both.\n:::')")" \
-    "$(verification rule_13_check readers_check)")
+      "$(defects_plan implementer)")" \
+    "$(verification "$(rule_13_check)" "$(readers_check)")"
   write_run
   start_issue "$issue_adopted"
   note "$issue_adopted, the work to be taken over, is in todo with the legion label"
@@ -459,11 +504,11 @@ takeover_operation() {
   capture before
   pass
   begin enclosing
-  issue_enclosing=$(file_issue "Keep cache-superseded.sh's exit code when git maintenance races its cleanup" \
-    "$(spec "cache-superseded.sh keeps its exit code when git's automatic maintenance races its cleanup." \
+  file_issue issue_enclosing "Keep cache-superseded.sh's exit code when git maintenance races its cleanup" \
+    "$(spec "$maintenance_summary" \
       "$(maintenance_work)"$'\n'"- The person decided that this issue's tree takes over issue $issue_adopted, with its plan, its branches and the work running on it, as a child of this issue. Take it over with the legion tool's \`take_in\` (issue \`$issue_adopted\`, parent \`<this issue's key>\`), and manage it to done." \
-      "$(plan_fence <<<$':::plan_task{#maintenance-off steps="implementer tester acceptance:owner"}\nMake the change of the requirement in the script and its test, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::')")" \
-    "$(verification maintenance_check)")
+      "$(maintenance_plan)")" \
+    "$(verification "$(maintenance_check)")"
   write_run
   start_issue "$issue_enclosing"
   pass
@@ -473,16 +518,14 @@ takeover_operation() {
 
 subset_operation() {
   begin issues
-  issue_enclosing=$(file_issue "Keep cache-superseded.sh's exit code when git maintenance races its cleanup" \
-    "$(spec "cache-superseded.sh keeps its exit code when git's automatic maintenance races its cleanup." \
+  file_issue issue_enclosing "Keep cache-superseded.sh's exit code when git maintenance races its cleanup" \
+    "$(spec "$maintenance_summary" \
       "$(maintenance_work)"$'\n'"- When the person tells you a task of a child of this issue is ready and waits for its agent, claim that one task with the legion tool's \`claim_tasks\` and run it with this tree's agents; the child's own architect manages the rest of the child." \
-      "$(plan_fence <<<$':::plan_task{#maintenance-off steps="implementer tester acceptance:owner"}\nMake the change of the requirement in the script and its test, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::')")" \
-    "$(verification maintenance_check)")
-  issue_adopted=$(file_issue "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
-    "$(spec "A reader who follows a rule number of check-ci-images.sh lands on the rule it names, and the CI note on change-base repositories lists every test that reads one." \
-      "$(rule_13_work)"$'\n'"$(readers_work)" \
-      "$(plan_fence <<<$':::plan_task{#rule-13 steps="implementer:k tester"}\nMake the change of requirement 1 in its three files, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::\n\n:::plan_task{#readers steps="implementer:k tester"}\nMake the change of requirement 2 in its one file, commit it on this task\'s branch, push the branch, and open its pull request to `main`.\n:::\n\n:::plan_task{#checks needs="dispatch://<this issue\'s key>/artifact/plan-md#b-rule-13 dispatch://<this issue\'s key>/artifact/plan-md#b-readers" steps="tester acceptance:owner"}\nTest the work of rule-13 and readers together, on the branch that carries both.\n:::')")" \
-    "$(verification rule_13_check readers_check)")
+      "$(maintenance_plan)")" \
+    "$(verification "$(maintenance_check)")"
+  file_issue issue_adopted "Fix INFRA-8905's defects 395 and 328 in check-ci-images.sh and its CI notes" \
+    "$(spec "$defects_summary" "$(rule_13_work)"$'\n'"$(readers_work)" "$(defects_plan implementer:k)")" \
+    "$(verification "$(rule_13_check)" "$(readers_check)")"
   write_run readers
   start_issue "$issue_enclosing"
   start_issue "$issue_adopted"

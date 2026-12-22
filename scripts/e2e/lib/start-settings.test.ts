@@ -2681,6 +2681,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
         ],
       },
+      {
+        why: "read_to runs one read of the run's own, named at each of its calls in capture: dispatch_get, daemon_state, claims_list, dispatch_events, dispatch_steps, operations or run_pulls.",
+        refused: [
+          'scripts/e2e/workflow-production.sh:314: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+        ],
+      },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
     expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(

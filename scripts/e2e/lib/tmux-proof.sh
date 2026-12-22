@@ -677,10 +677,14 @@ proof_rig() {
   ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
     ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" start_listener
   # Dispatch's rule of the issue tree is on for the run's project, as a project's move to the release
-  # that carries the parent-status rule turns it on.
-  start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
+  # that carries the parent-status rule turns it on. A release that carries the rule reads its
+  # projects at its start and refuses to start on a project it does not hold, so Dispatch starts
+  # first without the setting, the person makes the project, and Dispatch starts again with it.
+  start_dispatch
   dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
   dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+  stop_pid "$dispatch_pid"
+  start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
   pin=$(<"$release/.omp-pin")
   plugin_omp=()
   [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
