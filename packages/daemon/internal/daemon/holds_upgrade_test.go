@@ -2101,3 +2101,162 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)
 	}
 }
+
+// An earlier release left an issue at awaiting_children: task a's start at its implementer's step
+// held by the issue's wait on its open children (the wait's owner) and, beside it, task b held for
+// its tester's failed claim at step 2 on its open run at entry 3; task z, needing both, waits. The
+// migration releases b and resends its entry, so b runs at testing, and the issue's copy stands
+// where b runs, as record.TaskStanding computes it with the wait's owner set aside: at testing,
+// where admission gives b's start the slot it waits for. The wait on the children stands, a's.
+// The control, the_held_owner_alone, is an issue whose one task is the wait's owner, held beside its
+// own wait: released, it runs nowhere else, so the copy stays at awaiting_children.
+//
+// Before, the migration recomputed the copy only of an issue held or at a working phase, so the
+// issue stayed at awaiting_children with b's start queued, and admission, which gives an issue
+// there no slot, never started b.
+func TestAnIssueAtAwaitingChildrenStandsWhereItsReleasedTaskRunsAfterTheMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		beside bool
+	}{
+		{name: "held_task_beside_the_wait", beside: true},
+		{name: "the_held_owner_alone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			awaitingChildrenBesideHeldTask(t, tc.beside)
+		})
+	}
+}
+
+// awaitingChildrenBesideHeldTask seeds the issue at awaiting_children on a's wait, with b held beside
+// it where beside says so and a itself held where it does not, migrates once, and reads the copy,
+// the held task, the wait and the starts queued.
+func awaitingChildrenBesideHeldTask(t *testing.T, beside bool) {
+	t.Helper()
+	const key = "LEGION-421"
+	const generation, entry = 1, 3
+	const work = "Test task b."
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	token := mustClaimToken(t, key, claim.RoleTester)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "awaiting-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+	step := func(task string, position int, role string, typ planmodel.Type) record.PlanStep {
+		return record.PlanStep{Issue: key, Generation: generation, Task: task, Position: position, Role: role, Type: typ}
+	}
+	at := func(position int) record.TaskPlace {
+		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
+	}
+	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.",
+		State: record.TaskRunning, Place: at(1)}}
+	steps := []record.PlanStep{step("a", 1, "implementer", "implementation"), step("a", 2, "tester", "testing")}
+	held := "a"
+	if beside {
+		tasks = append(tasks,
+			record.PlanTask{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.",
+				State: record.TaskRunning, Place: at(2)},
+			record.PlanTask{Issue: key, Generation: generation, Task: "z", PlanVersion: 1, BlockText: "Review a and b.",
+				Needs: []string{"a", "b"}, State: record.TaskWaiting})
+		steps = append(steps, step("b", 1, "implementer", "implementation"), step("b", 2, "tester", "testing"),
+			step("z", 1, "reviewer", "review"))
+		held = "b"
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a wait beside a hold",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps,
+			map[string]record.RunEntry{"b": {Entry: entry, Task: work, Given: work, From: phase.Implementing}},
+			map[string]claim.Token{"b": token}); err != nil {
+			return err
+		}
+		// The wait on the children holds a's start, so a's place has no open run.
+		runs, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Task().String() != "a" {
+				continue
+			}
+			if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
+			where issue=$1 and generation=$2 and task=$3`, key, generation, held); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update issues set phase='awaiting_children', held_from=null, hold_reason=null,
+			children_wait_start='implementing', children_wait_owner='a', children_wait_task='Continue task a.',
+			children_wait_reason='these Dispatch children of LEGION-421 were open: LEGION-422 (todo)',
+			children_wait_since=$3, children_wait_children=array['LEGION-422']
+			where key=$1 and generation=$2`, key, generation, now)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's wait on the children beside a held task: %v", err)
+	}
+	if beside {
+		failed := supervise.Claim{Token: token, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
+			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, GivenEntry: entry, ServedEntry: entry,
+			State: supervise.StateFailed, Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
+			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
+		if err := st.PutClaim(ctx, failed); err != nil {
+			t.Fatalf("record the failed testing claim: %v", err)
+		}
+	}
+	read := func() (issuePhase, state, waitStart, waitOwner string) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select i.phase,
+			(select state from plan_tasks where issue=i.key and generation=i.generation and task=$2),
+			coalesce(i.children_wait_start, ''), coalesce(i.children_wait_owner, '')
+			from issues i where i.key=$1`, key, held).Scan(&issuePhase, &state, &waitStart, &waitOwner); err != nil {
+			t.Fatalf("read %s, task %s and its wait on the children: %v", key, held, err)
+		}
+		return
+	}
+	issuePhase, state, waitStart, waitOwner := read()
+	if issuePhase != string(phase.AwaitingChildren) || state != "held" || waitStart != string(phase.Implementing) || waitOwner != "a" {
+		t.Fatalf("predecessor %s stands %s, task %s %s, wait on the children holding %q for %q; want awaiting_children on a's start of implementing, task %s held",
+			key, issuePhase, held, state, waitStart, waitOwner, held)
+	}
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("the predecessor queued %d starts for %s; want none", len(starts), key)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	issuePhase, state, waitStart, waitOwner = read()
+	starts := entryStartRows(t, pool, key)
+	if state != "running" || waitStart != string(phase.Implementing) || waitOwner != "a" {
+		t.Fatalf("after the migration, task %s is %s and the wait on the children holds %q for %q; want the task running and a's wait kept",
+			held, state, waitStart, waitOwner)
+	}
+	if !beside {
+		if issuePhase != string(phase.AwaitingChildren) || len(starts) != 0 {
+			t.Fatalf("after the migration, %s stands %s with %d queued starts; want awaiting_children and none: its one task is the wait's owner",
+				key, issuePhase, len(starts))
+		}
+		return
+	}
+	if issuePhase != string(phase.Testing) {
+		t.Fatalf("after the migration, %s stands %s; want testing, where task b runs beside a's wait, so admission gives b's start its slot", key, issuePhase)
+	}
+	if len(starts) != 1 {
+		t.Fatalf("after the migration, %s has %d ordinary queued starts; want one resend of task b's entry %d", key, len(starts), entry)
+	}
+	start := starts[0].request
+	got, err := start.ClaimOf("legion", key)
+	if err != nil || got != token || start.PlanTask != "b" || start.Role != claim.RoleTester || start.Entry != entry ||
+		start.Phase != phase.Testing || start.Task != work || !start.ResendEntry {
+		t.Fatalf("after the migration, queued start = %+v for %s (%v); want the tester's resend of task b's entry %d under %s",
+			start, got, err, entry, token)
+	}
+}
