@@ -1,3 +1,4 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_test(
@@ -23,4 +24,12 @@ go_binary(
     name = "tagged-tests",
     embed = [":tagged-tests_lib"],
     visibility = ["//visibility:public"],
+)
+
+# keep
+sh_test(
+    name = "ci_step_timeout_control",
+    size = "small",
+    timeout = "long",
+    srcs = ["ci-step-timeout-control.sh"],
 )

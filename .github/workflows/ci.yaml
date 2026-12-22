@@ -104,7 +104,7 @@ jobs:
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
-        timeout-minutes: 20
+        timeout-minutes: 1
         env:
           TEST_LABELS: ${{ inputs.labels }}
         run: |
