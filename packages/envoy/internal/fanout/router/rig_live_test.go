@@ -240,12 +240,18 @@ func (w *world) startRouter(t *testing.T, member int, cfg router.Config) (*route
 // on one connection of its own through member, and runs each owner.
 func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partitions ...uint32) ([]*router.Owner, *running) {
 	t.Helper()
+	conn, proxy := w.rig.ConnectFanout(t, member)
+	return w.startOwnersOn(t, conn, proxy, cfg, partitions...)
+}
+
+// startOwnersOn is startOwners on conn, a connection through proxy.
+func (w *world) startOwnersOn(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, cfg router.Config, partitions ...uint32) ([]*router.Owner, *running) {
+	t.Helper()
 	if len(partitions) == 0 {
 		for p := range w.partitions {
 			partitions = append(partitions, p)
 		}
 	}
-	conn, proxy := w.rig.ConnectFanout(t, member)
 	cfg = w.pinnedThrough(t, proxy, cfg)
 	var owners []*router.Owner
 	var loops []func(context.Context) error

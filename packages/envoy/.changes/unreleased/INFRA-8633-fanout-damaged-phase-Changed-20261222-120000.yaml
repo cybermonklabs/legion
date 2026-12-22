@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A fan-out owner that stops at a skipped sequence of its durable, one that two message gets and two
+  deleted-list reads at least 30 seconds apart find neither stored nor deleted, writes its owner key
+  in phase `damaged` with the damaged record, by compare-and-set on its revision, and alerts as
+  before. It then copies, marks and routes nothing more, but keeps renewing its liveness while its
+  replica lives, so no other replica takes the slot. After a loss of that replica, a contender takes
+  the slot within the takeover bound as any takeover does, at its own higher term, and every
+  owner-key write of that takeover keeps the phase `damaged` and the record, so a crash or a kill
+  no longer hands the slot to a replica that stops at the damage again. The holder reads the damage
+  again each `store.DamageRelease`, alerting while it holds, and once the sequence reads whole, the
+  stream's deleted list names it, it is below the stream's first sequence, or ENVOY_NOTIFICATIONS
+  has another identity than the record names, it writes the key `active` by compare-and-set on its
+  revision and copies again. A broken lead of ENVOY_CONTROL stops partition 0's owner as before,
+  and writes no phase `damaged`.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: INFRA-8633

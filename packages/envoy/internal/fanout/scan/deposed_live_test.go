@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -174,8 +175,15 @@ type gapRig struct {
 	// partition is the session's, which B's owner takes over.
 	partition uint32
 	m1, f0, f uint64
-	bConn     *natsgo.Conn
-	bProxy    *testnats.Proxy
+	// m2 is the direct message damageB stores past f, and m3 the one stored while the partition is
+	// held in the phase damaged, neither of which any owner copies while f is damaged.
+	m2, m3 uint64
+	bConn  *natsgo.Conn
+	bProxy *testnats.Proxy
+	// bLogs is what damageB's arm logged, and stopped the owner key it left at its stop in the
+	// phase damaged.
+	bLogs   *logtest.Recorder
+	stopped listenerwire.FanoutOwner
 }
 
 // gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
@@ -436,13 +444,11 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		requireNoAlert(t, &logs, "at a sequence the second deleted list names")
 	})
 	t.Run("real damage", func(t *testing.T) {
-		// Every read of f answers no message, and no deleted list names it (damageB): B's arm does
-		// not take the partition again while the damage holds, and the mailbox holds no copy past
-		// m1.
+		// Every read of f answers no message, and no deleted list names it (damageB): B's owner,
+		// whose replica lives, holds the partition at its term and copies nothing past m1.
 		r := startGapRig(t, fStays)
-		b, _, _ := r.damageB(t)
-		fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
-		r.requireCopies(t, "after B's stop", r.sid, ctxN(1), r.m1)
+		r.damageB(t)
+		r.requireHeldInPlace(t)
 	})
 }
 
@@ -455,9 +461,8 @@ func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := startGapRig(t, end)
 			if !deleted {
-				b, _, _ := r.damageB(t)
-				fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
-				r.requireCopies(t, "at B's alert", r.sid, ctxN(1), r.m1)
+				r.damageB(t)
+				r.requireHeldInPlace(t)
 				return
 			}
 			r.deleteF(t)
@@ -477,64 +482,245 @@ func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 // clock whose time the test moves (advance) and whose waits run on the wall clock, with every read
 // of f answered no message (at) and no deleted list naming f: B's owner reads f again with no alert
 // until the test moves the clock past store.DamageRecheck, and at its next read alerts, naming the
-// stream and f, and stops (store.ErrDamaged, store.DamagedError), with no copy past m1.
+// stream and f, and stops copying (store.ErrDamaged, store.DamagedError), with no copy past m1, its
+// owner key left in the phase damaged with the record of f (fanouttest.RequireDamagedOwnerKey).
 func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration), at *testnats.ReplacedAnswers) {
 	t.Helper()
-	r.directMail(t, r.sid)
+	r.m2 = r.directMail(t, r.sid)
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
-	held := clocktest.Held()
-	var logs logtest.Recorder
+	ahead := fanouttest.Ahead()
+	r.bLogs = &logtest.Recorder{}
 	cfg := r.config("replica-b")
 	cfg.Authority.PassEvery = time.Hour
-	cfg.Logger = slog.New(&logs)
-	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
+	cfg.Logger = slog.New(r.bLogs)
+	cfg.Clock = ahead
 	b = r.startArmOn(t, r.bConn, r.bProxy, cfg)
 	fanouttest.RequireReplaced(t, "B's first read of f", at)
-	if !fanouttest.AwaitRereads(t, "B's reads of f", at, cfg.RetryEvery, func() bool { return len(b.Owned()) == 0 }) {
-		t.Fatalf("B's owner stopped with %v before a read store.DamageRecheck after its first miss of f", fanouttest.LoggedError(logs.Records(), store.ErrDamaged))
+	stopped := func() error { return fanouttest.LoggedError(r.bLogs.Records(), store.ErrDamaged) }
+	if !fanouttest.AwaitRereads(t, "B's reads of f", at, cfg.RetryEvery, func() bool { return stopped() != nil }) {
+		t.Fatalf("B's owner stopped with %v before a read store.DamageRecheck after its first miss of f", stopped())
 	}
-	requireNoAlert(t, &logs, "before a read store.DamageRecheck after its first miss")
+	requireNoAlert(t, r.bLogs, "before a read store.DamageRecheck after its first miss")
 	r.requireCopies(t, "while B's reads of f miss it", r.sid, ctxN(1), r.m1)
-	held.Advance(store.DamageRecheck)
-	testwait.Until(t, "B's owner to stop at f", func() ([]uint32, bool) {
-		owned := b.Owned()
-		return owned, len(owned) == 0
+	ahead.Advance(store.DamageRecheck)
+	testwait.Until(t, "B's owner to stop at f", func() (error, bool) {
+		err := stopped()
+		return err, err != nil
 	})
-	if stream, seq, ok := fanouttest.DamageAlert(logs.Records()); !ok || stream != bus.Stream || seq != r.f {
+	if stream, seq, ok := fanouttest.DamageAlert(r.bLogs.Records()); !ok || stream != bus.Stream || seq != r.f {
 		t.Fatalf("B's alert names %s at %d (alerted: %t), want %s at %d", stream, seq, ok, bus.Stream, r.f)
 	}
 	var damaged *store.DamagedError
-	if stop := fanouttest.LoggedError(logs.Records(), store.ErrDamaged); !errors.As(stop, &damaged) || damaged.Stream != bus.Stream || damaged.Seq != r.f {
+	if stop := stopped(); !errors.As(stop, &damaged) || damaged.Stream != bus.Stream || damaged.Seq != r.f {
 		t.Fatalf("B's owner stopped with %v, want its stop at the damaged record of %s at %d", stop, bus.Stream, r.f)
 	}
 	r.requireCopies(t, "after B's stop", r.sid, ctxN(1), r.m1)
-	return b, held.Advance, at
+	r.stopped = fanouttest.RequireDamagedOwnerKey(t, r.ops, r.partition, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+	return b, ahead.Advance, at
 }
 
-// (dl13) A replica whose owner stopped at damage holds the partition (store.DamageHold): it reads
-// the damaged record again each store.DamageRelease, on its clock, and takes the partition again
-// within store.DamageRelease once the record reads whole, the deleted list names it, or the
-// stream's first sequence passes it, and not while none of these holds. B's owner stops at the
-// damaged f (damageB); B reads f again only once store.DamageRelease has passed, and holds the
-// partition while every read of f answers no message; then each row ends the damage, and B takes
-// the partition again once store.DamageRelease more has passed (fanouttest.RequireDamageRelease).
+// requireHeld requires holder to take the partition within fanouttest.ReplicaLossBound of since,
+// at a term above the one stopped holds, to copy nothing past m1 and store no marker while the
+// direct message m3 arrives, and to keep its owner key in the phase damaged with the record of f.
+func (r *gapRig) requireHeld(t *testing.T, holder string, since time.Time) {
+	t.Helper()
+	fanouttest.AwaitTakeover(t, r.ops, r.partition, holder, r.stopped.Term, since)
+	fanouttest.RequireStoresNothing(t, r.ops, r.partition, func() { r.m3 = r.directMail(t, r.sid) })
+	r.requireCopies(t, "while "+holder+" holds the partition in the phase damaged", r.sid, ctxN(1), r.m1)
+	fanouttest.RequireDamagedOwnerKey(t, r.ops, r.partition, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+}
+
+// requireHeldInPlace requires B, whose owner stopped at damage while its replica lives, to hold
+// the partition at that owner's term with no takeover, copying nothing past m1 and storing no
+// marker while the direct message m3 arrives, its owner key damaged with the record of f.
+func (r *gapRig) requireHeldInPlace(t *testing.T) {
+	t.Helper()
+	fanouttest.RequireStoresNothing(t, r.ops, r.partition, func() { r.m3 = r.directMail(t, r.sid) })
+	r.requireCopies(t, "while B holds the partition in the phase damaged", r.sid, ctxN(1), r.m1)
+	key := fanouttest.RequireDamagedOwnerKey(t, r.ops, r.partition, listenerwire.FanoutDamageKindSkippedSequence, listenerwire.FanoutDamageStreamNotifications, r.f)
+	if key.Holder != r.stopped.Holder || key.Term != r.stopped.Term {
+		t.Fatalf("the owner key names %s at term %d while B lives, want B's own %s at term %d: a contender took the partition", key.Holder, key.Term, r.stopped.Holder, r.stopped.Term)
+	}
+}
+
+// requireResumedInPlace requires B's owner to have left the phase damaged at its own term, with
+// no takeover: the owner key active, still B's at the term it stopped at.
+func (r *gapRig) requireResumedInPlace(t *testing.T) {
+	t.Helper()
+	if key := fanouttest.OwnerKey(t, r.ops, r.partition); key.Phase != listenerwire.FanoutPhaseActive || key.Holder != r.stopped.Holder || key.Term != r.stopped.Term {
+		t.Fatalf("the owner key holds %+v once the damage ended, want B's own active at term %d: B did not resume in place", key, r.stopped.Term)
+	}
+}
+
+// copiesWithin is how long requireResumed waits for the copies a partition makes once it has left
+// the phase damaged: its recovery from its checkpoint and its rebuild take many retry intervals, and
+// a resumption that never comes fails the row in minutes.
+const copiesWithin = 2 * time.Minute
+
+// requireResumed requires the partition to copy again once its holder has left the phase damaged:
+// a direct message m4 stored now is copied within copiesWithin, and where copies, the mailbox then
+// holds a copy of each of m1, m2, m3 and m4, once and in that order.
+func (r *gapRig) requireResumed(t *testing.T, what string, copies bool) {
+	t.Helper()
+	m4 := r.directMail(t, r.sid)
+	want := []uint64{r.m1, r.m2, r.m3, m4}
+	done := func(got []uint64) bool { return slices.Equal(got, want) }
+	if !copies {
+		want = []uint64{m4}
+		done = func(got []uint64) bool { return slices.Contains(got, m4) }
+	}
+	for until := time.Now().Add(copiesWithin); ; testwait.Pause(100 * time.Millisecond) {
+		got := r.copiedSources(t, r.sid, ctxN(1))
+		if done(got) {
+			return
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%s: the mailbox holds copies of %v %v after its holder left the phase damaged, want %v among them", what, got, copiesWithin, want)
+		}
+	}
+}
+
+// startHolder runs holder's arm on a connection of its own through member, with every read of f
+// there answered no message (at), a logger into logs, and a clock whose time the test moves
+// (advance) and whose waits run on the wall clock.
+func (r *gapRig) startHolder(t *testing.T, holder string, member int) (advance func(time.Duration), at *testnats.ReplacedAnswers, logs *logtest.Recorder) {
+	t.Helper()
+	conn, proxy := r.rig.ConnectFanout(t, member)
+	at = proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
+	ahead := fanouttest.Ahead()
+	logs = &logtest.Recorder{}
+	cfg := r.config(holder)
+	cfg.Authority.PassEvery = time.Hour
+	cfg.Logger = slog.New(logs)
+	cfg.Clock = ahead
+	r.startArmOn(t, conn, proxy, cfg)
+	return ahead.Advance, at, logs
+}
+
+// (dl13) A stopped owner whose replica lives holds its partition at its term, renewing its
+// liveness, and resumes it itself once the damage ends: B's owner stops at the damaged f
+// (damageB), and holds the partition with no takeover, its owner key damaged with the record of f,
+// copying nothing while m3 arrives (requireHeldInPlace). B reads f again, alerting, only once
+// store.DamageRelease has passed on its clock; then each row ends the damage, and once
+// store.DamageRelease more has passed B clears the phase damaged (fanouttest.RequireDamageRelease),
+// where the row says so at its own term, and copies again: m4 and, where the row says so, each of
+// m1 to m4 once and in order. Where the stream's first sequence passes f, B's read of f again
+// finds it gone by age and its owner stops (store.ErrLeftByAge), and B takes the partition again
+// at a new term behind a retention marker.
 func TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		gap  gapEnd
-		end  func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
+		name            string
+		gap             gapEnd
+		end             func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
+		copies, inPlace bool
 	}{
-		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
-		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }},
+		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }, true, true},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }, true, true},
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := startGapRig(t, row.gap)
-			b, advance, at := r.damageB(t)
-			fanouttest.RequireNotTakenAgain(t, r.ops, r.partition, func() bool { return len(b.Owned()) > 0 })
-			fanouttest.RequireDamageRelease(t, r.ops, r.partition, advance, at, func() { row.end(t, r, at) })
+			_, advance, at := r.damageB(t)
+			r.requireHeldInPlace(t)
+			fanouttest.RequireDamageRelease(t, r.ops, r.partition, advance, at, r.bLogs.Records, func() { row.end(t, r, at) })
+			if row.inPlace {
+				r.requireResumedInPlace(t)
+			}
+			r.requireResumed(t, "once B left the phase damaged", row.copies)
 		})
 	}
+}
+
+// (dl13) A partition's stop at damage is held in its owner key, not in the memory of the replica
+// whose owner stopped: B's owner stops at the damaged f with the alert, its owner key damaged with
+// the record of the skipped sequence f under ENVOY_NOTIFICATIONS' identity (damageB), and B is
+// killed, with no release. Replica D, whose every read of f answers no message, takes the
+// partition within fanouttest.ReplicaLossBound of the kill, its owner key still damaged with that
+// record, and copies nothing while m3 arrives (requireHeld); it reads f again, alerting, only once
+// store.DamageRelease has passed on its clock, and once each row ends the damage and
+// store.DamageRelease more has passed, it clears the phase damaged (fanouttest.RequireDamageRelease)
+// and copies again: m4 and, where the row says so, each of m1 to m4 once and in order. Where a
+// restore gives the stream a new identity, D's reads of f answer no message until D has left the
+// phase damaged on the new identity alone, and answer f whole after, as the restored stream holds
+// it. In the row where B lives, D contends beside it and takes nothing, since B's owner renews its
+// liveness: B holds the partition at its own term (requireHeldInPlace) and, once f reads whole,
+// resumes it itself within store.DamageRelease and fanouttest.ReplicaLossBound. In the last row D
+// is killed after its first write of the owner key and before it installs a fence: replica E,
+// whose reads of f answer it whole, takes the partition, reads the phase damaged with the record
+// there and keeps it, and copies nothing while m3 arrives.
+func TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		gap    gapEnd
+		end    func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
+		copies bool
+		// restored, where set, gives the stream what its restore brought back, once the holder has
+		// left the phase damaged.
+		restored func(at *testnats.ReplacedAnswers)
+	}{
+		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }, true, nil},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }, true, nil},
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }, false, nil},
+		{"a restore gives the stream a new identity", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) {
+			fanouttest.ReidentifyNotifications(t, r.ops, "notifications-restored", "restore-notifications-1")
+		}, false, func(at *testnats.ReplacedAnswers) { at.Release() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := startGapRig(t, row.gap)
+			b, _, _ := r.damageB(t)
+			killed := time.Now()
+			b.crash(t)
+			advance, at, logs := r.startHolder(t, "replica-d", 0)
+			r.requireHeld(t, "replica-d", killed)
+			fanouttest.RequireDamageRelease(t, r.ops, r.partition, advance, at, logs.Records, func() { row.end(t, r, at) })
+			if row.restored != nil {
+				row.restored(at)
+			}
+			r.requireResumed(t, "once D left the phase damaged", row.copies)
+		})
+	}
+	t.Run("the record reads whole while the stopped owner lives", func(t *testing.T) {
+		r := startGapRig(t, fStays)
+		_, advance, at := r.damageB(t)
+		r.startHolder(t, "replica-d", 0)
+		testwait.Pause(fanouttest.ReplicaLossBound)
+		r.requireHeldInPlace(t)
+		fanouttest.RequireDamageRelease(t, r.ops, r.partition, advance, at, r.bLogs.Records, at.Release)
+		r.requireResumedInPlace(t)
+		r.requireResumed(t, "once B left the phase damaged", true)
+	})
+	t.Run("a contender killed between its owner-key write and its fences", func(t *testing.T) {
+		r := startGapRig(t, fStays)
+		b, _, _ := r.damageB(t)
+		b.crash(t)
+		wrote := make(chan struct{})
+		var once sync.Once
+		cfg := r.config("replica-d")
+		cfg.Authority.PassEvery = time.Hour
+		cfg.AfterOwnerKey = func(ctx context.Context, p uint32) error {
+			if p != r.partition {
+				return nil
+			}
+			once.Do(func() { close(wrote) })
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		conn, proxy := r.rig.ConnectFanout(t, 0)
+		d := r.startArmOn(t, conn, proxy, cfg)
+		testwait.Receive(t, "D's first write of the owner key", wrote)
+		written := fanouttest.OwnerKey(t, r.ops, r.partition)
+		if written.Holder != "replica-d" || written.Term <= r.stopped.Term {
+			t.Fatalf("the owner key holds %+v after D's first write, want D's at a term above %d", written, r.stopped.Term)
+		}
+		killed := time.Now()
+		d.crash(t)
+		conn, proxy = r.rig.ConnectFanout(t, 2)
+		cfg = r.config("replica-e")
+		cfg.Authority.PassEvery = time.Hour
+		r.startArmOn(t, conn, proxy, cfg)
+		r.stopped = written
+		r.requireHeld(t, "replica-e", killed)
+	})
 }
 
 // (dl14) The partition's first owner creates the owner key in one atomic batch with the partition's

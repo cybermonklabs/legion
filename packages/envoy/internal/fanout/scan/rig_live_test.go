@@ -182,12 +182,15 @@ func (r *replica) stop(t *testing.T) {
 
 // crash ends the arm's run and closes its connection with no drain, as a replica that crashed
 // leaves them: its owners commit nothing more, acknowledge nothing more, and their liveness keys
-// age out.
+// age out. Its partitions are then drained on the closed connection, which writes nothing and only
+// ends their intervals and readers, as the crashed process's end does: left running, each would
+// retry its renewals and reader reads on the closed connection until the test binary ends.
 func (r *replica) crash(t *testing.T) {
 	t.Helper()
 	r.once.Do(func() {
 		r.conn.Close()
 		r.stop(t)
+		_ = r.Drain(context.Background())
 	})
 }
 

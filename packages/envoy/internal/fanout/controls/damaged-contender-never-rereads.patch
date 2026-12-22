@@ -1,0 +1,38 @@
+Control damaged-contender-never-rereads of fanout-v-engine, case (dl13): a contender holding a
+slot in the phase damaged never reads the damage again, so it never resumes once the damage ends.
+It must fail the row "the record reads whole" of TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole
+and TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^the_record_reads_whole$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -51,6 +51,9 @@
+ 	// damaged is the damage the owner key records while it is in the phase damaged, nil while it
+ 	// is active: set with the record under mu, and read without it (HoldDamaged).
+ 	damaged atomic.Pointer[DamagedError]
++	// Control damaged-contender-never-rereads: takenDamaged is whether the owner's takeover took its
++	// owner key in the phase damaged.
++	takenDamaged bool
+ 	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
+ 	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
+ 	accepted       uint64
+@@ -138,6 +141,7 @@
+ 	}
+ 	if d := record.Damaged; d != nil {
+ 		o.damaged.Store(&DamagedError{Stream: string(d.Stream), StreamID: d.StreamID, Seq: d.Seq})
++		o.takenDamaged = true
+ 	}
+ 	return o
+ }
+@@ -1169,7 +1173,9 @@
+ 		"partition", o.cfg.Partition, "term", o.term, "stream", damaged.Stream, "stream_id", damaged.StreamID, "seq", damaged.Seq)
+ 	next, ended := o.clock.Now().Add(DamageRelease), false
+ 	for {
+-		if now := o.clock.Now(); !ended && !now.Before(next) {
++		// Control damaged-contender-never-rereads: a contender holding a slot in the phase damaged
++		// never reads the damage again.
++		if now := o.clock.Now(); !ended && !o.takenDamaged && !now.Before(next) {
+ 			next = now.Add(DamageRelease)
+ 			cleared, err := DamageCleared(ctx, o.h.client.Conn, damaged)
+ 			switch {

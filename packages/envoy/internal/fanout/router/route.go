@@ -116,10 +116,12 @@ type routedSource struct {
 
 // ActivateRouter acquires the router slot of cfg on conn, a connection as fan-out's storage user,
 // and returns the router ready for its first source. It acquires the slot in every step
-// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; reads both
-// streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every
-// context the owners committed, up to that witness (recoverRouter); opens its durable; and commits
-// its first checkpoint, the one it recovered, so its later batches accept it.
+// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; holds a
+// slot its takeover took in the phase damaged, routing nothing, until the damage ends and the
+// slot's owner writes its owner key active (store.Owner.HoldDamaged); reads both streams'
+// identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every context
+// the owners committed, up to that witness (recoverRouter); opens its durable; and commits its
+// first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
 	return activateRouter(ctx, conn, cfg, false)
 }
@@ -162,6 +164,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
+		AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		return nil, err
@@ -175,6 +178,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			r.log.Warn("the router's slot owner stopped", "error", err)
 		}
 	}()
+	if err := owner.HoldDamaged(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.readAfterHold(ctx); err != nil {
 		return nil, err
 	}
@@ -556,7 +562,10 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 // each source its last pull delivered on its lanes (route) while each lane has room, and takes
 // CommitStep once each checkpoint interval, whatever copy steps the lanes have in flight. A pull
 // waits at most until the next checkpoint is due; with sources taken and a lane with no room, the
-// router waits as long for a confirmation instead.
+// router waits as long for a confirmation instead. Where a read of the sources a delivery skipped
+// found damage, the router routes nothing more and commits nothing until the damage ends
+// (store.Owner.HoldDamaged), and then reads them again; the copy steps its lanes have in flight go
+// on meanwhile.
 func (r *Router) Run(ctx context.Context) error {
 	lanes := r.startLanes(ctx)
 	defer lanes.stop()
@@ -564,6 +573,9 @@ func (r *Router) Run(ctx context.Context) error {
 	commitAt := r.clock.Now().Add(every)
 	for {
 		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if err := r.owner.HoldDamaged(ctx); err != nil {
 			return err
 		}
 		if err := lanes.failed(); err != nil {

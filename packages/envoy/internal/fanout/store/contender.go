@@ -178,7 +178,10 @@ func fencesOf(partition uint32) []Fence {
 // after which the owner's arm recovers the partition's state and checkpoint and processes from the
 // checkpoint. A step that fails leaves the earlier ones as they stand. Each step is judged on its
 // own: a contender a higher term superseded is refused at a fence install that finds that term's
-// version, and at its activation, which finds the owner key moved.
+// version, and at its activation, which finds the owner key moved. A takeover of an owner key in
+// the phase damaged writes each step in that phase, the owner key with the damage it records, so a
+// crash at any step leaves the stop in the key for the next contender, and its owner holds the slot
+// until the damage ends (Owner.HoldDamaged).
 type Contender struct {
 	cfg Config
 	h   handles
@@ -266,7 +269,8 @@ func (c *Contender) Term() uint64 { return c.record.Term }
 // write, which refuses the write, and TakeOwnerKey reads and writes again, maxAttempts times in
 // all, each time at a term it reads again. A record of the key that envoy_fanout's leader lists and
 // cannot read, at that read or at the create's, writes nothing and answers ErrKeyUnavailable,
-// which leaves the partition to a later attempt and loses nothing.
+// which leaves the partition to a later attempt and loses nothing. A key in the phase damaged it
+// writes in that phase, with the damage the key records, in place of acquiring.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error { return c.takeOwnerKey(ctx, false) }
 
 // TakeOwnerKeyIfFree is TakeOwnerKey for a replica that read the partition's liveness key with no
@@ -343,6 +347,9 @@ func (c *Contender) takeOwnerKey(ctx context.Context, ifFree bool) error {
 			Holder:  c.cfg.Holder,
 			Phase:   listenerwire.FanoutPhaseAcquiring,
 			Unknown: current.Unknown,
+		}
+		if current.Phase == listenerwire.FanoutPhaseDamaged {
+			record.Phase, record.Damaged = listenerwire.FanoutPhaseDamaged, current.Damaged
 		}
 		value, err := listenerwire.EncodeFanout(record)
 		if err != nil {
@@ -471,7 +478,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 	if c.revision == 0 {
 		return 0, 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
-	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
+	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: c.record.Phase}
 	for refused := false; ; refused = true {
 		seq, replaced, err := install(ctx, c.h, logger(c.cfg), f, c.openingMailboxes.ID, version, &c.deletes)
 		if refusedForRoom(err) {
@@ -491,8 +498,9 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error
 }
 
 // Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its
-// nonce keys, writes the owner key active with every fence's sequence, and returns the owner. It
-// therefore cannot admit or settle anything before every fence and the state branch finish.
+// nonce keys, writes the owner key with every fence's sequence, active, or damaged with the damage
+// step 1 read, which the owner then holds (Owner.HoldDamaged), and returns the owner. It therefore
+// cannot admit or settle anything before every fence and the state branch finish.
 func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	refused := func(err error) (*Owner, error) {
 		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
@@ -518,7 +526,9 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(err)
 	}
 	record := c.record
-	record.Phase = listenerwire.FanoutPhaseActive
+	if record.Phase != listenerwire.FanoutPhaseDamaged {
+		record.Phase = listenerwire.FanoutPhaseActive
+	}
 	record.CopyFenceSeq, record.MailboxFenceSeq = c.copySeq, c.mailboxSeq
 	if c.controlSeq != 0 {
 		record.ControlFenceSeq = &c.controlSeq
@@ -532,7 +542,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(fmt.Errorf("the owner key moved past revision %d: %w: %w", c.revision, ErrSuperseded, err))
 	}
 	if err != nil {
-		return refused(fmt.Errorf("write the owner key active at revision %d: %w", c.revision, err))
+		return refused(fmt.Errorf("write the owner key %s at revision %d: %w", record.Phase, c.revision, err))
 	}
 	owner := newOwner(c.cfg, c.h, record, revision, nonces)
 	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID

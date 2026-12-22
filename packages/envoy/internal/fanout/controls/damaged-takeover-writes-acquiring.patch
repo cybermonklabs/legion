@@ -1,0 +1,27 @@
+Control damaged-takeover-writes-acquiring of fanout-v-engine, case (dl13): a takeover of an owner
+key in the phase damaged writes its first compare-and-set in the phase acquiring, without the
+damage, and puts the damage back only at its later writes, so a contender killed between its
+owner-key write and its fences leaves the next one an ordinary slot, which it copies past the
+skipped sequence.
+It must fail the rows "a contender killed between its owner-key write and its fences" of
+TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole and "a contender
+killed between its owner-key write and its fence" of
+TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^a_contender_killed_between_its_owner-key_write_and_its_fences$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^a_contender_killed_between_its_owner-key_write_and_its_fence$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -351,7 +351,11 @@
+ 		if current.Phase == listenerwire.FanoutPhaseDamaged {
+ 			record.Phase, record.Damaged = listenerwire.FanoutPhaseDamaged, current.Damaged
+ 		}
+-		value, err := listenerwire.EncodeFanout(record)
++		// Control damaged-takeover-writes-acquiring: the takeover's first write of an owner key in
++		// the phase damaged is acquiring, without the damage, which its later writes put back.
++		first := record
++		first.Phase, first.Damaged = listenerwire.FanoutPhaseAcquiring, nil
++		value, err := listenerwire.EncodeFanout(first)
+ 		if err != nil {
+ 			return err
+ 		}

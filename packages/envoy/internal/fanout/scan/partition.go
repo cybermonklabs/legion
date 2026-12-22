@@ -343,8 +343,10 @@ func (a *Acquisition) InstallControlFence(ctx context.Context) error {
 // Close ends an acquisition that made no owner, or the owner it made (Partition.Close).
 func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
-// Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
-// and keeps the owner's intervals from then on; opens the copy writer, reads the epoch of the
+// Activate is the acquisition's last step: it writes the owner key (store.Contender.Activate),
+// active, or in the phase damaged its takeover found the key in, and keeps the owner's intervals
+// from then on; holds a damaged partition, storing nothing, until the damage ends and the owner
+// writes the key active (store.Owner.HoldDamaged); opens the copy writer, reads the epoch of the
 // bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
 // CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
 // writer, which takes from that state's authority only the keys whose last records it proves at
@@ -364,9 +366,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		return nil, err
 	}
 	p.owner = owner
-	// The owner's intervals start at once, so its liveness holds the partition while it recovers,
-	// however long the rebuild takes. Its checkpoint ticks find no pending progress: only
-	// CommitStep advances it, and commits at once.
+	// The owner's intervals start at once, so its liveness holds the partition while the damage
+	// holds it and while it recovers, however long the rebuild takes. Its checkpoint ticks find no
+	// pending progress: only CommitStep advances it, and commits at once.
 	p.runs.Add(1)
 	go func() {
 		defer p.runs.Done()
@@ -374,6 +376,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 			p.log.Warn("the partition's owner stopped", "term", owner.Term(), "error", err)
 		}
 	}()
+	if err := owner.HoldDamaged(ctx); err != nil {
+		return nil, err
+	}
 	if p.cw, err = owner.CopyWriter(ctx, store.WriterConfig{ContextCap: p.cfg.ContextCap, TTL: p.cfg.TTL, Records: p.cfg.Records}); err != nil {
 		return nil, err
 	}
@@ -974,7 +979,8 @@ func (p *Partition) runPass(ctx context.Context) error {
 // source its last pull delivered, then stores what the queue owes; once each checkpoint interval
 // it checks absence (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at
 // once wherever its window is full and a commit makes room in it (commitDue). A pull waits at most
-// until the next checkpoint is due.
+// until the next checkpoint is due. Where a read of the sources a delivery skipped found damage, the
+// owner takes no step until the damage ends (store.Owner.HoldDamaged), and then reads them again.
 func (p *Partition) Run(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -982,6 +988,9 @@ func (p *Partition) Run(ctx context.Context) error {
 	commitAt := p.clock.Now().Add(p.checkpointEvery())
 	for {
 		if err := p.stopped(ctx); err != nil {
+			return err
+		}
+		if err := p.owner.HoldDamaged(ctx); err != nil {
 			return err
 		}
 		if err := p.recoverAfterHold(ctx); err != nil {

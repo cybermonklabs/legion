@@ -27,7 +27,10 @@ import (
 // holds. Its writes are serialized: a state batch, a fence refresh and an acknowledgement never
 // overlap. Its liveness renewal runs beside them and waits for none of them (Run). A state batch
 // that fails where a read finds the owner key moved, and a fence write it cannot make, stop it for
-// good (StopError); a replica that is to own the partition again acquires it at a new term.
+// good (StopError); a replica that is to own the partition again acquires it at a new term. An
+// owner whose owner key is in the phase damaged, by its own stop at a skipped sequence
+// (stopAtDamage) or as its takeover found it, holds the slot so, storing nothing, until the damage
+// ends and it writes the key active (HoldDamaged).
 type Owner struct {
 	cfg   Config
 	h     handles
@@ -45,6 +48,9 @@ type Owner struct {
 	// stopped is the owner's StopError once it stopped, nil before: set under mu (stopLocked), and
 	// read without it (Err), so a renewal and a reader learn of the stop while a write holds mu.
 	stopped atomic.Pointer[StopError]
+	// damaged is the damage the owner key records while it is in the phase damaged, nil while it
+	// is active: set with the record under mu, and read without it (HoldDamaged).
+	damaged atomic.Pointer[DamagedError]
 	// accepted is the source sequence of the last checkpoint a batch of this owner committed, 0
 	// before the first, and acceptedStream the identity of ENVOY_NOTIFICATIONS it is a sequence of.
 	accepted       uint64
@@ -74,7 +80,8 @@ type Owner struct {
 	owed *owedDelete
 	// cleanupMu is held by a refresh from its start to the end of its delete of the version it
 	// replaced, and by the cleanup (CleanUpFence), so a refresh begins only once every delete of a
-	// replaced version has ended and a mailbox fence never holds a third version.
+	// replaced version has ended and a mailbox fence never holds a third version; and by the write
+	// that clears the phase damaged, which takes it only while neither holds it (clearDamage).
 	cleanupMu sync.Mutex
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
 	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
@@ -117,7 +124,7 @@ type heldSource struct {
 
 func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision uint64, nonces map[string]recordedNonce) *Owner {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Owner{
+	o := &Owner{
 		cfg:      cfg,
 		h:        h,
 		clock:    cmp.Or[clock.Clock](cfg.Clock, clock.Real()),
@@ -129,6 +136,10 @@ func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision u
 		revision: revision,
 		nonces:   nonces,
 	}
+	if d := record.Damaged; d != nil {
+		o.damaged.Store(&DamagedError{Stream: string(d.Stream), StreamID: d.StreamID, Seq: d.Seq})
+	}
+	return o
 }
 
 // Term is the owner's term.
@@ -584,7 +595,7 @@ func (o *Owner) refreshStores(ctx context.Context) error {
 		if fence.f.Subject == "" {
 			continue
 		}
-		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
+		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: record.Phase}
 		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
 		switch {
 		case o.stopped.Load() != nil:
@@ -994,7 +1005,7 @@ func (o *Owner) weigh(ctx context.Context, read error, seq, before uint64, gap *
 	case gap.deleted[seq]:
 		return gap, nil
 	}
-	return gap, o.missedAt(seq, before, gap)
+	return gap, o.missedAt(ctx, seq, before, gap)
 }
 
 // DamageRecheck is how long after a skipped sequence first reads neither whole nor gone the owner
@@ -1006,9 +1017,9 @@ const DamageRecheck = 30 * time.Second
 // missedAt weighs seq, a skipped sequence below before that a message get and the deleted list of
 // gap both missed: the first such miss of seq is undecided, and so is one less than DamageRecheck
 // after it, or one whose deleted list does not reach before; one at or past DamageRecheck after it
-// is damage, which stops the owner (ErrDamaged) with an alert that is only a candidate for the
-// stream-damage entry.
-func (o *Owner) missedAt(seq, before uint64, gap *gapState) error {
+// is damage, at which the owner stops copying and holds its slot (stopAtDamage) with an alert that
+// is only a candidate for the stream-damage entry.
+func (o *Owner) missedAt(ctx context.Context, seq, before uint64, gap *gapState) error {
 	now := o.clock.Now()
 	o.mu.Lock()
 	if o.missed != seq {
@@ -1020,24 +1031,65 @@ func (o *Owner) missedAt(seq, before uint64, gap *gapState) error {
 		return fmt.Errorf("store: %w: the skipped sequence %d of %s reads no message and its deleted list does not name it; it is damage only where a read %v after the first misses it too",
 			ErrUndecided, seq, bus.Stream, DamageRecheck)
 	}
-	damaged := &DamagedError{Stream: bus.Stream, Seq: seq}
-	o.log.Error("a stored record of the partition's stream cannot be loaded, a candidate for the stream-damage entry; the owner stops at it and restores nothing",
-		"partition", o.cfg.Partition, "stream", damaged.Stream, "seq", damaged.Seq, "delivered", before, "first_miss", since)
-	return o.stop(ErrDamaged, damaged)
+	damaged := &DamagedError{Stream: bus.Stream, StreamID: gap.identity, Seq: seq}
+	stop := o.stopAtDamage(ctx, damaged)
+	if errors.Is(stop, ErrDamaged) {
+		o.log.Error("a stored record of the partition's stream cannot be loaded, a candidate for the stream-damage entry; the owner holds its slot stopped at it and restores nothing",
+			"partition", o.cfg.Partition, "stream", damaged.Stream, "stream_id", damaged.StreamID, "seq", damaged.Seq, "delivered", before, "first_miss", since)
+	}
+	return stop
 }
 
-// DamageRelease is how often a replica whose owner stopped at damage reads the damaged record
-// again (DamageCleared), and so the longest it keeps the partition stopped once the record reads
-// whole, is deleted or has left the stream's front.
+// stopAtDamage stops the owner's copying at damaged (ErrDamaged), a skipped sequence of
+// ENVOY_NOTIFICATIONS, writing its owner key in the phase damaged with damaged's record, by
+// compare-and-set on the owner's revision, and answers ErrDamaged with damaged: the owner then holds
+// its slot at its term, its liveness renewed while its replica lives, until the damage ends
+// (HoldDamaged), and whichever replica takes the slot after a loss of its replica keeps it stopped
+// there (Contender.TakeOwnerKey). A write that the revision refuses means another holder has the
+// key, and the owner stops without it (StopError). A write that fails otherwise stops nothing and
+// answers ErrUndecided: the owner writes again at its next reading of the damage, and a write
+// whose answer was lost and that landed is refused then, which stops the owner and leaves the key
+// damaged.
+func (o *Owner) stopAtDamage(ctx context.Context, damaged *DamagedError) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if stop := o.stopped.Load(); stop != nil {
+		return stop
+	}
+	record := o.record
+	record.Phase = listenerwire.FanoutPhaseDamaged
+	record.Damaged = &listenerwire.FanoutDamage{
+		Kind:     listenerwire.FanoutDamageKindSkippedSequence,
+		Stream:   listenerwire.FanoutDamageStream(damaged.Stream),
+		StreamID: damaged.StreamID,
+		Seq:      damaged.Seq,
+	}
+	switch err := o.writeRecordLocked(ctx, record); {
+	case errors.Is(err, ErrSuperseded):
+		o.log.Warn("the owner key moved before the owner recorded its stop at damage there: another holder has the key, and the owner stops without it",
+			"partition", o.cfg.Partition, "error", err)
+		return o.stopLocked(ErrDamaged, damaged)
+	case err != nil:
+		return fmt.Errorf("store: %w: record the stop at damage in partition %d's owner key: %w", ErrUndecided, o.cfg.Partition, err)
+	}
+	o.record = record
+	o.damaged.Store(damaged)
+	return fmt.Errorf("store: %s holds its slot at damage: %w: %w", slotName(o.cfg.Partition), ErrDamaged, damaged)
+}
+
+// DamageRelease is how often the holder of a slot in the phase damaged reads the damage again
+// (HoldDamaged), and a replica whose owner stopped at a broken lead the lead (DamageHold), and so
+// the longest a slot stays stopped once its damage has ended.
 const DamageRelease = 5 * time.Minute
 
-// DamageCleared reads damaged's record again at its stream's leader on conn, a connection as
-// fan-out's storage user, and reports whether the damage the owner stopped at has ended: the record
-// reads whole, the stream's deleted list names it, or the stream's first sequence has passed it. A
-// stale answer can only release the partition early, and its next owner reads the gap again under
-// ReadSkipped's rule. For a broken lead (DamageLead) it runs the takeover's comparison again in
-// place of a read of the record, reading only and writing no validation record (leadCleared): the
-// record it names loads, and only the lead's end releases the hold.
+// DamageCleared reads damaged again at its stream's leader on conn, a connection as fan-out's
+// storage user, and reports whether the damage has ended: the record reads whole, the stream's
+// deleted list names it, the stream's first sequence has passed it, or the stream's identity is no
+// longer the one damaged names, after a restore. A stale answer can only release the slot early,
+// and its next owner reads the gap again under ReadSkipped's rule. For a broken lead (DamageLead)
+// it runs the takeover's comparison again in place of a read of the record, reading only and
+// writing no validation record (leadCleared): the record it names loads, and only the lead's end
+// releases the hold.
 func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) (bool, error) {
 	if damaged.Kind == DamageLead {
 		cleared, err := leadCleared(ctx, &bus.Client{Conn: conn})
@@ -1061,29 +1113,31 @@ func DamageCleared(ctx context.Context, conn *nats.Conn, damaged *DamagedError) 
 	if err != nil {
 		return false, fmt.Errorf("store: weigh the damaged record of %s at %d again: %w", damaged.Stream, damaged.Seq, err)
 	}
-	return damaged.Seq < gap.first || gap.deleted[damaged.Seq], nil
+	return damaged.Seq < gap.first || gap.deleted[damaged.Seq] || gap.identity != damaged.StreamID, nil
 }
 
-// DamageHold is a replica's hold of a partition, or of the router slot, whose owner stopped at
-// damage: the replica contends for it again only once Release reports the damage ended.
+// DamageHold is a replica's hold of partition 0 whose owner stopped at a broken lead (DamageLead),
+// which no owner key records: the replica contends for it again only once Release reports the lead
+// ended.
 type DamageHold struct {
 	record *DamagedError
 	next   time.Time
 }
 
-// HoldDamage is the hold of a slot whose owner stopped with err at now, its first read of the
-// record due DamageRelease later, and false where err is no stop at damage.
+// HoldDamage is the hold of a slot whose owner stopped with err at now at a broken lead, its first
+// read of the lead due DamageRelease later, and false where err is no such stop: a stop at a
+// skipped sequence its owner key holds (stopAtDamage).
 func HoldDamage(err error, now time.Time) (*DamageHold, bool) {
 	var damaged *DamagedError
-	if !errors.Is(err, ErrDamaged) || !errors.As(err, &damaged) {
+	if !errors.Is(err, ErrDamaged) || !errors.As(err, &damaged) || damaged.Kind != DamageLead {
 		return nil, false
 	}
 	return &DamageHold{record: damaged, next: now.Add(DamageRelease)}, true
 }
 
-// Release reads the damaged record again on conn where its read is due at now, and reports whether
-// the damage has ended (DamageCleared). A read that finds it still damaged, or fails, releases
-// nothing, and the next is due DamageRelease later; one before that reads nothing.
+// Release reads the lead again on conn where its read is due at now, and reports whether it has
+// ended (DamageCleared). A read that finds it still broken, or fails, releases nothing, and the
+// next is due DamageRelease later; one before that reads nothing.
 func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time) (bool, error) {
 	if now.Before(h.next) {
 		return false, nil
@@ -1092,18 +1146,108 @@ func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time
 	return DamageCleared(ctx, conn, h.record)
 }
 
+// HoldDamaged holds the slot of an owner whose owner key is in the phase damaged, by its own stop
+// at a skipped sequence (stopAtDamage) or as its takeover found it (Contender.TakeOwnerKey), and
+// answers nil once the owner is active, at once for an owner whose key is. While it holds the slot
+// the owner's liveness keeps it (Run) and its arm, which waits for it, stores nothing. On the
+// owner's clock, once DamageRelease has passed since the hold began and each DamageRelease after,
+// it reads the damage again (DamageCleared), alerting where it still holds. Once a read finds it
+// ended, the owner, whose fences are installed, writes its owner key active, with no damage, by
+// compare-and-set on its revision (clearDamage), and its arm copies from the partition's
+// checkpoint. A write the revision refuses stops the owner (ErrActivationRefused); one that fails
+// otherwise, or that a fence refresh under way holds back, is made again each retry interval. It
+// answers the owner's stop, or ctx's error, where either ends first.
+func (o *Owner) HoldDamaged(ctx context.Context) error {
+	damaged := o.damaged.Load()
+	if damaged == nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(o.ctx, cancel)()
+	o.log.Warn("the owner holds its slot in the phase damaged: it stores nothing, and reads the damage again each DamageRelease until it has ended",
+		"partition", o.cfg.Partition, "term", o.term, "stream", damaged.Stream, "stream_id", damaged.StreamID, "seq", damaged.Seq)
+	next, ended := o.clock.Now().Add(DamageRelease), false
+	for {
+		if now := o.clock.Now(); !ended && !now.Before(next) {
+			next = now.Add(DamageRelease)
+			cleared, err := DamageCleared(ctx, o.h.client.Conn, damaged)
+			switch {
+			case err != nil:
+				o.log.Warn("the owner could not read again the damage its slot is held at; it reads it again once DamageRelease has passed",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+			case !cleared:
+				o.log.Error("the damage the slot's owner key records still holds, a candidate for the stream-damage entry; the owner holds the slot stopped at it and restores nothing",
+					"partition", o.cfg.Partition, "term", o.term, "stream", damaged.Stream, "stream_id", damaged.StreamID, "seq", damaged.Seq)
+			default:
+				ended = true
+			}
+		}
+		if ended {
+			cleared, err := o.clearDamage(ctx)
+			switch {
+			case cleared:
+				o.log.Info("the damage the slot's owner key recorded has ended; the owner wrote the key active and copies from its checkpoint",
+					"partition", o.cfg.Partition, "term", o.term, "stream", damaged.Stream, "seq", damaged.Seq)
+				return nil
+			case errors.Is(err, ErrSuperseded):
+				return o.stop(ErrActivationRefused, fmt.Errorf("clear the phase damaged from %s's owner key: %w", slotName(o.cfg.Partition), err))
+			case err != nil:
+				if stop := o.Err(); stop != nil {
+					return stop
+				}
+				o.log.Warn("the owner could not write its owner key active once the damage ended; it writes it again",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+			}
+		}
+		if err := o.clock.Sleep(ctx, retryEvery); err != nil {
+			if stop := o.Err(); stop != nil {
+				return stop
+			}
+			return err
+		}
+	}
+}
+
+// clearDamage writes the owner key active, with no damage, by compare-and-set on the owner's
+// revision, takes that record as the owner's, and reports whether it did. While a fence refresh
+// runs (cleanupMu) it writes nothing and reports false: the refresh writes back the record it took
+// as it began (refreshStores), and with it the phase damaged.
+func (o *Owner) clearDamage(ctx context.Context) (bool, error) {
+	if !o.cleanupMu.TryLock() {
+		return false, nil
+	}
+	defer o.cleanupMu.Unlock()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if stop := o.stopped.Load(); stop != nil {
+		return false, stop
+	}
+	record := o.record
+	record.Phase, record.Damaged = listenerwire.FanoutPhaseActive, nil
+	if err := o.writeRecordLocked(ctx, record); err != nil {
+		return false, err
+	}
+	o.record = record
+	o.damaged.Store(nil)
+	o.missed = 0
+	return true, nil
+}
+
 // gapState is what one STREAM.INFO of a stream answered about the sequences it no longer holds: its
-// first and last sequences and the sequences of its deleted list.
+// first and last sequences and the sequences of its deleted list, and its identity
+// (bus.StreamIDMetadataKey).
 type gapState struct {
 	first, last uint64
 	deleted     map[uint64]bool
+	identity    string
 }
 
-// readGap reads stream's first and last sequences and its deleted list at the stream's leader, in
-// one STREAM.INFO asking for the list (deleted_details), which only the stream's leader answers
-// (jsStreamInfoRequest, server/jetstream_api.go in nats-server v2.15.4). A deposed leader answers
-// from an older prefix: its first sequence is no later than its successor's, so a sequence below
-// it has left, and its list can lack a later delete, which missedAt weighs.
+// readGap reads stream's first and last sequences, its deleted list and its identity at the
+// stream's leader, in one STREAM.INFO asking for the list (deleted_details), which only the
+// stream's leader answers (jsStreamInfoRequest, server/jetstream_api.go in nats-server v2.15.4). A
+// deposed leader answers from an older prefix: its first sequence is no later than its successor's,
+// so a sequence below it has left, and its list can lack a later delete, which missedAt weighs.
 func readGap(ctx context.Context, js jetstream.JetStream, stream string) (*gapState, error) {
 	ctx, cancel := bounded(ctx, js)
 	defer cancel()
@@ -1112,7 +1256,10 @@ func readGap(ctx context.Context, js jetstream.JetStream, stream string) (*gapSt
 		return nil, fmt.Errorf("read %s's deleted list: %w", stream, bus.Reconnecting(err))
 	}
 	var info struct {
-		Error *jetstream.APIError `json:"error"`
+		Error  *jetstream.APIError `json:"error"`
+		Config *struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"config"`
 		State *struct {
 			FirstSeq uint64   `json:"first_seq"`
 			LastSeq  uint64   `json:"last_seq"`
@@ -1129,6 +1276,9 @@ func readGap(ctx context.Context, js jetstream.JetStream, stream string) (*gapSt
 		return nil, fmt.Errorf("%s's information holds no state", stream)
 	}
 	gap := &gapState{first: info.State.FirstSeq, last: info.State.LastSeq, deleted: map[uint64]bool{}}
+	if info.Config != nil {
+		gap.identity = info.Config.Metadata[bus.StreamIDMetadataKey]
+	}
 	for _, seq := range info.State.Deleted {
 		gap.deleted[seq] = true
 	}

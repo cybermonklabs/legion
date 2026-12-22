@@ -211,7 +211,8 @@ type Config struct {
 	// BeforePull, which only a test sets, runs before each pull of an owner's durable, which goes
 	// out once it answers nil: a test holds the owner's pulls back with it.
 	BeforePull func(ctx context.Context) error
-	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey.
+	// AfterOwnerKey, which only a test sets, is each owner's contender's store.Config.AfterOwnerKey,
+	// and the read-once arm's router's.
 	AfterOwnerKey func(ctx context.Context, partition uint32) error
 	// OnDecided, which only the benchmark's program and tests set, takes each source an owner's
 	// core decides, on the owner's goroutine, so it returns at once; nil takes none.
@@ -364,9 +365,12 @@ func (m *Maxima) Add(o Maxima) {
 	}
 }
 
-// Arm runs the replica's acquired partitions. A local damage hold prevents the replica from
-// acquiring the same partition until its damaged record reads whole, is deleted or leaves the
-// stream. The damage alert requests operator investigation; the arm starts no restore.
+// Arm runs the replica's acquired partitions. A partition whose owner stopped at a skipped
+// sequence stays stopped in its owner key, in the phase damaged: its owner holds it there while
+// this replica lives, and a replica that takes it after a loss of this one holds it too, until the
+// damage ends (Partition.Run, store.Owner.HoldDamaged). A local damage hold prevents the replica
+// from acquiring a partition whose owner stopped at a broken lead until a read of the lead finds it
+// ended. The damage alert requests operator investigation; the arm starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
@@ -375,7 +379,7 @@ type Arm struct {
 	mu sync.Mutex
 	// owned is each partition the arm runs now; acquiring is each partition whose acquisition is
 	// under way; ended counts what the partitions it ran before counted; damaged holds each
-	// partition whose owner stopped at a record it cannot load.
+	// partition whose owner stopped at a broken lead.
 	owned     map[uint32]*Partition
 	acquiring map[uint32]bool
 	ended     Counts
@@ -523,7 +527,7 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 		}
 		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
 		if damaged {
-			a.log.Warn("a partition's owner stopped at a record its stream cannot load; the replica contends for the partition again only once the damage ends",
+			a.log.Warn("a partition's owner stopped at a broken lead; the replica contends for the partition again only once a read of the lead finds it ended",
 				"partition", partition, "holder", a.cfg.Holder, "error", err)
 		} else {
 			a.log.Warn("a partition's owner stopped; the replica contends for the partition again",
@@ -540,8 +544,9 @@ func (a *Arm) startPartition(ctx context.Context, partition uint32) {
 	}()
 }
 
-// release reads again each damaged record whose read is due (store.DamageHold.Release), and lets
-// the arm contend again for each partition whose damage has ended.
+// release reads again the lead of each damaged partition whose read is due
+// (store.DamageHold.Release), and lets the arm contend again for each partition whose broken lead
+// has ended.
 func (a *Arm) release(ctx context.Context) {
 	a.mu.Lock()
 	if len(a.damaged) == 0 {
@@ -554,9 +559,9 @@ func (a *Arm) release(ctx context.Context) {
 		released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
 		switch {
 		case err != nil:
-			a.log.Warn("the read of a damaged partition's record failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
+			a.log.Warn("the read of a damaged partition's lead failed; the replica reads it again later", "partition", partition, "holder", a.cfg.Holder, "error", err)
 		case released:
-			a.log.Info("a damaged partition's record reads whole, is deleted or has left the stream; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
+			a.log.Info("a damaged partition's broken lead has ended; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder)
 			a.mu.Lock()
 			delete(a.damaged, partition)
 			a.mu.Unlock()
