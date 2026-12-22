@@ -256,10 +256,8 @@ func TestAMergeStandsAStoppedChildOnItsNextChangeInVerifying(t *testing.T) {
 // task stopped at no act, and its architect is told why. Its owning architect's done then moves
 // nothing: it is set back, and the child stays held.
 //
-// The fault it catches is a take of the merge the change follows as the change's own, which ends
-// the change and marks the reasons it carries merged while it merged nothing (its control:
-// takeStoppedMerge without its guard of a next change that merged no pull request of its own, under
-// which the change ends at #43).
+// The predecessor guard keeps the change open. Without it, taking #43 would mark the
+// change and its reasons merged, although the change has no merge of its own.
 func TestAMergeLeavesAStoppedChildHeldOnANextChangeThatMergedNothingOfItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := heldChild(t, stoppedBeforeItsFirstStep)
@@ -336,7 +334,35 @@ func TestAChildClosesOnItsOwnChecksWithoutALaterMerge(t *testing.T) {
 // one when the child closes on its checks, or leave a wait to open one later.
 func TestAStackedChildClosesWithOneProductionCheck(t *testing.T) {
 	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
+	for _, tc := range []struct {
+		name              string
+		parentMergesFirst bool
+	}{
+		{name: "parent merges before child closes", parentMergesFirst: true},
+		{name: "child closes before parent merges"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, closeChild, mergeParent := prepareStackedChildProductionCheck(t)
+			if tc.parentMergesFirst {
+				mergeParent()
+			}
+			closeChild()
+			assertWaitOf(t, rig.pool, waitChild, "", time.Time{})
+			if !tc.parentMergesFirst {
+				mergeParent()
+			}
+			checks := childProductionChecks(t, rig)
+			if len(checks) != 1 || checks[0].Number != waitChildNumber || checks[0].MergeSHA != waitChildMerge || checks[0].Outcome != record.CheckRecorded {
+				t.Fatalf("after both events, production checks = %+v, want only the child's recorded pass", checks)
+			}
+		})
+	}
+}
+
+func prepareStackedChildProductionCheck(t *testing.T) (rig *waitRig, closeChild, mergeParent func()) {
+	t.Helper()
+	rig = newWaitRig(t, claim.RoleTester)
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	base := claim.IssueBranch(waitRoot)
@@ -353,21 +379,28 @@ func TestAStackedChildClosesWithOneProductionCheck(t *testing.T) {
 	rig.stands(waitChild, phase.Verifying, "testing")
 	rig.ranOut(waitChild, "close_read")
 	mustTake(t, "the child's production check passes", rig.report(waitChild, 1, "pass", "the build contains the child's merge", nil))
-	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, Base: "main",
-		HeadSHA: headOne, MergeSHA: waitRootMerge, MergedAt: waitMergedAt.Add(time.Minute)})
-	rig.read(waitChild, answerOf(waitChild, nil, passed))
-	closedOnChecks(t, rig, waitChild)
-	assertWaitOf(t, rig.pool, waitChild, "", time.Time{})
+	mergeParent = func() {
+		t.Helper()
+		rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitRootNumber, Base: "main",
+			HeadSHA: headOne, MergeSHA: waitRootMerge, MergedAt: waitMergedAt.Add(time.Minute)})
+	}
+	closeChild = func() {
+		t.Helper()
+		rig.read(waitChild, answerOf(waitChild, nil, passed))
+		closedOnChecks(t, rig, waitChild)
+	}
+	return rig, closeChild, mergeParent
+}
+
+func childProductionChecks(t *testing.T, rig *waitRig) []record.ProductionCheck {
+	t.Helper()
+	var checks []record.ProductionCheck
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		checks, err := record.NewStore().ProductionChecksOfIssue(t.Context(), tx, waitChild)
-		if err != nil {
-			return err
-		}
-		if len(checks) != 1 || checks[0].Number != waitChildNumber || checks[0].MergeSHA != waitChildMerge || checks[0].Outcome != record.CheckRecorded {
-			t.Fatalf("after the child's close, production checks = %+v, want only the recorded pass on its own merge", checks)
-		}
-		return nil
+		var err error
+		checks, err = record.NewStore().ProductionChecksOfIssue(t.Context(), tx, waitChild)
+		return err
 	})
+	return checks
 }
 
 // Removing an unstarted task from the plan lets the stopped child take its recorded merge

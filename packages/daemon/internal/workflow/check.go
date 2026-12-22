@@ -219,6 +219,17 @@ func (e *Engine) checkStands(issue record.Issue, check record.ProductionCheck, m
 	return e.checkOfMerge(check, issue.Generation, merge)
 }
 
+// hasStandingCheck uses the close's merge identity rule. Claim retention may also recognize a
+// check whose generation the old record did not name; deduplication requires this generation.
+func (e *Engine) hasStandingCheck(issue record.Issue, checks []record.ProductionCheck, merge record.Merge, allowLegacy bool) bool {
+	for _, check := range checks {
+		if (allowLegacy || record.CheckGeneration(check) == issue.Generation) && e.checkStands(issue, check, merge) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkOfMerge says whether check is the check of merge (checksMerge) of run generation, or of no
 // run: record.CheckGeneration 0, a check an older binary opened that no boot gave a generation. It
 // is checkStands's rule where no close waits on the production term; in verifying the term's own

@@ -331,7 +331,7 @@ func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	if pr == nil || pr.Issue != issue.Key || pr.State != record.PullRequestMerged {
+	if !pullRequestRecordedMerged(pr) || pr.Issue != issue.Key {
 		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue", task, issue.Key, merge.Repo, merge.Number)
 	}
 	_, err = e.takeMerge(ctx, tx, s, pr, nil)
@@ -455,10 +455,11 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if !taskFinished && s.walk.State == record.TaskDone && stoppedChild(written) {
+	if !taskFinished && s.walk.State == record.TaskDone {
 		// An attestation can finish a task without another StartReady effect.
-		_, err := e.takeRecordedMerge(ctx, tx, written, nil)
-		return err
+		if outcome, err := e.retryStoppedChildMerge(ctx, tx, written); err != nil || outcome.moved {
+			return err
+		}
 	}
 	if heldAsWritten(written) {
 		return e.holdBegan(ctx, tx, issue.Key, stood.Phase)

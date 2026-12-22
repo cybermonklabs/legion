@@ -584,7 +584,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key)
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+		if err != nil || !pullRequestRecordedMerged(pr) {
 			if err != nil {
 				return err
 			}

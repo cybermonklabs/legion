@@ -1983,7 +1983,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // or when the issue still names a held merged row as its snapshot (heldSnapshotMerge).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || row == nil || row.State != record.PullRequestMerged {
+	if err != nil || !pullRequestRecordedMerged(row) {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)

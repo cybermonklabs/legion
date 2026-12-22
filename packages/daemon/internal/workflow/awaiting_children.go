@@ -1165,7 +1165,7 @@ func (e *Engine) mergedChildren(ctx context.Context, tx pgx.Tx, parent string, c
 	}
 	var named []string
 	for _, key := range children {
-		if pr, ok := prs[key]; ok && pr.State == record.PullRequestMerged {
+		if pr, ok := prs[key]; ok && pullRequestRecordedMerged(&pr) {
 			named = append(named, fmt.Sprintf("%s (pull request %s)", key, prName(pr.Repo, pr.Number)))
 		}
 	}

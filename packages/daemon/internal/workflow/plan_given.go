@@ -744,9 +744,9 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 				return err
 			}
 		}
-		if stoppedChild(issue) && len(ended) > 0 {
-			// Recheck the merge before a changed task can restart on work that already merged.
-			outcome, err := e.takeRecordedMerge(ctx, tx, issue, nil)
+		if len(ended) > 0 {
+			// Try the merge before restarting tasks whose stops this version ends.
+			outcome, err := e.retryStoppedChildMerge(ctx, tx, issue)
 			if err != nil || outcome.moved {
 				return err
 			}

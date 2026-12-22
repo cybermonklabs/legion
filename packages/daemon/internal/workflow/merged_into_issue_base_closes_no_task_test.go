@@ -97,10 +97,8 @@ func carrierOf50() record.PullRequest {
 		Failing: []string{}}
 }
 
-// A merge of the own pull request of the task that merges into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) is no merge of the issue: it takes no merge and moves no
-// phase (merged), so the work of the other tasks has not merged in it, and it queues the close of
-// none of their open pull requests (closeOtherTaskPullRequests). LEGION-208's task a, which merges,
+// The task's own merge into another issue's branch does not yet carry the other tasks' work.
+// It queues no close of their open pull requests. LEGION-208's task a, which merges,
 // holds #42; b's #45 and c's #46 are open. #42 merges into another issue's branch, and the outbox
 // holds no close: the branch of LEGION-300 with its open #50, the same branch while LEGION-300 has
 // opened no pull request yet, as a root or as LEGION-208's parent, the join branches Legion makes

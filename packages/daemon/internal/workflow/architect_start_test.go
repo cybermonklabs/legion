@@ -23,14 +23,9 @@ const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier gener
 	"holding an admission slot. Re-admission cleared the old generation and its design gate with it. " +
 	"Take it up in this turn, as your role says: claim it in Dispatch, then"
 
-// The closing sentence of each shape: what starts the tree's next work, and whether more is coming
-// to the architect, as each holds of the root its shape is written for. A carried root's depends on
-// the phase it stands in, so it has one for a phase a worker works, one for accepting, which is the
-// architect's own, one for held, which no worker works, one for merging once its pull request
-// has merged, which the merge itself ended, and one for merging once its pull request has merged
-// into another issue's branch, which ended the merger's work and is no merge of the root. The
-// closing of a root whose design gate is open is not here: it is held to its place and its form
-// alone (openGateClosing), not to its words.
+// The architect prompt ends differently depending on who can start the next work. A carried
+// root whose pull request already merged needs no merger, regardless of the target branch.
+// The open design gate test checks the closing's position and form separately.
 const (
 	freshClosing         = " Nothing else starts this tree, and no message is coming."
 	carriedClosing       = " The daemon starts that phase's own worker itself."

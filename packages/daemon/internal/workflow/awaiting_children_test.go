@@ -929,9 +929,8 @@ func TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChil
 	})
 }
 
-// The children a return names as merged during the wait are those whose own merge takes
-// (mergedChildren, ownMergeTakes). A child whose pull request merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase) has merged too, since that merge is its own, so the held
+// The parent return names each child whose own pull request merged (mergedChildren).
+// This includes a child whose pull request merged into another issue's branch, so the held
 // implementing of a parent whose two children merged, one into main and one into its sibling's
 // branch, comes back on a task that names both, each with its pull request, in the order the wait
 // recorded them, as the control does where both merged into main. A child whose pull request did

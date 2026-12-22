@@ -946,7 +946,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 }
 
 // A child whose own pull request merged into its parent's branch before merging cannot be moved
-// back: that merge is its merge (ownMergeTakes), and "the merged work does not return" (R22). The
+// back: its own pull request is recorded as merged, so the merged work cannot return (R22). The
 // reviewer's move of ACME-1 from reviewing back to implementing after #43 merged into legion/ACME-0
 // is refused BACKWARD_REFUSED, and ACME-1 stays in reviewing.
 //

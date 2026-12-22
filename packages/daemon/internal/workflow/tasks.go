@@ -97,11 +97,8 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
-	if stoppedChild(issue) {
-		outcome, err := e.takeRecordedMerge(ctx, tx, issue, nil)
-		if err != nil || outcome.moved {
-			return err
-		}
+	if outcome, err := e.retryStoppedChildMerge(ctx, tx, issue); err != nil || outcome.moved {
+		return err
 	}
 	var ready []string
 	for _, row := range stored.Tasks {

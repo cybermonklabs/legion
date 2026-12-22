@@ -436,8 +436,7 @@ func (r *rigDaemon) wantStackedMergeNotice() {
 
 // wantStackedMerge fails unless the store records the issue's pull request merged at commit into
 // the world's base with the merge's decision that this base is another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), and the issue's merge snapshot names that merge: a
-// child's merge into another issue's branch is its own merge (workflow's ownMergeTakes).
+// (record.PullRequest.MergedIntoIssueBase), and the issue's snapshot names that merge.
 func (r *rigDaemon) wantStackedMerge(commit string) {
 	r.t.Helper()
 	pr := recordedPull(r.t, r.st.Pool(), r.key)

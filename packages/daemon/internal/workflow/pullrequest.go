@@ -1035,41 +1035,21 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err := e.tellBaseMerged(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	if pr.MergedIntoIssueBase {
-		// Keep the other-task close path. Only a merge that is not the task's own needs the branch notice.
-		var path stackedCheckPath
-		if !pr.Linked {
-			path, err = e.stackedMergePath(ctx, tx, pr)
-			if err != nil {
-				return intake.Result{}, err
-			}
+	if !own {
+		if err := e.finishOtherMerge(ctx, tx, s, pr, move); err != nil {
+			return intake.Result{}, err
 		}
-		if !own {
-			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
-				Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
-				return intake.Result{}, err
-			}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+	}
+	if pr.MergedIntoIssueBase {
+		// Other tasks' pull requests still close when a later merge carries their work.
+		path, err := e.stackedMergePath(ctx, tx, pr)
+		if err != nil {
+			return intake.Result{}, err
 		}
 		if err := e.closeOtherTasksOnceCarried(ctx, tx, *issue, pr.Branch, path); err != nil {
 			return intake.Result{}, err
 		}
-		if !own {
-			if err := e.raiseMergedPullRequest(ctx, tx, s, *pr, move); err != nil {
-				return intake.Result{}, err
-			}
-			if pr.Linked {
-				if _, err := e.judgeMergeWait(ctx, tx, issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base)); err != nil {
-					return intake.Result{}, err
-				}
-			}
-			return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
-		}
-	}
-	if !own {
-		if err := e.mergedNotOwn(ctx, tx, s, pr, move); err != nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
 	// The task's own pull request merged while its issue is held for its plan's tasks that no task
 	// needs, the task at its merge (record.SinksHold): the merge is that task's alone, and the issue
@@ -1147,6 +1127,41 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// finishOtherMerge records the effects of a merge that is not the task's own.
+func (e *Engine) finishOtherMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move headMove) error {
+	if !pr.MergedIntoIssueBase {
+		return e.mergedNotOwn(ctx, tx, s, pr, move)
+	}
+	var path stackedCheckPath
+	if !pr.Linked {
+		var err error
+		path, err = e.stackedMergePath(ctx, tx, pr)
+		if err != nil {
+			return err
+		}
+	}
+	if err := e.notice(ctx, tx, s.issue.Key, record.Notice{Kind: record.PRMergedIntoBaseNotice, Role: claim.RoleArchitect,
+		Reason: otherIssueBaseReason(s.issue, pr, path, e.checkRole() != "")}); err != nil {
+		return err
+	}
+	if err := e.closeOtherTasksOnceCarried(ctx, tx, s.issue, pr.Branch, path); err != nil {
+		return err
+	}
+	if err := e.raiseMergedPullRequest(ctx, tx, s, *pr, move); err != nil {
+		return err
+	}
+	if pr.Linked {
+		_, err := e.judgeMergeWait(ctx, tx, s.issue.Key, pr, fmt.Sprintf("its linked pull request %s merged into %s", prName(pr.Repo, pr.Number), pr.Base))
+		return err
+	}
+	return nil
+}
+
+// pullRequestRecordedMerged checks the row's recorded merge state without testing its base.
+func pullRequestRecordedMerged(pr *record.PullRequest) bool {
+	return pr != nil && pr.State == record.PullRequestMerged
 }
 
 // raiseMergedPullRequest hands the core one observation at GitHub's merge time, once the merged
@@ -1721,7 +1736,7 @@ func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.
 		return mergeTakeOutcome{}, nil
 	}
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
+	if err != nil || !pullRequestRecordedMerged(pr) {
 		return mergeTakeOutcome{}, err
 	}
 	s, err := e.mergingScope(ctx, tx, issue)
@@ -1729,6 +1744,14 @@ func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.
 		return mergeTakeOutcome{}, err
 	}
 	return e.takeObservedMerge(ctx, tx, s, pr, applied)
+}
+
+// retryStoppedChildMerge reconsiders the merge when a sibling task stops holding the take.
+func (e *Engine) retryStoppedChildMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (mergeTakeOutcome, error) {
+	if !stoppedChild(issue) {
+		return mergeTakeOutcome{}, nil
+	}
+	return e.takeRecordedMerge(ctx, tx, issue, nil)
 }
 
 // takeProvedMerge uses the scope and pull request already selected by the caller. An event
@@ -1797,12 +1820,9 @@ func (e *Engine) takeStoppedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 	return outcome, nil
 }
 
-// takeMerge takes the merge pr of s, whose task stands at its merge, as closeMerged says: the holds
-// of its set, the wait for this process's boot, the merge the close reads, and the move into
-// verifying, which closes nothing itself, in a lingering tree too: the judge alone closes the issue
-// there (judgeCloseNoting). It first completes an incomplete merge snapshot from pr
-// (completeSnapshotFromRow), so every reading of the close at this merge reads the merge the close
-// will read.
+// takeMerge enters verifying after the issue's links and the boot allow the selected merge.
+// It fills an incomplete merge snapshot only from its matching pull request. A different
+// pull request's observation cannot prompt that fill until it releases the hold.
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) (mergeTakeOutcome, error) {
 	// Only the task in hand leaves its hold here: the task stands at its merge, which a hold from
 	// merging keeps and takeStoppedMerge sets on the walk, and the move below writes the move to
@@ -1840,8 +1860,8 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	}
 	merge := pr
 	if !stopped {
-		// A linked merge can release this task's wait. Until it does, it cannot fill
-		// an incomplete snapshot from a different pull request.
+		// The hold is gone. A linked merge may have prompted the retry, but pr
+		// is still the selected row used to fill the incomplete snapshot.
 		if !fillBeforeHolds {
 			if err := e.completeSnapshotFromRow(ctx, tx, &s.issue, pr); err != nil {
 				return mergeTakeOutcome{}, err
