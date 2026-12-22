@@ -109,17 +109,19 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // document - is no candidate, left out of the read before the matches are counted
 // (queryArgs.andReads), so a prefix such items alone carry matches nothing and one they share
 // with an item the caller reads names that item, and neither their ids nor their first lines are
-// answered. An item of no project - a direct message, a file of an agent's conversation - is
-// read whatever Projects holds, but where Conversations is set. The zero value sees no project, so
-// a Viewer that sets none reads no item of one, and a read of every project names that explicitly:
-// model.ServerViewer (All), which the index-time resolver reads with (Reader.resolveItem), since it
-// resolves a stored text's short ids for its writer.
+// answered. An ask is held to the rule its read by its whole id holds it to (access.ItemOwnerClause,
+// queryArgs.andItemReads), so an ask on a file of an agent's conversation is a candidate only to a
+// viewer that may read that conversation. Any other item of no project - a direct message, a
+// comment on such a file - is read whatever Projects holds, but where Conversations is set. The
+// zero value sees no project, so a Viewer that sets none reads no item of one, and a read of every
+// project names that explicitly: model.ServerViewer (All), which the index-time resolver reads with
+// (Reader.resolveItem), since it resolves a stored text's short ids for its writer.
 //
-// Conversations holds an ask, a comment or a message of no project to access's own rule of its
-// row (access.ItemOwnerClause, access.MessageClause) over Projects, so such an item is a candidate
-// only where the rule of its conversation admits the caller. A route whose handler answers such an
-// item its caller may not read as an id no item holds sets it, so a short id names no hidden item
-// there. ResolvePrefix and ResolvePrefixes both read it (queryArgs.andItemReads).
+// Conversations holds a comment or a message of no project to access's own rule of its row
+// (access.ItemOwnerClause, access.MessageClause) over Projects, so such an item is a candidate only
+// where the rule of its conversation admits the caller. A route whose handler answers such an item
+// its caller may not read as an id no item holds sets it, so a short id names no hidden item there.
+// ResolvePrefix and ResolvePrefixes both read it (queryArgs.andItemReads).
 type Viewer struct {
 	Human         bool
 	Session       string
@@ -267,9 +269,11 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one reads leaves out (Viewer.Projects, itemProject), nor, where conversations is
-// set, one of no project whose conversation's rule does not admit reads (Viewer.Conversations).
-// Its errors name the table it reads, which kind chooses and does not spell (ResolvePrefix).
+// of them, nor is one reads leaves out: an ask by the rule its read by its whole id holds it to,
+// a comment by its project (Viewer.Projects, itemProject), and, where conversations is set, a
+// comment of no project whose conversation's rule does not admit reads (Viewer.Conversations;
+// queryArgs.andItemReads). Its errors name the table it reads, which kind chooses and does not
+// spell (ResolvePrefix).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, conversations bool, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
@@ -619,38 +623,45 @@ func (a *queryArgs) andReads(reads model.Viewer, project string) string {
 	if reads.All {
 		return ""
 	}
+	return ` and (coalesce(` + project + `, '') = '' or ` + access.ProjectClause(project, a.readsParam(reads)) + `)`
+}
+
+// readsParam is the placeholder reads is bound at, bound once among the query's arguments
+// (access.VisibilityArgument) the first time a predicate asks for it.
+func (a *queryArgs) readsParam(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and (coalesce(` + project + `, '') = '' or ` + access.ProjectClause(project, a.reads) + `)`
+	return a.reads
 }
 
 // andItemReads is ` and ` the predicate that passes an ask or a comment (item) or a message (m) of
-// kind where reads reads it: andReads over its project (itemProject, messageProject), and, where
-// conversations is set (Viewer.Conversations), access's own rule of the row, which passes one of a
-// project as ProjectClause does and one of no project where the rule of its conversation admits
-// reads: access.MessageClause for a message, and access.ItemOwnerClause over the issue and the
-// document that own an ask or a comment, an ask's block's document among them. It is "" for a
-// viewer that reads every project (All), as andReads is.
+// kind where reads reads it. An ask is held to access's own rule of its row (access.ItemOwnerClause
+// over the issue and the document that own it, its block's document among them) whatever
+// conversations holds: it is the rule the request's read of the ask by its whole id holds it to
+// (the api package's hidden-target check), so a short id finds no ask its whole id answers as one
+// that does not exist. A comment and a message are held to andReads over their project
+// (itemProject, messageProject), and, where conversations is set (Viewer.Conversations), to
+// access's own rule of the row, which passes one of a project as ProjectClause does and one of no
+// project where the rule of its conversation admits reads: access.ItemOwnerClause for a comment and
+// access.MessageClause for a message. It is "" for a viewer that reads every project (All), as
+// andReads is, and binds no argument for it.
 func (a *queryArgs) andItemReads(reads model.Viewer, conversations bool, kind string) string {
 	switch {
-	case !conversations && kind == "message":
+	case kind == "message" && !conversations:
 		return a.andReads(reads, messageProject)
-	case !conversations:
+	case kind != "ask" && !conversations:
 		return a.andReads(reads, itemProject)
 	case reads.All:
 		return ""
 	}
-	if a.reads == "" {
-		a.reads = a.param(access.VisibilityArgument(reads))
-	}
 	switch kind {
 	case "message":
-		return ` and ` + access.MessageClause("m", a.reads)
+		return ` and ` + access.MessageClause("m", a.readsParam(reads))
 	case "ask":
-		return ` and ` + access.ItemOwnerClause("item.issue_key", "coalesce(item.artifact_id, item.block_artifact_id)", a.reads)
+		return ` and ` + access.ItemOwnerClause("item.issue_key", "coalesce(item.artifact_id, item.block_artifact_id)", a.readsParam(reads))
 	}
-	return ` and ` + access.ItemOwnerClause("item.issue_key", "item.artifact_id", a.reads)
+	return ` and ` + access.ItemOwnerClause("item.issue_key", "item.artifact_id", a.readsParam(reads))
 }
 
 // uuidRange is the range of uuids prefix names: the prefix, lowercased, with its remaining hex

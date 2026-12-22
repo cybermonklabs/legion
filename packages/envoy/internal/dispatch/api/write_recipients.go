@@ -14,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 const recipientPreference = `return=representation; include="dispatch-recipients"`
@@ -328,9 +330,16 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
+var inboxRecipientPersonQuery = `select ` + askedOfPersonExpression + ` from asks a` + askedOfPersonJoins + `
+	where a.id = $1 and ` + inboxOpenAsk
+
+var inboxRecipientVisibleQuery = `select exists (select 1 from asks a` + askedOfPersonJoins + `
+	where a.id = $2 and ` + inboxListedAsks("$3") + ` and ` + askedOfPersonExpression + ` = $4)`
+
 // recordedWriteRecipients is each recipient event's write recorded: its comment's or message's
 // delivery attempts, the people its thread's Inbox holds (humanWriteRecipients), and the person an
-// ask is asked of. On an error it answers what it read before it, with the error.
+// ask is asked of, where that person may see the ask. On an error it answers what it read before
+// it, with the error.
 func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event) ([]model.WriteRecipient, error) {
 	var items []model.WriteRecipient
 	payload, _ := event.Payload.(map[string]any)
@@ -422,15 +431,28 @@ func (s *server) recordedWriteRecipients(ctx context.Context, event model.Event)
 	if askID == "" {
 		return items, nil
 	}
+	pool := s.deps.Store.Pool
 	var person *string
-	err = s.deps.Store.Pool.QueryRow(ctx, `select `+askedOfPersonExpression+` `+askReadFrom+` where a.id = $1 and `+strings.ReplaceAll(inboxListedAsks, "$1", "$2"), askID, "").Scan(&person)
+	err = pool.QueryRow(ctx, inboxRecipientPersonQuery, askID).Scan(&person)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return items, nil
 	}
 	if err != nil {
 		return items, err
 	}
-	if person != nil {
+	if person == nil {
+		return items, nil
+	}
+	viewer, err := access.RecordedViewer(ctx, pool, model.Actor{Kind: "user", ID: *person})
+	if err != nil {
+		return items, err
+	}
+	var visible bool
+	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
+		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		return items, err
+	}
+	if visible {
 		items = append(items, model.WriteRecipient{Kind: "person", ID: *person, State: "inbox"})
 	}
 	return items, nil
@@ -629,10 +651,14 @@ func (s *server) humanWriteRecipients(ctx context.Context, event model.Event, pa
 		// The Inbox retains a thread until dismissal. Its latest reply can change before this
 		// snapshot, so matching only this event's timestamp would lose a receiving person.
 		rows, err := s.deps.Store.Pool.Query(ctx, prefix+`
-			select login from user_threads
-			where thread_id = `+threadID+` and replied_at is not null
-			  and login <> $2 and dismissed_at is null
-			order by login
+			select u.login
+			from user_threads u
+			join projects project on project.key = u.project_key
+			left join people person on person.email = u.login
+			where u.thread_id = `+threadID+` and u.replied_at is not null
+			  and u.login <> $2 and u.dismissed_at is null
+			  and `+accessrule.PersonSeesProjectSQL("u.login", "person.member_kind", "project")+`
+			order by u.login
 		`, thread, writer)
 		if err != nil {
 			return items, err

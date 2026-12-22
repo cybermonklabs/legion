@@ -243,7 +243,8 @@ func matrixWantOf(each capabilityMatrixCase, class credentialClass) matrixWant {
 		switch {
 		case want.gap != "":
 			return want
-		case matrixRowsHiddenAtTheGate[each.tool], each.tool == "dispatch_result" && each.targets["issue"] == "":
+		case matrixRowsHiddenAtTheGate[each.tool], matrixTargetHiddenAtTheGate(each),
+			each.tool == "dispatch_result" && each.targets["issue"] == "":
 			// The project gate holds the write before the body, the session and the authority
 			// layers it wraps.
 			return wantDenied("PROJECT_SCOPE")
@@ -282,6 +283,21 @@ func matrixBodyBeforeTheTarget(code string) *matrixWant {
 var matrixRowsHiddenAtTheGate = map[string]bool{
 	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
 	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
+}
+
+// matrixTargetHiddenAtTheGate is whether each's route names an ask by its id or creates a comment
+// on an issue, which the hidden-target layer marks where the caller does not see that ask or issue
+// (seenTargetRule); a comment on a document is no such write. The project gate then refuses a
+// credential that names a project as for an id no row holds (hidesPathTarget), and the
+// project-scoped-restricted class's person sees no ask or issue of its project.
+func matrixTargetHiddenAtTheGate(each capabilityMatrixCase) bool {
+	switch each.tool {
+	case "dispatch_edit_ask", "dispatch_resolve_ask", "dispatch_follow", "dispatch_unfollow":
+		return true
+	case "dispatch_comment", "dispatch_suggest":
+		return each.targets["issue"] != ""
+	}
+	return false
 }
 
 // matrixUnseenTarget is the project-scoped-unseen class's want of a private target on a route
@@ -539,6 +555,14 @@ func (rig capabilityMatrixRig) run(t *testing.T, each capabilityMatrixCase) {
 		t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", what, step, want, call.status, call.body)
 		return
 	}
+	requireStepAsCall(t, what, step, call, want)
+}
+
+// requireStepAsCall holds step's verdict to its call's answer: allowed with a 2xx, denied with the
+// call's refusal, code and message, and at-call TARGET_NOT_READABLE with the call's not-found. want
+// is the matrix's want of the step; its zero value asks nothing more of an at-call step.
+func requireStepAsCall(t *testing.T, what string, step capabilityStepForTest, call callResult, want matrixWant) {
+	t.Helper()
 	switch step.Verdict {
 	case "allowed":
 		if call.status < http.StatusOK || call.status >= http.StatusMultipleChoices {

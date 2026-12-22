@@ -1321,6 +1321,7 @@ var walkStops = map[string]WalkStop{
 		"can be planned for POST /api/v2/projects/{key}/legion-outages, which no going tool writes and no CLI binding names, and POST /api/v2/issues hands " +
 		"createIssueFrom no outage"},
 	"api.server.missingDocumentAnswer":   {Kind: Holds, Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
+	"api.missingAskAnswer":               {Kind: Holds, Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
 	"api.seenBy":                         {Kind: Holds, Reason: "a viewer filter: its access predicate (access.CredentialCovers) leaves out of an answer's body what the caller may not read, and answers no not-found"},
 	"docs.LoggedError":                   {Kind: Holds, Reason: "it renders an error for the operator's log line, and refuses nothing"},
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged"},

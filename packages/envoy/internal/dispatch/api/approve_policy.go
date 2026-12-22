@@ -426,9 +426,13 @@ func (s *server) approveOnlyAskAnswerRefusal(ctx context.Context, q queryer, cal
 
 // askKind reads the kind of the ask id names on q, and pgx.ErrNoRows where no ask has that id: the
 // kind alone, so a check that needs no more loads neither the ask's answer nor its content. An id
-// that is no uuid names no ask and is not read.
+// that is no uuid names no ask and is not read, and an ask its request's caller does not read
+// (hidesID) answers as one no ask has.
 func askKind(ctx context.Context, q queryer, id string) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
+		return "", pgx.ErrNoRows
+	}
+	if hidesID(ctx, id) {
 		return "", pgx.ErrNoRows
 	}
 	var kind string
