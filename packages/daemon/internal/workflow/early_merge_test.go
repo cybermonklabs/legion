@@ -353,8 +353,7 @@ func TestAClocklessCloseOfAClosedPullRequestTellsTheArchitectNothing(t *testing.
 
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
 // the merge is taken at once, no merger is started for it, and the issue waits in verifying for
-// the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
-// (close_wait_test.go).
+// the checks of its goal. Its tree does not linger. The only start at the take is its production look.
 func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -376,11 +375,13 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testi
 		t.Fatalf("the root lingers = %t, %v; want no linger while it waits", lingering, err)
 	}
 	assertOutboxCount(t, pool, "linger_close", 0)
-	if started := superviseRequests(t, pool, "start"); len(started) != 0 {
-		t.Fatalf("the move started %v, want nobody: no merger, and no role works verifying", started)
+	if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/tester"] != 1 {
+		t.Fatalf("the move started %v, want only the production tester and no merger", started)
 	}
-	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
-		t.Fatalf("the production check = %+v, want none at the merge", check)
+	check := checkOfEachMerge(t, pool, "LEGION-208", "taking the already merged pull request",
+		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge"})[0]
+	if !check.LookOpen || check.Looks != 1 {
+		t.Fatalf("the production check at the take = %+v, want its first look open", check)
 	}
 	if got := messageBodies(t, pool); len(got) != 0 {
 		t.Fatalf("Dispatch messages = %q, want none: the daemon posts no packet", got)

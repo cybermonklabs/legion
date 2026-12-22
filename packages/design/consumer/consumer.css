@@ -2,6 +2,7 @@
 @import "@legion/design/theme.css";
 
 @source "./";
+@source "../src/ui";
 
 :root {
   color-scheme: light dark;

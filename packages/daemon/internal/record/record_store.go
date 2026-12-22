@@ -462,11 +462,6 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-	// state and repository, and keeps each one's clock as a clear does (clearPullRequests); a branch
-	// the record holds no row on deletes nothing. It removes the pull requests of a task a later
-	// version of the plan removed.
-	DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
@@ -1220,6 +1215,11 @@ type Store interface {
 	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
 	// no such version: what register_plan answers once the fact of a give of it is taken.
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// TasksAdded is, for each task id a version of the plan of issue at generation added, the
+	// highest such version (Postgres.TasksAdded).
+	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
+	// EarlierPlanTasks holds the task rows needed to attribute work before generation.
+	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
@@ -1300,10 +1300,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1483,6 +1479,8 @@ type Store interface {
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
 	// carries nothing, and its own first draw answers for it.
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// MarkOwnerPlanSelected records a first-step owner-plan choice for a default draw.
+	MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -1668,6 +1666,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+	// whose observation is id, whatever its lease or its next_at: that read has not finished.
+	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

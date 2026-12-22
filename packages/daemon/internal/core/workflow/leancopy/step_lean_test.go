@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,7 +69,11 @@ func (d *disagreement) String() string {
 
 // compareWithLean applies events from start to Go and to lean, and answers the first event at which
 // they differ, or nil: the encodings of the next state and the effects. answered, where not nil, is
-// given each event both agree on with Go's answer.
+// given each event both agree on with Go's answer. The agreement claim covers starts whose task IDs
+// are distinct, as the loader's are: plan intake refuses two tasks with one ID
+// (packages/daemon/internal/plan/plan_test.go:398-411, "two tasks, one id"), and plan_tasks is keyed
+// by (issue, generation, task) (packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95).
+// TestSettleDuplicateIDOutsideLeanAgreement shows that a start outside the claim can differ.
 func compareWithLean(lean leanlink.Module, core goCore, start workflow.State, events []workflow.Event,
 	answered func(before workflow.State, e workflow.Event, after workflow.State, effects []workflow.Effect)) (*disagreement, error) {
 	h, err := lean.Load(leancopy.EncodeState(start))
@@ -347,7 +352,30 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 			g.s, _ = workflow.Step(g.s, extra)
 		}
 	}
+	distinctTaskIDs("steps", start)
 	return start, events
+}
+
+// distinctTaskIDs stops a seeded run whose start names one task ID twice, outside the copy's
+// agreement claim (compareWithLean).
+func distinctTaskIDs(family string, s workflow.State) {
+	seen := make(map[string]bool, len(s.Tasks))
+	for _, t := range s.Tasks {
+		if seen[t.ID] {
+			panic(fmt.Sprintf("the seeded %s start names task %q twice", family, t.ID))
+		}
+		seen[t.ID] = true
+	}
+}
+
+func TestDistinctTaskIDsRejectsDuplicate(t *testing.T) {
+	distinctTaskIDs("control", workflow.State{Tasks: []workflow.Task{{ID: "a"}, {ID: "b"}}})
+	defer func() {
+		if got := recover(); got != `the seeded duplicate start names task "a" twice` {
+			t.Fatalf("duplicate start panic = %v, want the duplicate task ID", got)
+		}
+	}()
+	distinctTaskIDs("duplicate", workflow.State{Tasks: []workflow.Task{{ID: "a"}, {ID: "a"}}})
 }
 
 // refusedStartDraws owes, now and then, a running task that waits for nothing its start at its place
@@ -405,7 +433,11 @@ func seedRuns(seed uint64) []seedRun {
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	for _, run := range runs[1:] {
+		distinctTaskIDs(run.family, run.start)
+	}
+	return runs
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
@@ -1002,7 +1034,8 @@ func withRunningAgents(s workflow.State) workflow.State {
 // pullDraws gives each task of s its own pull request and on-main facts as the loader reads them, drawn
 // on r, a stream of its own, so the seed's other draws stay as they were. Two tasks in three get a pull
 // request open, merged (into another issue's branch one time in three) or closed, at the head they
-// joined most of the time; each task with a pull request names one of two repositories and numbers;
+// joined most of the time; each task with a pull request names one of two repositories and numbers; a
+// pull request off the joined head holds Dispatch's answer of the pair half the time (Task.Forward);
 // and one task in four has its passed head on main by another route (PassedHeadOnMain).
 func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 	s.Tasks = slices.Clone(s.Tasks)
@@ -1018,6 +1051,12 @@ func pullDraws(s workflow.State, r *rand.Rand) workflow.State {
 		}
 		if t.PullState != "" {
 			t.PullRepo, t.PullNumber = []string{genRepo, "o/r"}[r.IntN(2)], []int64{7, 42}[r.IntN(2)]
+		}
+		// Where the pull request stands off the joined head, Dispatch's answer of the pair is read from
+		// the draws already made, so no seed's other draws move: carried by merges of main, moved by a
+		// commit that is no merge of main, or not yet answered.
+		if t.PullState != "" && t.JoinedHead != "" && t.PullHead != t.JoinedHead && t.PullNumber == 42 {
+			t.Forward = workflow.Forward{From: t.JoinedHead, To: t.PullHead, Carries: t.PullRepo == genRepo}
 		}
 		t.PassedHeadOnMain = r.IntN(4) == 0
 	}
@@ -2453,7 +2492,7 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect carry_defects", "effect post",
+	"effect carry_defects", "effect post", "effect read_forward",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children", "notice worker-restarts-stopped",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
@@ -3072,14 +3111,23 @@ func genHolds(d workflow.ReviewDecision, hold string) int {
 
 type stepSeedPlan struct {
 	base     uint64
+	count    int
 	duration time.Duration
 	fixed    bool
+	plant    bool
 }
 
-// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED and LEANCOPY_DURATION name: the deep depth
-// sets the base from its run and runs for as long as it was given.
+// seedPlan is the fixed seeds, or the ones LEANCOPY_SEED, LEANCOPY_COUNT and LEANCOPY_DURATION
+// name: cores.bzl's fixed-seed test sets a base and a count, and its fresh-seed run target a base
+// from its run's clock and a time to run for (a count, where one is given, reproduces such a run).
+// A run compares a count of seeds or runs for a time, so LEANCOPY_COUNT and LEANCOPY_DURATION
+// together are an error, as is a duration of zero or less: zero would read as no duration, and a
+// negative one would never end the run.
+// LEANCOMPARE_PLANT=1 compares the first seed against plantedCore, so a run that plants it must
+// report that seed.
 func seedPlan() (stepSeedPlan, error) {
-	plan := stepSeedPlan{base: stepSeedBase, fixed: true}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	plan := stepSeedPlan{base: stepSeedBase, count: stepSeedCount, fixed: !plant, plant: plant}
 	if v := os.Getenv("LEANCOPY_SEED"); v != "" {
 		base, err := strconv.ParseUint(v, 10, 64)
 		if err != nil {
@@ -3087,14 +3135,43 @@ func seedPlan() (stepSeedPlan, error) {
 		}
 		plan.base, plan.fixed = base, false
 	}
+	if v := os.Getenv("LEANCOPY_COUNT"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			return plan, fmt.Errorf("LEANCOPY_COUNT: %q is no count of seeds", v)
+		}
+		plan.count, plan.fixed = n, false
+	}
 	if v := os.Getenv("LEANCOPY_DURATION"); v != "" {
+		if os.Getenv("LEANCOPY_COUNT") != "" {
+			return plan, fmt.Errorf("LEANCOPY_COUNT and LEANCOPY_DURATION are both set: give a count of seeds or a time to run for")
+		}
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			return plan, fmt.Errorf("LEANCOPY_DURATION: %w", err)
 		}
+		if d <= 0 {
+			return plan, fmt.Errorf("LEANCOPY_DURATION: %q is no time to run for", v)
+		}
 		plan.duration, plan.fixed = d, false
 	}
 	return plan, nil
+}
+
+// plantedCore is workflow.Step with one difference planted in its first answer: a next state whose
+// generation is one past the step's, which the copy never answers. It is the control of a run that
+// sets LEANCOMPARE_PLANT=1: that run must report the seed it planted it at, or the comparison could
+// not see a difference.
+func plantedCore() goCore {
+	planted := false
+	return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		next, effects := workflow.Step(s, e)
+		if !planted {
+			planted = true
+			next.Generation++
+		}
+		return next, effects
+	}
 }
 
 func recordFailure(path string, seed uint64) error {
@@ -6776,6 +6853,85 @@ func TestStepAgreesWithLean_Ready(t *testing.T) {
 	}
 }
 
+// A start with duplicate IDs and an implementing merge place lies outside the loader's contract.
+// Its mismatch is not part of the copy's agreement claim; a distinct-ID control checks agreement.
+func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
+	requireLean(t)
+
+	start := workflow.State{
+		Issue: "LEG-7", Owner: "LEG-7/architect", Attests: true,
+		Tasks: []workflow.Task{
+			{
+				ID: "duplicate", At: 1, State: workflow.TaskDone,
+				Line:      []workflow.LineStep{{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merge", Implements: true}},
+				PullState: workflow.PullRequestMerged, PullRepo: "o/r", PullNumber: 7,
+			},
+			{
+				ID: "duplicate", At: 1, State: workflow.TaskPassed, PassedHead: "dup-head",
+				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "dup-impl", Implements: true}},
+			},
+			{
+				ID: "later", At: 1, State: workflow.TaskPassed, PassedHead: "later-head",
+				Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "later-impl", Implements: true}},
+			},
+		},
+	}
+	events := []workflow.Event{workflow.NewSettle(100)}
+
+	// With distinct IDs, neither unreadable passed task targets the merged task.
+	// Both return, which checks that the fixture reaches the return branch.
+	t.Run("distinct_ids_control", func(t *testing.T) {
+		control := start
+		control.Tasks = append([]workflow.Task(nil), start.Tasks...)
+		control.Tasks[0].ID = "on-main"
+		control.Tasks[0].Line = slices.Clone(control.Tasks[0].Line)
+		control.Tasks[0].Line[0].Implements = false
+		got, effects := workflow.Step(control, events[0])
+		for _, i := range []int{1, 2} {
+			if task := got.Tasks[i]; task.State != workflow.TaskRunning || task.Wait != "" || task.Pass != 1 {
+				t.Fatalf("control task %d = %+v; want returned and running on pass 1", i, task)
+			}
+		}
+		if len(effects) != 4 || effects[0].Kind != workflow.EffectOweTask || effects[0].Owe.Task != "duplicate" ||
+			effects[1].Kind != workflow.EffectOpen || effects[2].Kind != workflow.EffectOweTask ||
+			effects[2].Owe.Task != "later" || effects[3].Kind != workflow.EffectOpen {
+			t.Fatalf("control effects = %+v; want both returned starts and their obligations", effects)
+		}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, control, events, nil); err != nil {
+			t.Fatal(err)
+		} else if d != nil {
+			t.Fatalf("distinct-ID control: %v", d)
+		}
+	})
+
+	t.Run("duplicate_id_out_of_contract", func(t *testing.T) {
+		// Rows.Contract excludes both the duplicate ID and an implementing merge place.
+		got, effects := workflow.Step(start, events[0])
+		if task := got.Tasks[0]; task.State != workflow.TaskVerifying || task.At != 1 || task.Pass != 1 {
+			t.Fatalf("first duplicate = %+v; want its merged pull request taken and verifying on pass 1", task)
+		}
+		if task := got.Tasks[1]; task.State != workflow.TaskPassed || task.Wait != "" || task.Pass != 0 {
+			t.Fatalf("second duplicate = %+v; want it still passed", task)
+		}
+		if task := got.Tasks[2]; task.State != workflow.TaskPassed || task.Wait != workflow.WaitVerifying || task.Pass != 0 {
+			t.Fatalf("later task = %+v; want it held at its pass for verifying", task)
+		}
+		if len(effects) != 1 || effects[0].Kind != workflow.EffectTakeMerge || effects[0].Step.Task != "duplicate" ||
+			effects[0].Merge != (workflow.PullRequestKey{Repo: "o/r", Number: 7}) {
+			t.Fatalf("effects = %+v; want only the first duplicate's take-merge", effects)
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d == nil || d.event != 0 || d.kind != workflow.EventSettle || d.field != "State.Tasks[2].State" ||
+			d.goValue != fmt.Sprintf("%#v", reflect.ValueOf(workflow.TaskPassed)) ||
+			d.leanValue != fmt.Sprintf("%#v", reflect.ValueOf(workflow.TaskRunning)) {
+			t.Fatalf("out-of-contract settle disagreement = %v; want event 0, State.Tasks[2].State passed in Go and running in Lean", d)
+		}
+	})
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
@@ -6811,11 +6967,15 @@ func TestStepAgreesWithLean(t *testing.T) {
 		}
 		began := time.Now()
 		for seed := plan.base; ; seed++ {
-			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == stepSeedCount {
+			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == plan.count {
 				break
 			}
+			core := goWorkflow
+			if plan.plant && seeds == 0 {
+				core = plantedCore()
+			}
 			for _, run := range seedRuns(seed) {
-				d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, agreed)
+				d, err := compareWithLean(leancopy.Copy, core, run.start, run.events, agreed)
 				if err == nil && d == nil {
 					continue
 				}
@@ -6831,6 +6991,9 @@ func TestStepAgreesWithLean(t *testing.T) {
 			seeds++
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
+		// The line entry-test.sh reads the run's seed range from (cores.bzl's run targets and its
+		// fixed-seed test).
+		t.Logf("leancopy seeds: first=%d count=%d", plan.base, seeds)
 		for _, code := range slices.Sorted(maps.Keys(hits)) {
 			t.Logf("refusal %s reached %d times", code, hits[code])
 		}
@@ -6867,9 +7030,10 @@ func TestS4SeedsAgreeWithLean(t *testing.T) {
 	}
 }
 
-// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
-// first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
-// shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
+// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too, beside
+// any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
+// each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
+// inputs, the fixed seeds being TestStepAgreesWithLean's.
 var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {
@@ -6882,9 +7046,15 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	if !slices.Equal(shapes, genShapes) {
 		f.Fatalf("the fuzz corpus starts the shapes %q, want one seed of each of %q in that order", shapes, genShapes)
 	}
+	plant := os.Getenv("LEANCOMPARE_PLANT") == "1"
+	var planted atomic.Bool
 	f.Fuzz(func(t *testing.T, seed uint64) {
+		core := goWorkflow
+		if plant && planted.CompareAndSwap(false, true) {
+			core = plantedCore()
+		}
 		for _, run := range seedRuns(seed) {
-			d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil)
+			d, err := compareWithLean(leancopy.Copy, core, run.start, run.events, nil)
 			if err != nil {
 				t.Fatalf("seed %d (%s): %v", seed, run.family, err)
 			}

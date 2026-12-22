@@ -174,11 +174,10 @@ func TestAnEntryTakesNothingFromTheRowOfAnotherPullRequest(t *testing.T) {
 
 // GitHub's answer fills what the merged row could not. A row that names the merge commit and no
 // base or merged_at leaves the snapshot without them at the entry, and an after_merge check's basis
-// on main then counts for nothing: the read stays unread for its merge commit, and no production
-// check opens. GitHub's answer for that pull request (intake.MergeSnapshotRead), which the close
-// read applies before it reads the checks, fills the base and the merged_at, and keeps the final
-// head and merge commit the snapshot names though GitHub's differ. The read after it counts, and the
-// production check opens at the snapshot's merge commit.
+// on main then counts for nothing, so the read stays unread for its merge commit. The production
+// check opens at the take because the merge commit is already known. GitHub's answer fills the
+// missing base and merged_at, retaining the recorded head and merge commit even when GitHub's
+// differ. The read counts after that answer and keeps the original production check.
 func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -188,13 +187,17 @@ func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	rig.retroCompletes()
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	rig.snapshotIs(waitRoot, row, "after the entry on a row with no base")
+	first := checkOfEachMerge(t, rig.pool, waitRoot, "the take with no base", row)[0]
+	if !first.LookOpen || first.Looks != 1 {
+		t.Fatalf("production check at the take = %+v, want its first look open", first)
+	}
 
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	if stored := rig.stored(waitRoot); stored.Unread == nil {
 		t.Fatalf("the stored wait before GitHub's answer = %+v, want it unread", stored)
 	}
-	if check := productionCheck(t, rig.pool, waitRoot); check != nil {
-		t.Fatalf("the production check before GitHub's answer = %+v, want none: the read did not count", check)
+	if got := rig.check(waitRoot); !got.OpenedAt.Equal(first.OpenedAt) || got.CurrentLookID() != first.CurrentLookID() {
+		t.Fatalf("the unread close result changed the existing production look: %+v, want %+v", got, first)
 	}
 
 	rig.githubAnswers(waitRoot, true, claim.IssueBranch(waitRoot), record.Merge{Number: waitRootNumber, Head: headTwo, SHA: waitLaterMerge, Base: "main",
@@ -205,8 +208,9 @@ func TestGitHubsAnswerFillsTheBaseTheMergedRowLacks(t *testing.T) {
 	if stored := rig.stored(waitRoot); stored.Unread != nil {
 		t.Fatalf("the stored wait after GitHub's answer = %+v, want the read counted", stored)
 	}
-	if check := rig.check(waitRoot); !check.Open() || check.Generation != waitGeneration || check.MergeSHA != waitRootMerge {
-		t.Fatalf("the production check after the read = %+v, want generation %d's open at %s", check, waitGeneration, waitRootMerge)
+	check := checkOfEachMerge(t, rig.pool, waitRoot, "the read after GitHub's answer", rootsMerge)[0]
+	if !check.Open() || check.Generation != waitGeneration || !check.OpenedAt.Equal(first.OpenedAt) || check.CurrentLookID() != first.CurrentLookID() {
+		t.Fatalf("the production check after the read = %+v, want the original open look %+v", check, first)
 	}
 }
 

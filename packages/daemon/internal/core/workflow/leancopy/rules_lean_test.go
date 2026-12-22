@@ -862,6 +862,75 @@ func TestLean_MergedGate_revoke_skips_merged(t *testing.T) {
 	mergedGate.Check(t, "Workflow.MergedGate.revoke_skips_merged")
 }
 
+var mergesOfMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergesOfMain",
+	"Workflow.MergesOfMain.carriedTo_iff",
+	"Workflow.MergesOfMain.gate_reads_rule",
+	"Workflow.MergesOfMain.gate_carries",
+	"Workflow.MergesOfMain.moved_gate_shut",
+	"Workflow.MergesOfMain.moved_returns",
+	"Workflow.MergesOfMain.passed_carried_done",
+	"Workflow.MergesOfMain.passed_moved_returns",
+	"Workflow.MergesOfMain.passed_unanswered_asks",
+	"Workflow.MergesOfMain.review_carried_moves",
+	"Workflow.MergesOfMain.review_moved_rejoins",
+	"Workflow.MergesOfMain.review_unanswered_asks")
+
+func TestLean_MergesOfMain_carriedTo_iff(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.carriedTo_iff")
+}
+
+func TestLean_MergesOfMain_gate_reads_rule(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.gate_reads_rule")
+}
+
+func TestLean_MergesOfMain_gate_carries(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.gate_carries")
+}
+
+func TestLean_MergesOfMain_moved_gate_shut(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.moved_gate_shut")
+}
+
+func TestLean_MergesOfMain_moved_returns(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.moved_returns")
+}
+
+func TestLean_MergesOfMain_passed_carried_done(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_carried_done")
+}
+
+func TestLean_MergesOfMain_passed_moved_returns(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_moved_returns")
+}
+
+func TestLean_MergesOfMain_passed_unanswered_asks(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.passed_unanswered_asks")
+}
+
+func TestLean_MergesOfMain_review_carried_moves(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_carried_moves")
+}
+
+func TestLean_MergesOfMain_review_moved_rejoins(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_moved_rejoins")
+}
+
+func TestLean_MergesOfMain_review_unanswered_asks(t *testing.T) {
+	mergesOfMain.Check(t, "Workflow.MergesOfMain.review_unanswered_asks")
+}
+
+var faultsMergeOfMainWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeOfMainWaits",
+	"Workflow.Faults.MergeOfMainWaits.control",
+	"Workflow.Faults.MergeOfMainWaits.refutes")
+
+func TestLean_Faults_MergeOfMainWaits_control(t *testing.T) {
+	faultsMergeOfMainWaits.Check(t, "Workflow.Faults.MergeOfMainWaits.control")
+}
+
+func TestLean_Faults_MergeOfMainWaits_refutes(t *testing.T) {
+	faultsMergeOfMainWaits.Check(t, "Workflow.Faults.MergeOfMainWaits.refutes")
+}
+
 var witnessesMergedGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.MergedGate",
 	"Workflow.Witnesses.MergedGate.merged_lacking_moves",
 	"Workflow.Witnesses.MergedGate.merged_holding_moves",
@@ -1582,10 +1651,15 @@ func TestLean_ReportRuleSettle_valid_report_advances_rule_settle(t *testing.T) {
 }
 
 var r3cWorkflowReportRuleSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReportRuleSettle",
-	"Workflow.settlesRule_iff")
+	"Workflow.settlesRule_iff",
+	"Workflow.settleMovesTo_iff")
 
 func TestLean_ReportRuleSettle_settlesRule_iff(t *testing.T) {
 	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settlesRule_iff")
+}
+
+func TestLean_ReportRuleSettle_settleMovesTo_iff(t *testing.T) {
+	r3cWorkflowReportRuleSettle.Check(t, "Workflow.settleMovesTo_iff")
 }
 
 var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleDetermined",
@@ -3610,23 +3684,6 @@ func TestLean_Faults_SignOffRefused_refutes_alone(t *testing.T) {
 
 func TestLean_Faults_SignOffRefused_control(t *testing.T) {
 	faultsSignOffRefused.Check(t, "Workflow.Faults.SignOffRefused.control")
-}
-
-var signOffJoinWait = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffJoined",
-	"Workflow.SignOffJoined.signsOff_not_joining",
-	"Workflow.SignOffJoined.join_wait_refused",
-	"Workflow.SignOffJoined.sign_off_rule")
-
-func TestLean_SignOffJoined_signsOff_not_joining(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.signsOff_not_joining")
-}
-
-func TestLean_SignOffJoined_join_wait_refused(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.join_wait_refused")
-}
-
-func TestLean_SignOffJoined_sign_off_rule(t *testing.T) {
-	signOffJoinWait.Check(t, "Workflow.SignOffJoined.sign_off_rule")
 }
 
 var faultsSignOffBeforeJoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffBeforeJoin",

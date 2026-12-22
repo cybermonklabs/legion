@@ -216,10 +216,17 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
-		// open run of that run's task at the issue's generation, as the record holds it now.
+		// open run of that run's task at the issue's generation, as the record holds it now. An ended
+		// acceptance leaves no run to read, so there the move's own task is read: an open run of another
+		// task is no run of the move. This fence is the only check of the run a move names: the
+		// engine's requestRefusal reads no run for a move back (intake.BackwardMove is no EnteredRequest).
 		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
 			var open record.StepEntry
-			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
@@ -388,6 +395,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -943,6 +951,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

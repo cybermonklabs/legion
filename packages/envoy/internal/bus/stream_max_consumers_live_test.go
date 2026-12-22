@@ -19,9 +19,7 @@
 // behind the natslive tag, and the Bazel target bus_natslive_test (BUILD.bazel) runs the tests
 // that tag adds to this package, their names read off the source by the tagged-tests wrapper's
 // tag filter.
-// The runtime is reached only through testnats.StartImageConfig, as every package outside the
-// three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,
-// textcheck/container_runtime_test.go).
+// The runtime is reached only through testnats.StartImageConfig.
 
 package bus
 

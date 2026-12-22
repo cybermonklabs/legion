@@ -234,6 +234,7 @@ func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 				child = storedIssue(t, rig.pool, child.Key)
 				check := productionCheck(t, rig.pool, child.Key)
 				check.Generation, check.OpenedGeneration = tc.generation, tc.opened
+				check.Worker = "" // These rows predate the persisted checker assignment.
 				want := wakeTokenOf(t, child.Key, claim.RoleTester)
 				if tc.numbered {
 					want = second

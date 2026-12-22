@@ -211,6 +211,11 @@ A failed test or review of its task sends the work back to the last implementati
 A failed step that does not attest sends the work back to the first implementation step before it.
 A failure report that names an earlier step of the same task with `return_to` uses that step instead.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
+
+If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+The tester reads the new head on the same branch and plan.
+The merge still needs evidence for that head.
+
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
@@ -295,23 +300,27 @@ A plan given before the issue's work starts, over a plan in force that only earl
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
-so does an issue whose work started before its owner gave it a plan, until the owner stops that
-task with `stop_task` and gives a plan whose one task replaces it.
+so does an issue whose work started before its owner gave it a plan: a later version can change
+its task `default`, but not remove it once it has implementation work.
+A task has implementation work if it holds a branch, a pull request or a run of a step.
+Unmerged work that the record still attributes to the task from an earlier run also counts.
+A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
+but done or left, with a reason that names the task and its work: removing that work needs a
+recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
-its earlier owner gave: at its first step Legion deletes that plan, logs
-`workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
-`plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
-new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
-Its owner can give a version that changes nothing but the text of that running task, which Legion
-takes as for any issue.
+When an issue enters another tree or starts again as its own root, its first step normally takes the new owner's plan or the default steps.
+If that selection would omit unmerged work from an earlier owner's plan, Legion keeps the earlier plan and tells the receiving owner why.
+If the first step's role or model is no longer available, Legion keeps the plan and holds the task until the owner can give it a runnable step.
+An arm with `plan: default` normally runs the task `default`.
+Legion keeps a plan that an older release ran in that group if switching to the default steps would omit unmerged work.
+Its owner can still give a version that changes only the text of a running task.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
-A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
+At its first step the group passes over a plan that has no implementation work.
 Each version it deletes is logged as
 `workflow: a plan is not taken: the issue's group runs the project's default steps`.
 It is not logged as an earlier owner's plan.
@@ -1020,7 +1029,7 @@ For an open issue whose own pull request merged, it reports a missing `before_me
 The checks themselves can still hold the close until their required passes stand.
 
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
+This applies when the task keeps its ID, or when a new task replaces a task with no implementation work.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
 Legion records which task carries each report.
 Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.

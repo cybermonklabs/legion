@@ -92,6 +92,10 @@
 //     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
 //     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
+//     Forward is Dispatch's answer, of that pull request's newest forward-merge observation, to
+//     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
+//     the conflict worker's base_merges_only): Carries where they do, whatever each changes; From ""
+//     where no answer read the pair.
 //     WaitingForNeeds, that the record holds the task waiting at no act for its needs
 //     (record.TaskWaiting), the one standing the ready selection starts: a place of 0 alone is not
 //     waiting; RecordLeft, that the record holds the task left (record.TaskLeft), read as done, a
@@ -366,6 +370,9 @@
 //   - read_attestations: Inputs asks the ancestry read of a passed task's head, which its
 //     attestation waits for: the Task, its join Attempt, and the Position and Entry of its step's
 //     latest run.
+//   - read_forward: Forward asks, of a Task's own open pull request, whether only merges of main
+//     lead From the head of a pass of the task To the head the pull request holds (the engine's
+//     ReadForward, a Carry read of record.ForwardMergeRead), which that pass waits for.
 //   - join: Join asks the join of a task's needs at its new Attempt and holds its step's start
 //     until the join is made: the Task, the Role, Place and Phase of its step, the phase From the
 //     move left, moved back, and the Reason the start carries. A join a settle makes again is
@@ -669,7 +676,9 @@
 // No extra attestation run of T can be pending. An already-merged T takes its own merge without a
 // fresh ancestry read.
 // Otherwise T's attestation must be complete:
-// T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
+// T's own head is current (its pull request stands at its JoinedHead, or at a head to which only
+// merges of main lead from it, whatever they change, as Forward answers (each pass, the owner's
+// acceptance included, carries across a merge of main), and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
@@ -686,9 +695,9 @@
 // After the settle's ordinary returns, a blocked gate can repair stale evidence of a finished
 // non-merging input at its stored passed head. An off-main attester rejoins once. An attester
 // on main cannot move back: the core owes each stale ordinal its own extra entry, with only the
-// affected input heads needed by the waiting gates. The completion writes only that entry's
-// result. If an input moves or the plan no longer names it, the core discards the report before it
-// can change any input. A lost worker receives the same extra entry again, not a new step.
+// affected input heads needed by the waiting gates. The extra run waits if its agent is merging.
+// Only that entry gets the result. If an input moves or the plan no longer names it, the core
+// discards the report before it can change any input. A lost worker gets the same extra entry.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
 // before an attesting step, or the first before any other step. If none precedes it, the failed
@@ -817,10 +826,12 @@
 // verifying ("verifying"), and an idle running one keeps its wait; the next change reads its
 // inputs. Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
-// only on an approval of its pull request's head, and on a person's approval only where the row
-// holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review; a move out of the owner's acceptance, a sign-off, tells
-// no phase-finished notice. The whole of this, from the first made done, is one pass. The
+// only on an approval of its pull request's head, or of a head from which only merges of main lead
+// to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
+// or a Record), unless its work is on main: the wait of a task whose work is on main is not held for
+// its review; a move out of the owner's acceptance, a sign-off, tells no phase-finished notice. The
+// review row is read as it is: this rule does not say how a review, a dismissal or a request for
+// changes on GitHub acts. The whole of this, from the first made done, is one pass. The
 // attestations settle in rounds: each round is the owner's sign-off pass (each task signed off at
 // its owner's acceptance moves on, as A Settle below states), then that pass, and the rounds repeat
 // until a round emits no effect, makes no task done and sets no task waiting for a verifying, at
@@ -887,31 +898,44 @@
 //   - Where Lingers is false, each running task whose Wait is join and JoinUnqueued is joined
 //     again (join, Carried) at its JoinAttempt, with the Role, Place and Phase of its step at At, and
 //     JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false, each task of the state this pass
-//     begins with whose work is not on main (a merge into another issue's branch is no merge of its
-//     work), that passed or merges and waits for attestation at the merge's gate, and that is in one
-//     of two cases returns as To return the inputs returns an input: at its last implementation
-//     step, running, its Pass raised, entered moved back, its start owed or held carrying why. The
-//     first case: its own head's read stands and lacks an input (a read of its JoinedHead stands for
-//     the inputs it needs now, its needs are done, and its join is not current or does not hold an
-//     input's attestation head); its start carries its JoinedHead and, as Lacking, each input that
-//     read compared that the head does not contain, in key order, which the runner names in main's
-//     words ("inputs not contained: key=head"). The second: it implements and cannot be read (its
-//     needs are done and its join is ready, so an input it reads through an attester that still runs
-//     keeps it waiting; no read of its JoinedHead stands for the inputs it needs now; and Runs holds
-//     no run of it at its place: Runs is the current generation's, and a re-admission that carries
-//     the plan carries a task with none); its start carries its PassedHead, Unread, which the runner
-//     words as a step with no run in this generation. Task and Place are its own, Input its id. Each
-//     task of that state that implements nothing, passed or waiting for attestation at the merge's
-//     gate, and cannot be read, its work not on main, is rejoined as the attestation settle rejoins
-//     a task (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
+//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
+//     not on main (a merge into another issue's branch is no merge of its work), that passed or
+//     merges and waits for attestation at the merge's gate, that has an implementation step and
+//     that is in one of three cases returns as To return the inputs returns an input: at its last
+//     implementation step, running, its Pass raised, entered moved back, its start owed or held
+//     carrying why. The first case: its own head's read stands and lacks an input (a read of its
+//     JoinedHead stands for the inputs it needs now, its needs are done, and its join is not current
+//     or does not hold an input's attestation head); its start carries its JoinedHead and, as
+//     Lacking, each input that read compared that the head does not contain, in key order, which the
+//     runner names in main's words ("inputs not contained: key=head"). The second: it implements and
+//     cannot be read (its needs are done and its join is ready, so an input it reads through an
+//     attester that still runs keeps it waiting; no read of its JoinedHead stands for the inputs it
+//     needs now; and Runs holds no run of it at its place: Runs is the current generation's, and a
+//     re-admission that carries the plan carries a task with none); its start carries its PassedHead,
+//     Unread, which the runner words as a step with no run in this generation. The third: it
+//     implements and its pass went stale (it passed or waits at the merge's gate, a read of its
+//     JoinedHead stands, its pull request is open at another head, and Forward answers that a commit
+//     that is no merge of main leads there); its start carries its JoinedHead and, as Moved, the
+//     head the pull request moved to. If the read lacks an input, that reason takes precedence over
+//     a stale pass. Task and Place are its own, Input its id. Each task of that state that implements
+//     nothing, passed or waiting for attestation at the merge's gate, and cannot be read or whose
+//     pass went stale, its work not on main, is rejoined as the attestation settle rejoins a task
+//     where its line has a step (rejoinAttester: back at its first attesting place, its owed tasks
+//     withdrawn as entry
 //     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
-//     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
-//     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
-//     gate lets it through. While a task of the state this pass begins with verifies, the pass
-//     returns and rejoins nothing: each task it would return or rejoin stays where it stands, a
-//     passed one, or one that waits for its attestation, waiting for that verifying ("verifying"),
-//     and the next change reads it.
+//     its join asked). Each iteration reads the state this pass began with to decide these cases.
+//     Where a task of that state verifies, an eligible return is held instead; rejoinAttester holds
+//     an eligible rejoin while a task verifies. A held passed task, or a running task waiting for
+//     attestation, waits for that verifying ("verifying"); the settle that finds none verifying
+//     restores its earlier wait and acts where it still would.
+//     Where neither the return nor the rejoin branch is taken, including where the line has no step
+//     to rejoin, a due forward read is asked (read_forward), once in a step for that task and head
+//     pair. It is due where the task's own pull request is open at a different head from the nonempty
+//     head its pass waits on, and no Forward answer names the pair. That head is its JoinedHead where
+//     it passed or waits at the merge's gate; at a review waiting for attestation it is the review's
+//     approved head, where a person's approval has a report. A task whose work is on main stays:
+//     passed, it stands as on main (below), and the checks at verifying raise the defect; at the
+//     merge's gate, it stands as merged and the gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

@@ -669,7 +669,7 @@ func TestAFailedClaimCountsAgainstItsPendingLookBeforeTheTurnStarts(t *testing.T
 	previous := supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}
 	pending := supervise.CheckLook{Look: second.Looks, OpenedAt: second.OpenedAt}
 	failure := failedClaim(waitRoot, claim.RoleTester)
-	c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
+	c := supervise.Claim{Issue: waitRoot, Project: "LEGION", Role: claim.RoleTester, Token: second.Worker, State: supervise.StateFailed,
 		ServingCheckLook: previous, Pending: &supervise.Delivery{CheckLook: pending, Generation: second.Generation},
 		Failure: "could not start the check", FailureCause: failure.Cause, Budgets: failure.Budgets}
 	if got := c.ServingCheck(); got != previous {
@@ -712,14 +712,14 @@ func TestAFailedClaimWithAPendingTaskOfNoLookCountsAgainstTheCheckItServed(t *te
 				t.Parallel()
 				rig, first, second := twoMergeChecks(t, at, status)
 				failure := failedClaim(waitRoot, claim.RoleTester)
-				c := supervise.Claim{Issue: waitRoot, Role: claim.RoleTester, State: supervise.StateFailed,
-					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}, Pending: tc.pending(second),
-					Failure: "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
-				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
 				charged, other := first, second
 				if tc.ownLook {
 					charged, other = second, first
 				}
+				c := supervise.Claim{Issue: waitRoot, Project: "LEGION", Role: claim.RoleTester, Token: charged.Worker, State: supervise.StateFailed,
+					ServingCheckLook: supervise.CheckLook{Look: first.Looks, OpenedAt: first.OpenedAt}, Pending: tc.pending(second),
+					Failure: "could not start the task", FailureCause: failure.Cause, Budgets: failure.Budgets}
+				rig.fact(intake.ClaimFailedOf(c, failure.Limits))
 				if got := readNamedCheck(t, rig, charged); got.FailedLooks != 1 || got.LookOpen || !got.Open() {
 					t.Fatalf("the check the failure names after it: failedLooks=%d lookOpen=%t open=%t, want one failure and its look ended",
 						got.FailedLooks, got.LookOpen, got.Open())

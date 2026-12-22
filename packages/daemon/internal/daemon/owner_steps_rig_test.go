@@ -115,7 +115,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 // ownerStepsTitles are the titles of the issues this rig creates past the walk's own
 // (walkTitles), in order. Dispatch refuses a new issue whose title is a near copy of an open
 // one's, so no two of all of them share a word that counts.
-var ownerStepsTitles = []string{"Sixth ticket completes with its report", "Seventh entry idles until CI settles"}
+var ownerStepsTitles = []string{"Sixth ticket completes with its report", "Seventh entry idles until CI settles", "Eighth change retests a moved head"}
 
 // ownerStepsTitle is the title of the issue at place: the walk's own where walkTitles holds one,
 // else this rig's.

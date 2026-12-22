@@ -266,17 +266,25 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err != nil {
 		return err
 	}
-	openChecks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
+	checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	var checking []claim.Token
-	for _, check := range openChecks {
+	var finished []record.RoleRunKey
+	for _, check := range checks {
+		if !check.Open() && (status != "done" || ofRunBefore(check, issue.Generation)) {
+			continue
+		}
 		worker, err := checkWorker(ctx, e.store, tx, issue, check)
 		if err != nil {
 			return err
 		}
-		checking = spareClaim(checking, worker)
+		if check.Open() {
+			checking = spareClaim(checking, worker)
+		} else if worker != "" {
+			finished = append(finished, record.RunKey(worker, issue, check.Role))
+		}
 	}
 	if role := e.checkRole(); role != "" {
 		for i, path := range paths {
@@ -313,7 +321,21 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	for _, worker := range checking {
 		spared = spareClaim(spared, worker)
 	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	// A finished check may already have retired its worker. Do not queue the same
+	// close again, but do not count that worker as keeping the child's pod alive.
+	except := spared
+	if len(finished) != 0 {
+		runs, err := e.store.RoleRuns(ctx, tx, finished)
+		if err != nil {
+			return err
+		}
+		for token, run := range runs {
+			if checkerRetirementStands(run) {
+				except = spareClaim(except, token)
+			}
+		}
+	}
+	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), except...); err != nil {
 		return err
 	}
 	if err := e.tellKeptTurns(ctx, tx, issue, status, by, retro, runningRetroAgents(plan), checking...); err != nil {

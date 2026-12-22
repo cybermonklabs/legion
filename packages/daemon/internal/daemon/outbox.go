@@ -110,10 +110,8 @@ type outbox struct {
 	tokens     appauth.Tokens
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
-	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
-	// the registered session only while it is on, and null otherwise, which clears the binding
-	// Dispatch grants the controller its P0 writes by (publishProjectController).
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
+	// controllerP0 adds the P0 grant to the controller's separate status authority.
 	controllerP0 bool
 	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
@@ -2052,6 +2050,10 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	if err == nil {
 		return false, nil
 	}
+	if payload.Kind == record.ReassertStatusRow && dispatch.Kept(err) {
+		r.log.Info("outbox set-back finished without writing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "row", row.ID, "issue", row.Issue)
+		return false, r.finishUnwrittenReading(ctx, row, payload)
+	}
 	var refusal *dispatch.Error
 	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
@@ -2589,12 +2591,8 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	return nil
 }
 
-// publishProjectController reads the session and revision on every attempt, including retries of
-// a publication queued before a later registration or mint. Dispatch orders the effects by
-// revision even if this runner has lost the lease by the time the request arrives. With
-// controller_p0 off it sends null in place of the session, at the same revision: Dispatch then
-// holds no controller session, and refuses the controller a P0 write as it refuses every other
-// role, and a binding an earlier boot published with the setting on is cleared at the next boot.
+// Read the registration on each attempt: a retry can run after the controller changes.
+// Dispatch uses the revision to fence delivery after the runner loses its lease.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -2611,29 +2609,38 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	}); err != nil {
 		return err
 	}
-	var controller *string
-	if session != "" && r.controllerP0 {
-		controller = &session
+	publication := dispatch.ProjectControllerPublication{Revision: revision}
+	if session != "" {
+		publication.StatusSession = &session
+		if r.controllerP0 {
+			publication.Session = &session
+		}
 	}
-	stored, err := r.putProjectController(ctx, project, controller, revision)
+	stored, err := r.putProjectController(ctx, project, publication)
 	if err != nil {
 		return fmt.Errorf("publish the controller of %s: %w", project, err)
 	}
-	sameSession := (controller == nil && stored.Session == nil) ||
-		(controller != nil && stored.Session != nil && session == *stored.Session)
-	if !sameSession || stored.Revision == nil || *stored.Revision != revision {
-		var sentSession, returnedSession, returnedRevision any
-		if controller != nil {
+	sameP0 := (publication.Session == nil && stored.Session == nil) ||
+		(publication.Session != nil && stored.Session != nil && session == *stored.Session)
+	sameStatus := (publication.StatusSession == nil && stored.StatusSession == nil) ||
+		(publication.StatusSession != nil && stored.StatusSession != nil && session == *stored.StatusSession)
+	if !sameP0 || !sameStatus || stored.Revision == nil || *stored.Revision != revision {
+		var sentSession, returnedSession, returnedStatusSession, returnedRevision any
+		if publication.Session != nil {
 			sentSession = session
 		}
 		if stored.Session != nil {
 			returnedSession = *stored.Session
+		}
+		if stored.StatusSession != nil {
+			returnedStatusSession = *stored.StatusSession
 		}
 		if stored.Revision != nil {
 			returnedRevision = *stored.Revision
 		}
 		r.log.Warn("Dispatch kept a different project controller publication", "project", project,
 			"sent_session", sentSession, "returned_session", returnedSession,
+			"sent_status_session", session, "returned_status_session", returnedStatusSession,
 			"sent_revision", revision, "returned_revision", returnedRevision)
 	}
 	return nil

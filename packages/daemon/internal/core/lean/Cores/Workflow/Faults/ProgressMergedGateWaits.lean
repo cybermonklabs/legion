@@ -163,7 +163,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
           (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
@@ -209,7 +209,7 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `applyOnMain` (`Step.lean:842-847`) over the gate `gate`. -/
+/-- `applyOnMain` (`Step.lean`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (head : String) : Stepping :=
   let st := moveOnGate gate { st with s.movedAt := «at» } ti carried ended worked
@@ -217,7 +217,7 @@ def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
-/-- `pullRequestEvent` (`Step.lean:849-893`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then

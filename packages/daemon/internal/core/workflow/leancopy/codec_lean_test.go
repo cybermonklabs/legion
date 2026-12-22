@@ -180,9 +180,19 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), EndedUnmerged: g.flag(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		PullRepo: g.text(), PullNumber: g.num(), AttestationTargets: codecList(g, (*codecGen).text),
+		Forward: g.forward(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
 		OnIssueBranch: g.flag()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -300,7 +310,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
-		Children: codecList(g, (*codecGen).openChild),
+		Forward: g.readForward(), Children: codecList(g, (*codecGen).openChild),
 		Ready: workflow.ReadyOp{Act: workflow.ReadyAct(g.text()), Task: g.text(), Origin: workflow.ReadyOrigin(g.text()),
 			Source: workflow.ReadySource(g.text()), Trigger: g.text(), CompletedTask: g.text(), CompletedRole: g.text(),
 			Cause: g.text(), Opening: g.flag(), StoppedAt: g.num(), Waiting: g.flag(), Pass: g.num(), Join: g.flag(),
@@ -348,7 +358,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -472,6 +482,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetAgentWaitIdentity, leancopy.MarkAgentWaitIdentity)},
 		{"MergerDebt", codecRoundTrip(leancopy.KindMergerDebt, (*codecGen).mergerDebt, leancopy.PutMergerDebt,
 			leancopy.GetMergerDebt, leancopy.MarkMergerDebt)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

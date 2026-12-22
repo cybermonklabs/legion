@@ -700,6 +700,15 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				if len(starts) != 1 || starts[0].Role != tc.want[0] || starts[0].Task == "" {
 					t.Fatalf("queued starts = %+v, want the next worker %s's task", starts, tc.want)
 				}
+			} else if tc.merged {
+				if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].CheckLook != 1 || starts[0].Task == "" {
+					t.Fatalf("queued starts = %+v, want only the production check's first look and no merger", starts)
+				}
+				check := checkOfEachMerge(t, pool, key, "the completion that takes the already merged pull request",
+					record.Merge{Repo: pr.Repo, Number: pr.Number, SHA: pr.MergeSHA})[0]
+				if !check.Open() || !check.LookOpen || !starts[0].CheckOpenedAt.Equal(check.OpenedAt) {
+					t.Fatalf("check at the merge take = %+v, want the open check named by the queued start", check)
+				}
 			} else if tc.child {
 				if len(starts) != 1 || starts[0].Role != claim.RoleArchitect || starts[0].Task != "" {
 					t.Fatalf("queued starts = %+v, want only the child's architect revival", starts)

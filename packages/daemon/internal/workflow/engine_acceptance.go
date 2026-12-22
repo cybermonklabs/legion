@@ -266,13 +266,23 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts.
+// written), and where nothing refuses it the scope of the task the sign-off accepts. Each refusal
+// of a task whose step waits for the join of its needs (SIGNOFF_JOIN_WAITING) writes one log line
+// naming the issue and the task once its transaction commits, the route's read-only judgement or
+// the fact's, so the refused calls can be counted.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
+	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
+	if err != nil {
+		return TaskScope{}, nil, err
 	}
-	s, err := e.scopeOf(ctx, tx, issue, accepted)
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+				"issue", issue.Key, "tree", issue.Tree, "task", judged, "code", "SIGNOFF_JOIN_WAITING")
+		}
+		return TaskScope{}, refusal, nil
+	}
+	s, err := e.scopeOf(ctx, tx, issue, judged)
 	return s, nil, err
 }
 

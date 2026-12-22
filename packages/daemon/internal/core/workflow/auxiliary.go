@@ -30,7 +30,7 @@ func (st *stepping) requestAuxiliary(t Task, place int64, read *AuxiliaryRead) {
 		return
 	}
 	a := agentOfStep(step, o.Claim)
-	if !agentHeld(st.s, "", step, a) && !slices.ContainsFunc(st.s.AgentWaiters, func(w AgentWaiter) bool {
+	if !auxiliaryStartHeld(st.s, step, a) && !slices.ContainsFunc(st.s.AgentWaiters, func(w AgentWaiter) bool {
 		return st.s.ChildrenWait.Owner != w.Task && invalidAgentWait(st.s, w) == "" &&
 			agentsMatch(a, agentIdentity{planned: w.Agent, claim: w.ClaimAgent})
 	}) {
@@ -53,6 +53,11 @@ func (st *stepping) giveAuxiliary(o Owe) {
 	st.s.Runs = putRun(st.s.Runs, Run{Task: o.Task, Place: o.Place, Role: o.Role, Claim: o.Claim, Entry: o.Entry,
 		Given: true, Phase: o.Phase, AuxiliaryRead: o.AuxiliaryRead})
 	st.owe(EffectOweTask, o)
+}
+
+// The ordinary running-agent snapshot excludes mergers, which reserve their agent by standing.
+func auxiliaryStartHeld(s State, step LineStep, a agentIdentity) bool {
+	return agentHeld(s, "", step, a) || mergerHeld(s, "", a)
 }
 
 func auxiliaryPending(s State, task string, place int64) bool {

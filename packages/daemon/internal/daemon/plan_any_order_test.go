@@ -157,8 +157,7 @@ const testerFirstReason = "step 1 of task a names tester before step 2 (implemen
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
 // reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for
-// task a, and the issue holds no plan rows. It answers the refusal's body. The reviewer attests a's
-// work, so the tester before the implementer is the plan's one cause.
+// task a, and the issue holds no plan rows. It answers the refusal's body.
 func (r *ownerStepsRig) testerFirstRefused() string {
 	t := r.t
 	t.Helper()

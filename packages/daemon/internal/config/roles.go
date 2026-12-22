@@ -78,9 +78,10 @@ func readRoleTypes(value *yaml.Node, key string) ([]plan.Type, error) {
 // each key's reader takes any name of a key's shape or of the role grammar (nameShape), and a
 // hook's reader any name of the role grammar other than the architect (readHookRoles), and this
 // check, run once every key it judges is set, refuses a name that is none of Legion's roles for
-// that key, listing them. Its keys are `worker_backends`, `role_config_files`,
-// `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each project's
-// `default_steps`, which readDefaultSteps only parses, in the order of the projects' keys.
+// that key, listing them. It is the one refusal of such a name. Its keys: `worker_backends`,
+// `role_config_files`, `worker_stall_backstop_hours` and each hook's `roles`. Then it judges each
+// project's `default_steps`, which readDefaultSteps only parses, in the order of the projects'
+// keys (checkDefaultSteps).
 func checkDeploymentRoleKeys(cfg Config) error {
 	if err := namedRoles(cfg.WorkerBackends, "worker_backends", "an issue role", claim.Roles); err != nil {
 		return err
@@ -104,9 +105,10 @@ func checkDeploymentRoleKeys(cfg Config) error {
 }
 
 // checkDefaultSteps holds each project's `default_steps` to the checks a plan of the one task
-// `default` with those steps passes against Legion's roles (plan.Refusals, with
-// plan.Deployment.DefaultSteps set). The projects are judged in the order of their keys, and a
-// refusal names the key, then gives every reason of both checks.
+// `default` with those steps passes against Legion's roles (plan.Refusals: plan.Supported, then
+// plan.Validate, judged as default steps, plan.Deployment.DefaultSteps), so the steps a task with
+// none runs are steps this release carries out. The projects are judged in the order of their
+// keys, and a refusal names the key, then gives every reason of both checks.
 func checkDefaultSteps(cfg Config) error {
 	deployment := cfg.Deployment()
 	deployment.DefaultSteps = true

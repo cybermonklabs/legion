@@ -31,6 +31,7 @@ def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
 def EffectReadInputs : EffectKind := "read_attestations"
 def EffectJoin : EffectKind := "join"
+def EffectReadForward : EffectKind := "read_forward"
 
 def ToldInputHead : String := "attestation-input-told"
 /-- The kind of the told record of a review whose failure is main's (`Review.lean`, `rejectionReturnsWork`). -/
@@ -922,11 +923,38 @@ added, the read no longer stands, and the head is read again (`queueAttestationR
 def readStands (s : State) (t : Task) : Bool :=
   (readInputs s t).2 && ownHeadCovered t && t.readComparedKnown && t.readCompared == (readInputs s t).1
 
+/-- Go's `carriedTo`: a pass at `head` stands at the head `t`'s own pull request holds: `head` is that head, or only
+merges of main lead from `head` to it, whatever they change, as Dispatch answered the read of the pair (each pass, the
+owner's acceptance included, carries across a merge of main). The merge's gate reads it at `t`'s joined head
+(`passedHeadCurrent`), and the settle reads it at a review's approved head (`settleAttestations`, `Step.lean`). -/
+def carriedTo (t : Task) (head : String) : Bool :=
+  head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
+
+/-- Go's `movedFrom`: a pass at `head` went stale: `t`'s own pull request is open at another head, and Dispatch answered
+the read of the pair that a commit other than a merge of main leads there (such a commit makes the pass stale, so its
+step runs again). -/
+def movedFrom (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    t.forward == ({ «from» := head, to := t.pullHead, carries := false } : Forward)
+
+/-- Go's `forwardDue`: a pass at `head` waits for the read of whether only merges of main lead from `head` to the head
+`t`'s open pull request holds: the pull request stands at another head, and no answer names that pair. -/
+def forwardDue (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    (t.forward.«from» != head || t.forward.to != t.pullHead)
+
+/-- Go's `readForward`: the read of whether only merges of main lead from `head` to the head `t`'s own pull request
+holds, asked once in a step. -/
+def readForward (st : Stepping) (t : Task) (head : String) : Stepping :=
+  let read : ReadForward := { task := t.id, «from» := head, to := t.pullHead }
+  if st.effects.any (fun e => e.kind == EffectReadForward && e.forward == read) then st
+  else (emit st { (default : Effect) with kind := EffectReadForward, forward := read }).2
+
 /-- Go's `passedHeadCurrent`: `t`'s final head, the head of its last own-step pass, is current: a read of it stands for
-the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head (main's
-`workflow/attestation.go:246-253` at 22fa0ba1). -/
+the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head or at a later head
+to which only merges of main lead from it (`carriedTo`). -/
 def passedHeadCurrent (s : State) (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && readStands s t
+  t.joinedHead != "" && (t.pullState == "" || carriedTo t t.joinedHead) && readStands s t
 
 /-- Go's `lackingInputs`, main's `lackingInputs` (`workflow/attestation.go:830-840` at 22fa0ba1): each input `t`'s read
 compares (`readInputs`) that its head does not contain, neither its joined head nor held under its key, in key order;

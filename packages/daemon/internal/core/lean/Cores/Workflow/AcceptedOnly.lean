@@ -629,7 +629,18 @@ theorem AccIn.returnLacking {x : Stepping} (h : AccIn s x) : AccIn s (returnLack
         · exact AccIn.returnMoved hp
       · split
         · exact AccIn.rejoinAttester hp
-        · exact hp
+        · split
+          · apply readForward_of (P := AccIn s) hp
+            intro f hk g hg
+            rw [emit_eq] at hg
+            rcases List.mem_append.mp hg with hg | hg
+            · exact hp g hg
+            · rw [List.mem_singleton.mp hg]
+              exact Or.inl (by
+                change ¬ IsOwe f
+                simp (config := { decide := true }) [IsOwe, hk, EffectReadForward,
+                  EffectOweTask, EffectOweEntry, EffectAwaitAgent])
+          · exact hp
 
 theorem AccIn.returnAttested {x : Stepping} {ti : Nat} {c : Handoff} (h : AccIn s x) :
     AccIn s (returnAttested x ti c).2 := by

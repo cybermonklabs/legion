@@ -599,7 +599,9 @@ theorem Lw.returnLacking {st : Stepping} (h : Lw W st) : Lw W (returnLacking st)
         exact Lw.returnInput hy
     · split
       · exact Lw.rejoinAttester hy
-      · exact hy
+      · split
+        · exact readForward_of (P := Lw W) hy (fun _ _ => lw_emit hy) _ _
+        · exact hy
 
 /-- The release of the waits for a verifying, where no task verifies, writes the tasks alone
 (`StepVerifying.releaseVerifying_eq`). -/
