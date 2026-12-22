@@ -132,9 +132,13 @@ func countSent(statements []string, part string) int {
 // commit's pull request. A cold read writes each pull request once (one upsert transaction each)
 // however many commits name it, sweeps the expired records once, reads each pull request's
 // candidates once, reads the stored heads of the twelve commits in one planning statement and
-// once more each in the walk, and records each commit, every one with the hour's settle a pull
+// once more each in the walk, reads each pull request's stored row its history stands in from
+// once (delivery.ReadScope), and records each commit, every one with the hour's settle a pull
 // request headed elsewhere earns: a row the read skipped counts written. Its answers are the
 // read's as they were: each result at another commit, the check compared with the four heads.
+// Its fetches run one at a time and land before the walk writes a row, so the count of the reads
+// of the stored rows is the memo's: fetches side by side may each read a row none of them holds
+// yet, and a fetch after the walk's write of a row reads that row again.
 func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRepeatsRig(t)
@@ -150,6 +154,18 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 		return mergedPullAnswer(repo, 21+slices.Index(commits, sha)%repeatsPulls, issue.Key)
 	})
 	awaitBackgroundWrites(t, rig.served)
+	rig.served.resultsCallSlots = 1
+	landed := make(chan struct{}, repeatsCommits)
+	rig.served.resultsFetched = func(string, string) { landed <- struct{}{} }
+	rig.served.resultsPrefetched = func() {
+		for range repeatsCommits {
+			select {
+			case <-landed:
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}
 	rig.sent.take()
 
 	read := countedResults(t, rig.handler, issue.Key)
@@ -167,7 +183,7 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 		"planning stored-heads statements":    {countSent(statements, plannedHeadsRead), 1},
 		"walk stored-heads reads":             {countSent(statements, walkHeadsRead), repeatsCommits},
 		"records of answered reads":           {countSent(statements, recordStatement), repeatsCommits},
-		"reads of the stored rows' histories": {countSent(statements, historyKeysRead), repeatsCommits},
+		"reads of the stored rows' histories": {countSent(statements, historyKeysRead), repeatsPulls},
 	}
 	for kind, count := range counts {
 		if count.got != count.want {
@@ -184,13 +200,13 @@ func TestAColdReadWritesEachPullRequestOnce(t *testing.T) {
 	// (holdsUntilHeadMoves), which the first answer naming a pull request headed elsewhere makes.
 	const readItself, githubCalls, eventsRead = 11, 1 + repeatsCommits, 1
 	want := readItself + githubCalls + repeatsPulls*mergedUpsertStatements + 1 + repeatsPulls + 1 +
-		repeatsCommits + repeatsCommits + repeatsCommits + eventsRead
+		repeatsCommits + repeatsCommits + repeatsPulls + eventsRead
 	if len(statements) != want {
 		t.Errorf("the cold read sent %d statements, want %d: %d of the read itself, %d reads of the rate limit, "+
 			"%d upsert transactions of %d statements, 1 sweep, %d candidates statements, 1 planning read, %d walk reads, "+
 			"%d records, %d reads of the stored histories and %d read of whether pull_request deliveries arrive:\n\t%s",
 			len(statements), want, readItself, githubCalls, repeatsPulls, mergedUpsertStatements, repeatsPulls,
-			repeatsCommits, repeatsCommits, repeatsCommits, eventsRead, strings.Join(statementHeads(statements), "\n\t"))
+			repeatsCommits, repeatsCommits, repeatsPulls, eventsRead, strings.Join(statementHeads(statements), "\n\t"))
 	}
 	settled := rig.clock.Now().Add(delivery.CommitPullSettledFor)
 	rows, err := rig.database.Pool.Query(t.Context(), `select sha, not_before from commit_pull_reads where repo = $1`, parityRepo)

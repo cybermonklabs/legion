@@ -305,6 +305,92 @@ func TestTheReadOnlyFoldAnswersAsTheWritersPath(t *testing.T) {
 	}
 }
 
+// TestTheStoredRowsMemoAnswersAsTheWritersPath: one request reads, at each of three commits, the
+// stored rows its pull requests' histories stand in from (storedHistoryKeys) through its memo
+// (ReadScope), and between the first two learns answers that move one pull request to a new head,
+// move another to a new base branch, and leave a third at its stored head and base, each decided by
+// a body trailer before the commits, so none read a history. A writer's request stores the answers
+// under its context (StoreCommitPulls), and a read-only caller's lays them on the stored rows
+// (HeadAnswers.Add). At the second commit each path reads the rows again and answers as its read
+// with no scope does, and the two answer alike: the same base branch, rule, proof and commit keys
+// for each pull request, so the same keys stand in for each. The third commit reads nothing and
+// answers as the second.
+//
+// The negative controls: a write that drops nothing from the memo, after which the writer's second
+// commit answers the rows as they were stored before the answers; an Add that leaves a pull
+// request's answers at the version they had (HeadAnswers.version), after which the read-only
+// caller's does; and no memo, under which the third commit reads the rows again.
+func TestTheStoredRowsMemoAnswersAsTheWritersPath(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedFoldIssues(t, ctx, pool)
+	numbers := []int32{5, 6, 7}
+	for _, number := range numbers {
+		foldWrite(t, ctx, pool, delivered(timed(historyRead(credited(head(int(number), sha(fmt.Sprint(number))), foldIssue), true), at(5), read(10))))
+	}
+	decided := func(answer PullRequestHead) PullRequestHead {
+		return timed(sourced(credited(answer, foldIssue), "title_body"), at(6), read(20))
+	}
+	learned := CommitPulls{Heads: []PullRequestHead{
+		decided(head(5, sha("1"))),
+		decided(based(head(6, sha("6")), "release")),
+		decided(head(7, sha("7"))),
+	}}
+	recorder := &storedRowsRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	// ask is the stored rows as one commit's read answers them, and how many statements it read
+	// them in.
+	ask := func(ctx context.Context, answers HeadAnswers) (string, int) {
+		t.Helper()
+		recorder.takeAsked()
+		stored, err := storedHistoryKeys(ctx, traced, deliveryRepo, numbers, answers)
+		if err != nil {
+			t.Fatalf("read the stored rows: %v", err)
+		}
+		return describeStoredHistories(stored), len(recorder.takeAsked())
+	}
+	readOnly := WithReadScope(ctx, &ReadScope{})
+	var answers HeadAnswers
+	firstReadOnly, _ := ask(readOnly, answers)
+	answers.Add(learned)
+	secondReadOnly, reads := ask(readOnly, answers)
+	if reads != 1 {
+		t.Errorf("the read-only caller's second commit read the stored rows in %d statements, want one: the answers it laid changed them", reads)
+	}
+	if want, _ := ask(ctx, answers); secondReadOnly != want {
+		t.Errorf("the read-only caller's second commit answered\n\t%s\nwant its read with no scope's\n\t%s", secondReadOnly, want)
+	}
+	if third, reads := ask(readOnly, answers); reads != 0 || third != secondReadOnly {
+		t.Errorf("the read-only caller's third commit read the stored rows in %d statements and answered\n\t%s\nwant none and its second commit's\n\t%s",
+			reads, third, secondReadOnly)
+	}
+	scope := &ReadScope{}
+	writer := WithReadScope(ctx, scope)
+	if firstWriter, _ := ask(writer, HeadAnswers{}); firstWriter != firstReadOnly {
+		t.Errorf("the first commit answered the writer\n\t%s\nwant the read-only caller's\n\t%s", firstWriter, firstReadOnly)
+	}
+	if _, err := StoreCommitPulls(writer, pool, nil, learned, scope); err != nil {
+		t.Fatalf("store the answers: %v", err)
+	}
+	secondWriter, reads := ask(writer, HeadAnswers{})
+	if reads != 1 {
+		t.Errorf("the writer's second commit read the stored rows in %d statements, want one: its own writes changed them", reads)
+	}
+	if want, _ := ask(ctx, HeadAnswers{}); secondWriter != want {
+		t.Errorf("the writer's second commit answered\n\t%s\nwant its read with no scope's\n\t%s", secondWriter, want)
+	}
+	if secondWriter != secondReadOnly {
+		t.Errorf("the second commit answered the writer\n\t%s\nwant the read-only caller's\n\t%s", secondWriter, secondReadOnly)
+	}
+	if secondWriter == firstReadOnly {
+		t.Errorf("setup: the answers changed none of the stored rows: %s", secondWriter)
+	}
+	if third, reads := ask(writer, HeadAnswers{}); reads != 0 || third != secondWriter {
+		t.Errorf("the writer's third commit read the stored rows in %d statements and answered\n\t%s\nwant none and its second commit's\n\t%s",
+			reads, third, secondWriter)
+	}
+}
+
 // foldHistory is one history of the fold tests: its name, and its steps in time order.
 type foldHistory struct {
 	name  string

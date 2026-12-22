@@ -542,6 +542,322 @@ func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 	}
 }
 
+// storedRowsRecorder records the SQL of every statement run on the pool it traces, as
+// storetest.StatementRecorder does, and the pull request numbers each read of the stored rows a
+// commit-pulls read's histories stand in from (storedHistoryKeysQuery) asked for.
+type storedRowsRecorder struct {
+	storetest.StatementRecorder
+	mu    sync.Mutex
+	asked [][]int32
+}
+
+func (r *storedRowsRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasSuffix(data.SQL, storedHistoryKeysQuery) {
+		numbers, _ := data.Args[1].([]int32)
+		r.mu.Lock()
+		r.asked = append(r.asked, slices.Clone(numbers))
+		r.mu.Unlock()
+	}
+	return r.StatementRecorder.TraceQueryStart(ctx, conn, data)
+}
+
+// takeAsked is the numbers each read of the stored rows asked for since the last take, in the
+// order the reads started.
+func (r *storedRowsRecorder) takeAsked() [][]int32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	asked := r.asked
+	r.asked = nil
+	return asked
+}
+
+// describeStoredHistories is a read of the stored rows (storedHistoryKeys) in short, by number:
+// each row's base branch, rule and proof, and the commit keys it holds with the head they were
+// read at.
+func describeStoredHistories(stored map[int]storedHistory) string {
+	rows := make([]string, 0, len(stored))
+	for _, number := range slices.Sorted(maps.Keys(stored)) {
+		row := stored[number]
+		keys := "no keys"
+		if row.keys != nil {
+			keys = fmt.Sprintf("keys %v %v at %.7s", row.keys.trailers, row.keys.mentions, row.keysHead)
+		}
+		rows = append(rows, fmt.Sprintf("#%d on %s by rule %d proven %t, %s", number, row.baseRef, row.rule, row.proven, keys))
+	}
+	return "[" + strings.Join(rows, "; ") + "]"
+}
+
+// payloadAt is GitHub's answer for a pull request at the commit head on the branch base, as
+// storedHistory.keysFor reads it.
+func payloadAt(head, base string) pullRequestPayload {
+	var payload pullRequestPayload
+	payload.Head.SHA, payload.Base.Ref = head, base
+	return payload
+}
+
+// TestAReadReadsEachPullRequestsStoredRowOnce: within one read (ReadScope), the commit-pulls reads
+// of its commits read the stored rows their pull requests' histories stand in from
+// (storedHistoryKeys) once for each pull request, in one statement for those the read does not
+// hold: a second commit naming the same pull requests sends none, and a third naming one more
+// reads that one alone. A pull request no row is stored for is held as none, so a later commit
+// naming it reads nothing. Each commit answers as a read with no scope, which reads every time,
+// does. Another read reads them again.
+//
+// The negative control is storedHistoryKeys with no memo: every commit reads every pull request
+// it names.
+func TestAReadReadsEachPullRequestsStoredRowOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 71)
+	for _, step := range []foldStep{
+		delivered(timed(historyRead(credited(head(71, sha("1")), issue), true), at(1), read(2))),
+		delivered(timed(credited(head(72, sha("2")), issue), at(1), read(2))),
+		delivered(timed(historyRead(credited(head(73, sha("3")), issue), true), at(1), read(2))),
+	} {
+		foldWrite(t, ctx, pool, step)
+	}
+	recorder := &storedRowsRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	scoped := WithReadScope(ctx, &ReadScope{})
+	for _, row := range []struct {
+		name    string
+		ctx     context.Context
+		numbers []int32
+		asked   [][]int32
+	}{
+		{"the first commit", scoped, []int32{71, 72}, [][]int32{{71, 72}}},
+		{"a second commit naming the same pull requests", scoped, []int32{72, 71}, nil},
+		{"a third commit naming one more", scoped, []int32{71, 73, 72}, [][]int32{{73}}},
+		{"a commit naming a pull request no row is stored for", scoped, []int32{74, 73}, [][]int32{{74}}},
+		{"a later commit naming it again", scoped, []int32{74, 71}, nil},
+		{"the first commit in another read", WithReadScope(ctx, &ReadScope{}), []int32{71, 72}, [][]int32{{71, 72}}},
+	} {
+		before := len(recorder.Statements())
+		stored, err := storedHistoryKeys(row.ctx, traced, deliveryRepo, row.numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if sent, asked := len(recorder.Statements())-before, recorder.takeAsked(); sent != len(row.asked) || fmt.Sprint(asked) != fmt.Sprint(row.asked) {
+			t.Errorf("%s sent %d statements, reading the stored rows of %v, want %d, reading %v", row.name, sent, asked, len(row.asked), row.asked)
+		}
+		want, err := storedHistoryKeys(ctx, pool, deliveryRepo, row.numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s, with no scope: %v", row.name, err)
+		}
+		if got, want := describeStoredHistories(stored), describeStoredHistories(want); got != want {
+			t.Errorf("%s answered\n\t%s\nwant a read with no scope's\n\t%s", row.name, got, want)
+		}
+	}
+}
+
+// TestAReadReadsAgainTheStoredRowItsOwnWriteChanged: within one read (ReadScope), a write of a
+// pull request's row made under the read's context drops what the read holds of that row
+// (storedHistoryKeys), so the next commit's read reads the row once more, as the write left it, as
+// a read with no scope does, and a later commit's read takes that from the memo: the keys a whole
+// read of the stored head wrote stand in at that head, those of a whole read at a new head stand in
+// at the new head, and those of one on a new base branch stand in on it. The stamp of a refresh
+// GitHub refused (RefreshPullRequestHead, MarkPullRequestHeadChecked) writes the row too: it
+// stamps a row an older rule judged with this build's rule, whose keys then stand in. Before each
+// write no keys stand in there.
+//
+// The negative controls: a write that drops nothing, after which the next read answers the row as
+// it stood before the write and no keys stand in; and no memo, under which the later read reads
+// the row again.
+func TestAReadReadsAgainTheStoredRowItsOwnWriteChanged(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	recorder := &storedRowsRecorder{}
+	traced := storetest.Traced(t, pool, recorder, nil)
+	issue := seedHeadIssue(t, ctx, pool, 81)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	client := fake.newTestClient()
+	wholeRead := func(number int, commit string, event int) PullRequestHead {
+		return timed(historyRead(credited(head(number, commit), issue), true), at(event), read(event+5))
+	}
+	storeAnswer := func(head PullRequestHead) func(context.Context, *ReadScope) error {
+		return func(ctx context.Context, scope *ReadScope) error {
+			_, err := StoreCommitPulls(ctx, pool, nil, CommitPulls{Heads: []PullRequestHead{head}}, scope)
+			return err
+		}
+	}
+	refresh := func(number int) func(context.Context, *ReadScope) error {
+		return func(ctx context.Context, _ *ReadScope) error {
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, deliveryRepo, number, time.Now()); !PullRequestRefused(err) {
+				return fmt.Errorf("the refresh answered %v, want GitHub's refusal", err)
+			}
+			return nil
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		stored PullRequestHead
+		// older is whether the stored row is judged by the rule before this build's.
+		older      bool
+		write      func(context.Context, *ReadScope) error
+		head, base string
+	}{
+		{name: "a whole read of the stored head", stored: timed(credited(head(81, sha("1")), issue), at(5), read(10)),
+			write: storeAnswer(wholeRead(81, sha("1"), 6)), head: sha("1"), base: "main"},
+		{name: "a whole read at a new head", stored: wholeRead(82, sha("1"), 5),
+			write: storeAnswer(wholeRead(82, sha("2"), 6)), head: sha("2"), base: "main"},
+		{name: "a whole read on a new base branch", stored: wholeRead(83, sha("1"), 5),
+			write: storeAnswer(based(wholeRead(83, sha("1"), 6), "release")), head: sha("1"), base: "release"},
+		{name: "a refresh GitHub refused of a row an older rule judged", stored: wholeRead(84, sha("1"), 5), older: true,
+			write: refresh(84), head: sha("1"), base: "main"},
+	} {
+		foldWrite(t, ctx, pool, delivered(row.stored))
+		if row.older {
+			if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = $3 where repo = $1 and number = $2`,
+				deliveryRepo, row.stored.Number, AttributionRuleVersion-1); err != nil {
+				t.Fatalf("%s: judge the row by the rule before this one: %v", row.name, err)
+			}
+		}
+		scope := &ReadScope{}
+		scoped := WithReadScope(ctx, scope)
+		number, payload := row.stored.Number, payloadAt(row.head, row.base)
+		numbers := []int32{int32(number)}
+		before, err := storedHistoryKeys(scoped, traced, deliveryRepo, numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s: the read before the write: %v", row.name, err)
+		}
+		if keys := before[number].keysFor(payload); keys != nil {
+			t.Fatalf("setup: %s: before the write keys stand in at %.7s on %s: %v", row.name, row.head, row.base, *keys)
+		}
+		if err := row.write(scoped, scope); err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		recorder.takeAsked()
+		after, err := storedHistoryKeys(scoped, traced, deliveryRepo, numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s: the read after the write: %v", row.name, err)
+		}
+		if asked, want := recorder.takeAsked(), [][]int32{numbers}; fmt.Sprint(asked) != fmt.Sprint(want) {
+			t.Errorf("%s: the read after the write read the stored rows of %v, want %v", row.name, asked, want)
+		}
+		want, err := storedHistoryKeys(ctx, pool, deliveryRepo, numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s: the read with no scope: %v", row.name, err)
+		}
+		if got, want := describeStoredHistories(after), describeStoredHistories(want); got != want {
+			t.Errorf("%s: the read after the write answered\n\t%s\nwant the row as the write left it\n\t%s", row.name, got, want)
+		}
+		if after[number].keysFor(payload) == nil {
+			t.Errorf("%s: after the write no keys stand in at %.7s on %s", row.name, row.head, row.base)
+		}
+		later, err := storedHistoryKeys(scoped, traced, deliveryRepo, numbers, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("%s: a later read: %v", row.name, err)
+		}
+		if asked := recorder.takeAsked(); len(asked) != 0 {
+			t.Errorf("%s: a later read read the stored rows of %v, want none: the read holds the row it read after the write", row.name, asked)
+		}
+		if got, want := describeStoredHistories(later), describeStoredHistories(after); got != want {
+			t.Errorf("%s: a later read answered\n\t%s\nwant the read after the write's\n\t%s", row.name, got, want)
+		}
+	}
+}
+
+// holdStoredRowsRead counts the reads of the stored rows (storedHistoryKeysQuery) on the pool it
+// traces, and holds the first once it has read its rows: it closes reached, and the read returns
+// only once release is closed or its context ends.
+type holdStoredRowsRead struct {
+	reads            atomic.Int32
+	held             atomic.Bool
+	reached, release chan struct{}
+}
+
+// heldStoredRowsRead marks the context of the read holdStoredRowsRead holds.
+type heldStoredRowsRead struct{}
+
+func (h *holdStoredRowsRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.HasSuffix(data.SQL, storedHistoryKeysQuery) {
+		return ctx
+	}
+	h.reads.Add(1)
+	if h.held.CompareAndSwap(false, true) {
+		return context.WithValue(ctx, heldStoredRowsRead{}, true)
+	}
+	return ctx
+}
+
+func (h *holdStoredRowsRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(heldStoredRowsRead{}) == nil {
+		return
+	}
+	close(h.reached)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+}
+
+// TestAReadUnderWayWhenItsRowIsWrittenKeepsNothing: a read of a pull request's stored row
+// (storedHistoryKeys) that read the row before a write made under the same read's context, and
+// ends after it, answers the row it read and keeps none of it in the read's memo (ReadScope): the
+// next commit's read reads the row as the write left it, which a later commit's read takes from
+// the memo.
+//
+// The negative controls: a memo that keeps each read it made, whatever was written while it was
+// under way, after which the next read answers the row as it stood before the write, whose keys
+// stand in at the old head and none at the new one; and no memo, under which the later read reads
+// the row again.
+func TestAReadUnderWayWhenItsRowIsWrittenKeepsNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 91)
+	foldWrite(t, ctx, pool, delivered(timed(historyRead(credited(head(91, sha("1")), issue), true), at(5), read(10))))
+	hold := &holdStoredRowsRead{reached: make(chan struct{}), release: make(chan struct{})}
+	traced := storetest.Traced(t, pool, hold, nil)
+	scope := &ReadScope{}
+	scoped := WithReadScope(ctx, scope)
+	answered := make(chan map[int]storedHistory, 1)
+	go func() {
+		stored, err := storedHistoryKeys(scoped, traced, deliveryRepo, []int32{91}, HeadAnswers{})
+		if err != nil {
+			t.Errorf("the read under way: %v", err)
+		}
+		answered <- stored
+	}()
+	testwait.Receive(t, "the read under way to read the row", hold.reached)
+	moved := timed(historyRead(credited(head(91, sha("2")), issue), true), at(6), read(11))
+	if _, err := StoreCommitPulls(scoped, pool, nil, CommitPulls{Heads: []PullRequestHead{moved}}, scope); err != nil {
+		t.Fatalf("write the row at a new head: %v", err)
+	}
+	close(hold.release)
+	if testwait.Receive(t, "the read under way to end", answered)[91].keysFor(payloadAt(sha("1"), "main")) == nil {
+		t.Error("the read under way answered no keys at the old head, want the row as it read it")
+	}
+	stored, err := storedHistoryKeys(scoped, traced, deliveryRepo, []int32{91}, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("the next read: %v", err)
+	}
+	want, err := storedHistoryKeys(ctx, pool, deliveryRepo, []int32{91}, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("the read with no scope: %v", err)
+	}
+	if got, want := describeStoredHistories(stored), describeStoredHistories(want); got != want {
+		t.Errorf("the next read answered\n\t%s\nwant the row as the write left it\n\t%s", got, want)
+	}
+	if stored[91].keysFor(payloadAt(sha("2"), "main")) == nil {
+		t.Error("after the write no keys stand in at the new head")
+	}
+	reads := hold.reads.Load()
+	later, err := storedHistoryKeys(scoped, traced, deliveryRepo, []int32{91}, HeadAnswers{})
+	if err != nil {
+		t.Fatalf("a later read: %v", err)
+	}
+	if sent := hold.reads.Load() - reads; sent != 0 {
+		t.Errorf("a later read read the stored rows %d times, want none: the read holds the row it read after the write", sent)
+	}
+	if got, want := describeStoredHistories(later), describeStoredHistories(stored); got != want {
+		t.Errorf("a later read answered\n\t%s\nwant the next read's\n\t%s", got, want)
+	}
+}
+
 // A link names a pull request only where its owner and its name are GitHub's own characters, by
 // the patterns refs reads every name with (refs.GitHubOwnerPattern, refs.GitHubNamePattern) — an
 // owner of a letter or digit and then letters, digits, `-` and `_`, as a managed user's login

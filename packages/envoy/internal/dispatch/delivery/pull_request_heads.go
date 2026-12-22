@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -419,8 +420,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 // commits (headWritten): the exact key the pull request's row is stored under, head.Repo or the
 // spelling a row already held (upsertPullRequestHeadInTx), and whether the write applied. It
 // claims the delivery ctx carries before the write (claimEffect), and answers the zero headWritten
-// with no error, having written nothing, where that delivery wrote the head before.
+// with no error, having written nothing, where that delivery wrote the head before. Once the
+// transaction has ended it drops the pull request's stored row from the read ctx carries
+// (ReadScope), so that read reads again a row this write may have changed.
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	defer readScopeOf(ctx).forgetStoredHistory(head.Repo, head.Number)
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return headWritten{}, fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -1683,9 +1687,11 @@ type pullRequestKey struct {
 }
 
 // heldRun is the last answer HeadAnswers holds for one pull request, by its place in the columns,
-// and how many answers the run of equal answers it ends holds, one to three (HeadAnswers.Add).
+// how many answers the run of equal answers it ends holds, one to three (HeadAnswers.Add), and the
+// version of the pull request's answers (HeadAnswers.version).
 type heldRun struct {
 	place, held int
+	version     uint64
 }
 
 // answerColumns is the answers column by column, in the order the request read them, as
@@ -1796,7 +1802,9 @@ func (a answerArray) at(place string) string {
 // kept all the same, as a writer's store of it writes its branch answer. Each answer carries the
 // code of its head, one code for each head the request's answers name, of its base branch alike,
 // and of its state (headStateCode), which answeredHeadsRelation compares where a step carries the
-// head, the base and the state by place, its proof (laidProof) and its stamp (laidStamp).
+// head, the base and the state by place, its proof (laidProof) and its stamp (laidStamp). Each
+// head it takes, a repeat it lays over a held answer included, gives its pull request's answers a
+// new version (version).
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
 	for _, head := range pulls.Heads {
@@ -1808,6 +1816,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		}
 		pull := pullRequestKey{repo: strings.ToLower(head.Repo), number: head.Number}
 		run, known := a.runs[pull]
+		version := answerVersions.Add(1)
 		held := 1
 		if known && c.equalsButCheckedAt(run.place, head) {
 			appends := run.held == 1 || (run.held == 2 && c.checkedAt.present[run.place] && head.CheckedAt == nil)
@@ -1815,6 +1824,8 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 				_, _, stampedAt := head.laidStamp()
 				c.checkedAt.set(run.place, head.CheckedAt)
 				c.incompleteAt.set(run.place, stampedAt)
+				run.version = version
+				a.runs[pull] = run
 				continue
 			}
 			held = run.held + 1
@@ -1822,7 +1833,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		if a.runs == nil {
 			a.runs, a.headCodes, a.baseCodes = map[pullRequestKey]heldRun{}, map[string]int32{}, map[string]int32{}
 		}
-		a.runs[pull] = heldRun{place: len(c.repo), held: held}
+		a.runs[pull] = heldRun{place: len(c.repo), held: held, version: version}
 		headCode, coded := a.headCodes[head.HeadSHA]
 		if !coded {
 			headCode = int32(len(a.headCodes) + 1)
@@ -1962,6 +1973,18 @@ func (m *moments) at(place int) *time.Time {
 func (a HeadAnswers) empty() bool {
 	return len(a.columns.repo) == 0
 }
+
+// version is the version of the answers a holds for pull, 0 where it holds none: each Add of an
+// answer of pull draws a new one (answerVersions), so two reads under one version lay the same
+// answers on pull's row (ReadScope.storedHistories).
+func (a HeadAnswers) version(pull pullRequestKey) uint64 {
+	return a.runs[pull].version
+}
+
+// answerVersions draws the versions of every HeadAnswers of the process (HeadAnswers.version): a
+// copy (Clone) and the answers it was made from may each take answers after the copy, and a count
+// of either's own would then give one version to two different answers of one pull request.
+var answerVersions atomic.Uint64
 
 // args is the columns in answerArrays' order, as answeredHeadsRelation numbers its
 // parameters.
@@ -2383,38 +2406,42 @@ var storedHistoryKeysRead = headsStatement{
 }
 
 // storedHistoryKeys is what the stored row of each of repoFull's pull requests numbers says of its
-// whole history (storedHistory), by number, one statement over the stored rows with answers laid
-// on (HeadAnswers). A pull request that no row is stored for and no answer lays a row for is not
-// in the answer; a laid row with no stored keys answers no keys. It answers its failure as a
-// StoreReadError.
+// whole history (storedHistory), by number, over the stored rows with answers laid on
+// (HeadAnswers). A pull request that no row is stored for and no answer lays a row for is not in
+// the answer; a laid row with no stored keys answers no keys. The read ctx carries (ReadScope)
+// answers each pull request it holds under the same answers of it, and the rest are read in one
+// statement and kept there; where ctx carries none, every pull request is read in one statement.
+// It answers its failure as a StoreReadError.
 func storedHistoryKeys(ctx context.Context, q store.Queryer, repoFull string, numbers []int32, answers HeadAnswers) (map[int]storedHistory, error) {
 	failed := func(err error) error {
 		return &StoreReadError{Err: fmt.Errorf("read the stored histories of the pull requests of %s: %w", repoFull, err)}
 	}
-	query, args := storedHistoryKeysRead.query(answers, repoFull, numbers)
-	rows, err := q.Query(ctx, query, args...)
-	if err != nil {
-		return nil, failed(err)
-	}
-	defer rows.Close()
-	stored := map[int]storedHistory{}
-	for rows.Next() {
-		var number int
-		var row storedHistory
-		var trailers, mentions []string
-		var keysHead *string
-		if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead); err != nil {
+	return readScopeOf(ctx).storedHistories(repoFull, numbers, answers.version, func(unread []int32) (map[int]storedHistory, error) {
+		query, args := storedHistoryKeysRead.query(answers, repoFull, unread)
+		rows, err := q.Query(ctx, query, args...)
+		if err != nil {
 			return nil, failed(err)
 		}
-		if keysHead != nil {
-			row.keys, row.keysHead = &commitKeys{trailers: nonNil(trailers), mentions: nonNil(mentions)}, *keysHead
+		defer rows.Close()
+		stored := map[int]storedHistory{}
+		for rows.Next() {
+			var number int
+			var row storedHistory
+			var trailers, mentions []string
+			var keysHead *string
+			if err := rows.Scan(&number, &row.baseRef, &row.rule, &row.proven, &trailers, &mentions, &keysHead); err != nil {
+				return nil, failed(err)
+			}
+			if keysHead != nil {
+				row.keys, row.keysHead = &commitKeys{trailers: nonNil(trailers), mentions: nonNil(mentions)}, *keysHead
+			}
+			stored[number] = row
 		}
-		stored[number] = row
-	}
-	if err := rows.Err(); err != nil {
-		return nil, failed(err)
-	}
-	return stored, nil
+		if err := rows.Err(); err != nil {
+			return nil, failed(err)
+		}
+		return stored, nil
+	})
 }
 
 // StoreReadError is a read of Dispatch's own database that failed inside an attribution: of the
@@ -3439,11 +3466,14 @@ type headRefresh struct {
 // stamp it stamps the row, and where it answers a row it writes that row and judges it again
 // (leaveUnreadIfOvertaken).
 // Its reads wait between their tries on waits, its lines go to logger, and its commit-message read
-// goes through messages, the results read's memo or nil (readPullRequestHead).
+// goes through messages, the results read's memo or nil (readPullRequestHead). Once its writes have
+// ended it drops the pull request's stored row from the read ctx carries (ReadScope), as
+// upsertPullRequestHead does, since its stamp and its mark of the row unread write the row too.
 func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, owedRead bool,
 ) (headRefresh, error) {
+	defer readScopeOf(ctx).forgetStoredHistory(repoFull, number)
 	read, stamp, err := a.readPullRequestHead(ctx, waits, logger, pool, client, messages, HeadAnswers{}, repoFull, number, now)
 	if stamp {
 		refused := errors.Join(read.refusal, err)
@@ -3705,10 +3735,10 @@ type CommitPulls struct {
 // (CommitMessageReads.read), or nil. answers is the caller's request's (HeadAnswers), which the
 // read of the stored rows takes.
 //
-// Before it attributes the pull requests, the read reads their stored rows in one statement
-// (storedHistoryKeys): a row's keys stand in for its pull request's history read where
-// storedHistory.keysFor says they do. A failure of that read, or of an attribution's read of the
-// issues its candidates name, comes back as a StoreReadError.
+// Before it attributes the pull requests, the read reads their stored rows, in one statement those
+// the read ctx carries (ReadScope) does not hold (storedHistoryKeys): a row's keys stand in for its
+// pull request's history read where storedHistory.keysFor says they do. A failure of that read, or
+// of an attribution's read of the issues its candidates name, comes back as a StoreReadError.
 //
 // On a context that carries call slots (WithCallSlots), with a request's memo, the read reads the
 // histories its pull requests need side by side: it attributes each from what GitHub answered for

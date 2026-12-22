@@ -11,18 +11,26 @@ import (
 // ReadScope is what one read keeps of its own database work, so that it does not send again a
 // statement whose outcome it already holds: the facts of each pull request's row its last write
 // sent (StoreCommitPulls), the candidates each attribution that reads through it resolved
-// (headAttribution), and each branch_commits row it read (readBranchCommit). Its holder carries it
-// on the read's context (WithReadScope) and drops it with the read. A lock guards it, since the
-// reads on one context may run side by side, and a caller of candidates another caller is reading
-// waits for that read's answer; a read that failed is kept by nothing, so a later caller reads
-// again. A branch_commits write made under the read's context drops that row's key
-// (writeBranchCommit), so the read reads a row it wrote. A nil scope keeps nothing and sends every
+// (headAttribution), each branch_commits row it read (readBranchCommit), and each pull request's
+// stored row its commit-pulls reads stand in from, with the version of the request's answers of it
+// the row was read under (storedHistoryKeys). Its holder carries it on the read's context
+// (WithReadScope) and drops it with the read. A lock guards it, since the reads on one context may
+// run side by side, and a caller of candidates another caller is reading waits for that read's
+// answer; a read that failed is kept by nothing, so a later caller reads again. A branch_commits
+// write made under the read's context drops that row's key (writeBranchCommit), and a write of a
+// pull request's row drops that pull request's stored row once the write has ended
+// (upsertPullRequestHead, Attributor.freshPullRequestHead), so the read reads a row it wrote; a
+// stored row read before such a drop is kept by nothing. A nil scope keeps nothing and sends every
 // statement.
 type ReadScope struct {
 	mu         sync.Mutex
 	written    map[pullRequestKey]writtenHead
 	candidates map[string]*candidatesRead
 	branches   map[branchCommitKey]branchCommitRead
+	histories  map[pullRequestKey]heldHistory
+	// drops is how many times a write dropped each pull request's stored row
+	// (forgetStoredHistory).
+	drops map[pullRequestKey]uint64
 }
 
 type readScopeKey struct{}
@@ -253,4 +261,89 @@ func (s *ReadScope) forgetBranchCommit(key branchCommitKey) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.branches, key)
+}
+
+// heldHistory is what one read of a pull request's stored row answered (storedHistoryKeys): the
+// row, whether there was one, and the version of the request's answers of the pull request it was
+// read under (HeadAnswers.version), since the answers laid on are part of the row the read reads.
+type heldHistory struct {
+	history storedHistory
+	found   bool
+	version uint64
+}
+
+// storedHistories is read's answer for repo's pull requests numbers, each asked under the version
+// of the request's answers of it that version gives: the stored row s holds of each read under the
+// same version, and read's answer for the rest, which it reads in one call and s keeps, a number
+// it finds no row of held as none. What it read of a pull request whose row a write dropped after
+// it began (forgetStoredHistory) is not kept, since it may be the row as it stood before that
+// write; a read that fails is kept by nothing. A nil s reads every time.
+func (s *ReadScope) storedHistories(repo string, numbers []int32, version func(pullRequestKey) uint64,
+	read func([]int32) (map[int]storedHistory, error),
+) (map[int]storedHistory, error) {
+	if s == nil {
+		return read(numbers)
+	}
+	type unreadPull struct {
+		pull           pullRequestKey
+		version, drops uint64
+	}
+	repo = strings.ToLower(repo)
+	stored := map[int]storedHistory{}
+	var unread []unreadPull
+	s.mu.Lock()
+	for _, number := range numbers {
+		pull := pullRequestKey{repo: repo, number: int(number)}
+		laid := version(pull)
+		if held, found := s.histories[pull]; found && held.version == laid {
+			if held.found {
+				stored[pull.number] = held.history
+			}
+			continue
+		}
+		unread = append(unread, unreadPull{pull: pull, version: laid, drops: s.drops[pull]})
+	}
+	s.mu.Unlock()
+	if len(unread) == 0 {
+		return stored, nil
+	}
+	asked := make([]int32, len(unread))
+	for index, pull := range unread {
+		asked[index] = int32(pull.pull.number)
+	}
+	answer, err := read(asked)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.histories == nil {
+		s.histories = map[pullRequestKey]heldHistory{}
+	}
+	for _, pull := range unread {
+		history, found := answer[pull.pull.number]
+		if found {
+			stored[pull.pull.number] = history
+		}
+		if s.drops[pull.pull] == pull.drops {
+			s.histories[pull.pull] = heldHistory{history: history, found: found, version: pull.version}
+		}
+	}
+	return stored, nil
+}
+
+// forgetStoredHistory drops the stored row s holds of repo's pull request number, so the next read
+// of it reads the row, and counts the drop, so a read of it already under way keeps nothing.
+func (s *ReadScope) forgetStoredHistory(repo string, number int) {
+	if s == nil {
+		return
+	}
+	pull := pullRequestKey{repo: strings.ToLower(repo), number: number}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.histories, pull)
+	if s.drops == nil {
+		s.drops = map[pullRequestKey]uint64{}
+	}
+	s.drops[pull]++
 }
