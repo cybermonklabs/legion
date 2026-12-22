@@ -85,8 +85,8 @@ func withPodTaken(r *podUpdateRig, operation string) runtime.TakenPod {
 func (r *podUpdateRig) recordRoundOverAFailedRead() {
 	r.t.Helper()
 	read := workspaceRead{round: podUpdateRound, by: viaIssue, at: r.clock.Now(), err: errRoundRead}
-	if _, ok := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); !ok {
-		r.t.Fatal("record the round's replacement by issue")
+	if _, err := r.s.recordRoundReplacement(r.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read); err != nil {
+		r.t.Fatalf("record the round's replacement by issue: %v", err)
 	}
 }
 
