@@ -2048,6 +2048,7 @@ MODELS = {
     "acquire": [
         "Cores.Workflow.Acquire.Axioms",
         "Cores.Workflow.Acquire.Link",
+        "Cores.Workflow.Faults.Acquire",
     ],
     "tree": [
         "Cores.Tree",

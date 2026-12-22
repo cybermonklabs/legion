@@ -19,7 +19,11 @@ run_cmd do
       ``Workflow.Faults.Acquire.refutes_worker_holds, ``Workflow.Faults.Acquire.acting_worker_takes_over,
       ``Workflow.Faults.Acquire.refutes_live_ignored, ``Workflow.Faults.Acquire.refutes_stale_ignored,
       ``Workflow.Faults.Acquire.refutes_parent_ignored,
-      ``Workflow.Faults.Acquire.refutes_start_unselected, ``Workflow.Faults.Acquire.copy_at_plants] do
+      ``Workflow.Faults.Acquire.refutes_start_unselected, ``Workflow.Faults.Acquire.copy_at_plants,
+      ``Workflow.Faults.Acquire.refutes_ack_ignore_stale_revision,
+      ``Workflow.Faults.Acquire.refutes_ack_allow_empty_session,
+      ``Workflow.Faults.Acquire.refutes_ack_ignore_manager,
+      ``Workflow.Faults.Acquire.refutes_ack_reject_record] do
     for ax in ← collectAxioms theoremName do
       unless allowed.contains ax do
         throwError "{theoremName} depends on unapproved axiom {ax}"

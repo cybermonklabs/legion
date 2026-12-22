@@ -1,12 +1,12 @@
 /-!
-# `Workflow.Acquire`: the copy of `workflow.Acquire`, `workflow.MayAcknowledge` and `workflow.TakenInMayStart`
+# `Workflow.Acquire`: the copy of `workflow.Acquire`, `workflow.AcknowledgeTakeover` and `workflow.TakenInMayStart`
 
 `acquire` decides an architect's take-in or takeover of an issue into its tree
 (`internal/core/workflow/acquire.go`). After the done, already taken and pending checks, a stale
 management revision refuses the takeover before any claim or start can. A live manager's claim
 blocks until its session acknowledges the exact operation, issue, tree, parent and revision.
-`mayAcknowledge` lets only a live, started managing claim's session acknowledge. Running work or
-a plan from another tree makes the decision a takeover; a fresh take-in needs a named parent.
+Running work or a plan from another tree makes the decision a takeover; a fresh take-in needs a
+named parent. `acknowledgeTakeover` checks the revision before checking the manager's session.
 `takenInMayStart` lets a taken-in issue start only from a plan selected for it.
 -/
 
@@ -113,10 +113,27 @@ def claimBlocks (r : Request) (c : Claim) : Bool :=
 def startBlocks (s : Start) : Bool :=
   s.acting && s.kind != "works"
 
-/-- `workflow.MayAcknowledge`. Only a nonempty session of a live, started manager qualifies. -/
-def mayAcknowledge (r : Request) (session : String) : Bool :=
-  session != "" && r.claims.any (fun c =>
+/-- `workflow.AcknowledgeOutcome`, whose strings are `AcknowledgeOutcome.text`. -/
+inductive AcknowledgeOutcome where
+  | stale
+  | notManager
+  | record
+  deriving DecidableEq
+
+def AcknowledgeOutcome.text : AcknowledgeOutcome → String
+  | .stale => "stale"
+  | .notManager => "not_manager"
+  | .record => "record"
+
+def hasAcknowledgingManager (r : Request) (session : String) : Bool :=
+  r.claims.any (fun c =>
     c.kind == "manages" && !c.unstarted && c.live && c.session == session)
+
+/-- `workflow.AcknowledgeTakeover`. Check the revision before looking for a manager. -/
+def acknowledgeTakeover (r : Request) (session : String) (revision : UInt64) : AcknowledgeOutcome :=
+  if revision != r.revision then .stale
+  else if session != "" && hasAcknowledgingManager r session then .record
+  else .notManager
 
 private def staleRevision (operation : String) (revision : UInt64) :
     List Acknowledgement → Option UInt64 → Option UInt64
