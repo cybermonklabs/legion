@@ -119,7 +119,7 @@ theorem facts :
       onMain (classB.s.tasks.getD 1 default) = true ∧ RejoinsIdle classB.s (classB.s.tasks.getD 1 default) ∧
       (stepAt (classB.s.tasks.getD 1 default) (firstAttesting (classB.s.tasks.getD 1 default))).2 = true ∧
       taskAttested classState "a" = false ∧ Rows.Contract classState := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals first
     | (unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel)
     | decide +kernel

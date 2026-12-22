@@ -377,8 +377,6 @@ theorem retryJudge_nothing {s : State} {at_ : Core.Time} {r : Retry} (h : retryJ
   split at h
   · exact absurd h (by simp)
   split at h
-  · exact absurd h (by simp)
-  split at h
   · split at h
     · rename_i hc
       simp only [hf, Bool.not_true, Bool.false_or] at hc

@@ -51,9 +51,9 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
     rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm, hv⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm, hv⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm, hv]
+  simp [ha, hr, hw, hmg, hi, hu, hm, hv]
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z). -/

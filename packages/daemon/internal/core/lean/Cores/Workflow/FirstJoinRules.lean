@@ -155,7 +155,7 @@ theorem fj_rejoins :
     ((settlePass fjCase).s.tasks.getD 1 default).joinAttempt = 2 ∧
     ((settlePass fjCase).s.tasks.getD 1 default).pass = 1 := by
   have hR : RejoinsUnjoined fjCase.s (fjCase.s.tasks.getD 1 default) := by decide +kernel
-  obtain ⟨h1, h2⟩ := (unjoined_in fjCase fj_ids rfl rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)
+  obtain ⟨h1, h2⟩ := (unjoined_in fjCase fj_ids rfl 1 (by decide) hR (by decide +kernel)).1 (by decide +kernel)
   refine ⟨hR, h1, h2, ?_⟩
   rw [h1]
   decide +kernel

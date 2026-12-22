@@ -446,9 +446,10 @@ elab "ph_step" : tactic => do
       else if c == ``Workflow.Stepping.mk then
         let st := x.getArg! 0
         if st.isAppOf ``Workflow.State.mk then
-          let ev := st.getArg! 8
+          let evidenceField := 7  -- zero-based field of `State.mk`
+          let ev := st.getArg! evidenceField
           let base : Option Expr := match ev with
-            | .proj ``Workflow.State 8 b => some b
+            | .proj ``Workflow.State i b => if i == evidenceField then some b else none
             | _ => if ev.isAppOfArity ``Workflow.State.evidence 1 then some ev.appArg! else none
           let fromStep := match base with
             | some (.proj ``Workflow.Stepping 0 _) => true

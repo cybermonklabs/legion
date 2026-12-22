@@ -303,7 +303,7 @@ theorem claim_step {x c c' : Stepping} {k : Nat} (hk : k < x.s.tasks.length) (hm
         rw [rejoinedFrom_verifying c k (hcv.trans hvt)]
         have hfr := held_rec c k
         refine ⟨⟨by rw [(waitVerifying_tasks c k).1, hlen], fun j hj => ?_,
-          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩),
+          finished_waitVerifying hF hi, hK.trans (by rw [hfr]; exact ⟨rfl, rfl, rfl, rfl, rfl⟩),
           fun id hid p r => ?_⟩, fun h => absurd h hnm⟩
         · by_cases hjk : j = k
           · subst hjk

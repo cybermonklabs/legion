@@ -148,7 +148,7 @@ theorem facts :
       (stepAt ((waitB PullRequestMerged).s.tasks.getD 1 default)
         (firstAttesting ((waitB PullRequestMerged).s.tasks.getD 1 default))).2 = true ∧
       Rows.Contract (waitState PullRequestMerged) := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   all_goals first
     | (unfold Rows.Contract Rows.ImplementsAtSteps; decide +kernel)
     | decide +kernel

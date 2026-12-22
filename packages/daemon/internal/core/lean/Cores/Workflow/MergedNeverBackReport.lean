@@ -257,7 +257,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
   · rfl
   · exfalso
     apply hR
-    refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
+    refine Or.inr (Or.inr (Or.inr (Or.inl ?_)))
     have hO : Case.current s r = true ∧ AttestRules.OwnOnMain (Case.task s r) (Case.row s r) r := by
       simp only [Bool.or_eq_true, beq_iff_eq] at hs hv
       exact ⟨hC, hm, Or.inl ⟨hs, hv⟩⟩

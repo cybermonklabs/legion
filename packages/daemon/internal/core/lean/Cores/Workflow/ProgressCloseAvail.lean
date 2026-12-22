@@ -742,9 +742,9 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
       exact absurd (hwait.symm.trans h1) wait_ne
     · have h1 : (st.s.tasks.getD (heldIdx st i) default).wait = "" := by rw [hy]
       exact absurd (hwait.symm.trans h1) wait_ne
-  have hb' : st.s.beneath = [] := hF.2.2.2.1.trans hb
-  have hr' : st.s.resting = [] := hF.2.2.2.2.1.trans hr
-  have hc' : st.s.openChildren = [] := hF.2.2.2.2.2.1.trans hc
+  have hb' : st.s.beneath = [] := hF.2.2.1.trans hb
+  have hr' : st.s.resting = [] := hF.2.2.2.1.trans hr
+  have hc' : st.s.openChildren = [] := hF.2.2.2.2.1.trans hc
   obtain ⟨Z, hZ, hZc, hrows⟩ := releaseFree_tasks (i := i) hb' hr' hc' hf
   have hZid : (st.s.tasks.getD (heldIdx st i) default).id = Z.id := by
     rcases hZc with ⟨r, rfl⟩ | ⟨r, rfl, -⟩ <;> rfl
@@ -806,9 +806,9 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.restin
   · rename_i hg
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hg
-    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.2.1.trans hb
-    have hr' : (released b.1 b.2).s.resting = [] := h0.1.2.2.2.2.1.trans hr
-    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.2.1.trans hc
+    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.1.trans hb
+    have hr' : (released b.1 b.2).s.resting = [] := h0.1.2.2.2.1.trans hr
+    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.1.trans hc
     split
     · rename_i hh
       rw [(holdsStart_free _ _ _ _ _ hb' hr' hc').1] at hh

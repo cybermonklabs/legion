@@ -147,7 +147,7 @@ theorem enter_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P 
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   have hti : taskIndex st.s.tasks t.id = (i, true) := by rw [← ht]; exact C5Frames.taskIndex_nodup hN hi
-  obtain ⟨-, hbn, hrs, hoc, -, -⟩ := hc.noHolds
+  obtain ⟨hbn, hrs, hoc, -, -⟩ := hc.noHolds
   have hF : Keeps P (forgetRunningAgent st t.id) := forgetRunningAgent_keeps (Or.inr hI) t.id
   have hFt : (forgetRunningAgent st t.id).s.tasks = st.s.tasks := SettleFrame.forgetRunningAgent_tasks _ _
   obtain ⟨ra, hra⟩ := forgetRunningAgent_eq st t.id
