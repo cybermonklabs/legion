@@ -4,3 +4,12 @@ At the push of the landed-main merge (#7530's head), send its SHA and tree to:
 - INFRA-7368's architect: INFRA-7173 tree architect 01a23a9f-007c-7457-935f-a6f1ccaee7bc (topic notifications.role.legion-infra-infra-7173-architect)
 - INFRA-7125's architect 01a24a8a-b69d-789e-be34-12948d66801a
 Say at once if the tree is not d8f4b463 or the head moves later. If landed main's tree != cb34e9bf's, stop and tell the architect before any push.
+
+Final-merge notes:
+- sg4 re-pushed as af328ed0 (cb34e9bf + 24 commits, 29 files). It conflicts with #7530 in .github/workflows/release.yaml's
+  LEGION_VERSION_ARGS paths: keep both, as
+      packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/jws/
+      packages/envoy/internal/cipher/oauthwire/
+      packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
+  (sg4 also adds packages/envoy/cipherappops/, which #7530 does not touch). yes-merge.sh reports it as a new conflict.
+- The reach query covers b53e7697..final by file, sg4's fix commits included.
