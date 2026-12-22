@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/_test/backlink-subscribe-hold",
 	Auth:        authAny,
+	Sight:       sightDeployment,
 	Description: "Test hook: whether a backlink_count subscription of ?issue= stands at this process's hold now, joined to the relay and before its reads: {held: true|false}.",
 	Handler:     (*server).backlinkSubscribeHeld,
 	TestHook:    true,

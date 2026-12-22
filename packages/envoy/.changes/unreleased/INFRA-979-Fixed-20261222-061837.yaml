@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `events.issue_pull_requests` and `events.issue_pull_requests_public` give every pull request
+  Dispatch credits to an issue. They gave only a credited pull request of which the store held a
+  GitHub delivery, so a pull request GitHub last sent before the store took deliveries was missing
+  from its issue. Such a pull request now has its row with GitHub's fields empty: every time and
+  wait NULL, no queue removal and no queue stay. Migration
+  `20261222061837_issue_pull_requests_every_credit`, which Dispatch applies at boot, makes the view
+  again; `legion_reader`'s view keeps out a pull request of a private project's repository as before.
+time: 2026-12-22T06:18:37Z
+custom:
+    Issue: INFRA-979

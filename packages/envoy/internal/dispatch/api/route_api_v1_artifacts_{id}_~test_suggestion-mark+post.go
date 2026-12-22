@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/suggestion-mark",
 	Auth:        authAny,
+	Sight:       sightPath,
 	Description: "Test hook: {mark_id, quote} writes an insert suggestion mark of the caller's over the one match of quote in the document, as a browser's editor in suggestion mode writes one, so a test can anchor an insert suggestion on it and reject it; 204, 400 INVALID_JSON for a quote the document does not hold once.",
 	Handler:     (*server).writeInsertSuggestionMark,
 	TestHook:    true,

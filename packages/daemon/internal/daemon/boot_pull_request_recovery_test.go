@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -83,6 +84,9 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 		t.Helper()
 		records := record.NewStore()
 		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			for i, key := range keys {
 				issue := runningRoot(key, phase.Merging)
 				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {

@@ -26,10 +26,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -46,6 +48,9 @@ const (
 	// driveSession is S: the session those broker tokens prove, and the one session the
 	// listener stand-in lists.
 	driveSession = "ses_d71e0a5b3c9f"
+	// driveUntiedSession is the session of the pre-check's read-only token, which no request
+	// ties to P before that read, so its first request in the process is the read's own.
+	driveUntiedSession = "ses_4a8c2e6f0b1d"
 	// driveProject holds the seeded work. driveRelatedProject and precheckRelatedProject hold
 	// none and have no term statistics, so a related read of either starts their refresh: the
 	// related row's read of the first, and the pre-check's of the second.
@@ -71,9 +76,9 @@ const (
 
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
 // the untraced store a fixture writes through, the tracer on the server's whole pool, the GitHub
-// stand-in, the caller whose key every broker token is bound to, the four tokens the drives send,
-// the process's count definition of the issue's backlink count kept in the background with a
-// worker of it, and the value of every placeholder a drive's target names ($name, filled by fill).
+// stand-in, the caller whose key every broker token is bound to, the tokens the drives send, the
+// process's count definition of the issue's backlink count kept in the background with a worker of
+// it, and the value of every placeholder a drive's target names ($name, filled by fill).
 type driveWorld struct {
 	rig    *brokerTokenRig
 	raw    *store.Store
@@ -89,7 +94,13 @@ type driveWorld struct {
 	// it over the untraced store, which the world passes itself (settleBacklinks).
 	backlinks      *refs.BacklinkIdentity
 	backlinkWorker *refs.BacklinkWorker
+	// untiedReadOnly is readOnly's answer for driveUntiedSession, which no request ties before
+	// the pre-check's read of it (precheck).
+	untiedReadOnly string
 	values         map[string]string
+	// entries is the clock of the server's identity cache, which each personal pair moves past
+	// the entries the requests before it kept (startPersonalPair).
+	entries *clocktest.Fake
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -145,7 +156,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	world.backlinks = refs.NewBacklinkIdentity(raw.Pool, "backlink-drive", slog.New(slog.DiscardHandler))
 	if err := world.backlinks.Refresh(context.Background()); err != nil {
 		t.Fatalf("register the count definition: %v", err)
@@ -166,6 +177,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		tracer:                world.tracer,
 		testHooks:             true,
 		searchItemsWorkerRuns: true,
+		identityCache:         identity.NewCache(world.entries),
 		app:                   &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
 		githubAPIBase:         githubBase,
 		backlinkCounts:        world.backlinks,
@@ -264,6 +276,12 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	w.readOnly, w.writer = "the-drive-read-only-token", "the-drive-writer-token"
 	w.rig.broker.Says(w.readOnly, answer)
 	w.rig.broker.Says(w.writer, writer)
+	// The untied token is the read-only answer for another session, said and never verified here:
+	// a verification ties its session, so its first request would hold no tie to see.
+	untied := answer
+	untied.Session = driveUntiedSession
+	w.untiedReadOnly = "the-drive-untied-read-only-token"
+	w.rig.broker.Says(w.untiedReadOnly, untied)
 	for _, token := range []struct {
 		name     string
 		readOnly bool
@@ -298,7 +316,9 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 // the writer's request makes none however late in the run it comes and no row of the drive checks
 // agentTokenUse's minute. Both answers then read one state: the read-only request's own write is
 // under each, and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens)
-// shows. It writes through the untraced store, before the window opens.
+// shows. It writes through the untraced store, before the window opens, and moves the server's
+// identity cache past every entry it holds (identity.IdentityCacheTTL), so each request of the
+// pair looks its token up and reads the last use written here.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
 	for _, statement := range []struct {
@@ -312,6 +332,7 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement.text, err)
 		}
 	}
+	w.entries.Advance(identity.IdentityCacheTTL)
 }
 
 // expireLinkedAccount links P's verified principal (drivePrincipal) to a GitHub account through

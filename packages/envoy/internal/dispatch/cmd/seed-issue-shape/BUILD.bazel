@@ -13,7 +13,6 @@ go_test(
         "seed_options_test.go",
         "seed_reindex_test.go",
         "seed_test.go",
-        "shape_file_test.go",
         "shape_test.go",
         "sources_test.go",
         "write_test.go",

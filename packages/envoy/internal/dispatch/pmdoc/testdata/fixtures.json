@@ -19100,6 +19100,7 @@
         {
           "type": "plan_task",
           "attrs": {
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -19107,6 +19108,7 @@
             "skills": null,
             "docs": null,
             "issue": null,
+            "pull_request": null,
             "blockId": "t-frames"
           },
           "content": [
@@ -93751,6 +93753,7 @@
             "serves": [
               "dispatch://CORE-1/artifact/plan-md#b-r1"
             ],
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -93758,6 +93761,7 @@
             "skills": null,
             "docs": null,
             "issue": null,
+            "pull_request": null,
             "blockId": "t1"
           },
           "content": [
@@ -93785,6 +93789,7 @@
             "needs": [
               "dispatch://CORE-1/artifact/plan-md#b-t1"
             ],
+            "attests": null,
             "parent": null,
             "owner": null,
             "merges": null,
@@ -93792,6 +93797,7 @@
             "skills": null,
             "docs": null,
             "issue": null,
+            "pull_request": null,
             "blockId": "t2"
           },
           "content": [
@@ -110509,6 +110515,7 @@
                     "serves": [
                       "dispatch://CORE-1/artifact/plan-md#b-r1"
                     ],
+                    "attests": null,
                     "parent": null,
                     "owner": null,
                     "merges": null,
@@ -110516,6 +110523,7 @@
                     "skills": null,
                     "docs": null,
                     "issue": null,
+                    "pull_request": null,
                     "blockId": "t1"
                   },
                   "content": [

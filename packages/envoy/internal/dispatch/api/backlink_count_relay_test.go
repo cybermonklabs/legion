@@ -491,11 +491,11 @@ func TestBacklinkCountView(t *testing.T) {
 		database := storetest.Open(t)
 		judged := clocktest.New(time.Now())
 		iap := newIAPSocketKeys(t, database, judged)
-		const heartbeat = time.Second
+		const check = time.Second
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		rig := newBacklinkRelayRig(t, testServerOptions{
-			store: database, streamHeartbeat: heartbeat, identity: iap.identity, clock: fake, liveSocketClock: clocktest.Held(),
+			store: database, credentialCheck: check, identity: iap.identity, clock: fake, liveSocketClock: clocktest.Held(),
 		})
 		// The rig's own server reads no header identity, so the issue is filed on a second process.
 		creator := secondProcessHandler(t, database)
@@ -509,11 +509,11 @@ func TestBacklinkCountView(t *testing.T) {
 		short.subscribeBacklink(t, "b", target)
 		rig.listening(t)
 		// A socket on a nine-minute assertion, subscribed to nothing, stays open through the
-		// heartbeat that closes the short one and arms the heartbeat after it, which is what
+		// check that closes the short one and arms the check after it, which is what
 		// driveHeartbeats waits for: the row's one subscribed socket arms no more once it closes.
 		open := rig.dialBuild(t, "dev", iap.assertion(t, judged.Now().Add(9*time.Minute)))
 		judged.Set(iap.pastExpiry(t, expiring))
-		driveHeartbeats(t, fake, opened.Add(heartbeat), 1, heartbeat, 2)
+		driveHeartbeats(t, fake, opened.Add(check), 1, check, 2)
 		if closed := short.closeError(t); closed.Code != contracts.LiveSocketMaxAgeClose {
 			t.Fatalf("the socket whose assertion expired closed with %d %q, want %d", closed.Code, closed.Text, contracts.LiveSocketMaxAgeClose)
 		}

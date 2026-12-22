@@ -96,6 +96,10 @@ export type StaleExemption = {
   why: string;
 };
 
+/** Why each of the three rows of `github-bodies.multiprocess.e2e.ts` stays. */
+const githubBodiesReason =
+  "the claim is the listener of this suite's events run as the run starts it: the `envoy-listener` built from the head, started by `e2e/run-github-listener.sh` with `ENVOY_GITHUB_BODIES=on` from the run's `DISPATCH_E2E_GITHUB_BODIES=1`, storing GitHub's body on the stack's own JetStream, with the same rows run against a listener built before the bodies as their control (`//packages/dispatch:e2e_github_bodies`); a bun test has no listener and no JetStream, and the Go tests of packages/envoy hold the route, the envelope and one kind through the listener binary, each on a bus of its own, never the listener this suite's run starts";
+
 /** The rows that drive no browser and are allowed to stay.
  *
  * An entry is for a row whose claim no other layer can hold yet, and it is a debt, not a pattern:
@@ -110,12 +114,14 @@ export type StaleExemption = {
  * the suite no longer holds, or one naming a row that now drives a browser — so this list cannot
  * quietly grow stale.
  *
- * It holds four entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
- * its own process and a real Dispatch together; and `reset.e2e.ts`'s three rows, whose claims are
+ * It holds seven entries: `artifact-dry-run.e2e.ts`'s table, whose claim needs the real command as
+ * its own process and a real Dispatch together; `reset.e2e.ts`'s three rows, whose claims are
  * the reset every row starts from - ending the reset an earlier row gave up on (the comment above
  * `resetDatabaseOnce`, e2e/reset.ts, tells of it) - and the wait for a stored backlink count that
  * rows take after it: `untilCountSettled`, which the reset leaves to cover the server's
- * registration of its count definition, and the count work's read under it.
+ * registration of its count definition, and the count work's read under it; and the three rows of
+ * `github-bodies.multiprocess.e2e.ts`, whose claim is the listener an events run starts, storing
+ * GitHub's body on the stack's own JetStream (`githubBodiesReason`).
  */
 export const exemptions: readonly Exemption[] = [
   {
@@ -142,6 +148,24 @@ export const exemptions: readonly Exemption[] = [
     title: '"the count work reads a fill of the newest definition that has not started as work"',
     reason:
       "the claim is the harness's read of the backlink count work (`COUNT_WORK_SQL`, e2e/corpus-test.ts), which rows wait on before a page loads: it reads the definitions, marks and fills that the reset and the real Dispatch's count worker write, which no page shows; a bun test has no migrated database and no worker to let the work go quiet, and a Go test does not hold the harness's read",
+  },
+  {
+    file: "github-bodies.multiprocess.e2e.ts",
+    title:
+      '"EB-C1 each non-CI delivery is stored with GitHub\'s body byte for byte, or none with the bodies off"',
+    reason: githubBodiesReason,
+  },
+  {
+    file: "github-bodies.multiprocess.e2e.ts",
+    title:
+      '"EB-C2 a push past the hub\'s max payload is stored as its marker with the capped payload, answered 200"',
+    reason: githubBodiesReason,
+  },
+  {
+    file: "github-bodies.multiprocess.e2e.ts",
+    title:
+      '"EB-C3 a comment that mentions @legion is stored on its three topics with one body and one dedupe key"',
+    reason: githubBodiesReason,
   },
 ];
 

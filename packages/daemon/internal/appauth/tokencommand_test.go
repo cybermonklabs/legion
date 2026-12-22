@@ -1305,3 +1305,13 @@ func TestTokenModeAReadOnlyReleaseDoesNotStandInForAWriteRequest(t *testing.T) {
 		t.Fatalf("command runs = %q, want %q", got, want)
 	}
 }
+
+func TestTokenModeAnEnrollmentPendingLimitIsTransient(t *testing.T) {
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "1", TokenCommand: "echo 'broker: too many pending requests (PENDING_REQUEST_LIMIT)' >&2; exit 1"}}, Options{})
+	defer tokens.Close()
+	var transient *TransientError
+	_, err := tokens.Token(t.Context(), Implement, "acme")
+	if !errors.As(err, &transient) || !errors.Is(err, ErrApprovalPending) || !Pending(err) {
+		t.Fatalf("Token on PENDING_REQUEST_LIMIT = %v, want a transient approval wait", err)
+	}
+}

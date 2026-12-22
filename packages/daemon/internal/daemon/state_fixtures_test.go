@@ -486,6 +486,9 @@ func (s *seeding) openTrees(project string, trees ...string) {
 	s.must("the project token", err)
 	for _, tree := range trees {
 		s.in("the lifecycle of "+tree, func(ctx context.Context, tx pgx.Tx) error {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			_, err := s.records.OpenTreeLifecycle(ctx, tx, projectToken, tree, treelifecycle.AuthorityWorkflow)
 			return err
 		})

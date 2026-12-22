@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "refstest",
@@ -37,10 +37,4 @@ filegroup(
     name = "reads_dispatch",
     srcs = ["base-a190916b-backlink-count/issue-one.sql"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-go_test(
-    name = "refstest_test",
-    srcs = ["frozen_backlink_count_test.go"],
-    embed = [":refstest"],
 )

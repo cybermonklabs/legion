@@ -8,6 +8,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/_test/backlink-subscribe-hold",
 	Auth:        authAny,
+	Sight:       sightDeployment,
 	Description: "Test hook: let go the backlink_count subscription of ?issue= that this process's hold stopped, which then reads and sends its first frame, and disarm the hold; 204 whether or not one was held.",
 	Handler:     (*server).releaseBacklinkSubscribe,
 	TestHook:    true,

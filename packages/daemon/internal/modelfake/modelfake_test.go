@@ -1210,6 +1210,9 @@ func ompTurns(t *testing.T, omp, home, sessions, model, prompt string) []ompMess
 		"--no-tools", "--no-skills", "--no-rules", "--no-context-files", "--no-extensions", "--no-lsp")
 	cmd.Dir = work
 	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true", "TMPDIR=" + os.Getenv("TMPDIR")}
+	// A child of omp that outlives it can hold stdout or stderr open: those pipes are closed a second
+	// after ctx ends, or after the kill below, so neither the read below nor the Wait outlasts that.
+	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

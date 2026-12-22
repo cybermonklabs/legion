@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/_test/node-visibility",
 	Auth:        authAny,
+	Sight:       sightDeployment,
 	Description: "Test hook: {kind, id, visibility} restates one node's visibility, project or author, through the store's own writer in one transaction, keeping its author and everything else it holds; 204, or 404 NOT_FOUND for a node the store does not hold.",
 	Handler:     (*server).setNodeVisibility,
 	TestHook:    true,
