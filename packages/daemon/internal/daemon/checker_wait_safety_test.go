@@ -110,9 +110,9 @@ func TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork(t *testing.T) {
 // nothing waits for a role of it. The decline's notice to the root architect, whose session ended,
 // is taken by the standing: in verifying, the root in the workflow, the notice starts the architect
 // again (the notice core's start, startSessionEnded), its live claim keeps the pod while it takes the notice,
-// and it is then stopped again; done, the root out of the workflow, the notice waits for the
-// architect and holds the pod until the operator's start brings the architect back; in a lingering
-// tree the notice goes to the controller.
+// and it is then stopped again. Done, the root out of the workflow, and in a lingering tree, the
+// architect cannot take the notice, so the notice core writes it on its issue with one alert
+// (#11652's routing) and the decline holds the pod.
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
 	for _, standing := range []string{"verifying", "done", "lingering"} {
@@ -228,9 +228,9 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			// which then holds the pod no longer (pods.IdleDecline.HoldsUnpushedWork), so a pass marks
 			// the release again: the launcher's read finds the unpushed work again and declines it
 			// again, and the pod, its Sandbox and its disk stand throughout. Done, the root is out of
-			// the workflow and nothing starts the architect, so the notice waits for it, and a delivery
-			// that waits for a role of the pod holds the pod before its disk is weighed. In a lingering
-			// tree the notice goes to the controller, and the decline holds the pod.
+			// the workflow, and in a lingering tree, the architect cannot take the notice: the notice
+			// core writes it on its issue with one alert, so no delivery waits for a role of the pod,
+			// and the decline holds the pod.
 			hold := workflow.IdleHoldUnownedUnpushedWork
 			switch standing {
 			case "verifying":
@@ -257,8 +257,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 					}
 					return marked == refused && checkerSafetyKept(rig, issue, hold) > kept
 				})
-			case "done":
-				hold = workflow.IdleHoldUnownedDelivery
 			}
 			// Every pass from here on keeps the pod for that hold and marks no release of it.
 			kept, marks := checkerSafetyKept(rig, issue, hold), rig.logged(checkerSafetyMark, map[string]string{"issue": issue.key})
@@ -319,31 +317,6 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 						t.Fatalf("the architect was told %v, want %s among them", told, kind)
 					}
 				}
-				checkerSafetyArchitectTakesItsNotices(t, rig, issue, architect)
-			case "done":
-				// The decline's workspace-kept notice still waits for the architect, and the delivery
-				// holds the pod with no read of its workspace.
-				want := []string{string(record.WorkspaceKeptNotice)}
-				var waiting []string
-				kept, marks = checkerSafetyKept(rig, issue, workflow.IdleHoldUnownedDelivery), rig.logged(checkerSafetyMark, map[string]string{"issue": issue.key})
-				idleRigEventually(t, "two passes after the clean turn to keep the pod for the architect's notice", func() bool {
-					rig.quietIssues(issue)
-					checkerSafetyStands(t, rig, issue, starts, marks)
-					waiting = checkerSafetyNotices(t, rig, issue)
-					if slices.ContainsFunc(waiting, func(kind string) bool { return !slices.Contains(want, kind) }) {
-						t.Fatalf("the notices %v wait for the architect, want only %v", waiting, want)
-					}
-					return slices.Equal(waiting, want) && checkerSafetyKept(rig, issue, workflow.IdleHoldUnownedDelivery) >= kept+2
-				})
-				if got := rig.logged(checkerSafetyCleanRead, map[string]string{"issue": issue.key}); got != reads {
-					t.Fatalf("the launcher read the pod %d times while the architect's notices %v waited, want none", got-reads, waiting)
-				}
-				// The operator's start brings the architect back; it is told the notice that waited for
-				// it, and once it stops again nothing waits for a role of the pod.
-				rig.retry(architect, false)
-				idleRigEventually(t, "the architect to come back and be told its notice", func() bool {
-					return slices.Contains(checkerSafetyTold(rig, issue, architect.role, relayed), string(record.WorkspaceKeptNotice))
-				})
 				checkerSafetyArchitectTakesItsNotices(t, rig, issue, architect)
 			}
 			rig.awaitUnownedReleased(issue)
