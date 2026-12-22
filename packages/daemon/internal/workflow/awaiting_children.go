@@ -1198,8 +1198,7 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// A backward move can be refused before the role check, so send that worker to
-// the architect rather than asking it to change a child's status.
+// Backward moves get their refusal from the workflow core, not this engine path for sign-off and stop.
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {

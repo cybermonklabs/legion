@@ -190,6 +190,13 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.S6Guarantees
+import Cores.Workflow.S6Cases
+import Cores.Workflow.Faults.S6OnMainMovesBack
+import Cores.Workflow.Faults.S6RetryStartsHeld
+import Cores.Workflow.Faults.S6FreshDropped
+import Cores.Workflow.Faults.S6LostWorkerSilent
+import Cores.Workflow.Faults.S6CountedTwice
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

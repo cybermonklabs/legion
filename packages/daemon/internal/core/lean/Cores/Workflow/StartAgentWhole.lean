@@ -1,5 +1,6 @@
 import Cores.Workflow.StartAgentReport
 import Cores.Workflow.StartAgentRelease
+import Cores.Workflow.S6Judge
 
 /-!
 # At most one live start per agent at any time
@@ -56,6 +57,124 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
 
+/-- A move back keeps the per-agent invariant: its refusal writes no task and no occupant, and its move is a move's
+entry of its task at an earlier place, as a fail's return enters it. -/
+theorem backward_keeps (s : State) (at_ : Core.Time) (b : Backward) (h : AgentInv s) :
+    AgentInv (backward s at_ b).1 := by
+  unfold backward
+  split
+  · exact StartAgentMove.keeps_refuse _ _ _ _ h
+  · rename_i ti target hj
+    have hti := (S6Judge.backwardJudge_applied hj).index
+    have hmove : ∀ (X : Stepping) (n : Notice) (w : StepRecord), AgentInv X.s → ti < X.s.tasks.length →
+        AgentInv (moveBack X ti target b.reason n w).s := by
+      intro X n w hX hXt
+      unfold moveBack
+      dsimp only [Id.run, pure, bind]
+      exact StartAgentMove.keeps_emit _
+        (StartAgentMove.move_entry_inv _ ti _ hXt (by rfl) (hX.but _) true default b.reason _)
+    have hpost : ∀ (M : Stepping) (c : Bool) (e : Effect), AgentInv M.s →
+        AgentInv (if c = true then M else (emit M e).2).s := by
+      intro M c e hK
+      split
+      · exact hK
+      · exact StartAgentMove.keeps_emit _ hK
+    unfold applyBackward
+    dsimp only
+    refine hpost _ _ _ ?_
+    split
+    · exact hmove _ _ _ (StartAgentMove.keeps_emit _ h) (by rw [emit_eq]; exact hti)
+    · exact hmove _ _ _ h hti
+
+/-- A lost worker's point (`keepLost`) writes the lost workers alone, which the invariant does not read. -/
+theorem fixed_keepLost (st : Stepping) (l : Option LostWorker) : StartAgentMove.Fixed st.s (keepLost st l).s := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq st l
+  rw [hk]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- What a retry's or a lost worker's decision does keeps the per-agent invariant: a start held again is held as a
+hand-off of a busy agent's start holds it (`AwaitAgentRepeat.held`, `held_keeps`), a step entered is entered as a
+move's entry enters it (`StartAgentSettle.enter_keeps`), a start held for the children is no live start
+(`StartAgentSettle.awaitChildren_calm`), an owe or a re-send is of a task that waits for nothing, a start already live,
+and the notice of a stop writes nothing the invariant reads. -/
+theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentInv s)
+    (hrh : ∀ ti start since, j = .rehold ti start since →
+      AwaitAgentRepeat.Takes s start ti (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1)
+    (how : ∀ o lost, j = .reowe o lost → runsFreeAt s.tasks o.task o.place = true)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
+    AgentInv (restartOut s at_ j).1 := by
+  cases j with
+  | refused status code words => exact StartAgentMove.keeps_refuse _ _ _ _ h
+  | nothing => exact h
+  | rehold ti start since =>
+    have hT := hrh ti start since rfl
+    show AgentInv (AwaitAgentRepeat.held s at_ start ti _ since).s
+    obtain ⟨h1, h2⟩ := held_keeps s at_ start ti _ since h.2.2 hT h.1 (apartBut_of h.2.1 _)
+    refine ⟨h1, h2, ?_⟩
+    unfold C5Frames.DistinctTasks
+    rw [(held_fields s at_ start ti _ since hT h.1.1).1, List.map_set]
+    have hti : ti < s.tasks.length := by
+      have h' := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
+      rw [hT.1] at h'
+      exact h'.1
+    have he : (s.tasks.map (·.id)).set ti ({ s.tasks.getD ti default with wait := WaitAgent }).id =
+        s.tasks.map (·.id) := by
+      apply List.ext_getElem (by simp)
+      intro k h1' h2'
+      by_cases hk : k = ti
+      · subst hk
+        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti]
+      · rw [List.getElem_set_ne (Ne.symm hk)]
+    rw [he]
+    exact h.2.2
+  | reowe o lost =>
+    have hl := fixed_keepLost { s, effects := [], «at» := at_ } lost
+    rw [S6Judge.restartOut_reowe_eq]
+    exact StartAgentMove.keeps_owe_free (hl.keeps h)
+      (by rw [hl.1]; exact StartAgentMove.runsFree_wait h.2.2 (how o lost rfl))
+  | resend o =>
+    exact StartAgentMove.keeps_emit (st := { s, effects := [], «at» := at_ })
+      { (default : Effect) with kind := EffectOweEntry, owe := { o with resent := true } } h
+  | enter ti fresh reason =>
+    have hti := hen ti fresh reason rfl
+    have hset : s.tasks.set ti (s.tasks.getD ti default) = s.tasks := by
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti, Option.getD_some, List.set_getElem_self]
+    have hX : ({ s, effects := [], «at» := at_ } : Stepping) =
+        { s := { s with tasks := s.tasks.set ti (s.tasks.getD ti default) }, effects := [], «at» := at_ } := by
+      rw [hset]
+    rw [S6Judge.restartOut_enter_eq]
+    exact (StartAgentSettle.enter_keeps' (B := { s, effects := [], «at» := at_ }) hX rfl hti false default reason
+      default h rfl).1
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact StartAgentMove.keeps_emit (S6Judge.stoppedNotice s o limit)
+      ((fixed_keepLost { s, effects := [], «at» := at_ } (some lost)).keeps h)
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact calm_keeps (StartAgentSettle.awaitChildren_calm _ ti _ false default _ reason rfl) h
+
+/-- A retry keeps the per-agent invariant. -/
+theorem retry_keeps (s : State) (at_ : Core.Time) (r : Retry) (h : AgentInv s) : AgentInv (retry s at_ r).1 := by
+  unfold retry
+  refine restartOut_keeps s at_ _ h (fun ti start since hj => ?_)
+    (fun o lost hj => (S6Judge.retryJudge_owes (Or.inl hj)).1)
+    (fun ti fresh reason hj => (S6Judge.retryJudge_enter hj).index)
+  have hr := S6Judge.retryJudge_rehold hj
+  refine ⟨?_, ?_, hr.place.symm, hr.running, hr.startRole.symm, hr.phase.symm, by rw [hr.place, hr.claim]⟩
+  · rw [hr.task]
+    exact SettleFrame.taskIndex_nodup h.2.2 hr.index
+  · rw [hr.place]
+    exact Prod.ext rfl hr.onLine
+
+/-- A lost worker keeps the per-agent invariant. -/
+theorem workerLost_keeps (s : State) (at_ : Core.Time) (w : WorkerLost) (h : AgentInv s) :
+    AgentInv (workerLost s at_ w).1 := by
+  unfold workerLost
+  exact restartOut_keeps s at_ _ h
+    (fun ti start since hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+    (fun o lost hj => (S6Judge.workerLostJudge_reowe hj).1)
+    (fun ti fresh reason hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
+
 /-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off among them. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step s e).1 := by
   unfold step
@@ -83,6 +202,15 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) : AgentInv (step
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_keeps s e.«at» s.generation (some e.point) h
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventBackward) = true
+  · rw [if_pos h9]; exact backward_keeps s e.«at» e.backward h
+  rw [if_neg h9]
+  by_cases h10 : (e.kind == EventRetry) = true
+  · rw [if_pos h10]; exact retry_keeps s e.«at» e.retry h
+  rw [if_neg h10]
+  by_cases h11 : (e.kind == EventWorkerLost) = true
+  · rw [if_pos h11]; exact workerLost_keeps s e.«at» e.workerLost h
+  rw [if_neg h11]
   exact h
 
 /-- At most one live start per agent after every event the copy's `step` takes from a state that meets the

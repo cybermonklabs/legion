@@ -25,19 +25,15 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// The additive snapshot migration leaves legacy text unknown and first-start provenance false,
-// rather than inferring either. Its way back discards only selection and provenance metadata, not
-// saved work or other rows; its roll forward restores unknown/false defaults. The fixture takes
-// 20261217084907_core_agent_wait and 20261221122153_design_news_placement out of order before it
-// writes a row, since record's reads of the issue and its plan name plan_tasks.agent_wait_effect
-// and issues.design_news_placement; each only adds a column with a default, which the rows read
-// before and after this migration hold alike.
+// The current record readers need the agent-wait effect, design-news placement and fresh-start
+// columns in both snapshots; their defaults apply equally on either side of this migration.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, savedStartPullVersion-1)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, designNewsPlacementVersion)
+	applyVersion(t, st, startFreshVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

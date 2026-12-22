@@ -439,8 +439,11 @@ func TestAChildStoppedAfterItsMergeEntersVerifying(t *testing.T) {
 func TestAHeldChildsMergeWaitsForAnotherHeldTask(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
-		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
+		})
+		standAsRows(t, rig.pool, waitChild)
 	})
 	mergeInRun(rig)
 	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the merge")

@@ -322,9 +322,7 @@ var closeDoorSites = map[string]string{
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
-	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
-	// close does not wait (owningArchitectsMove); and close_root.
+	// (b) A leave through a Dispatch status or close_root is not a check pass.
 	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
 	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
