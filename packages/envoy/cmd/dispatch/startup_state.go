@@ -149,6 +149,7 @@ type startupLeases struct {
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases
+	ciIntake                delivery.DurableLeases
 	textVersions            *pgxpool.Pool
 }
 
