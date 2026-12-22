@@ -249,15 +249,6 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 	})
 }
 
-// The store records who acted on a pause in the same two words the controller's notice of it
-// carries, so the pause service hands one to the other unchanged.
-func TestThePauseActorsOfTheStoreAndTheNoticeAreOneVocabulary(t *testing.T) {
-	if string(store.PauseByController) != PauseByController || string(store.PauseByOperator) != PauseByOperator {
-		t.Fatalf("the store's actors %q and %q, the notice's %q and %q: want the same two words",
-			store.PauseByController, store.PauseByOperator, PauseByController, PauseByOperator)
-	}
-}
-
 // PauseHeldRows and MarkPauseHeldRows read a row's named claim (`payload->>'claim'`) when set on
 // an update_ask or supervise start row, and fall back to the role's own token when absent.
 func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {

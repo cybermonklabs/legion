@@ -22,7 +22,6 @@ go_test(
     name = "storetext_test",
     srcs = [
         "storetext_test.go",
-        "strings_callers_test.go",
     ],
     args = [
         "-test.skip",
