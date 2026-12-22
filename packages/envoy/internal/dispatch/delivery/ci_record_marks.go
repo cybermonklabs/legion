@@ -177,15 +177,34 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 // head expires on the pull request's open row under every case spelling of its repository
 // (ci_record_expires_at, moved later only, as the CI reconcile and the settler move it, and
 // written only where it moves), and, where $5 says the write owes a mark, marks the issues that
-// hold the open pull request (check_states_owe_pull_request). $1 is the repository as the record
-// names it, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark.
-const recordWatchWrite = `
+// hold the open pull request (recordedPullRequestOwed). $1 is the repository as the record
+// names it, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark. A parent's
+// pull request read through $1 (read_via) is marked and keeps no deadline here: the CI reconcile
+// gives its head up, so no pass of it reads one, and the settler stores the record's expiry on
+// the row by the row's own key (api's recordCIExpiry).
+var recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
 		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
 	)
-	select check_states_owe_pull_request($1, $2) where $5::boolean`
+	` + recordedPullRequestOwed("$5::boolean")
+
+// recordedPullRequestOwed is the statement that marks the check states owed of the issues that hold
+// pull request $2 of repository $1 as a CI record and its settlement name it, by the repository of
+// the head commit, where gate, SQL over the statement's parameters, holds: those that hold the pull
+// request under $1 (check_states_owe_pull_request), and those that hold each parent's pull request
+// of that number read through $1 (read_via). Dispatch keeps a parent's pull request under the
+// parent's own repository, while the fork's runs of its head commit name it under the fork, as
+// they named the row the release before kept under the fork.
+func recordedPullRequestOwed(gate string) string {
+	return `select check_states_owe_pull_request(owed.repo, owed.number) from (
+		select $1::text as repo, $2::integer as number where ` + gate + `
+		union all
+		select h.repo, h.number from pull_request_heads h
+		where ` + gate + ` and lower(h.read_via) = any(check_states_repo_spellings($1)) and h.number = $2
+	) owed`
+}
 
 // apply takes one put of a record: it decodes it as the listener's own copy does
 // (cistore.DecodeState, which drops a retired head and a record under another key than its

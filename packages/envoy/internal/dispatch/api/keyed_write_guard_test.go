@@ -5,12 +5,20 @@
 package api
 
 import (
+	"regexp"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
+
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../.."
+
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
 
 // TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList holds keyedwrite.WritingSQLFunctions to
 // store.WritingSQLFunctions. The code-rule analyzer keyedwrite (internal/lint/keyedwrite) refuses a

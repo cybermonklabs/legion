@@ -146,6 +146,10 @@ type transactionState struct {
 	savepoints int
 	atCut      bool
 	snapshot   bool
+	// sent is whether the transaction has sent anything: a statement through the record, a
+	// batch, a fault's conflict or a savepoint's begin. ImportSnapshot reads it, since PostgreSQL
+	// takes a snapshot's import only before the transaction's first query.
+	sent bool
 }
 
 // classedTx implements pgx.Tx and records statement effects.
@@ -205,6 +209,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 		driver = open.driver
 	}
 	t.state.savepoints++
+	t.state.sent = true
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
 	if _, err := driver.Exec(ctx, "savepoint "+name); err != nil {
 		t.state.attempt.refused(err, AtStatement)
@@ -514,6 +519,7 @@ func checkedClass(sql string, args []any, snapshot bool) (Class, error) {
 func writes(class Class) bool { return class == Write || class == Copy }
 
 func (s *transactionState) record(statement RanStatement) {
+	s.sent = true
 	if writes(statement.Class) {
 		s.active.wrote = true
 	}
@@ -565,6 +571,7 @@ func (t *classedTx) statement(sql string, args []any) (string, []any, RanStateme
 	}
 	statement := RanStatement{SQL: sql, Class: class}
 	if fault := t.fault(sql, class); fault != "" {
+		t.state.sent = true
 		return conflictSQL(fault), nil, RanStatement{}, nil
 	}
 	t.state.record(statement)
@@ -626,6 +633,7 @@ func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns 
 		statement = namedCopyStatement(table, columns)
 	}
 	if fault := t.fault(statement.SQL, Copy); fault != "" {
+		t.state.sent = true
 		_, err := t.inner.Exec(ctx, conflictSQL(fault))
 		t.state.attempt.refused(err, AtStatement)
 		return 0, err

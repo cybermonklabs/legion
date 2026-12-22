@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 )
 
 // v2_role_holders.go names an issue's role holders under /api/v2 and holds the two /api/v2 PUT
@@ -61,17 +62,16 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 }
 
 // roleHolderSetUnchanged reports whether a v2 role-holder PUT of sent to key changes nothing.
-// The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
-// must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
-// that a publication of only the fold still removes a session the fold hides. Checking the copy
-// ensures that a republication repairs drift, since older servers still read the copy during a roll.
+// The body and its publisher's proof must match the complete by-session set, and the stored
+// legacy copy must match that set's fold. Comparing publisher proof lets the daemon establish
+// authority over a set that otherwise has not changed.
 //
 // Both reads run in one snapshot (store.Pool.Snapshot), a REPEATABLE READ read-only transaction,
 // so they answer one snapshot. It is rolled back, never committed, and refuses every write, so no
 // BeforeCommit step (store/tx.go), the mark of a keyed request's Idempotency-Key among them, runs
 // in it. The answer comes from the by-session set: its fold for role-holder-set, or the complete
 // set for role-holder-session-set (shape.answer).
-func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, shape roleHolderShape[A]) (bool, A, error) {
+func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
 	var zero A
 	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
@@ -83,6 +83,11 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		return false, zero, err
 	}
 	if !putChangesNothing(sent.sorted(), storedSession.asInput(sent.Actor), noSetterRecorded, "") {
+		return false, zero, nil
+	}
+	if slices.ContainsFunc(storedSession.Holders, func(holder issueRoleHolderSetRecord) bool {
+		return holder.daemonProven != daemonProven
+	}) {
 		return false, zero, nil
 	}
 	copied, err := readLegacyRoleHolders(ctx, tx, key)
