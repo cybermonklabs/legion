@@ -43,8 +43,9 @@ if [[ -n $ui_report ]]; then
 fi
 
 # Keep each run's list reporter readable instead of interleaving the two processes' output.
+# Print the buffered output on every exit, including a Bazel timeout's termination signal.
 log=$(mktemp)
-trap 'rm -f -- "$log"' EXIT
+trap 'cat -- "$log"; rm -f -- "$log"' EXIT
 TEST_UNDECLARED_OUTPUTS_DIR=$ui_report run --output "$output/ui" "${ui[@]}" >"$log" 2>&1 &
 ui_pid=$!
 cache_rc=0
@@ -52,10 +53,9 @@ DISPATCH_E2E_GITHUB_EVENTS=1 TEST_UNDECLARED_OUTPUTS_DIR=$cache_report run \
   --output "$output/cache" "${cache[@]}" || cache_rc=$?
 ui_rc=0
 wait "$ui_pid" || ui_rc=$?
-cat "$log"
 
 # The Bazel report reader expects this name at the root. Keep both reports in their own
-# directories and publish the first failure's report there, or the cache report on success.
+# directories. Publish the UI report if that run fails; otherwise publish the cache report.
 if [[ -n $ui_report ]]; then
   report=$cache_report/playwright-report.json
   if ((ui_rc != 0)); then report=$ui_report/playwright-report.json; fi
