@@ -43,6 +43,7 @@ type Store interface {
 	DeleteIssueManagers(ctx context.Context, tx pgx.Tx, keys []string) error
 	ManagementRevision(ctx context.Context, tx pgx.Tx, issue string) (uint64, error)
 	PutTakeoverReading(ctx context.Context, tx pgx.Tx, issue, parent, status string, seq int64) error
+	MoveIssueEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error
 	MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error
 	TakeoversWaitingFor(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)
 	TakeoverClaimsEnding(ctx context.Context, tx pgx.Tx, issues []string) ([]string, error)

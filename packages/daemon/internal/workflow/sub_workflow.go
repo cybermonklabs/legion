@@ -301,6 +301,19 @@ func (e *Engine) SettleSubWorkflow(ctx context.Context, tx pgx.Tx, take record.T
 	if v.PassedOver && prior != nil && prior.Version.Version == staged.ExpectedVersion {
 		given.passedOver, given.stored = &prior.Version, nil
 	}
+	// Only the children in the receipt change environment. A pending root start
+	// keeps its old tree so that it cannot become a task of the child architect.
+	children, err := e.store.IssuesByKey(ctx, tx, take.Issues)
+	if err != nil {
+		return err
+	}
+	for _, child := range children {
+		if child.Tree != take.Tree {
+			if err := e.store.MoveIssueEnvironment(ctx, tx, child, take.Tree, child.Project); err != nil {
+				return err
+			}
+		}
+	}
 	take.State = record.TakeInTaken
 	if err := e.store.SettleTakeIn(ctx, tx, take, nil); err != nil {
 		return err

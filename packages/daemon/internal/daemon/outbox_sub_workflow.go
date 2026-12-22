@@ -102,16 +102,16 @@ func (r *outbox) subWorkflowInclusion(ctx context.Context, row record.OutboxRow,
 
 // The issue lock also covers the case where the pending take-in row did not yet exist when a
 // start was leased. The send-side census locks the issue before reading the durable start marker.
-func (r *outbox) subWorkflowStartFence(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+func (r *outbox) subWorkflowStartFence(ctx context.Context, tx pgx.Tx, issue, tree string) (bool, error) {
 	var key string
 	err := tx.QueryRow(ctx, `select key from issues where key = $1 for share`, issue).Scan(&key)
 	if err != nil && err != pgx.ErrNoRows {
 		return false, err
 	}
-	return r.subWorkflowStartStanding(ctx, tx, issue, true)
+	return r.subWorkflowStartStanding(ctx, tx, issue, tree, true)
 }
 
-func (r *outbox) subWorkflowStartStanding(ctx context.Context, tx pgx.Tx, issue string, lock bool) (bool, error) {
+func (r *outbox) subWorkflowStartStanding(ctx context.Context, tx pgx.Tx, issue, tree string, lock bool) (bool, error) {
 	query := `select operation::text from take_ins where kind = 'sub_workflow' and state = 'pending'
 		and issues @> array[$1::text] order by operation limit 1`
 	if lock {
@@ -129,8 +129,21 @@ func (r *outbox) subWorkflowStartStanding(ctx context.Context, tx pgx.Tx, issue 
 	if err != nil {
 		return false, err
 	}
-	if found && !binding.View && !binding.Started {
+	if !found || binding.View {
+		return !found, nil
+	}
+	// In the locked check this read also fences a start leased before the
+	// receipt moved its issue. An independent start must not run as a child start.
+	var managingTree string
+	err = tx.QueryRow(ctx, `select tree from issues where key = $1`, issue).Scan(&managingTree)
+	if err != nil && err != pgx.ErrNoRows {
+		return false, err
+	}
+	if tree != managingTree {
+		return false, nil
+	}
+	if !binding.Started {
 		return false, routineWaiting{err: wait.Errorf("%s waits for task %s of %s to start", issue, binding.Task, binding.Issue)}
 	}
-	return !found || !binding.View, nil
+	return true, nil
 }

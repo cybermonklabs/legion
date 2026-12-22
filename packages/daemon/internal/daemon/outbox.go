@@ -4612,7 +4612,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 	if payload.Op == "start" {
 		allowed, err := store.ReadOnly(ctx, r.pool, "check the child workflow's start reservation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return r.subWorkflowStartStanding(ctx, tx, row.Issue, false)
+			return r.subWorkflowStartStanding(ctx, tx, row.Issue, payload.Tree, false)
 		})
 		if err != nil || !allowed {
 			return err
@@ -5202,7 +5202,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		var started bool
 		if err := store.Transact(ctx, startPool, func(ctx context.Context, tx pgx.Tx) error {
-			allowed, err := r.subWorkflowStartFence(ctx, tx, issue.Key)
+			allowed, err := r.subWorkflowStartFence(ctx, tx, issue.Key, payload.Tree)
 			if err != nil || !allowed {
 				return err
 			}

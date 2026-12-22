@@ -201,20 +201,27 @@ func (s *Postgres) PutTakeoverReading(ctx context.Context, tx pgx.Tx, issue, par
 	return err
 }
 
-func (s *Postgres) MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error {
-	oldTree := issue.Tree
+func (s *Postgres) MoveIssueEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error {
 	tag, err := tx.Exec(ctx, `update issues set tree = $2, project = $3, linger_until = null, ancestry = '{}',
 		slot_binding_tree = case when slot_binding_tree = $4 and slot_binding_generation = generation then $2 else slot_binding_tree end
-		where key = $1 and tree = $4`, issue.Key, tree, project, oldTree)
+		where key = $1 and tree = $4`, issue.Key, tree, project, issue.Tree)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 0 {
 		noteIssueWrite(ctx, issue.Key)
 	}
+	return nil
+}
+
+func (s *Postgres) MoveTakeoverEnvironment(ctx context.Context, tx pgx.Tx, issue Issue, tree, project string) error {
+	if err := s.MoveIssueEnvironment(ctx, tx, issue, tree, project); err != nil {
+		return err
+	}
+	oldTree := issue.Tree
 	architectGeneration := issue.GenerationOf("start", claim.RoleArchitect)
 	issue.Tree = tree
-	_, err = tx.Exec(ctx, `update outbox
+	_, err := tx.Exec(ctx, `update outbox
 		set payload = payload || jsonb_build_object('tree', $2::text, 'generation', $4::bigint)
 		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'tree' = $3
 		  and payload->>'generation' = case when payload->>'role' = 'architect' then $5 else $6 end`,
