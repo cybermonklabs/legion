@@ -5,6 +5,7 @@
   the whole daemon runs an owner's plan of several tasks in the order that the tasks' needs set.
   The four issues' run walks the example plan, tasks `a` to `e`, and three smaller plans.
   The joined case walks tasks `a`, `b` and `c`: `c`'s tester fails `a`, `a` is repaired, and `c`'s attestation gates the merge.
+  The outside-merge case (`TASKS_CASE=outside-merge`) is INFRA-3570's check `v-outside-merge`: a failure that names work a person already merged stands.
   Dispatch, the PostgreSQL, the `nats-server` and `git` are real.
   GitHub, the runtime and the agents are stand-ins.
   Each value of `TASKS_CONTROL` makes one check fail.
@@ -16,10 +17,12 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/tasks.sh     # a pass ends with "tasks e2e: PASS in <n>s (evidence: <dir>)", exit 0
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh     # never passes: ends at the check the control names
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  TASKS_CASE=outside-merge bash scripts/e2e/tasks.sh     # the outside-merge case alone
 ```
 
 The header of `scripts/e2e/tasks.sh` holds the full walk of each check and the full text of each control.
-The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`.
+The drivers are `packages/daemon/internal/daemon/tasks_live_test.go`, `tasks_joined_live_test.go` and, for the outside-merge case, `outside_merge_live_test.go`.
 
 ## Prerequisites
 
@@ -44,6 +47,7 @@ Before that run, the script refuses these faults:
 | fault | result |
 | :--- | :--- |
 | `TASKS_CONTROL` names no control | `FAIL prerequisites`, exit 2 |
+| `TASKS_CASE` names no case, or `TASKS_CASE=outside-merge` comes with a `TASKS_CONTROL` | `FAIL prerequisites`, exit 2 |
 | no `bun` on `PATH`, or no `node_modules` at the checkout's root | `FAIL prerequisites`, exit 1 |
 | a source edit that cannot be made ([Controls](#controls)) | `FAIL prerequisites` naming the control, exit 2 |
 
@@ -112,6 +116,35 @@ Beside the joined issue, an issue of one task from the release before walks to d
 | `joined-merger-start` | a merger launched after the approval merges `c`, the gate's opening having made exactly one start of `c`'s merge, one merger launch and one merger claim, and the issue is done |
 | `joined-restart-replay` | each of the four restarts keeps every task's state and place, every count of starts and every launch |
 | `joined-old-one-task` | the old issue walks to done under the rules before task attestations, with its branch, working copy, claims and sessions unchanged |
+
+### The outside-merge case
+
+`TASKS_CASE=outside-merge` runs the driver `TestOutsideMergeLive` alone, in place of the four issues and the joined case.
+It boots one daemon over one issue, with the real Envoy listener as the owner's message stream.
+The issue's Verification document holds no check that `k`'s work fails.
+Its plan has two tasks:
+
+- `k` is `implementer`, and needs nothing.
+
+- `f` is `tester`, and needs `k`.
+  `f` attests `k`, and `f` alone merges.
+
+Once `k`'s implementer passed and Legion opened `f`'s pull request, a person pushes a commit to `f`'s branch, so `f` holds work of its own, and merges `k`'s pull request to main through the fake GitHub, outside Legion's merge.
+`f`'s tester then fails its step at `f`'s head, naming only `k`.
+Its one `== <name>` line is `outside-merge-owner-subscribed`, the owner's session joining the listener.
+Each failure in `proof.log` begins with the name of the part of the expected result that it breaks, and the run goes on past a failure where it can, so one run shows every part that does not hold:
+
+| failure | what the run holds |
+| :--- | :--- |
+| `outside-merge-k-never-returns` | `k` does not return, and no step of `k` starts again |
+| `outside-merge-f-fail-stands` | the record of `f`'s step keeps its fail, and `f`'s evidence of `k` stays a fail |
+| `outside-merge-f-one-defect` | Legion records one defect of the issue that names `k` and holds the report of `f`'s tester |
+| `outside-merge-owner-one-receipt` | the owner gets one message for that defect, counted apart from the one early `pr-merged` notice of `k`'s merge (`outside-merge-owner-early-notice`) |
+| `outside-merge-f-merges-after-fail` | `f` goes on to its retro and its merge; only `f`'s merge is taken (`outside-merge-f-take`), and no take names `k`'s merge |
+| `outside-merge-next-carries-defect` | once the issue is verifying and the merger has reported, the next change starts and carries that defect |
+
+The case takes no `TASKS_CONTROL`.
+Its negative controls are edits of the daemon's code, each applied by hand to the checkout before a run of its own.
 
 ## Own-step pass and attestation
 

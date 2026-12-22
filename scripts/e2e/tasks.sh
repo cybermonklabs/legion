@@ -190,12 +190,28 @@
 # exit it puts the file back with `git checkout -- <file>`, so the run needs a git checkout of the
 # commit under test.
 #
+# TASKS_CASE=outside-merge runs the driver TestOutsideMergeLive (outside_merge_live_test.go) in place
+# of the four issues and the joined case: INFRA-3570's check v-outside-merge, on one issue whose plan
+# holds k, `implementer`, and f, `tester` needing k, which attests k and alone merges, and whose
+# Verification document holds no check that k's work fails. Once k's implementer passed, a person
+# merges k's pull request to main through the fake GitHub, outside Legion's merge; f's tester then
+# fails its step naming only k. It passes when k never returns and no step of k starts again, the
+# record of f's step keeps its fail, Legion records one defect of the issue that names k and holds
+# f's tester's report, the owner gets one message for that defect (beside one early pr-merged notice
+# of k's merge), f's merge alone is taken, and once the issue is verifying the next change starts
+# holding that defect. Its failures name the check of the driver's own header that failed. It takes
+# no TASKS_CONTROL: its negative controls are edits of the daemon's code made by hand before the run.
+# A TASKS_CASE that names no case, or TASKS_CASE=outside-merge with a TASKS_CONTROL, is refused with
+# exit 2 before anything is built.
+#
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/tasks.sh
 # and each control as
 #   LEGION_TEST_PG_DSN=... TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh
+# and the outside-merge case as
+#   LEGION_TEST_PG_DSN=... TASKS_CASE=outside-merge bash scripts/e2e/tasks.sh
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on; the
 # driver also creates Dispatch's database and the joined case's store on the same server (its role
 # must be allowed to create and drop databases, and the server must offer the pgvector extension,
@@ -222,6 +238,20 @@ case "${TASKS_CONTROL:-}" in
     joined-retro-start-lost | joined-merger-start-lost | joined-replay-state-lost | joined-one-task-replaced) ;;
   *)
     echo "FAIL prerequisites: TASKS_CONTROL is \"$TASKS_CONTROL\"; the controls are $controls" >&2
+    exit 2
+    ;;
+esac
+case "${TASKS_CASE:-}" in
+  '') driver_test=TestTasksLive ;;
+  outside-merge)
+    if [ -n "${TASKS_CONTROL:-}" ]; then
+      echo "FAIL prerequisites: TASKS_CONTROL=$TASKS_CONTROL is a control of TestTasksLive, and TASKS_CASE=outside-merge takes none" >&2
+      exit 2
+    fi
+    driver_test=TestOutsideMergeLive
+    ;;
+  *)
+    echo "FAIL prerequisites: TASKS_CASE is \"$TASKS_CASE\"; the one case is outside-merge" >&2
     exit 2
     ;;
 esac
@@ -388,5 +418,5 @@ PY
 require_dispatch_cli
 apply_control_edit "${TASKS_CONTROL:-}"
 (
-  live_daemon_proof 'tasks' tasks TestTasksLive "${TASKS_EVIDENCE_DIR:-}" 30m
+  live_daemon_proof 'tasks' tasks "$driver_test" "${TASKS_EVIDENCE_DIR:-}" 30m
 )
