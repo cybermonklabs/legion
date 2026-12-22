@@ -1214,10 +1214,28 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					added = append(added, probes[a.Name])
 				}
 			}
+			outsideAPI := func(subject string) bool {
+				return !strings.HasPrefix(subject, "$JS.API.") && !strings.HasPrefix(subject, "$JS.ACK.")
+			}
 			drivers := map[string]*rigStatic{}
 			for _, a := range l.Accounts {
-				drivers[a.Name] = &rigStatic{name: "fixture-import-driver-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}}
-				added = append(added, drivers[a.Name])
+				var subjects []string
+				for _, i := range a.ServiceImports {
+					subjects = append(subjects, i.LocalSubject())
+				}
+				for _, i := range a.StreamImports {
+					subjects = append(subjects, i.LocalSubject())
+				}
+				for _, e := range a.ServiceExports {
+					subjects = append(subjects, e.Subject)
+				}
+				for _, e := range a.StreamExports {
+					subjects = append(subjects, e.Subject)
+				}
+				if slices.ContainsFunc(subjects, outsideAPI) {
+					drivers[a.Name] = &rigStatic{name: "fixture-import-driver-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}}
+					added = append(added, drivers[a.Name])
+				}
 			}
 			r := startStepRig(t, step, nil, "", append(added, requester, victim, apiPrincipal)...)
 			streams := map[string]jetstream.Stream{}
@@ -1271,7 +1289,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					// An import from the system account is the server's own (each account's
 					// connection and statistics requests and its user's info), which no layout
 					// declares.
-					if !strings.HasPrefix(subject, "$JS.API.") && !strings.HasPrefix(subject, "$JS.ACK.") {
+					if outsideAPI(subject) {
 						if imp.Account != natslayout.SystemAccount {
 							outside = append(outside, imp)
 						}
@@ -1454,6 +1472,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						}
 						require.Equal(t, string(imp.Subject), local, "%s renames its %s import of %s, which the drive does not map", account, imp.Type, imp.Subject)
 						from, to := drivers[account], drivers[imp.Account]
+						require.True(t, from != nil && to != nil, "the server holds %s's %s import of %s from %s, which the declaration lists for neither account", account, imp.Type, local, imp.Account)
 						if imp.Type == jwt.Stream {
 							from, to = to, from
 						}

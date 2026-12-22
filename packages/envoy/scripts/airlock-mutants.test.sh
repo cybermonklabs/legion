@@ -65,7 +65,7 @@
 #     is refused before anything runs, and the run exits 2, as for an invalid baseline deadline;
 #   - a run while another process holds $TMPDIR/airlock-mutants.lock exits 2 naming that lock,
 #     before it builds or runs anything, and leaves the trees under $TMPDIR/airlock-mutants as they
-#     were;
+#     were; a run with no flock on PATH exits 2 naming flock;
 #   - a mutant naming tests of two packages is caught only when both fail, and a package under
 #     ./infra/ is built from the copy's infra module;
 #   - a subtest of one level and of two levels is run by its anchored levels and its indented
@@ -632,6 +632,16 @@ kept=0
 [[ -e "$work/airlock-mutants/original/held" ]] || kept=1
 check "a nats-* run while another holds the lock leaves the trees of the run that holds it" 0 "" "" $kept
 rm -rf -- "$work/airlock-mutants"
+
+# The stand-ins and the host tools the script runs before its lock, with no flock beside them.
+mkdir -p "$work/no-flock"
+for tool in dirname timeout diff patch git; do
+	if tool_path="$(command -v "$tool")"; then
+		ln -s "$tool_path" "$work/no-flock/$tool"
+	fi
+done
+out="$(env -u BROKER_TEST_DATABASE_URL PATH="$work/bin:$work/no-flock" TMPDIR="$work" "$BASH" "$envoy/scripts/airlock-mutants.sh" nats-fixture-caught 2>&1)"
+check "a nats-* run with no flock on PATH exits 2, naming flock" 2 "airlock-mutants: flock is not on PATH" "$out" $?
 
 : >"$FIXTURE_BUILDS"
 out="$(run "" nats-fixture-two-packages)"

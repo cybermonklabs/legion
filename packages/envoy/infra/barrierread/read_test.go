@@ -2,12 +2,9 @@ package barrierread
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -836,70 +833,4 @@ func TestTheFloorRuleReadsTheRolloutsEnd(t *testing.T) {
 	end, err := checkFloor(context.Background(), s.rel, s.in.AuthFloor, authOf(t, s))
 	require.NoError(t, err)
 	require.True(t, end.Equal(rolloutEndOf), "%s", end)
-}
-
-// A refusal whose remedy is a rollout restart of the hub's pods is one that restart clears. Every
-// test of the package that reads a fixture stack runs here, and each of its reads that refuses
-// with RemedyRestartHubPods is followed, in a subtest of its row, by what `kubectl rollout restart`
-// does to that stack (restarted): the same read of the restarted stack must pass whole.
-func TestEveryRestartRemedyClearsItsRefusal(t *testing.T) {
-	afterRead = func(s *stack, read readFunc, err error) {
-		var refusal *Refusal
-		if !errors.As(err, &refusal) || refusal.Remedy != RemedyRestartHubPods {
-			return
-		}
-		rule := refusal.Rule
-		s.t.Run("after-restart", func(t *testing.T) {
-			t.Logf("a rollout restart of the hub's pods after the refusal %s", rule)
-			result, err := s.restarted(t).readWith(read)
-			if s.in.RoleLeaseKeys {
-				requirePassedCovering(t, result, err)
-			} else {
-				requirePassed(t, result, err)
-			}
-		})
-	}
-	t.Cleanup(func() { afterRead = nil })
-	for _, test := range []func(*testing.T){
-		TestTheReadsReturnPrerequisitesOnly,
-		TestTheReadPassesOnADeniedStack,
-		TestTheBarrierReadRefusesBeforeTheAuthRolloutEnds,
-		TestTheReadRefusesAStaticUserThatCanPublishABarrier,
-		TestAHandWrittenUserWhoseAllowOverlapsNonePasses,
-		TestTheBarrierReadCoversTheRoleLeaseKeysUnderItsFlag,
-		TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails,
-		TestABroadCustomAllowPassesOnlyWithCompleteDenies,
-		TestTheReadRefusesAReleaseBeforeTheDeny,
-		TestTheReadRefusesAnAuthPodOfAnOlderImage,
-		TestTheBarrierReadRefusesAPodWithoutTheDenyRender,
-		TestTheReadRefusesAPodThatStartedBeforeTheAuthRollout,
-		TestTheBarrierReadRefusesAPodThatIsNotRunning,
-		TestTheReadRefusesFewerPodsThanDeclared,
-		TestTheReadRefusesAHubWithNoReadablePod,
-		TestTheReadRefusesWhenAReadFails,
-		TestTheReadOnAStackWithNoCalloutReadsUsersAndPods,
-		TestTheBarrierReadSkipsTheFloorWithNoCallout,
-		TestTheReadReadsAnAuthHookAsTheCallout,
-		TestTheReadRefusesAnAuthConfWithNoUser,
-		TestTheStepReadRefusesAnOlderAuthRelease,
-		TestTheStepReadRefusesAnUnreadableRelease,
-		TestTheStepReadRefusesAStackWithNoCallout,
-		TestTheStepReadPassesOnThisRelease,
-		TestTheReadsPassALaterRelease,
-		TestTheReadsRefuseAnOldReplicaSetsPod,
-		TestTheReadsRefuseAStackWithNoClusteredHub,
-		TestTheReadsResolveTheRunningPodsImage,
-		TestTheReadsRefuseOnePodBehindTheFloor,
-		TestTheReadsRefusePodsOfDifferentRevisions,
-		TestTheStepReadRefusesBeforeTheRolloutEnds,
-		TestTheStepReadRefusesOnePodBehindTheFloor,
-		TestTheStepReadRefusesWhenAReadFails,
-		TestTheStepReadRefusesARenderReleaseBeforeTheFloor,
-		TestTheStepReadRefusesAnUnusableRenderRelease,
-		TestTheStepReadChecksTheExpectedRender,
-		TestTheReadsMakeNoKubernetesWrite,
-	} {
-		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
-		t.Run(name[strings.LastIndex(name, ".")+1:], test)
-	}
 }

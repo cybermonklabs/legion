@@ -1,7 +1,6 @@
 package natslayout
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -347,16 +346,31 @@ func TestEveryAccountSaysWhyItStandsApart(t *testing.T) {
 	}
 }
 
-// An edge machine id is refused, naming it, unless its inbox prefix is one subject token: an empty
-// id, one holding a wildcard, a space or a control character, and one holding the escape character
-// '%', which could spell another machine's prefix. A dotted id is spelled as one token.
-func TestDeclaredRefusesAnEdgeMachineThatIsNoToken(t *testing.T) {
+// An edge machine id the edge refuses is refused as an *EdgeMachineError naming its index and the
+// id: an empty id and one holding a wildcard, a space or a control character, whose inbox prefix is
+// no one subject token; one the edge listener refuses, for the escape character '%', which could
+// spell another machine's prefix, or for a durable over NATS's 255-byte limit; and one named twice,
+// at its second mention. A dotted id is spelled as one token.
+func TestDeclaredRefusesAnEdgeMachineTheEdgeRefuses(t *testing.T) {
 	t.Parallel()
+	type row struct {
+		ids   []string
+		index int
+		id    string
+	}
+	overLong := strings.Repeat("a", 247) // listener-<id> is 256 bytes
+	var rows []row
+	for _, id := range []string{"", "a b", "*", ">", "m.*", "a\tb", "host%2Eexample", overLong} {
+		rows = append(rows, row{[]string{"m1", id}, 1, id})
+	}
+	rows = append(rows, row{[]string{"m1", "m2", "m1"}, 2, "m1"})
 	for _, step := range declaredSteps {
-		for _, id := range []string{"", "a b", "*", ">", "m.*", "a\tb", "host%2Eexample"} {
-			_, err := Declared(step, Inputs{EdgeMachines: []string{"m1", id}})
-			require.Error(t, err, "%s took the edge machine %q", step, id)
-			require.ErrorContains(t, err, fmt.Sprintf("%q", id))
+		for _, r := range rows {
+			_, err := Declared(step, Inputs{EdgeMachines: r.ids})
+			var refused *EdgeMachineError
+			require.ErrorAs(t, err, &refused, "%s took the edge machines %q", step, r.ids)
+			require.Equal(t, r.index, refused.Index, "%s: the index refused of %q", step, r.ids)
+			require.Equal(t, r.id, refused.ID, "%s: the id refused of %q", step, r.ids)
 		}
 		declared(t, step, Inputs{EdgeMachines: []string{"m1", "host.example"}})
 	}

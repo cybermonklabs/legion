@@ -647,16 +647,21 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 }
 
 // Each refusal Render returns at a layout step names, as a core.InputError, the input whose fault
-// it refuses, by the path the clustered hub's schema spells, so a caller finds that input with
-// errors.As and never by reading the message. The rows are the refusals of Render and the
-// functions it calls that no other row asserts at a layout step; each plants one fault in a base
-// that renders at both steps and requires the refusal's Input. Validate's refusals of the
-// callout's fields and of privateProjects, and the held render's refusal of a user whose kind it
-// does not know, come before the step is read, so a step refuses what the single-account render
-// refuses. An edge machine id that holds a wildcard, that the edge listener refuses for its escape
-// character, or that is named twice is named by its index, for a repeat its second mention's.
-// unknown-step: a step natslayout does not declare names accountLayout. declaration/containment: a
-// declaration input the layout refuses fails the containment cut's render naming accountLayout.
+// it refuses, by core's path for it: the clustered hub's schema path, but core's callout, which the
+// hubs name authCallout. So a caller finds that input with errors.As and never by reading the
+// message. The rows are the refusals of Render and the functions it calls that no other row
+// asserts at a layout step; each plants one fault in a base that renders at both steps and
+// requires the refusal's Input. Validate's refusals of the callout's fields and of
+// privateProjects, and the held render's refusal of a user whose kind it does not know, come
+// before the step is read, so a step refuses what the single-account render refuses. An edge
+// machine id that holds a wildcard, that the edge listener refuses for its escape character, or
+// that is named twice is named by its index, for a repeat its second mention's. unknown-step: a
+// step natslayout does not declare names accountLayout. declaration/containment: a declaration
+// input the layout refuses fails the containment cut's render naming accountLayout, on the
+// declaration's own refusal and not the verifier's, which refuses the same import there.
+// topology-rows: a fault of the source of the declaration's inputs, which only topology's own rows
+// can cause, names no input at either step: the refusal wraps core.ErrTopologyRows and the fault,
+// and is no core.InputError.
 func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	t.Parallel()
 	private := func(_ *testing.T, step natslayout.Step) core.Authorization {
@@ -728,6 +733,28 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		refuses(t, text, err, "accountLayout")
 	})
 
+	t.Run("topology-rows", func(t *testing.T) {
+		t.Parallel()
+		fault := errors.New("natslayout: the context-source service row example.subject names no local subject")
+		faulty := func([]string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
+		for _, step := range layoutSteps {
+			t.Run(string(step), func(t *testing.T) {
+				t.Parallel()
+				a := stepRenderInput(t, step)
+				_, err := core.RenderFrom(a, hubHeader, natslayout.TopologyInputs)
+				require.NoError(t, err, "the base must render from topology's rows for the row's refusal to mean anything")
+				text, err := core.RenderFrom(a, hubHeader, faulty)
+				require.Empty(t, text, "a refused render wrote a text")
+				require.ErrorIs(t, err, core.ErrTopologyRows)
+				require.ErrorIs(t, err, fault)
+				var named *core.InputError
+				if errors.As(err, &named) {
+					t.Fatalf("%v names the input %q, which no input caused", err, named.Input)
+				}
+			})
+		}
+	})
+
 	t.Run("declaration", func(t *testing.T) {
 		t.Parallel()
 		t.Run(string(natslayout.StepContainment), func(t *testing.T) {
@@ -740,6 +767,8 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: directGet, Target: "ENVOY_CONTROL", Response: topology.ResponseSingleton})
 			text, err := core.RenderStep(a, in)
 			refuses(t, text, err, "accountLayout")
+			var refusal verify.Refusal
+			require.False(t, errors.As(err, &refusal), "%v holds the verifier's refusal, not the declaration's", err)
 		})
 	})
 }

@@ -150,7 +150,7 @@ func TestTheHeldRenderRefusesEachHeldWritersRequests(t *testing.T) {
 	})
 	t.Run("listener", func(t *testing.T) {
 		t.Parallel()
-		requireAnswered(t, static(t, s.url, rigListener, h.seeds[rigListener]).Conn, heldStreamInfo)
+		answered(t, static(t, s.url, rigListener, h.seeds[rigListener]).Conn, heldStreamInfo, []byte("{}"))
 	})
 }
 
@@ -213,7 +213,7 @@ func TestTheReleaseRenderRestoresEveryHeldGrant(t *testing.T) {
 	t.Run("wildcard-allow", func(t *testing.T) {
 		t.Parallel()
 		operator := static(t, s.url, rigOperator, h.seeds[rigOperator])
-		requireAnswered(t, operator.Conn, heldStreamInfo)
+		answered(t, operator.Conn, heldStreamInfo, []byte("{}"))
 		acked(t, operator, "held-operator")
 	})
 }

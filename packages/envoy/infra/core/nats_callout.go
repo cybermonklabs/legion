@@ -91,12 +91,9 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 // (claim.Server.Tags = s.getOpts().Tags, server/auth_callout.go:536). The request's server claim
 // also carries the server's name, host, id, version, cluster and xkey (auth_callout.go:526-532,
 // :542), and none of those says how the hub was rendered, so the tag is how a request can show
-// that its hub was rendered with PrivateProjects. The auth service does not read it yet: its
-// private-hub admission, which is to admit Dispatch's hub-admission proof and hold every listener
-// to required privacy mode only on a request that carries the tag (natsgrant.HubAdmissionAudience,
-// natsgrant.PrivacyRequiredSuffix), is later work (natsgrant's package comment). A hub rendered
-// without PrivateProjects carries no private-projects tag. The comment line says only what the tag
-// is, so it stays true once the auth service reads the tag, and that change rolls no hub.
+// that its hub was rendered with PrivateProjects. A hub rendered without PrivateProjects carries
+// no private-projects tag. The comment line says only what the tag is, not who reads it, so a
+// change of its reader changes no rendered text.
 //
 // The lines are part of CalloutLines, so the clustered hub rolls its pods when the tag comes or
 // goes (CalloutLines says why). nats-server also reloads server_tags (server/reload.go:381-391,

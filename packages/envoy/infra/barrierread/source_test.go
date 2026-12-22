@@ -105,7 +105,7 @@ func TestTheReadsMakeNoKubernetesWrite(t *testing.T) {
 			src, err := OpenKubectl(context.Background(), routes.Target{Namespace: s.in.Namespace, StatefulSet: s.in.HubStatefulSet, Kubectl: kubectl, Context: "example-context"})
 			require.NoError(t, err)
 			result, err := row.read(context.Background(), src, s.rel, s.in)
-			s.answered(row.read, err)
+			s.requireRestartClears(row.read, err)
 			if row.refusal == nil {
 				requirePassed(t, result, err)
 			} else {

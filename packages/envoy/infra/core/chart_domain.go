@@ -8,14 +8,14 @@ import (
 )
 
 // ChartJetStreamDomainRefusal refuses nats chart values that could give the servers a JetStream
-// domain, naming the path and, where it reads one, the domain. The flow-control deny names the
-// domain token nats-server v2.15.4 writes for a server with no domain (_), so a server with any
-// domain would write a form no deny names (natsgrant.FlowControlDenyForms). The bundled chart takes
-// a domain from a merge into the jetstream block (config.jetstream.merge) and from a merge into the
-// whole configuration (config.merge's jetstream), whose keys nats-server reads without regard to
-// case; a patch of either (config.patch, config.jetstream.patch), a merge that is no map, and a
-// template key ($tpl…) in a merge could set one too, and no value the hubs give uses them, so each
-// is refused as one the rule cannot read. Values with no config pass.
+// domain, as a *ChartDomainError naming the refused value's path, and any domain it reads. The
+// flow-control deny names the domain token nats-server v2.15.4 writes with no domain (_), so a
+// server with a domain writes a form no deny names (natsgrant.FlowControlDenyForms). The bundled
+// chart takes a domain from a merge into the jetstream block (config.jetstream.merge) and from a
+// merge into the whole configuration (config.merge's jetstream), whose keys nats-server reads
+// without regard to case; a patch of either (config.patch, config.jetstream.patch), a merge that is
+// no map, and a template key ($tpl…) in a merge could set one too, and no value the hubs give uses
+// them, so each is refused as one the rule cannot read. Values with no config pass.
 func ChartJetStreamDomainRefusal(values map[string]any) error {
 	config, err := chartBlock(values, "config", "config")
 	if err != nil || config == nil {
@@ -30,7 +30,7 @@ func ChartJetStreamDomainRefusal(values map[string]any) error {
 		path  string
 	}{{config, "config.patch"}, {jetstream, "config.jetstream.patch"}} {
 		if value, ok := patch.block["patch"]; ok && !emptyChartValue(value) {
-			return fmt.Errorf("%s patches the nats configuration, which could set a JetStream domain the flow-control deny does not name; set no patch", patch.path)
+			return chartDomainErrorf(patch.path, "%s patches the nats configuration, which could set a JetStream domain the flow-control deny does not name; set no patch", patch.path)
 		}
 	}
 	jetstreamMerge, err := chartMerge(jetstream, "config.jetstream.merge")
@@ -56,7 +56,7 @@ func ChartJetStreamDomainRefusal(values map[string]any) error {
 	}
 	for _, m := range merges {
 		if keys := serverKeys(m.block, "domain"); len(keys) > 0 {
-			return fmt.Errorf("%s.%s sets the JetStream domain %q, which the flow-control deny does not name: the hub's servers set no domain", m.path, keys[0], fmt.Sprint(m.block[keys[0]]))
+			return chartDomainErrorf(m.path+"."+keys[0], "%s.%s sets the JetStream domain %q, which the flow-control deny does not name: the hub's servers set no domain", m.path, keys[0], fmt.Sprint(m.block[keys[0]]))
 		}
 	}
 	return nil
@@ -71,7 +71,7 @@ func chartBlock(block map[string]any, key, path string) (map[string]any, error) 
 	}
 	fields, ok := value.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("%s is %T, which the JetStream domain rule cannot read; give a map", path, value)
+		return nil, chartDomainErrorf(path, "%s is %T, which the JetStream domain rule cannot read; give a map", path, value)
 	}
 	return fields, nil
 }
@@ -97,7 +97,7 @@ func chartMerge(block map[string]any, path string) (map[string]any, error) {
 	}
 	for _, key := range slices.Sorted(maps.Keys(merge)) {
 		if strings.HasPrefix(key, "$tpl") {
-			return nil, fmt.Errorf("%s.%s is a template, whose result the JetStream domain rule cannot read; merge plain values", path, key)
+			return nil, chartDomainErrorf(path+"."+key, "%s.%s is a template, whose result the JetStream domain rule cannot read; merge plain values", path, key)
 		}
 	}
 	return merge, nil
@@ -114,4 +114,21 @@ func emptyChartValue(value any) bool {
 		return len(value) == 0
 	}
 	return false
+}
+
+// ChartDomainError is a refusal of ChartJetStreamDomainRefusal: Path is the refused value's path in
+// the chart's values, each key as the values spell it. It is no InputError, since the component
+// builds those values itself: a refusal is a fault of its build, not of an input a user sets.
+type ChartDomainError struct {
+	Path string
+	Err  error
+}
+
+func (e *ChartDomainError) Error() string { return e.Err.Error() }
+func (e *ChartDomainError) Unwrap() error { return e.Err }
+
+// chartDomainErrorf is a ChartDomainError refusing path, with the message fmt.Errorf makes of format
+// and args.
+func chartDomainErrorf(path, format string, args ...any) error {
+	return &ChartDomainError{Path: path, Err: fmt.Errorf(format, args...)}
 }

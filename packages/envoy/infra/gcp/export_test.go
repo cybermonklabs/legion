@@ -80,8 +80,7 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
 }
 
-// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render, for the
-// test of a refusal that names no input.
+// AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
 // ClusteredNatsHubSettings is the resolved gcp:ClusteredNatsHub configuration the external tests

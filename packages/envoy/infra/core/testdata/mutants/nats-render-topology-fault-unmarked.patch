@@ -1,0 +1,15 @@
+# nats-render-topology-fault-unmarked: Render returns a fault of topology's own rows without core.ErrTopologyRows, so a caller cannot tell a refusal no input caused from any other plain refusal, and the hubs name it as a refusal of users.
+# package: ./infra/core/
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/first-hold
+# must fail: TestEachRenderRefusalNamesItsInput/topology-rows/containment
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -390,7 +390,7 @@
+ 	}
+ 	in, err := inputs(a.EdgeMachines)
+ 	if err != nil {
+-		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
++		return "", err
+ 	}
+ 	text, err := renderStep(a, in)
+ 	if err != nil {

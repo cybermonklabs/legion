@@ -3,12 +3,12 @@
 # must fail: TestNoDeclaredServerRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -171,7 +171,7 @@
+@@ -175,7 +175,7 @@
  		o.Wait = bus.RequestTimeout
  	}
  	switch {
 -	case len(o.Servers) == 0:
 +	case false && len(o.Servers) == 0:
- 		return o, errors.New("natscensus: no server is declared, so a census that heard no answer would read as complete")
+ 		return o, ErrNoServer
  	case o.PageSize < 2:
  		return o, fmt.Errorf("natscensus: a page of %d connections cannot repeat the last of the page before and move on", o.PageSize)

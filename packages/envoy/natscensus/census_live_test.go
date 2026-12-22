@@ -795,7 +795,7 @@ func TestNoDeclaredServerRefuses(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, watcher.Flush())
 	census, err := natscensus.Read(testwait.Context(t), reader, natscensus.Options{Accounts: []string{alpha, beta}, Wait: wait})
-	require.Error(t, err)
+	require.ErrorIs(t, err, natscensus.ErrNoServer)
 	require.NotErrorIs(t, err, natscensus.ErrPartial)
 	require.Equal(t, natscensus.Census{}, census)
 	require.NoError(t, reader.Flush())

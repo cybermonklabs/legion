@@ -116,6 +116,10 @@ type Census struct {
 // server whose pass started again restartLimit times. The error that wraps it names which.
 var ErrPartial = errors.New("natscensus: the census is partial")
 
+// ErrNoServer refuses options that declare no server. A census owes an answer only to each
+// declared server, so with none declared, one that heard no answer at all would read as complete.
+var ErrNoServer = errors.New("natscensus: no server is declared, so a census that heard no answer would read as complete")
+
 // errRestarted is an answer after which a server's pass starts again: one whose server_id is not
 // the one the pass began with, from a server that restarted and whose connection ids began again,
 // a page without the last connection of the page before it, from a list that shifted under the
@@ -172,7 +176,7 @@ func (o Options) withDefaults() (Options, error) {
 	}
 	switch {
 	case len(o.Servers) == 0:
-		return o, errors.New("natscensus: no server is declared, so a census that heard no answer would read as complete")
+		return o, ErrNoServer
 	case o.PageSize < 2:
 		return o, fmt.Errorf("natscensus: a page of %d connections cannot repeat the last of the page before and move on", o.PageSize)
 	case o.Overlap < 1 || o.Overlap >= o.PageSize:

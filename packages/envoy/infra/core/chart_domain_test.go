@@ -34,60 +34,59 @@ func chartConfig(values map[string]any) map[string]any {
 
 // The flow-control deny names the domain token nats-server writes for no domain, so the chart's
 // values may set no JetStream domain where the bundled chart takes one: a merge into the jetstream
-// block or into the whole configuration that names a domain is refused naming its path and the
-// domain, whatever the case of the keys nats-server reads there, since it reads each key of its
-// configuration without regard to case (server/opts.go, processConfigFileLine and parseJetStream);
-// and a patch, or a merge the rule cannot read, either of which could set one, is refused too.
-// Ordinary values pass.
+// block or into the whole configuration that names a domain is refused, whatever the case of the
+// keys nats-server reads there, since it reads each key of its configuration without regard to case
+// (server/opts.go, processConfigFileLine and parseJetStream); and a patch, or a merge the rule
+// cannot read, either of which could set one, is refused too. Each refusal is a
+// core.ChartDomainError whose Path is the path of the value it refuses, its keys as the values
+// spell them. Ordinary values pass.
 func TestTheChartValuesRefuseAJetStreamDomain(t *testing.T) {
 	t.Parallel()
 	require.NoError(t, core.ChartJetStreamDomainRefusal(ordinaryChartValues()), "ordinary values")
 	require.NoError(t, core.ChartJetStreamDomainRefusal(map[string]any{"fullnameOverride": "envoy-nats"}), "values with no config")
 	for _, row := range []struct {
-		name  string
-		edit  func(config map[string]any)
-		names []string
+		name string
+		edit func(config map[string]any)
+		path string
 	}{
 		{"jetstream-merge-domain", func(config map[string]any) {
 			config["jetstream"].(map[string]any)["merge"] = map[string]any{"domain": "hub"}
-		}, []string{"config.jetstream.merge.domain", `"hub"`}},
+		}, "config.jetstream.merge.domain"},
 		{"config-merge-jetstream-domain", func(config map[string]any) {
 			config["merge"] = map[string]any{"$include": "auth.conf", "jetstream": map[string]any{"domain": "hub"}}
-		}, []string{"config.merge.jetstream.domain", `"hub"`}},
+		}, "config.merge.jetstream.domain"},
 		{"whole-config-domain-merge", func(config map[string]any) {
 			config["merge"] = map[string]any{"jetstream": map[string]any{"enabled": true, "domain": "edge", "max_file_store": "9Gi"}}
-		}, []string{"config.merge.jetstream.domain", `"edge"`}},
+		}, "config.merge.jetstream.domain"},
 		{"jetstream-merge-mixed-case-domain", func(config map[string]any) {
 			config["jetstream"].(map[string]any)["merge"] = map[string]any{"Domain": "hub"}
-		}, []string{"config.jetstream.merge.Domain", `"hub"`}},
+		}, "config.jetstream.merge.Domain"},
 		{"config-merge-mixed-case-jetstream", func(config map[string]any) {
 			config["merge"] = map[string]any{"$include": "auth.conf", "JetStream": map[string]any{"DOMAIN": "hub"}}
-		}, []string{"config.merge.JetStream.DOMAIN", `"hub"`}},
+		}, "config.merge.JetStream.DOMAIN"},
 		{"jetstream-patch", func(config map[string]any) {
 			config["jetstream"].(map[string]any)["patch"] = []any{map[string]any{"op": "add", "path": "/domain", "value": "hub"}}
-		}, []string{"config.jetstream.patch"}},
+		}, "config.jetstream.patch"},
 		{"config-patch", func(config map[string]any) {
 			config["patch"] = []any{map[string]any{"op": "add", "path": "/jetstream/domain", "value": "hub"}}
-		}, []string{"config.patch"}},
+		}, "config.patch"},
 		{"opaque-jetstream-merge", func(config map[string]any) {
 			config["jetstream"].(map[string]any)["merge"] = "$tplYamlSpread: {{ .Values.extra }}"
-		}, []string{"config.jetstream.merge"}},
+		}, "config.jetstream.merge"},
 		{"opaque-template-key", func(config map[string]any) {
 			config["merge"] = map[string]any{"$include": "auth.conf", "$tplYamlSpread": "{{ .Values.extra }}"}
-		}, []string{"config.merge.$tplYamlSpread"}},
+		}, "config.merge.$tplYamlSpread"},
 		{"opaque-merged-jetstream", func(config map[string]any) {
 			config["merge"] = map[string]any{"$include": "auth.conf", "jetstream": "{ domain: hub }"}
-		}, []string{"config.merge.jetstream"}},
+		}, "config.merge.jetstream"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			values := ordinaryChartValues()
 			row.edit(chartConfig(values))
-			err := core.ChartJetStreamDomainRefusal(values)
-			require.Error(t, err)
-			for _, name := range row.names {
-				require.ErrorContains(t, err, name)
-			}
+			var refusal *core.ChartDomainError
+			require.ErrorAs(t, core.ChartJetStreamDomainRefusal(values), &refusal)
+			require.Equal(t, row.path, refusal.Path)
 		})
 	}
 }

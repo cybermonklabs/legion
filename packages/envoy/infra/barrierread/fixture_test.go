@@ -328,9 +328,6 @@ func (s *stack) imageOf(pod, image string) {
 // readFunc is a read of a stack's objects and releases: Read or StepRead.
 type readFunc func(context.Context, Source, Release, Inputs) (Result, error)
 
-// afterRead, while a test sets it, is given each read a fixture stack makes and the read's error.
-var afterRead func(s *stack, read readFunc, err error)
-
 func (s *stack) read() (Result, error) {
 	return s.reading(Read)
 }
@@ -339,23 +336,37 @@ func (s *stack) stepRead() (Result, error) {
 	return s.reading(StepRead)
 }
 
-// reading is read of s, which it gives afterRead with its error.
 func (s *stack) reading(read readFunc) (Result, error) {
 	result, err := s.readWith(read)
-	s.answered(read, err)
+	s.requireRestartClears(read, err)
 	return result, err
 }
 
-// readWith is read of s's cluster and release.
+// readWith reads with no restart check: a restarted stack is read through it, so a refusal there
+// fails its subtest rather than restart the stack again.
 func (s *stack) readWith(read readFunc) (Result, error) {
 	return read(context.Background(), jsonSource{reader: s.cluster}, s.rel, s.in)
 }
 
-// answered gives afterRead, while a test sets it, a read of s and its error.
-func (s *stack) answered(read readFunc, err error) {
-	if afterRead != nil {
-		afterRead(s, read, err)
+// requireRestartClears holds a refusal whose remedy is a rollout restart of the hub's pods to one
+// that restart clears: every read of a fixture stack comes here, so each row whose read refuses
+// with RemedyRestartHubPods gets a subtest, after-restart, in which the same read of the stack
+// after that restart (restarted) must pass whole.
+func (s *stack) requireRestartClears(read readFunc, err error) {
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Remedy != RemedyRestartHubPods {
+		return
 	}
+	rule := refusal.Rule
+	s.t.Run("after-restart", func(t *testing.T) {
+		t.Logf("a rollout restart of the hub's pods after the refusal %s", rule)
+		result, err := s.restarted(t).readWith(read)
+		if s.in.RoleLeaseKeys {
+			requirePassedCovering(t, result, err)
+		} else {
+			requirePassed(t, result, err)
+		}
+	})
 }
 
 // restartedAtAnnotation is the pod-template annotation `kubectl rollout restart` writes: the time
@@ -405,12 +416,14 @@ func (s *stack) restarted(t *testing.T) *stack {
 
 	replicas, ok := lookup(sts, "spec", "replicas").(float64)
 	require.True(t, ok, "the StatefulSet declares no replicas")
+	pods := fixturePods(t)
 	for i := range int(replicas) {
 		name := fmt.Sprintf("%s-%d", s.in.HubStatefulSet, i)
 		r.cluster.items = slices.DeleteFunc(r.cluster.items, func(item map[string]any) bool {
 			return kindOf(item) == "pod" && lookup(item, "metadata", "name") == name
 		})
-		pod := fixturePod(t, name)
+		pod, ok := pods[name]
+		require.True(t, ok, "testdata/stack.json holds no pod %s", name)
 		set(pod, restartRev, "metadata", "labels", revisionLabel)
 		set(pod, restartTime.Add(time.Duration(i+1)*30*time.Second).Format(time.RFC3339), "status", "startTime")
 		r.cluster.items = append(r.cluster.items, pod)
@@ -418,9 +431,9 @@ func (s *stack) restarted(t *testing.T) *stack {
 	return r
 }
 
-// fixturePod is the pod of name as testdata/stack.json holds it: a hub pod as its StatefulSet's
+// fixturePods are the pods testdata/stack.json holds, by name: each hub pod as its StatefulSet's
 // controller makes it, running.
-func fixturePod(t *testing.T, name string) map[string]any {
+func fixturePods(t *testing.T) map[string]map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "stack.json"))
 	require.NoError(t, err)
@@ -428,13 +441,13 @@ func fixturePod(t *testing.T, name string) map[string]any {
 		Items []map[string]any `json:"items"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &list))
+	pods := map[string]map[string]any{}
 	for _, item := range list.Items {
-		if kindOf(item) == "pod" && lookup(item, "metadata", "name") == name {
-			return item
+		if name, ok := lookup(item, "metadata", "name").(string); ok && kindOf(item) == "pod" {
+			pods[name] = item
 		}
 	}
-	t.Fatalf("testdata/stack.json holds no pod %s", name)
-	return nil
+	return pods
 }
 
 // both are the two reads of a stack, by the name each command takes.

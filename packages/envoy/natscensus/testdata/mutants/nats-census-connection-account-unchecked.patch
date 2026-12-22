@@ -4,7 +4,7 @@
 # must fail: TestAnUnlistedAccountThatStaysRefuses
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -313,7 +313,7 @@
+@@ -317,7 +317,7 @@
  				ErrPartial, server, offset, len(p.connections), p.count, p.total)
  		}
  		for _, c := range p.connections {

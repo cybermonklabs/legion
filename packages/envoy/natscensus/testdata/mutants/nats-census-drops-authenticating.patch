@@ -3,7 +3,7 @@
 # must fail: TestTheCensusKeepsAConnectionStillAuthenticating
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -313,6 +313,9 @@
+@@ -317,6 +317,9 @@
  				ErrPartial, server, offset, len(p.connections), p.count, p.total)
  		}
  		for _, c := range p.connections {

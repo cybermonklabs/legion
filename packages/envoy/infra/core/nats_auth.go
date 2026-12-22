@@ -360,6 +360,13 @@ var ErrTopologyRows = errors.New("topology's own rows give the layout's declarat
 // HeldRenderMarker's line follows the header; a user whose kind the held render does not know is
 // refused. Without it no user's grant changes and the text holds no HeldRenderMarker line.
 func (a Authorization) Render(header []string) (string, error) {
+	return a.renderFrom(header, natslayout.TopologyInputs)
+}
+
+// renderFrom is Render with the declaration's inputs for the edge machines from inputs, which
+// Render takes from natslayout.TopologyInputs, so any fault of inputs is one of topology's own
+// rows, which ErrTopologyRows wraps.
+func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
 	if err := a.Validate(); err != nil {
 		return "", err
 	}
@@ -381,7 +388,7 @@ func (a Authorization) Render(header []string) (string, error) {
 		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
 		return "", InputErrorf(input, "%s: %w", input, refused)
 	}
-	in, err := natslayout.TopologyInputs(a.EdgeMachines)
+	in, err := inputs(a.EdgeMachines)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}

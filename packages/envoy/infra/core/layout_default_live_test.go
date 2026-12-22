@@ -43,13 +43,6 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
-// requireAnswered requires conn's request on subject to be answered by the server, an error answer
-// included, which shows the request reached it.
-func requireAnswered(t *testing.T, conn *natsgo.Conn, subject string) {
-	t.Helper()
-	answered(t, conn, subject, []byte("{}"))
-}
-
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
 // completing one operation: its first reviewed request succeeds on the stores it names, which a
@@ -119,7 +112,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SystemAccount, s.account(t, census.Conn), "hold-census")
-			requireAnswered(t, census.Conn, natsgrant.HoldCensusConnz)
+			answered(t, census.Conn, natsgrant.HoldCensusConnz, []byte("{}"))
 		})
 	}
 }
