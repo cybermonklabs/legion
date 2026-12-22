@@ -594,7 +594,7 @@ func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
 			state: record.TaskRunning, place: testPlace})
 	bBranch := claim.IssueBranch(waitRoot)
-	aBranch := claim.TaskBranchOfGive(waitRoot, "a", 1)
+	aBranch := claim.TaskBranch(waitRoot, "a")
 	seedTaskBranch(t, rig.pool, waitRoot, "b", bBranch)
 	seedTaskBranch(t, rig.pool, waitRoot, "a", aBranch)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,

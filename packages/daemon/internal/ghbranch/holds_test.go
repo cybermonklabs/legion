@@ -37,7 +37,7 @@ func TestHoldsAgreesWithGitsAncestryOverRandomHistories(t *testing.T) {
 					if base == head || g.Head(t, base) == "" || g.Head(t, head) == "" {
 						continue
 					}
-					if _, err := Merge(ctx, client, repo, base, head, fmt.Sprintf("join %s into %s", head, base), nil); err != nil {
+					if _, _, err := Merge(ctx, client, repo, base, head, fmt.Sprintf("join %s into %s", head, base), nil); err != nil {
 						t.Fatalf("merge %s into %s: %v", head, base, err)
 					}
 					commits = append(commits, g.Head(t, base))
