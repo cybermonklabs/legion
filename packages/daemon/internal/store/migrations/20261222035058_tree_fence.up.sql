@@ -13,6 +13,8 @@
 -- no tree, so every write of it under a fence raises. An outbox row of a state kind is a row of no
 -- tree that every transaction may write, so the function passes it. treelock.Next answers LGT01
 -- by running the write again under the exclusive barrier.
+-- TRUNCATE has no row triggers and can remove rows from every tree. Each fenced table also
+-- gets a BEFORE TRUNCATE statement trigger, <table>_truncate_fence, that refuses under a fence.
 --
 -- A row a delete removes whose tree the function cannot find passes where legion_fence_cascades
 -- answers true for its table and class: a foreign key that is validated, not deferrable and ON
@@ -35,7 +37,8 @@
 --
 -- Where the setting is unset or empty the function returns at once: every transaction that takes
 -- the exclusive barrier, and every one that takes nothing, which is every transaction of the
--- daemon until facts take tree scopes. The cost there is one current_setting per row written.
+-- daemon until facts take tree scopes. A row write queues one after-row trigger event and runs
+-- one PL/pgSQL call per written row.
 --
 -- The composed workflow stores its subjects, events, effects, live obligations, and start
 -- errors per issue. Its obligation table and outage origins are project rows, serialized by the
@@ -55,8 +58,8 @@
 -- daemon's restart retries. So the migration holds no table for longer than one try, and waits
 -- for a writer for at most 15 s and one more try's 500 ms lock wait, which fits the boot's 30 s.
 --
--- The way back drops both functions and, with legion_tree_fence, every trigger that calls it. A
--- release before this one sets no fence, so it writes the same with the triggers in place or gone.
+-- The way back drops both functions. CASCADE drops both kinds of trigger on every fenced table.
+-- A release before this one sets no fence, so it writes the same with the triggers in place or gone.
 --
 -- begin;
 -- drop function if exists legion_tree_fence() cascade;
@@ -127,6 +130,10 @@ declare
 begin
   if fence is null or fence = '' then
     return null;
+  end if;
+  if tg_op = 'TRUNCATE' then
+    raise exception using errcode = 'LGT01',
+      message = format('legion tree fence: TRUNCATE on %s requires the exclusive barrier', tg_table_name);
   end if;
   held := string_to_array(substr(fence, length('trees:') + 1), ',');
   foreach rec in array case tg_op when 'INSERT' then array[to_jsonb(new)] when 'DELETE' then array[to_jsonb(old)]
@@ -254,6 +261,8 @@ begin
         execute format('create trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(%s)',
           fenced.name || '_tree_fence', fenced.name, (select string_agg(quote_literal(arg), ', ' order by n)
             from unnest(fenced.kind || fenced.columns) with ordinality u(arg, n)));
+        execute format('create trigger %I before truncate on %I for each statement execute function legion_tree_fence()',
+          fenced.name || '_truncate_fence', fenced.name);
       end loop;
       return;
     exception when lock_not_available then
