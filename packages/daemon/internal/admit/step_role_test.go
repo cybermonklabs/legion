@@ -75,7 +75,7 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 
 // A role's configured type must not hide its step from promotion, silence repair or entry repair.
 // Stored claims that work no open step regain their sessions without receiving another step's work.
-func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+func TestTheAdmissionReadsTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)

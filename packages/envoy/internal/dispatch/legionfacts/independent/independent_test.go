@@ -501,7 +501,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 	}
 }
 
-// TestAStepOfADeploymentRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
+// TestAStepOfAPlanRoleReadsAlikeOnBothSides is R1's check over the phase `step`, which the
 // history of the check above never reaches: the two sides compared over issues the sampler saw
 // at a step of a role the issue's plan defines, `checker`, which is none of Legion's six. STEP-1, a
 // root with no children, implements for 2 h, stands at the checker's step for 3 h and is reviewed
@@ -519,7 +519,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 // does not, and where either side does not put an issue's step hours under `step` or starts its
 // work time elsewhere, so a fixture that never reached the step, or a computation that lost it,
 // cannot pass as an agreement.
-func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
+func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	start := time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)

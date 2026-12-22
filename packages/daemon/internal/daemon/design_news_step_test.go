@@ -25,7 +25,7 @@ import (
 // checker now (memberDraft.told, workflow.NewsMember.Role). Read by the phase alone, the member is
 // named held back with the gate open, no start is queued for it, and the summary names no holder
 // of its step.
-func TestDesignNewsReachesTheRoleOfARunningDeploymentStep(t *testing.T) {
+func TestDesignNewsReachesTheRoleOfARunningPlanRoleStep(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Implementing)

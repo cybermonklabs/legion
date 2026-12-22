@@ -251,7 +251,7 @@ type PodWaitingStart struct {
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
-// because the issue's pod was built before the deployment defined its role (the outbox's
+// because the issue's pod was built before the issue's plan named its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
 // cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
 // Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
@@ -259,7 +259,7 @@ type PodWaitingStart struct {
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
+// issue's plan named its role or, for a start on a task's own branch, by a daemon whose shim cannot
 // adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
 // start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
 // the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
