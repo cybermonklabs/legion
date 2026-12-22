@@ -82,6 +82,11 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
+	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
+	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
+	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
+	// too (seenAskStatement, seenIssueStatement).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -91,28 +96,28 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// these totals without adding client calls.
 	const timeoutBookkeepingStatements = 3
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             12 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             10 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             13 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             11 + timeoutBookkeepingStatements,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         35 + 4*timeoutBookkeepingStatements,
-		"cookie-post-comment":        34 + 4*timeoutBookkeepingStatements,
+		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
+		"cookie-post-comment":        35 + 4*timeoutBookkeepingStatements,
 		expertPressSendName:          36 + 2*timeoutBookkeepingStatements,
-		expertPressBlockAnswer:       49 + 6*timeoutBookkeepingStatements,
-		expertPressBlockAnswerChange: 55 + 6*timeoutBookkeepingStatements,
-		expertPressAskReply:          36 + 4*timeoutBookkeepingStatements,
+		expertPressBlockAnswer:       50 + 6*timeoutBookkeepingStatements,
+		expertPressBlockAnswerChange: 56 + 6*timeoutBookkeepingStatements,
+		expertPressAskReply:          37 + 4*timeoutBookkeepingStatements,
 	}
 	rig.wantRoundTrips = map[string]int{
-		"cookie-get-ask":             10,
-		"bearer-get-ask":             8,
+		"cookie-get-ask":             11,
+		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
 		expertPressKeptComments:      8,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		"cookie-post-answer":         12,
+		"cookie-post-comment":        11,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
