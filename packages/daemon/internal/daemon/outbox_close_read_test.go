@@ -91,12 +91,15 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 
 func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
 	t.Parallel()
-	for _, passes := range []bool{false, true} {
-		name := "earlier check fails"
-		if passes {
-			name = "both checks pass"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		pass, recovery bool
+	}{
+		{name: "earlier check fails"},
+		{name: "both checks pass", pass: true},
+		{name: "earlier merge needs its head read from GitHub", recovery: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			since := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -106,6 +109,7 @@ func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
 				Head: strings.Repeat("1", 40), SHA: strings.Repeat("a", 40)}
 			newest := record.Merge{Repo: issue.Repo, Number: 43, Base: "main", MergedAt: since,
 				Head: strings.Repeat("2", 40), SHA: strings.Repeat("b", 40)}
+			var earlierBranch string
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Verifying}); err != nil {
 					return err
@@ -129,6 +133,12 @@ func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
 					if err != nil {
 						return err
 					}
+					if i == 0 {
+						earlierBranch = branch
+						if tc.recovery {
+							merge.Head = ""
+						}
+					}
 					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Task: task, Branch: branch,
 						Repo: merge.Repo, Number: merge.Number, Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt,
 						State: record.PullRequestMerged, MergedAsOwn: true, Failing: []string{}}); err != nil {
@@ -145,7 +155,7 @@ func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
 			}
 			const checkID = "c-before"
 			atA := dispatch.PassStands{Answer: dispatch.PassStandsYes}
-			if !passes {
+			if !tc.pass {
 				atA = dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonFail,
 					Commit: earlier.Head, Results: []string{"failing-result-on-a"}}
 			}
@@ -165,17 +175,33 @@ func TestTheCloseReadsBeforeMergeChecksAtEachActualTaskMerge(t *testing.T) {
 			engine := workflow.New(records, workflow.Config{Project: issue.Project, Clock: clock}, quietLogger(), workflowtest.Core)
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
 				handlers: []intake.Handler{engine}, now: clock, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock}
+			if tc.recovery {
+				runner.tokens = roleTokens{}
+				runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+					if req.Method != http.MethodGet || req.URL.Path != "/repos/acme/widgets/pulls/42" {
+						t.Errorf("read %s %s, want GitHub's earlier pull request #42", req.Method, req.URL.Path)
+						http.NotFound(w, req)
+						return
+					}
+					pull := githubPullRequest{Number: earlier.Number, State: "closed", Merged: true, MergedAt: earlier.MergedAt, MergeCommitSHA: earlier.SHA}
+					pull.Head.Ref, pull.Head.SHA, pull.Base.Ref = earlierBranch, earlier.Head, earlier.Base
+					_ = json.NewEncoder(w).Encode(pull)
+				}})
+			}
 			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, now)
 			row.ID = 91
 			if err := runner.execute(ctx, row); err != nil {
 				t.Fatalf("read the before-merge checks: %v", err)
 			}
 			got := storedIssueOf(t, ctx, pool, records, issue.Key)
-			if (got.Phase == phase.Done) != passes {
-				t.Errorf("issue phase = %s, closed = %t, want closed = %t after the read, targets = %q", got.Phase, got.Phase == phase.Done, passes, board.askedAt)
+			if (got.Phase == phase.Done) != tc.pass {
+				t.Errorf("issue phase = %s, closed = %t, want closed = %t after the read, targets = %q", got.Phase, got.Phase == phase.Done, tc.pass, board.askedAt)
 			}
 			if !slices.Equal(board.askedAt, []string{earlier.Head}) {
 				t.Errorf("asked results at %q, want the earlier merge head %s only (the newer one has a subject)", board.askedAt, earlier.Head)
+			}
+			if got.Merge.Number != newest.Number || got.Merge.Head != newest.Head {
+				t.Errorf("issue snapshot = %+v, want the newest merge %+v", got.Merge, newest)
 			}
 		})
 	}
