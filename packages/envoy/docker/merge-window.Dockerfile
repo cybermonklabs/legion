@@ -4,20 +4,14 @@
 # A Dockerfile of its own rather than a stage of docker/Dockerfile: the worker compiles the
 # standard library, mergewindow/conflicts and internal/logging alone, so it needs none of the
 # Envoy image's web stage or other binaries, and .github/scripts/check-image-trigger-paths.sh
-# reads every COPY of a Dockerfile whatever stage a build stops at. Each COPY below names a file
-# the worker builds from, and the image target that builds this file in CI
-# (//packages/envoy:merge_window_image) holds each of them in its data, so a change to any of them
-# runs it.
+# reads every COPY of a Dockerfile whatever stage a build stops at. For a build without Docker,
+# `bazel build //packages/envoy:merge_window_image` assembles the same executable and runtime
+# dependencies from declared inputs.
 
 # The modules go-licenses links (tools/pinned/go-licenses), in the form a GOPROXY serves, which the
 # go-licenses build below reads before any other source. This file leaves the stage empty, so a
-# build that names no context of this name reads them from GOPROXY's sources, as the release's
-# build does. The image target names the declared tree (@go_module_proxy_go_licenses, MODULE.bazel)
-# and GOPROXY=off, so its build reads no module proxy. What keeps every build off the checksum
-# database is go.sum: each go command here runs in readonly mode, and the go.sum of each module it
-# builds holds every module it reads, so go checks each against go.sum and asks sum.golang.org
-# nothing (a module go.sum lacked would fail the build, not be looked up). The image target also
-# passes GOSUMDB=off, so no later go command in its build can ask.
+# build that names no context of this name reads them from GOPROXY, as the release does. The
+# sum files pin the dependencies of both modules.
 FROM scratch AS go-licenses-modules
 
 # Go version must match go.mod.
@@ -27,8 +21,8 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd3
 WORKDIR /src
 
 # As docker/Dockerfile's build stage: a `|` falls through to the next source after any error, and
-# go.sum holds each module's hash either way. Build arguments, which the image target sets to off;
-# GOSUMDB has no default here, so the release's build keeps Go's.
+# go.sum holds each module's hash either way. GOSUMDB has no default here, so the release's build
+# keeps Go's.
 ARG GOPROXY=https://proxy.golang.org|direct
 ARG GOSUMDB
 

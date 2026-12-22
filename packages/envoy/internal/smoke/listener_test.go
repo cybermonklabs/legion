@@ -141,22 +141,33 @@ func assertStartupMetrics(t *testing.T, body io.Reader) {
 		"envoy_active_interests":        "gauge",
 	}
 	zeroGauges := map[string]bool{
-		"envoy_active_sessions":  true,
-		"envoy_active_interests": true,
+		"envoy_active_sessions":  false,
+		"envoy_active_interests": false,
 	}
+	seenTypes := make(map[string]bool, len(types))
 	scan := bufio.NewScanner(body)
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
 		if len(fields) == 4 && fields[0] == "#" && fields[1] == "TYPE" {
 			if want, ok := types[fields[2]]; ok {
+				if seenTypes[fields[2]] {
+					t.Errorf("/metrics repeats TYPE for %s", fields[2])
+				}
+				seenTypes[fields[2]] = true
 				if fields[3] != want {
 					t.Errorf("/metrics type of %s = %s, want %s", fields[2], fields[3], want)
 				}
-				delete(types, fields[2])
 			}
 		}
-		if len(fields) == 0 || !zeroGauges[fields[0]] {
+		if len(fields) == 0 {
 			continue
+		}
+		seen, gauge := zeroGauges[fields[0]]
+		if !gauge {
+			continue
+		}
+		if seen {
+			t.Errorf("/metrics repeats sample for %s", fields[0])
 		}
 		if len(fields) != 2 {
 			t.Fatalf("/metrics malformed sample: %q", scan.Text())
@@ -164,16 +175,20 @@ func assertStartupMetrics(t *testing.T, body io.Reader) {
 		if value, err := strconv.ParseFloat(fields[1], 64); err != nil || value != 0 {
 			t.Errorf("/metrics sample %s = %q, want 0", fields[0], fields[1])
 		}
-		delete(zeroGauges, fields[0])
+		zeroGauges[fields[0]] = true
 	}
 	if err := scan.Err(); err != nil {
 		t.Fatalf("read /metrics: %v", err)
 	}
 	for name := range types {
-		t.Errorf("/metrics missing TYPE for %s", name)
+		if !seenTypes[name] {
+			t.Errorf("/metrics missing TYPE for %s", name)
+		}
 	}
-	for name := range zeroGauges {
-		t.Errorf("/metrics missing sample for %s", name)
+	for name, seen := range zeroGauges {
+		if !seen {
+			t.Errorf("/metrics missing sample for %s", name)
+		}
 	}
 }
 
@@ -242,7 +257,11 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 	if err != nil {
 		t.Fatalf("create network: %v", err)
 	}
-	t.Cleanup(func() { net.Remove(ctx) })
+	t.Cleanup(func() {
+		if err := net.Remove(ctx); err != nil {
+			t.Errorf("remove smoke network: %v", err)
+		}
+	})
 
 	options = append(options, network.WithNetwork([]string{"nats"}, net), capped(1, 512))
 	natsC, err := tcnats.Run(ctx, image, options...)

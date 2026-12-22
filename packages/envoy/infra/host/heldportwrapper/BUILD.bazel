@@ -109,6 +109,7 @@ pkg_tar(
 oci_image(
     name = "heldport_image",
     base = "//packages/envoy:smoke_image",
+    target_compatible_with = ["@platforms//os:linux"],
     tars = [":heldport_program_layer"],
 )
 

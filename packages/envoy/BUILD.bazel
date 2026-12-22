@@ -152,12 +152,14 @@ harness_test(
         "$(rootpath :smoke_combined_notice)",
         "$(rootpath :shipped_web_notice)",
         "$(rootpath :smoke_web_notice)",
+        "$(rootpath //packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE)",
     ],
     data = [
         ":shipped_combined_notice",
         ":shipped_web_notice",
         ":smoke_combined_notice",
         ":smoke_web_notice",
+        "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE",
     ],
     tags = ["x86_64"],
 )

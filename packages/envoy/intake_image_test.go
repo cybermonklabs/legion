@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,42 @@ import (
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
+
+func TestIntakeImageHelpDoesNotNeedServiceSettings(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	image := os.Getenv("INTAKE_IMAGE")
+	if image == "" {
+		t.Fatal("run this test with Bazel: the receiver needs a declared image")
+	}
+	help, err := testcontainers.Run(ctx, image,
+		testcontainers.WithCmd("--help"),
+		testcontainers.WithWaitStrategy(wait.ForExit().WithExitTimeout(10*time.Second)),
+	)
+	testcontainers.CleanupContainer(t, help)
+	if err != nil {
+		t.Fatalf("start the receiver image with --help: %v", err)
+	}
+	got, err := help.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Config.Entrypoint, []string{"/usr/local/bin/envoy-intake-receiver"}) {
+		t.Errorf("unexpected receiver entry point: %q", got.Config.Entrypoint)
+	}
+	logs, err := help.Logs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logs.Close()
+	output, err := io.ReadAll(logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State.ExitCode != 0 || !strings.Contains(string(output), "usage: envoy-intake-receiver") {
+		t.Errorf("unconfigured receiver --help exited %d, output:\n%s", got.State.ExitCode, output)
+	}
+}
 
 func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 	t.Parallel()

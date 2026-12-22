@@ -51,7 +51,7 @@ def _program_layer(name, binaries, notice, uid = 0, web = None, assets = {}):
             name = name + "_web",
             srcs = [web],
             renames = {web: "srv/dispatch-web"},
-            attributes = pkg_attributes(mode = "0755", uid = uid, gid = uid),
+            attributes = pkg_attributes(mode = "0644", uid = uid, gid = uid),
         )
         parts.append(":" + name + "_web")
     pkg_tar(name = name, srcs = parts, create_parents = False)
@@ -148,6 +148,7 @@ def _listener_image():
             "home/envoy/.local",
             "home/envoy/.local/share",
             "home/envoy/.local/share/dispatch",
+            "srv/dispatch-web",
         ],
     )
     oci_image(
@@ -161,6 +162,7 @@ def _listener_image():
         },
         exposed_ports = ["9020/tcp"],
         labels = _SOURCE,
+        target_compatible_with = ["@platforms//os:linux"],
         tars = debian_layers("smoke_debs", _BOOKWORM, _deb_repos("listener")) + [":smoke_account", ":smoke_application"],
         user = "envoy",
         visibility = ["//packages/envoy/infra/host/heldportwrapper:__pkg__"],
@@ -170,7 +172,7 @@ def _listener_image():
 
 
 def envoy_images():
-    """Declare the public native-platform OCI artifacts in the Envoy package."""
+    """Declare the native-platform OCI artifacts in the Envoy package."""
     _listener_image()
     for name, base, binary, user, ports, home, dirs in [
         ("merge_window", _TRIXIE, "merge-window", "merge-window", ["8780/tcp"], "/nonexistent", ["var/lib/merge-window"]),
@@ -184,7 +186,15 @@ def envoy_images():
             binaries = {label: executable},
             notice = _notices(name, [label], "Third-party software in the Legion %s image. Debian package terms are in /usr/share/doc/<package>/copyright." % binary),
         )
-        image_account(name = name + "_account", base = base, user = user, uid = 10001, home = home, owned_dirs = dirs)
+        image_account(
+            name = name + "_account",
+            base = base,
+            user = user,
+            uid = 10001,
+            home = home,
+            owned_dirs = dirs,
+            dir_mode = "0700",
+        )
         oci_image(
             name = name + "_image",
             base = base,
@@ -192,6 +202,7 @@ def envoy_images():
             env = {"SSL_CERT_FILE": _CA_FILE},
             exposed_ports = ports,
             labels = _SOURCE,
+            target_compatible_with = ["@platforms//os:linux"],
             tars = debian_layers(name + "_debs", base, _deb_repos(debs)) + [":" + name + "_account", ":" + name + "_application"],
             user = "10001:10001",
         )
