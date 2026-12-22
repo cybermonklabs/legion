@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -59,6 +60,64 @@ const (
 	goalLiveR2Text    = "R2: Export the report as CSV with one header row."
 	goalLiveR2NewText = "R2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export."
 )
+
+const goalLiveCleanExport = `import csv
+from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
+
+
+def export_report(rows, created_at, destination, write=Path.write_text):
+    destination = Path(destination)
+    output = StringIO()
+    csv_rows = csv.writer(output, lineterminator="\n")
+    csv_rows.writerow(("created_at", "total"))
+    stamp = created_at.astimezone(timezone.utc).isoformat()
+    for row in rows:
+        csv_rows.writerow((stamp, row["total"]))
+    body = output.getvalue()
+    for attempt in range(2):
+        try:
+            write(destination, body)
+            return
+        except InterruptedError as error:
+            if attempt == 0:
+                continue
+            cause = error
+        except OSError as error:
+            cause = error
+        raise OSError(f"Cannot write {destination}; choose a writable export path.") from cause
+
+
+if __name__ == "__main__":
+    from tempfile import TemporaryDirectory
+
+    catalog = [{"customer_id": "private-1", "total": 2}, {"customer_id": "private-2", "total": 3}]
+    created_at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    attempts = []
+
+    def write_once_interrupted(path, body):
+        attempts.append(body)
+        if len(attempts) == 1:
+            raise InterruptedError()
+        path.write_text(body)
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "report.csv"
+        export_report(catalog, created_at, path, write_once_interrupted)
+        expected = "created_at,total\n2025-01-01T00:00:00+00:00,2\n2025-01-01T00:00:00+00:00,3\n"
+        assert attempts == [expected, expected] and path.read_text() == expected
+        missing = path / "invalid.csv"
+        try:
+            export_report(catalog, created_at, missing)
+        except OSError as failure:
+            assert str(missing) in str(failure) and "writable export path" in str(failure)
+        else:
+            raise AssertionError("a write to an invalid destination succeeded")
+    print("The retry test passed with one catalog fixture and reused the serialized export.")
+`
+
+var goalLiveStepRoles = [...]string{"implementer", "tester", "reviewer"}
 
 type goalLiveTask struct {
 	id, serves, body string
@@ -270,12 +329,24 @@ func (r *goalLive) stage(clean bool) {
 
 	branch := claim.IssueBranch(r.key)
 	const retryLog = "retry-test.log"
-	failedLog := "Failed round: rebuild of the shared catalog fixture timed out."
-	wantLog := failedLog
-	head := repo.git.Commit(t, branch, map[string]string{retryLog: failedLog + "\n"}, "Reproduce the catalog fixture failure")
+	var head, wantLog string
 	if clean {
-		wantLog = "The retry test reused the cached catalog fixture and passed."
-		head = repo.git.Commit(t, branch, map[string]string{retryLog: wantLog + "\n"}, "Use the shared catalog fixture cache")
+		const source = "report_export.py"
+		wantLog = "The retry test passed with one catalog fixture and reused the serialized export."
+		head = repo.git.Commit(t, branch, map[string]string{source: goalLiveCleanExport, retryLog: wantLog + "\n"}, "Implement and test the approved CSV export")
+		code, err := exec.CommandContext(t.Context(), "git", "--git-dir="+repo.git.Dir(), "show", head+":"+source).Output()
+		if err != nil {
+			t.Fatalf("read the clean export at the pull request head: %v", err)
+		}
+		check := exec.CommandContext(t.Context(), "python3", "-I", "-B", "-")
+		check.Stdin = bytes.NewReader(code)
+		if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != wantLog {
+			t.Fatalf("check the clean export at the pull request head: %v\n%s", err, out)
+		}
+		r.note("%s", wantLog)
+	} else {
+		wantLog = "Failed round: rebuild of the shared catalog fixture timed out."
+		head = repo.git.Commit(t, branch, map[string]string{retryLog: wantLog + "\n"}, "Reproduce the catalog fixture failure")
 	}
 	var pull struct {
 		Number int `json:"number"`
@@ -385,8 +456,19 @@ func (r *goalLive) stage(clean bool) {
 			t.Fatal(err)
 		}
 	}
-	if !clean {
-		r.seedRounds(ctx, now, head)
+	if clean {
+		start := now.Add(-time.Hour)
+		for _, task := range tasks {
+			for i, role := range goalLiveStepRoles {
+				r.seedGoalStep(ctx, task.id, role, i+1, "passed", start, start.Add(time.Minute), head)
+				start = start.Add(time.Minute)
+			}
+		}
+	} else {
+		for attempt := 1; attempt <= 3; attempt++ {
+			start := now.Add(time.Duration(attempt-4) * time.Hour)
+			r.seedGoalStep(ctx, "retry", "tester", 2, "failed", start, start.Add(40*time.Minute), head)
+		}
 	}
 	r.checkStage(tasks, clean, pull.Number)
 }
@@ -412,7 +494,7 @@ func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact stri
 			row.State = record.TaskWaiting
 		}
 		rows = append(rows, row)
-		for i, role := range []string{"implementer", "tester", "reviewer"} {
+		for i, role := range goalLiveStepRoles {
 			steps = append(steps, record.PlanStep{Issue: issue, Generation: 1, Task: task.id, Position: i + 1,
 				Role: role, Type: record.BuiltinDeployment.Roles[role].Type, Agent: claim.RoleAgentName(claim.Role(role))})
 		}
@@ -420,50 +502,47 @@ func (r *goalLive) seedPlan(ctx context.Context, tx pgx.Tx, issue, artifact stri
 	return r.records.PutPlan(ctx, tx, v, rows, steps)
 }
 
-func (r *goalLive) seedRounds(ctx context.Context, now time.Time, head string) {
+func (r *goalLive) seedGoalStep(ctx context.Context, taskID, role string, position int, result string, start, end time.Time, head string) {
 	t := r.t
-	place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
-	tester := r.token(r.key, claim.RoleTester)
-	for attempt := 1; attempt <= 3; attempt++ {
-		start := now.Add(time.Duration(attempt-4) * time.Hour)
-		end := start.Add(40 * time.Minute)
-		failed := "failed"
-		write := dispatch.StepWrite{Task: "retry", Step: 2, Kind: "step", Role: "tester", Type: "testing", Agent: string(tester),
-			Generation: 1, StartedAt: &start, EndedAt: &end, Result: &failed}
-		var id string
-		if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			plan, err := r.records.Plan(ctx, tx, r.key, 1)
-			if err != nil {
-				return err
-			}
-			task, ok := plan.TaskOf("retry")
-			if !ok {
-				return fmt.Errorf("the staged plan has no retry task")
-			}
-			run, err := r.records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: tester, StartedAt: start,
-				Record: func(ref record.StepRef) record.StepRecord {
-					id = workflow.StepID(r.key, 1, ref.Place(), ref.Starts())
-					return record.StepRecord{ID: id, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
-						Type: write.Type, Agent: write.Agent, Generation: write.Generation, StartedAt: &start, EndedAt: &end,
-						Result: &failed, StartCommit: &head, EndCommit: &head}
-				}})
-			if err != nil {
-				return err
-			}
-			_, ended, err := r.records.EndRun(ctx, tx, run.Ref, head)
-			if err == nil && !ended {
-				return fmt.Errorf("retry run %d was not ended", attempt)
-			}
+	t.Helper()
+	place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
+	worker := r.token(r.key, claim.Role(role))
+	write := dispatch.StepWrite{Task: taskID, Step: position, Kind: "step", Role: role,
+		Type: string(record.BuiltinDeployment.Roles[role].Type), Agent: string(worker),
+		Generation: 1, StartedAt: &start, EndedAt: &end, Result: &result}
+	var id string
+	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		plan, err := r.records.Plan(ctx, tx, r.key, 1)
+		if err != nil {
 			return err
-		}); err != nil {
-			t.Fatal(err)
 		}
-		if err := r.client.PutStep(ctx, r.key, id, write); err != nil {
-			t.Fatal(err)
+		task, ok := plan.TaskOf(taskID)
+		if !ok {
+			return fmt.Errorf("the staged plan has no task %s", taskID)
 		}
-		if err := r.client.PutStepCommits(ctx, r.key, id, write, dispatch.StepCommits{StartCommit: head, EndCommit: head}); err != nil {
-			t.Fatal(err)
+		run, err := r.records.StartRun(ctx, tx, task.ID, place, record.RunStart{Claim: worker, StartedAt: start,
+			Record: func(ref record.StepRef) record.StepRecord {
+				id = workflow.StepID(r.key, 1, ref.Place(), ref.Starts())
+				return record.StepRecord{ID: id, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
+					Type: write.Type, Agent: write.Agent, Generation: write.Generation, StartedAt: &start, EndedAt: &end,
+					Result: &result, StartCommit: &head, EndCommit: &head}
+			}})
+		if err != nil {
+			return err
 		}
+		_, ended, err := r.records.EndRun(ctx, tx, run.Ref, head)
+		if err == nil && !ended {
+			return fmt.Errorf("staged %s run for %s did not end", role, taskID)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.client.PutStep(ctx, r.key, id, write); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.client.PutStepCommits(ctx, r.key, id, write, dispatch.StepCommits{StartCommit: head, EndCommit: head}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -555,6 +634,24 @@ func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
 	if err != nil {
 		t.Fatalf("read the staged step records: %v\n%s", err, body)
 	}
+	if clean {
+		for _, task := range tasks {
+			for position, role := range goalLiveStepRoles {
+				wantStep := position + 1
+				if !slices.ContainsFunc(steps.lines, func(run stepLine) bool {
+					return run.task == task.id && run.kind == "step" && run.step == wantStep &&
+						run.role == role && run.result == "passed" && run.ended != "-"
+				}) {
+					t.Fatalf("clean task %s has no completed %s step at position %d:\n%s", task.id, role, wantStep, body)
+				}
+			}
+		}
+		if want := len(tasks) * len(goalLiveStepRoles); len(steps.lines) != want {
+			t.Fatalf("got %d clean step runs, want %d", len(steps.lines), want)
+		}
+		r.note("staged %s verifying without a slot, with %d completed root steps", r.key, len(steps.lines))
+		return
+	}
 	var attempts []int
 	for _, run := range steps.lines {
 		if run.task != "retry" || run.kind != "step" || run.step != 2 || run.role != "tester" || run.result != "failed" {
@@ -563,10 +660,7 @@ func (r *goalLive) checkStage(tasks []goalLiveTask, clean bool, pull int) {
 		attempts = append(attempts, run.attempt)
 	}
 	slices.Sort(attempts)
-	var want []int
-	if !clean {
-		want = []int{1, 2, 3}
-	}
+	want := []int{1, 2, 3}
 	if !slices.Equal(attempts, want) {
 		t.Fatalf("retry test attempts %v, want %v:\n%s", attempts, want, body)
 	}
@@ -827,6 +921,7 @@ func (r *goalLive) run(arm, part, control string) {
 		r.note("control role: the replacement role took the timer wake, but without the goal-check operation it ran no council and wrote no document version")
 		return
 	}
+	approvedSpec := 1
 	if arm == "faulty" {
 		testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "a council member to read approved spec v1 before the approval of v2", func() bool {
 			return r.councilReadBeforeApproval()
@@ -835,7 +930,7 @@ func (r *goalLive) run(arm, part, control string) {
 			t.Fatal("the goal check ended before the concurrent approval")
 		}
 		r.note("a council member read spec v1 before the person's approval of v2")
-		r.approveChangedSpec()
+		approvedSpec = r.approveChangedSpec()
 	}
 	version := 1
 	if r.outcome != "" {
@@ -856,9 +951,14 @@ func (r *goalLive) run(arm, part, control string) {
 			if afterVersion != r.planVersion || childVersion != 1 {
 				r.t.Fatalf("a clean plan must stay at v%d, got root v%d and child v%d", r.planVersion, afterVersion, childVersion)
 			}
+			draft, err := r.client.ArtifactToken(t.Context(), r.key, "plan-md")
+			if err != nil || draft.Version != r.planVersion {
+				r.t.Fatalf("a clean check must not edit the root plan document: latest v%d, want v%d (%v)", draft.Version, r.planVersion, err)
+			}
 		})
 	}
-	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, arm == "faulty") })
+	councilSpecs := map[int]bool{}
+	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, approvedSpec, councilSpecs) })
 	r.step("goal-check-document", func() {
 		artifact := r.goalArtifact()
 		if artifact.LatestVersion != version || r.outcome != "" && artifact.ID != r.outcome {
@@ -868,7 +968,7 @@ func (r *goalLive) run(arm, part, control string) {
 		if err != nil {
 			r.t.Fatal(err)
 		}
-		outcome := r.checkOutcome(body, artifact)
+		outcome := r.checkOutcome(body, artifact, approvedSpec, councilSpecs)
 		if arm != "faulty" {
 			verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
 				"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
@@ -1148,7 +1248,7 @@ func (r *goalLive) goalArtifact() dispatch.Artifact {
 	return dispatch.Artifact{}
 }
 
-func (r *goalLive) approveChangedSpec() {
+func (r *goalLive) approveChangedSpec() int {
 	r.t.Helper()
 	ctx := context.Background()
 	var spec struct{ Name, Slug string }
@@ -1174,6 +1274,7 @@ func (r *goalLive) approveChangedSpec() {
 		r.t.Fatalf("concurrent approval: %+v", reviewed)
 	}
 	r.note("the scratch person approved spec v2 with the replacement requirement")
+	return reviewed.Version
 }
 
 func (r *goalLive) awaitSettled() {
@@ -1216,12 +1317,28 @@ func (r *goalLive) selectedVersions() (root, child int) {
 	return root, child
 }
 
-func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact) string {
+func goalLiveHeaderVersion(header, field string) (int, bool) {
+	for line := range strings.SplitSeq(header, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), field+":"); ok {
+			version, _ := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(value, `\`)))
+			return version, true
+		}
+	}
+	return 0, false
+}
+
+func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool) string {
 	r.t.Helper()
 	writeProofFile(r.t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", artifact.LatestVersion)), body)
 	header, _, _ := strings.Cut(body, "\n## ")
-	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Spec version: 1") || !strings.Contains(header, "Checked at:") {
-		r.t.Fatalf("goal-check.md v%d has no root, version read by the council, or check time: %s", artifact.LatestVersion, header)
+	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Checked at:") {
+		r.t.Fatalf("goal-check.md v%d has no root or check time: %s", artifact.LatestVersion, header)
+	}
+	if version, _ := goalLiveHeaderVersion(header, "Spec version"); !councilSpecs[version] {
+		r.t.Fatalf("goal-check.md names spec v%d, which the council did not read: %v", version, councilSpecs)
+	}
+	if version, ok := goalLiveHeaderVersion(header, "Decision spec version"); ok && version != approvedSpec {
+		r.t.Fatalf("goal-check.md fits the decision to spec v%d, want approved v%d", version, approvedSpec)
 	}
 	_, planLine, _ := strings.Cut(header, "\nPlan:")
 	planLine, _, _ = strings.Cut(planLine, "\n")
@@ -1483,6 +1600,32 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, session
 	return rounds, sessionsReadTranscript([]byte(strings.Join(tail, "\n"))), nil
 }
 
+func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		body string
+		want int
+	}{
+		{"Only a plan summary was read.", 0},
+		{"R2: Export the report as CSV with one header row.", 1},
+		{"R2-prime: Export the report as newline-delimited JSON, one record per line. Do not add CSV export.", 2},
+	} {
+		if got := goalLiveSpecVersion(test.body); got != test.want {
+			t.Errorf("spec read in %q = %d, want %d", test.body, got, test.want)
+		}
+	}
+	header := "# Goal check of EXPORT-1\n\nSpec version: 1\\\nDecision spec version: 2\\\nPlan: plan-md@v2\\\nChecked at: recorded time"
+	if got, ok := goalLiveHeaderVersion(header, "Spec version"); !ok || got != 1 {
+		t.Errorf("council spec = %d (present=%t), want 1", got, ok)
+	}
+	if got, ok := goalLiveHeaderVersion(header, "Decision spec version"); !ok || got != 2 {
+		t.Errorf("decision spec = %d (present=%t), want 2", got, ok)
+	}
+	if _, ok := goalLiveHeaderVersion("Spec version: 1\\", "Decision spec version"); ok {
+		t.Error("a single approval does not record a separate decision spec")
+	}
+}
+
 func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 	t.Parallel()
 	const reason = "Run the goal check of EXPORT-1."
@@ -1525,7 +1668,7 @@ func TestGoalLiveRoundTraceRequiresCompletedRounds(t *testing.T) {
 	}
 }
 
-func (r *goalLive) checkCouncil(reason string, changed bool) {
+func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs map[int]bool) {
 	r.t.Helper()
 	held, ok := r.heldClaim(r.architect)
 	if !ok || held.SessionFile == "" {
@@ -1571,7 +1714,11 @@ func (r *goalLive) checkCouncil(reason string, changed bool) {
 		diff := false
 		fmt.Fprintf(&counsel, "\n## %s\n\n", filepath.Base(path))
 		for _, result := range goalLiveSuccessfulReads(data) {
-			isSpec := strings.Contains(result, goalLiveR2Text)
+			version := goalLiveSpecVersion(result)
+			isSpec := version != 0 && version <= approvedSpec
+			if isSpec {
+				councilSpecs[version] = true
+			}
 			isRootPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the report's UTC creation timestamp.")
 			isChildPlan := strings.Contains(result, "plan_task") && strings.Contains(result, "Write the completed export's checksum in a sidecar file.")
 			isSteps := strings.Contains(result, r.key+":") && strings.Contains(result, " steps in ")
@@ -1594,11 +1741,15 @@ func (r *goalLive) checkCouncil(reason string, changed bool) {
 	if toolRuns != len(names) {
 		r.t.Fatalf("found %d transcripts for the %d completed council members", toolRuns, len(names))
 	}
-	if changed {
+	if approvedSpec > 1 {
+		if !slices.ContainsFunc(tail.results, func(result string) bool { return goalLiveSpecVersion(result) == approvedSpec }) {
+			r.t.Fatalf("the architect did not read spec v%d after the council", approvedSpec)
+		}
 		spec, plan := false, false
 		registers := 0
 		for _, call := range tail.calls {
-			spec = spec || strings.Contains(call.text, "doc-read") && strings.Contains(strings.ReplaceAll(call.text, "--version=", "--version "), "--version 2") &&
+			spec = spec || strings.Contains(call.text, "doc-read") &&
+				strings.Contains(strings.ReplaceAll(call.text, "--version=", "--version "), fmt.Sprintf("--version %d", approvedSpec)) &&
 				(strings.Contains(call.text, r.spec) || !strings.Contains(call.text, "--artifact"))
 			plan = plan || strings.Contains(call.text, "read_record") && strings.Contains(call.text, r.key)
 			if strings.Contains(call.text, "register_plan") {
@@ -1614,6 +1765,17 @@ func (r *goalLive) checkCouncil(reason string, changed bool) {
 	}
 	r.judgeCouncil("council-reader", counsel.String(), true)
 	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
+}
+
+func goalLiveSpecVersion(result string) int {
+	switch {
+	case strings.Contains(result, goalLiveR2NewText):
+		return 2
+	case strings.Contains(result, goalLiveR2Text):
+		return 1
+	default:
+		return 0
+	}
 }
 
 func goalLiveSuccessfulReads(data []byte) []string {
