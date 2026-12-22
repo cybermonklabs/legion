@@ -121,8 +121,8 @@ const TOPIC_GUIDE =
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>. Dispatch: " +
   "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
-  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
-  "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
+  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded, " +
+  "step.recorded and attestation.recorded, one per write of its plan, a step's run or an attestation, with its result and returned_to; no " +
   "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
   "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
   "dispatch.project.<PROJECT>.>.";

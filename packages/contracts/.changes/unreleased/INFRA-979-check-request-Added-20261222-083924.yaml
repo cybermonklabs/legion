@@ -3,7 +3,8 @@ body: |-
   `CheckResultEventPayloadSchema` (`result.recorded`) takes the verdict `could_not_run` and an
   optional `request_id` (`step/<step record id>` or `delivery/<delivery id>`), and the new
   `AttestationRecordedEventPayloadSchema` is the payload of `attestation.recorded`, a member of
-  the event union. `dispatch result` takes `request_id`, and with `issue` takes
+  the event union and, beside `step.recorded` and `plan.recorded`, of the record family
+  (`dispatchRecordSubject`), not strict as they are not. `dispatch result` takes `request_id`, and with `issue` takes
   `verdict: could_not_run` where `observed` says why the check could not run (INFRA-979 plan row
   75).
 time: 2026-12-22T08:39:24Z

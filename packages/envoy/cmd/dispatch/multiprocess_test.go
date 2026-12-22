@@ -5405,8 +5405,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 }
 
 // requireAnnouncedBuildLists reads server_build_announcements in seq order and requires one row
-// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step
-// and plan events as its emits, and result.recorded's request_id as its emits_fields. The rows are
+// per commit of commits, in that order, each listing refs.TupleKinds as its tuple_kinds, the step,
+// plan and attestation events as its emits, and result.recorded's request_id as its emits_fields. The rows are
 // the ones the server's own main wrote through the announcer it wires, so a main that passes the
 // announcer another list, or none, fails here where a test that builds its own announcer cannot.
 // The emits and the fields are held by name, not to model.RecordEventTypes and
@@ -5437,7 +5437,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
+	emits := []string{"step.recorded", "plan.recorded", "attestation.recorded"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -5447,7 +5447,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.kinds, want)
 		}
 		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step, plan and attestation writes",
 				i, row.commit, row.emits, emits)
 		}
 		if fields := []string{"result.recorded:request_id"}; !slices.Equal(row.fields, fields) {

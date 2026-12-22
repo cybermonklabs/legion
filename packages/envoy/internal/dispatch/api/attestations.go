@@ -23,10 +23,12 @@ import (
 // (requireIssueDaemon): an issue no daemon runs has no attestations. A value outside its form is
 // 400 STEP_INPUT, naming the field, as a step write's is; another writer 403 STEP_WRITER; an issue
 // Dispatch does not hold 404 ISSUE_NOT_FOUND. A write that sets the attestation's fact appends one
-// attestation.recorded on the issue, quiet, in its transaction (attestationRecorded), so the
-// event log, the bus and the event store hold each verdict a step gave; a write that sets nothing
-// appends none. The write reads the issue with no open check, since the daemon records the
-// evidence of a task whose issue the merge closed.
+// attestation.recorded in its transaction (attestationRecorded), a record as a step write's
+// step.recorded is (model.RecordEventTypes): a row of the event log no issue owns, published on
+// the record family alone (contracts.DispatchRecordSubject), quiet, and moving no issue's last_seq
+// or updated_at, so the bus and the event store (events.dispatch_records) hold each verdict a step
+// gave; a write that sets nothing appends none. The write reads the issue with no open check,
+// since the daemon records the evidence of a task whose issue the merge closed.
 
 // attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
 // takes: the writer, and the attestation's fact, every member of which each write names: step, the
@@ -84,8 +86,8 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 // (requireIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
 // attestation as it stands after it. A write whose attempt and entry are below the ones the
 // attestation holds, or that states the fact it holds, answers it as it stands, writes nothing and
-// appends no event; every other write appends one attestation.recorded in the same transaction,
-// published once it commits.
+// appends no event; every other write appends one attestation.recorded record in the same
+// transaction, published once it commits, as commitRecordWrite does a step's.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -122,7 +124,7 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	}
 	var appended []model.Event
 	if set {
-		event, err := s.appendEvent(r.Context(), tx, issueOwner(key).event(model.AttestationRecordedEventType, actor, attestationRecorded(written)))
+		event, err := s.appendEvent(r.Context(), tx, model.Event{Type: model.AttestationRecordedEventType, Actor: actor, Payload: attestationRecorded(written)})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -137,13 +139,13 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, written.Record())
 }
 
-// attestationRecorded is the payload of the attestation.recorded a write appends: the
-// attestation's key and the fact it holds after the write, report null for none, as the route's
-// answer gives them.
+// attestationRecorded is the payload of the attestation.recorded a write appends: the issue the
+// record is about, the attestation's key and the fact it holds after the write, report null for
+// none, as the route's answer gives them.
 func attestationRecorded(attestation workflowstore.Attestation) model.AttestationRecordedEventPayload {
 	record := attestation.Record()
 	return model.AttestationRecordedEventPayload{
-		Generation: record.Generation, Task: record.Task, Attester: record.Attester, Place: record.Place,
+		Issue: record.Issue, Generation: record.Generation, Task: record.Task, Attester: record.Attester, Place: record.Place,
 		Step: record.Step, Entry: record.Entry, Attempt: record.Attempt, SourceHead: record.SourceHead,
 		ReadHead: record.ReadHead, Verdict: record.Verdict, Report: record.Report,
 	}

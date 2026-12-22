@@ -270,30 +270,6 @@ test("eventDescription says a check could not run, never that it failed", () => 
   ]);
 });
 
-// The daemon's attestation is a line of the issue's log: which step of which task attested which
-// task's work, its verdict and the head it read.
-test("eventDescription names an attestation's step, task, verdict and head", () => {
-  const event: DispatchEvent = {
-    ...commentEvent("comment.edited"),
-    actor: { id: "legion-daemon:CORE", kind: "session" },
-    type: "attestation.recorded",
-    payload: {
-      generation: 1,
-      task: "a",
-      attester: "c",
-      place: 2,
-      step: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
-      entry: 1,
-      attempt: 1,
-      source_head: "a".repeat(40),
-      read_head: "c".repeat(40),
-      verdict: "pass",
-      report: null,
-    },
-  };
-  expect(eventDescription(event)).toEqual([`Task c step 2 attested a: pass at ${"c".repeat(40)}`]);
-});
-
 test("eventDescription labels an edited ask with its new question", () => {
   // The question is a part of its own, which the one reader draws (`SentenceParts`): the line
   // never carries the question's source.

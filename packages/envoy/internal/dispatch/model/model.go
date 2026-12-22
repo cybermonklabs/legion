@@ -4568,19 +4568,21 @@ type StepRecord struct {
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
 // append for each write of a step record or a run's plan that sets a field (api/steps.go,
-// commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
-// as emits and stores in its row (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns
-// which builds publish them.
+// commitRecordWrite), and AttestationRecordedEventType the event the attestation route appends for
+// each write of an attestation that sets its fact (api/attestations.go). RecordEventTypes lists the
+// three, the list a server.started announcement carries as emits and stores in its row
+// (internal/dispatch/startup, Deps.Lists.Emits), so a reader learns which builds publish them.
 const (
-	StepRecordedEventType = "step.recorded"
-	PlanRecordedEventType = "plan.recorded"
+	StepRecordedEventType        = "step.recorded"
+	PlanRecordedEventType        = "plan.recorded"
+	AttestationRecordedEventType = "attestation.recorded"
 )
 
-// RecordEventTypes is the event kinds this build publishes for the Legion daemon's step and plan
-// writes: rows of events that no issue owns, published on their own subject family
+// RecordEventTypes is the event kinds this build publishes for the Legion daemon's step, plan and
+// attestation writes: rows of events that no issue owns, published on their own subject family
 // (contracts.DispatchRecordSubject), so they never move an issue's last_seq. Every place that
 // recognises a record reads this list, so a kind is published exactly when it is announced.
-var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType}
+var RecordEventTypes = []string{StepRecordedEventType, PlanRecordedEventType, AttestationRecordedEventType}
 
 // RecordEventFields is the fields this build adds to events that existed before it, each
 // `<event type>:<field>`, which a server.started announcement carries as emits_fields and stores
@@ -4644,15 +4646,14 @@ type AttestationRecord struct {
 	WrittenAt  time.Time `json:"written_at"`
 }
 
-// AttestationRecordedEventType is the event a write of an attestation appends on its issue where
-// the write set the attestation's fact.
-const AttestationRecordedEventType = "attestation.recorded"
-
-// AttestationRecordedEventPayload is the payload of attestation.recorded: the attestation's key
-// (Generation, Task, Attester, Place) and the fact the write set, each as AttestationRecord holds
-// it. The event's issue, actor and time are the attestation's issue, its writer and the moment of
-// the write, so the payload repeats none of them.
+// AttestationRecordedEventPayload is the payload of attestation.recorded, a record of the Legion
+// daemon's attestation write that set the attestation's fact (AttestationRecordedEventType): the
+// attestation's issue, its key (Generation, Task, Attester, Place) and the fact the write set, each
+// as AttestationRecord holds it. Issue names the issue the record is about, which no issue owns
+// (RecordEventTypes); the event's actor and time are the attestation's writer and the moment of
+// the write.
 type AttestationRecordedEventPayload struct {
+	Issue      string  `json:"issue"`
 	Generation int64   `json:"generation"`
 	Task       string  `json:"task"`
 	Attester   string  `json:"attester"`

@@ -130,13 +130,13 @@ Dispatch's event log rows: every event of an issue, a document or a project, fro
 
 ### events.dispatch_records
 
-The Legion records of a run of an issue (`step.recorded`, `plan.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
+The Legion records of a run of an issue (`step.recorded`, `plan.recorded`, and from INFRA-979 row 75 `attestation.recorded`), rows of Dispatch's event log that no issue owns, one row for each Dispatch event id.
 `legion_reader` reads them through `events.dispatch_records_public`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `event_id` | `UInt64` | Dispatch's event id. |
-| `type` | `LowCardinality(String)` | `step.recorded` or `plan.recorded`. |
+| `type` | `LowCardinality(String)` | `step.recorded`, `plan.recorded` or `attestation.recorded`. |
 | `project` | `LowCardinality(String)` | The project key. |
 | `issue_key` | `String` | The issue the run is of. |
 | `actor_kind` | `LowCardinality(String)` | Who wrote it. |

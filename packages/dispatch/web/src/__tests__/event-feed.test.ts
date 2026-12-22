@@ -2264,11 +2264,12 @@ test("references.published refreshes nothing and requests no reload", () => {
   expect(reloadsOnLive(incoming)).toEqual([]);
 });
 
-// A record of a run (`step.recorded`, `plan.recorded`) is a row of the event log no issue owns,
-// which the events view carries to every page with no issue key and no document. No read of this
-// page shows it, so it refreshes nothing; read as a document's event it would throw for its
-// missing artifact id, and the page would offer a reload on every write of a step.
-test.each(["step.recorded", "plan.recorded"] as const)(
+// A record of a run (`step.recorded`, `plan.recorded`, `attestation.recorded`) is a row of the
+// event log no issue owns, which the events view carries to every page with no issue key and no
+// document. No read of this page shows it, so it refreshes nothing; read as a document's event it
+// would throw for its missing artifact id, and the page would offer a reload on every write of a
+// step.
+test.each(["step.recorded", "plan.recorded", "attestation.recorded"] as const)(
   "a %s refreshes nothing and requests no reload",
   (type) => {
     const incoming = eventsByType[type];
@@ -2329,19 +2330,24 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   "ask.handed_back": event("ask.handed_back", { anchor: null, id: "ask-1" }),
   "ask.opened": event("ask.opened", { anchor: null, id: "ask-1" }),
   "ask.resolved": event("ask.resolved", { anchor: null, id: "ask-1" }),
-  "attestation.recorded": event("attestation.recorded", {
-    attempt: 1,
-    attester: "c",
-    entry: 1,
-    generation: 1,
-    place: 1,
-    read_head: "c".repeat(40),
-    report: null,
-    source_head: "a".repeat(40),
-    step: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
-    task: "a",
-    verdict: "pass",
-  }),
+  "attestation.recorded": event(
+    "attestation.recorded",
+    {
+      attempt: 1,
+      attester: "c",
+      entry: 1,
+      generation: 1,
+      issue: "CORE-1",
+      place: 1,
+      read_head: "c".repeat(40),
+      report: null,
+      source_head: "a".repeat(40),
+      step: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd",
+      task: "a",
+      verdict: "pass",
+    },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "block.invalid": event("block.invalid", { block_id: "b-1" }),
   "block.repaired": event("block.repaired", { block_id: "b-1" }),
   "check.state_changed": event(

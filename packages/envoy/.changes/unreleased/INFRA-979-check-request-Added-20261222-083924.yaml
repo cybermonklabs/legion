@@ -12,10 +12,14 @@ body: |-
     finish, whose `observed` says why (400 `RESULT_INPUT` where it is empty or whitespace). Every
     read gives such a result `not_counted`, so it never makes a pass stand, ends one, or meets a
     pass at its commit, and `result.recorded` carries the verdict.
-  - The Legion daemon's attestation write (`PUT /issues/{key}/attestations/...`) appends one quiet
-    `attestation.recorded` on the issue when it sets the attestation's fact, its payload the
-    attestation's key and fact (generation, task, attester, place, step, entry, attempt,
-    source_head, read_head, verdict, report). A write that sets nothing appends none.
+  - The Legion daemon's attestation write (`PUT /issues/{key}/attestations/...`) appends one
+    `attestation.recorded` when it sets the attestation's fact, a record as `step.recorded` and
+    `plan.recorded` are: a row no issue owns, published on
+    `notifications.dispatch.record.<PROJECT>.<KEY>.attestation.recorded` alone, quiet, moving no
+    issue's `last_seq` or `updated_at`, and announced in `server.started`'s `emits`. Its payload is
+    the issue and the attestation's key and fact (generation, task, attester, place, step, entry,
+    attempt, source_head, read_head, verdict, report). A write that sets nothing appends none.
+    `server.started`'s `emits_fields` lists `result.recorded:request_id`.
 
   Migration `20261222082634_check_results_request_could_not_run` adds `check_results.request_id`
   and `check_results.outcome` (each `not null default ''`) and their checks, `not valid`. A

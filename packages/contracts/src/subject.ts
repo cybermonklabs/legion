@@ -138,7 +138,8 @@ export function dispatchDocumentSubject(project: string, slug: string, type: str
   return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
 }
 
-/** A Legion record of one run of an issue (`step.recorded`, `plan.recorded`), named under the
+/** A Legion record of one run of an issue (`step.recorded`, `plan.recorded`,
+ * `attestation.recorded`), named under the
  * issue's project and then its key: `notifications.dispatch.record.ACME.ACME-12.step.recorded`.
  * The record is a row of Dispatch's event log that no issue owns: it never takes the issue's
  * sequence, it goes out on this family alone and never on the issue's subjects, and no Legion

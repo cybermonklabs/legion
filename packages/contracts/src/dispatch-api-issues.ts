@@ -446,17 +446,21 @@ export const CheckResultEventPayloadSchema = z
 export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSchema>;
 
 /** `attestation.recorded`: the Legion daemon's write of one attestation
- *  (`PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}`) that set its fact,
- *  appended on that issue: the verdict the step at `place` of task `attester` gave in the plan's
- *  `generation` on the work of task `task`. `step` is the attesting run's step record id, `entry`
- *  and `attempt` that run's entry and join attempt, `source_head` the head of `task` the step read
- *  and `read_head` the head it read it at, `verdict` `pass`, `fail` or `read` (a reviewer's
- *  completed read, no approval), and `report` the handoff the attesting completion named, null for
- *  none. A write that sets nothing appends none. Quiet: it wakes nobody. Strict: the Go writer
- *  (`attestationRecorded` in `packages/envoy/internal/dispatch/api/attestations.go`) emits exactly
- *  these fields. */
+ *  (`PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}`) that set its fact: the
+ *  verdict the step at `place` of task `attester` gave in the plan's `generation` on the work of
+ *  task `task` of `issue`. `step` is the attesting run's step record id, `entry` and `attempt` that
+ *  run's entry and join attempt, `source_head` the head of `task` the step read and `read_head` the
+ *  head it read it at, `verdict` `pass`, `fail` or `read` (a reviewer's completed read, no
+ *  approval), and `report` the handoff the attesting completion named, null for none. A write that
+ *  sets nothing appends none. A record, as `step.recorded` is: appended as a row no issue owns,
+ *  so it never moves the issue's `last_seq` and no issue event list holds it, and published on
+ *  `notifications.dispatch.record.<PROJECT>.<KEY>.attestation.recorded` with `issue_key` and
+ *  `project` in the event and `seq` 0, by a Dispatch of a build that announces it in `emits`.
+ *  Quiet: it wakes nobody. Not strict, as the other records are not, so a field a later Dispatch
+ *  adds is dropped rather than refused. */
 export const AttestationRecordedEventPayloadSchema = z
-  .strictObject({
+  .object({
+    issue: z.string(),
     generation: z.number().int(),
     task: z.string(),
     attester: z.string(),

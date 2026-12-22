@@ -1,60 +1,85 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA-979 plan row 75: the daemon's attestation write appends attestation.recorded, so each
-// verdict a step gave reaches the event log, the bus and the event store. The test reads the
-// events as JSON rather than through this package's types, so the same file builds against the
-// release before this one, where the write appends none: that run is its control.
+// INFRA-979 plan row 75: the daemon's attestation write appends attestation.recorded, a record of
+// the family step.recorded and plan.recorded are of: a row of the event log no issue owns, which
+// the outbox publishes on notifications.dispatch.record.<PROJECT>.<KEY>.attestation.recorded and
+// the event store keeps in events.dispatch_records. The test reads the rows as JSON rather than
+// through this package's types, so the same file builds against main, where the write appends
+// none: that run is its control.
 
-// attestationEvent is one attestation.recorded of an issue's log: its actor and its payload.
-type attestationEvent struct {
-	Actor   struct{ Kind, ID string } `json:"actor"`
-	Payload map[string]any            `json:"payload"`
+// attestationRecord is one attestation.recorded row of the event log: whether an issue owns it,
+// its seq, its actor and its payload.
+type attestationRecord struct {
+	IssueKey *string
+	Seq      int
+	Actor    struct{ Kind, ID string }
+	Payload  map[string]any
 }
 
-// attestationEvents is every attestation.recorded of issue's log, oldest first.
-func attestationEvents(t *testing.T, handler http.Handler, issue string) []attestationEvent {
+// attestationRecords is every attestation.recorded row whose payload names issue, oldest first.
+func attestationRecords(t *testing.T, database *store.Store, issue string) []attestationRecord {
 	t.Helper()
-	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/events?limit=200", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("read %s's events: status=%d body=%s", issue, listed.Code, listed.Body.String())
+	rows, err := database.Pool.Query(context.Background(), `
+		select issue_key, seq, actor, payload from events
+		where type = 'attestation.recorded' and payload ->> 'issue' = $1 order by id`, issue)
+	if err != nil {
+		t.Fatalf("read the attestation records of %s: %v", issue, err)
 	}
-	var events []attestationEvent
-	for _, event := range decodeBody[[]struct {
-		Type    string          `json:"type"`
-		Actor   json.RawMessage `json:"actor"`
-		Payload json.RawMessage `json:"payload"`
-	}](t, listed) {
-		if event.Type != "attestation.recorded" {
-			continue
+	defer rows.Close()
+	var records []attestationRecord
+	for rows.Next() {
+		var record attestationRecord
+		var actor, payload []byte
+		if err := rows.Scan(&record.IssueKey, &record.Seq, &actor, &payload); err != nil {
+			t.Fatalf("scan an attestation record of %s: %v", issue, err)
 		}
-		var decoded attestationEvent
-		if err := json.Unmarshal(event.Actor, &decoded.Actor); err != nil {
-			t.Fatalf("decode an attestation.recorded actor: %v", err)
+		if err := json.Unmarshal(actor, &record.Actor); err != nil {
+			t.Fatalf("decode an attestation record's actor: %v", err)
 		}
-		if err := json.Unmarshal(event.Payload, &decoded.Payload); err != nil {
-			t.Fatalf("decode an attestation.recorded payload: %v", err)
+		if err := json.Unmarshal(payload, &record.Payload); err != nil {
+			t.Fatalf("decode an attestation record's payload: %v", err)
 		}
-		events = append(events, decoded)
+		records = append(records, record)
 	}
-	return events
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the attestation records of %s: %v", issue, err)
+	}
+	return records
 }
 
-// The daemon's write of an attestation appends exactly one attestation.recorded on the issue, its
-// actor the daemon's session and its payload the attestation's key and the fact the write set. The
-// same write again, which sets nothing, appends none, and so does a write of a lower attempt; a
-// later attempt's different fact appends one more, carrying that attempt's verdict. A write with no
-// report carries report null.
+// issueSequence is the issue's last_seq and updated_at, which an event the issue owns moves.
+func issueSequence(t *testing.T, database *store.Store, issue string) (int64, time.Time) {
+	t.Helper()
+	var seq int64
+	var updated time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select last_seq, updated_at from issues where key = $1`, issue).
+		Scan(&seq, &updated); err != nil {
+		t.Fatalf("read the sequence of %s: %v", issue, err)
+	}
+	return seq, updated
+}
+
+// The daemon's write of an attestation appends exactly one attestation.recorded record: a row no
+// issue owns, at seq 0, its actor the daemon's session and its payload the issue, the key and the
+// fact. It moves neither the issue's last_seq nor its updated_at, and the issue's events list holds
+// no attestation.recorded. The same write again, which sets nothing, appends none, and so does a
+// write of a lower attempt; a later attempt's different fact appends one more, carrying that
+// attempt's verdict, and a write with no report carries report null.
 func TestAnAttestationWriteAppendsOneEventEachTimeItSetsTheFact(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, "LEG", "Attested work")
 	step := uuid.NewString()
 	body := attestationBody(daemonSessionOf("LEG"), step, "pass")
@@ -65,38 +90,47 @@ func TestAnAttestationWriteAppendsOneEventEachTimeItSetsTheFact(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 200", what, written.Code, written.Body.String())
 		}
 	}
+	seqBefore, updatedBefore := issueSequence(t, database, issue)
 	put("the first write", body)
-	events := attestationEvents(t, handler, issue)
-	if len(events) != 1 {
-		t.Fatalf("the first write appended %d attestation.recorded, want 1", len(events))
+	records := attestationRecords(t, database, issue)
+	if len(records) != 1 {
+		t.Fatalf("the first write appended %d attestation.recorded, want 1", len(records))
 	}
 	want := map[string]any{
-		"generation": float64(1), "task": "a", "attester": "c", "place": float64(1), "step": step,
+		"issue": issue, "generation": float64(1), "task": "a", "attester": "c", "place": float64(1), "step": step,
 		"entry": float64(1), "attempt": float64(1), "source_head": hexOf("a"), "read_head": hexOf("c"),
 		"verdict": "pass", "report": body["report"],
 	}
-	if got := events[0]; got.Actor.Kind != "session" || got.Actor.ID != "legion-daemon:LEG" || !sameJSON(got.Payload, want) {
-		t.Fatalf("the event is %+v, want the daemon's session and payload %v", got, want)
+	if got := records[0]; got.IssueKey != nil || got.Seq != 0 || got.Actor.Kind != "session" || got.Actor.ID != "legion-daemon:LEG" ||
+		!sameJSON(got.Payload, want) {
+		t.Fatalf("the record is %+v, want a row no issue owns at seq 0, the daemon's session's, with payload %v", got, want)
+	}
+	if seqAfter, updatedAfter := issueSequence(t, database, issue); seqAfter != seqBefore || !updatedAfter.Equal(updatedBefore) {
+		t.Fatalf("the write moved %s from last_seq %d and updated_at %s to %d and %s, want neither moved",
+			issue, seqBefore, updatedBefore, seqAfter, updatedAfter)
+	}
+	if listed := issueEventsOfType(t, handler, issue, "attestation.recorded"); len(listed) != 0 {
+		t.Fatalf("the issue's events list holds %d attestation.recorded, want none: no issue owns a record", len(listed))
 	}
 
 	put("the same write again", body)
 	lower := attestationBody(daemonSessionOf("LEG"), uuid.NewString(), "fail")
 	lower["attempt"] = 0
 	put("a write of a lower attempt", lower)
-	if events := attestationEvents(t, handler, issue); len(events) != 1 {
-		t.Fatalf("a write that sets nothing appended: the log holds %d attestation.recorded, want 1", len(events))
+	if records := attestationRecords(t, database, issue); len(records) != 1 {
+		t.Fatalf("a write that sets nothing appended: %d attestation.recorded, want 1", len(records))
 	}
 
 	later := attestationBody(daemonSessionOf("LEG"), uuid.NewString(), "fail")
 	later["attempt"] = 2
 	delete(later, "report")
 	put("a later attempt's write", later)
-	events = attestationEvents(t, handler, issue)
-	if len(events) != 2 {
-		t.Fatalf("the later attempt's write: the log holds %d attestation.recorded, want 2", len(events))
+	records = attestationRecords(t, database, issue)
+	if len(records) != 2 {
+		t.Fatalf("the later attempt's write: %d attestation.recorded, want 2", len(records))
 	}
-	if last := events[1].Payload; last["attempt"] != float64(2) || last["verdict"] != "fail" || last["step"] != later["step"] {
-		t.Fatalf("the later attempt's event carries %v, want attempt 2, verdict fail and its step", last)
+	if last := records[1].Payload; last["attempt"] != float64(2) || last["verdict"] != "fail" || last["step"] != later["step"] {
+		t.Fatalf("the later attempt's record carries %v, want attempt 2, verdict fail and its step", last)
 	} else if report, held := last["report"]; !held || report != nil {
 		t.Fatalf("a write with no report carries report %v (present %t), want null", report, held)
 	}

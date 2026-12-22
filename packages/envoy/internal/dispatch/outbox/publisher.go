@@ -2086,6 +2086,11 @@ func payloadSummary(event model.Event, slug string) string {
 		if version, holds := values["version"]; holds && version != nil {
 			detail += fmt.Sprintf(" version %v", version)
 		}
+	case event.Type == model.AttestationRecordedEventType:
+		// Which step of which task attested which task's work, and its verdict. A JSON number
+		// decodes to float64, which %v prints as 2.
+		values, _ := event.Payload.(map[string]any)
+		detail = fmt.Sprintf("%v step %v on %v: %v", values["attester"], values["place"], values["task"], values["verdict"])
 	case strings.HasPrefix(event.Type, "ask."):
 		detail = text.HeadRunes(payloadString(event.Payload, "question"), 120)
 	case event.Type == "message.created", event.Type == "message.answered",

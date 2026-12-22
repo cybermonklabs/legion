@@ -300,7 +300,7 @@ Unlinked project documents and project settings keep their own subjects.
 A Legion run's records go out on a family of their own:
 
 ```text
-notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
+notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded, plan.recorded and attestation.recorded
 ```
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
@@ -308,6 +308,7 @@ The event is a row of Dispatch's event log that no issue owns, so it never moves
 It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent the issue back to (`returned_to`).
+Each write of an attestation that sets its fact appends one `attestation.recorded` the same way, its payload `issue`, the attestation's key (`generation`, `task`, `attester`, `place`) and its fact (`step`, `entry`, `attempt`, `source_head`, `read_head`, `verdict`, `report`), with no `changed`: the verdict one testing or review step gave on a task's work.
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 A session receives the records of a project it holds and no other, as it receives an issue's events.

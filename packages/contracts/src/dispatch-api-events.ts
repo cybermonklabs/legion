@@ -201,8 +201,9 @@ export type PlanRecordedPayload = z.output<typeof PlanRecordedPayloadSchema>;
  * The payload of a `server.started` envelope: the build commit every live Dispatch server process
  * serves (a fleet any of whose processes carries no stamped commit is never announced), when
  * the fleet was found serving it, by the database's clock, in UTC, and what that build says it
- * emits: `emits`, the event kinds it publishes for the Legion daemon's step and plan writes
- * (`step.recorded` and `plan.recorded` for a build that publishes them), and `emits_fields`, the
+ * emits: `emits`, the event kinds it publishes for the Legion daemon's step, plan and attestation
+ * writes (`step.recorded`, `plan.recorded` and `attestation.recorded` for a build that publishes
+ * them), and `emits_fields`, the
  * fields it adds to events that existed before it, each `<event type>:<field>`
  * (`result.recorded:observed`, say). A list left out, null or empty names none; a build that knows
  * a list writes it even when empty, so an earlier release's announcement is the one without it.

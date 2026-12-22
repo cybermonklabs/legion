@@ -23,9 +23,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's daemon " +
 			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise); a " +
 			"credential that acts for a person is 403 STEP_WRITER whatever session it names. A closed issue takes it " +
-			"too. A write that sets the attestation's fact appends one quiet attestation.recorded on the issue, its " +
-			"payload {generation, task, attester, place, step, entry, attempt, source_head, read_head, verdict, " +
-			"report} as the attestation holds them after the write; a write that changes nothing appends none. " +
+			"too. A write that sets the attestation's fact appends one attestation.recorded, its payload {issue, " +
+			"generation, task, attester, place, step, entry, attempt, source_head, read_head, verdict, report} as the " +
+			"attestation holds them after the write; a write that changes nothing appends none. The event is " +
+			"published on notifications.dispatch.record.<PROJECT>.<KEY>.attestation.recorded, with issue_key and " +
+			"project in the event: no issue owns it, so no issue event list holds it and the write never moves the " +
+			"issue's sequence. It is quiet and notifies nobody. " +
 			"Answers 200 the attestation as it stands after the write: " +
 			"{issue, generation, task, attester, place, step, entry, attempt, source_head, read_head, verdict, report, " +
 			"writer, written_at}, report null for none and writer and written_at those of the write that last set it. " +

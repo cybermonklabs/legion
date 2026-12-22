@@ -354,8 +354,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return event.payload.reason === "closed" ? "Claim released on close" : "Claim released";
     case "issue.deployed":
       return `Deployed by run ${event.payload.run_id}`;
-    case "attestation.recorded":
-      return `Task ${event.payload.attester} step ${event.payload.place} attested ${event.payload.task}: ${event.payload.verdict} at ${event.payload.read_head}`;
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "Role holders cleared"
@@ -453,6 +451,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     // does not know reads in.
     case "step.recorded":
     case "plan.recorded":
+    case "attestation.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

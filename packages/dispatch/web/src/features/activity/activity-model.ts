@@ -140,8 +140,6 @@ function describe(
     }
     case "issue.deployed":
       return `deployed ${event.payload.repo}#${event.payload.number} to production (run ${event.payload.run_id})`;
-    case "attestation.recorded":
-      return `attested task ${event.payload.task} for step ${event.payload.place} of task ${event.payload.attester}: ${event.payload.verdict} at ${event.payload.read_head}`;
     case "issue.role_holders_changed":
       return event.payload.holders.length === 0
         ? "cleared the role holders"
@@ -395,6 +393,7 @@ function describe(
     // build does not know reads in.
     case "step.recorded":
     case "plan.recorded":
+    case "attestation.recorded":
       return `recorded event ${event.type}`;
   }
 }

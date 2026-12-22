@@ -1769,7 +1769,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // This positions cursor readers; it changes no page's content.
     return [];
   }
-  if (event.type === "step.recorded" || event.type === "plan.recorded") {
+  if (
+    event.type === "step.recorded" ||
+    event.type === "plan.recorded" ||
+    event.type === "attestation.recorded"
+  ) {
     // A record of a run is a row of the event log no issue owns, published on its own family
     // (`notifications.dispatch.record.<PROJECT>.<KEY>.<type>`): the events view carries it to
     // every page with no issue key and no document, and no read of this page shows it. The Steps
@@ -1931,11 +1935,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "role.undelivered") {
     // The outbox's report that an event's copy for a role reached no session: a line in the
     // issue's log and nothing more.
-    return targets;
-  }
-  if (event.type === "attestation.recorded") {
-    // The Legion daemon's record of the verdict one of its steps gave on a task's work, which no
-    // page reads but the issue's log: a line there and nothing more.
     return targets;
   }
   if (event.type === "artifact.created" || event.type === "artifact.version") {

@@ -108,8 +108,9 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 //     its priority_nodes row: a create's insert, which a second create of the same id waits on
 //     through the row's (kind, id) key and then finds written, and the update of a rename, a
 //     rank move or a delete, which holds the row locked until the transaction ends. A Legion
-//     record write (api/steps.go commitRecordWrite) appends `step.recorded` or `plan.recorded`
-//     after workflowstore's putNode locked the record's workflow_nodes row for update and wrote
+//     record write (api/steps.go commitRecordWrite, api/attestations.go) appends `step.recorded`,
+//     `plan.recorded` or `attestation.recorded` after workflowstore's putNode locked the record's
+//     workflow_nodes row for update and wrote
 //     it, so two writes of one run commit in event id order. A per-session or per-priority lock
 //     would add no order these row locks do not give, only deadlock cycles: the accept path
 //     would take it before the message row and a pending delivery after, and a broadcast one
@@ -357,7 +358,8 @@ const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 // a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; a
 // late document index's publication, keyed "references:<artifact>"; a GitHub event's end of
 // repositories' authority, keyed "github_repository:<ids>", since a repository belongs to no
-// project; or a Legion record of a run of an issue (step.recorded, plan.recorded), keyed
+// project; or a Legion record of a run of an issue (step.recorded, plan.recorded,
+// attestation.recorded), keyed
 // "record:<issue>", which is the run's fact rather than the issue's and so
 // never takes the issue's sequence. Their typed payloads supply their keys. Any other ownerless
 // event is refused, so there is still no ownerless event for a plain configuration change: a
@@ -414,6 +416,8 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case model.AttestationRecordedEventPayload:
+			return recordOwnerKey(e.Type, model.AttestationRecordedEventType, payload.Issue)
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -605,13 +609,12 @@ func Quiet(e model.Event) bool {
 		// on it, and nobody is asked anything by it. A change of an issue's role holders is the
 		// Legion daemon's own record of which session it gave each role: a reader of the issue's
 		// log reads it to learn who held a role at a past time, and it asks nobody anything. A
-		// step record (step.recorded) and a plan (plan.recorded) are the same daemon's record of
-		// its own run, which the event store reads off the record family; the daemon writes
-		// several per step, so nobody is woken by one, and a session sees one only where it
-		// subscribed to that family. An attestation (attestation.recorded) is the daemon's record of
-		// the verdict one of its steps gave on a task's work, which the event store reads, and it
-		// asks nobody anything either. A repository's invalidation withdraws an open page's snippets
-		// of those repositories, and it asks nobody anything. This build writes no
+		// step record (step.recorded), a plan (plan.recorded) and an attestation
+		// (attestation.recorded, the verdict one of its steps gave on a task's work) are the same
+		// daemon's record of its own run, which the event store reads off the record family; the
+		// daemon writes several per step, so nobody is woken by one, and a session sees one only
+		// where it subscribed to that family. A repository's invalidation withdraws an open page's
+		// snippets of those repositories, and it asks nobody anything. This build writes no
 		// settings.repo_project.updated; the case stays for the events and outbox rows an earlier
 		// build wrote (outbox/publisher.go).
 		return true

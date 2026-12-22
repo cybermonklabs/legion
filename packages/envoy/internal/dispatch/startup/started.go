@@ -60,8 +60,9 @@ type Payload struct {
 
 // BuildLists is what an announced build says it emits, each list as its row of
 // server_build_announcements holds it, nil for a row that holds none. Emits is the event kinds the
-// build publishes for the Legion daemon's step and plan writes (step.recorded and plan.recorded
-// for a build that publishes them); EmitsFields the fields it adds to events that existed before
+// build publishes for the Legion daemon's step, plan and attestation writes (step.recorded,
+// plan.recorded and attestation.recorded for a build that publishes them); EmitsFields the fields
+// it adds to events that existed before
 // it, each `<event type>:<field>` (`result.recorded:observed`, say). A nil list means none, and so
 // does an empty one; a build that knows the list writes it even when empty, so a reader tells it
 // from a build of an earlier release, which writes none.
