@@ -51,10 +51,9 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
 // word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
-// is a tree of its own, which no status write of this architect ends. It names the retro and the
-// implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
-// (HeldNotice).
-func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase) record.Notice {
+// is a tree of its own, which no status write of this architect ends. It names the retro and its
+// work role, not the owner who may do the retro of a task with no implementation step.
+func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from phase.Phase, steps []record.PlanStep) record.Notice {
 	texts := acceptanceHolds[held.code]
 	entered := "%[1]s passed its last step"
 	if movedBack {
@@ -65,7 +64,8 @@ func retroHeldNotice(parent string, held acceptanceHold, movedBack bool, from ph
 	if texts.childRules {
 		reason += " " + endChildWords
 	}
-	return record.Notice{Kind: "retro-held", Role: record.PlaceRole(record.PlaceRetro, record.PlanStep{}), Phase: phase.Retro, Reason: reason}
+	role := record.PlaceRoleAt(steps, record.TaskPlace{Kind: record.PlaceRetro})
+	return record.Notice{Kind: "retro-held", Role: role, Phase: phase.Retro, Reason: reason}
 }
 
 // tellRetroHeld tells the owner of parent, held before its retro on w, the walk of its run, what
@@ -123,7 +123,7 @@ func (e *Engine) tellRetroHeld(ctx context.Context, tx pgx.Tx, parent record.Iss
 			return err
 		}
 	}
-	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, w.placePhase()))
+	return e.notice(ctx, tx, parent.Key, retroHeldNotice(parent.Key, held, movedBack, w.placePhase(), w.Steps))
 }
 
 // heldParentWait is why parent, held before its retro (record.HoldForChildren), still waits,

@@ -1421,6 +1421,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReportFrame": [
         "Cores.Workflow.C5Reach",
+        "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.ProgressReportRound": [
         "Cores.Workflow.ProgressEntryMoves",

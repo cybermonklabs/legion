@@ -583,6 +583,15 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
     instruction: z.string().min(1),
   }),
+  // Nor this one: the code of a keyed claim's completion whose grant was minted for earlier work
+  // of that claim and the words that refusal tells the worker to act on
+  // (`GrantSupersededInstruction` in `internal/api/handoff.go`), written by `internal/api`'s
+  // TestGrantSupersededInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "grant-superseded.json": z.strictObject({
+    code: z.literal("HANDOFF_GRANT_SUPERSEDED"),
+    instruction: z.string().min(1),
+  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,

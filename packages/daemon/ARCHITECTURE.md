@@ -88,12 +88,20 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The plan is the issue's `plan.md`.
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
-  A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
-  A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
+  A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
+  A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
+  All testing and review steps follow its last implementation step.
+  Each task can name `acceptance:owner` once.
+  A task with no implementation step must need other tasks.
+  Legion opens its pull request, and its testing and review steps attest the work it needs.
+  An unnamed return from a test or review of its own task goes to the last implementation step before it.
+  An unnamed return from a non-attesting step goes to the first.
+  The last implementation step's agent does the retro.
+  For a task with no implementation step, the owner does it.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementer, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementer, those steps attest only that task's own work.
+  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits after its task is stopped and removed from the plan, so a generation never gives one name twice.

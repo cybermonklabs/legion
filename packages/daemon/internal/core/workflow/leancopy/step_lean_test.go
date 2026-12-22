@@ -5546,6 +5546,164 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 	})
 }
 
+func TestStepAgreesWithLean_StepOrder(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	const coder, auditor = "coder", "auditor"
+	ordered := func(at int64) workflow.State {
+		s := caseAt(1, true)
+		s.Tasks[0].At = at
+		s.Tasks[0].Line = []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true},
+			{Phase: workflow.StepPhase, Role: coder, Claim: genClaim(coder), Type: workflow.TypeImplementation, Implements: true},
+			{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true},
+			{Phase: workflow.StepPhase, Role: auditor, Claim: genClaim(auditor)},
+			{Phase: workflow.Retro, Role: coder, Claim: genClaim(coder)},
+		}
+		s.Runs = nil
+		for p := int64(1); p <= at; p++ {
+			entry := int64(1)
+			if p == 4 || p == 6 {
+				entry = 2
+			}
+			s.Runs = append(s.Runs, caseRun("a", p, s.Tasks[0].Line[p-1].Role, entry))
+		}
+		return s
+	}
+	tester := caseReport("step-order-test", workflow.Tester, 2, workflow.VerdictFail, "tests fail", caseFailBody)
+	ordinary := caseReport("step-order-audit", auditor, 1, workflow.VerdictFail, "audit fails", "")
+	explicit := tester
+	explicit.ReturnTo = 4
+	valid := tester
+	valid.ReturnTo = 3
+	custom := caseReport("step-order-code", coder, 1, workflow.VerdictPass, "implemented", "")
+	builtIn := caseReport("step-order-built-in", workflow.Implementer, 1, "", "implemented", caseImplBody)
+	builtIn.GitHubUnread = true
+	retro := caseReport("step-order-retro", coder, 2, "", "retro complete", "")
+	retro.Rating = 4
+
+	noCustomPull := ordered(3)
+	noCustomPull.PullRequest = workflow.PullRequest{}
+	stale := ordered(1)
+	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
+	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
+	useDefault := func(target int64) goCore {
+		return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			e.Report.ReturnTo = target
+			return workflow.Step(s, e)
+		}
+	}
+	placeZero := ordered(2)
+	placeZero.Tasks[0].At, placeZero.Runs[1].Phase = 0, workflow.Admitted
+	zeroReport := caseReport("zero-return", workflow.Tester, 1, workflow.VerdictFail, "test failed", "")
+	zeroReport.ReturnTo = 1
+	zeroSelf := zeroReport
+	zeroSelf.ReturnTo = 2
+	heldPass := ordinary
+	heldPass.Key, heldPass.Verdict = "retro-held", workflow.VerdictPass
+	hold := func(explicitRole string, withoutImpl bool) workflow.State {
+		s := ordered(5)
+		if explicitRole != "" {
+			s.Tasks[0].Line[5].Role = explicitRole
+		} else {
+			s.Tasks[0].Line[5] = workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger}
+		}
+		if withoutImpl {
+			s.Tasks[0].Line[0].Implements, s.Tasks[0].Line[2].Implements = false, false
+		}
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		return s
+	}
+	heldAsImplementer := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		next, effects := workflow.Step(s, e)
+		for i := range effects {
+			if effects[i].Kind == workflow.EffectNotice && effects[i].Notice.Kind == workflow.NoticeRetroHeld {
+				effects[i].Notice.Role = workflow.Implementer
+			}
+		}
+		return next, effects
+	}
+	for _, tc := range []struct {
+		name    string
+		start   workflow.State
+		report  workflow.Report
+		at      int64
+		refusal string
+		role    string
+		plant   goCore
+	}{
+		{"attesting defaults to last", ordered(4), tester, 3, "", "", useDefault(1)},
+		{"ordinary defaults to first", ordered(5), ordinary, 1, "", "", useDefault(3)},
+		{"explicit target before the recorded place", ordered(5), valid, 5, "", "", nil},
+		{"explicit target equal to the recorded place", ordered(5), explicit, 5, "RETURN_REFUSED", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			// A late report that passes rule 13 does not use the target again.
+			if 0 < e.Report.ReturnTo && e.Report.ReturnTo < s.Tasks[0].At {
+				e.Report.ReturnTo = 0
+			}
+			return workflow.Step(s, e)
+		}},
+		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
+		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
+		{"pre-fix custom implementation passes without an own pull request", noCustomPull, custom, 4, "", "", nil},
+		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
+		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			own := s.PullRequest
+			s.PullRequest = s.Linked[0]
+			next, effects := workflow.Step(s, e)
+			next.PullRequest = own
+			return next, effects
+		}},
+		{"retro uses the loaded implementation role", ordered(6), retro, 6, "", coder, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			next, effects := workflow.Step(s, e)
+			for i := range effects {
+				if effects[i].Kind == workflow.EffectRateRetro {
+					effects[i].Step.Role = workflow.Implementer
+				}
+			}
+			return next, effects
+		}},
+		{"held retro uses the explicit role", hold("finisher", false), heldPass, 6, "", "finisher", heldAsImplementer},
+		{"held retro beside merge uses the last implementation role", hold("", false), heldPass, 6, "", coder, heldAsImplementer},
+		{"held retro without an implementation uses the built-in role", hold("", true), heldPass, 6, "", workflow.Implementer, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []workflow.Event{workflow.NewReport(200, tc.report)}
+			if tc.plant != nil {
+				d, err := compareWithLean(leancopy.Copy, tc.plant, tc.start, events, nil)
+				if err != nil || d == nil || d.event != 0 {
+					t.Fatalf("comparison must catch the plant on its first event: %v, %v", d, err)
+				}
+				t.Logf("comparison caught the plant: %v", d)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, tc.start, events,
+				func(_ workflow.State, _ workflow.Event, after workflow.State, effects []workflow.Effect) {
+					var refusal, retroRole string
+					for _, f := range effects {
+						if f.Kind == workflow.EffectRefuse {
+							refusal = f.Refuse.Code
+						}
+						if f.Kind == workflow.EffectRateRetro {
+							retroRole = f.Step.Role
+						}
+						if f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticeRetroHeld {
+							retroRole = f.Notice.Role
+						}
+					}
+					if retroRole != tc.role {
+						t.Fatalf("retro role %q; want %q", retroRole, tc.role)
+					}
+					if after.Tasks[0].At != tc.at || refusal != tc.refusal {
+						t.Fatalf("task at %d with refusal %q; want %d with %q", after.Tasks[0].At, refusal, tc.at, tc.refusal)
+					}
+				})
+			if err != nil || d != nil {
+				t.Fatalf("Go and Lean differ: %v, %v", d, err)
+			}
+		})
+	}
+}
+
 // faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that
 // moves task a on to testing, the delivery of the tester's task, and the tester's fail that returns
 // the work to the implementer, moved back.

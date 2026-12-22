@@ -131,8 +131,14 @@ func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.tellEnded(ended)
 	if tells {
+		role := Implementer
+		if step := t.Line[t.At-1]; step.Phase == Retro && step.Role != "" {
+			role = step.Role
+		} else if place := lastImplementation(t); place != 0 && t.Line[place-1].Role != "" {
+			role = t.Line[place-1].Role
+		}
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
+			Role: role, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold)}})
 	}
 }
 

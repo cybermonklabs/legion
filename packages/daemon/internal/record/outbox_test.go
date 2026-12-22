@@ -2411,7 +2411,6 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 	for at, want := range map[phase.Phase]claim.Role{
 		phase.Testing:   claim.RoleTester,
 		phase.Accepting: "",
-		phase.Retro:     claim.RoleImplementer,
 		phase.Merging:   claim.RoleMerger,
 	} {
 		review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d", Base: "main",
@@ -2419,6 +2418,15 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 		if got := review.tells(); got != want {
 			t.Errorf("the review in %s tells %q beside the architect, want %q", at, got, want)
 		}
+	}
+}
+
+func TestAQueuedMergeForwardReviewInRetroDoesNotAssumeTheImplementer(t *testing.T) {
+	review := MergeForwardMessage{Role: claim.RoleReviewer, Step: MergeForwardReview, Head: "c0de", Landed: "d00d",
+		Base: "main", Phase: phase.Retro, PullRequest: 42}
+	got := review.MessageOf("LEGION-208", PullRequest{Repo: "acme/gadgets"}, true)
+	if !strings.Contains(got, "tell the architect") || !strings.Contains(got, "agent doing the retro") || strings.Contains(got, "implementer") {
+		t.Fatalf("queued review in retro tells the wrong recipients: %q", got)
 	}
 }
 

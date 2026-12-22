@@ -932,7 +932,7 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 // PlaceRoleAt is the role that works place on steps, including the retro, merge and key owner's
 // acceptance (PlaceRole). A place with no role returns "".
 func PlaceRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
-	step, _ := StepAt(steps, place)
+	step, _ := StepOfPlace(steps, place)
 	return PlaceRole(place.Kind, step)
 }
 

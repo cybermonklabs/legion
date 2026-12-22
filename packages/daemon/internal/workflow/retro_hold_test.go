@@ -28,6 +28,30 @@ const heldParentReason = "LEGION-208 passed its last step, and Legion holds it b
 	"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it. " + retroHeldStarts + " " +
 	record.StatusNotTakenYet + " " + record.EndChildRule
 
+func TestTheEngineRetroHeldNoticeUsesTheRetroWorkRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps []record.PlanStep
+		want  claim.Role
+	}{
+		{"multiple roles", []record.PlanStep{
+			{Role: "implementer", Type: "implementation"},
+			{Role: "coder", Type: "implementation"},
+			{Role: "reviewer", Type: "review"},
+		}, "coder"},
+		{"no implementation step", []record.PlanStep{{Role: "reviewer", Type: "review"}}, claim.RoleImplementer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := acceptanceHold{code: signOffChildInWorkflow, names: heldParentChild}
+			got := retroHeldNotice("LEGION-208", held, false, phase.Merging, tc.steps)
+			if got.Kind != "retro-held" || got.Role != tc.want || got.Phase != phase.Retro {
+				t.Fatalf("retro-held notice = %+v, want role %q in retro", got, tc.want)
+			}
+		})
+	}
+}
+
 // approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()

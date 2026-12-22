@@ -595,6 +595,18 @@ export const NOT_CURRENT_STEP_INSTRUCTION =
   "end this turn without completing; the daemon sends you any next task itself";
 
 /**
+ * What a worker whose completion is refused HANDOFF_GRANT_SUPERSEDED does, word for word the text
+ * the daemon ends that refusal with (`GrantSupersededInstruction` in
+ * `packages/daemon/internal/api/handoff.go`). The daemon's golden test writes its constant to
+ * `packages/contracts/fixtures/daemon-api/grant-superseded.json`, and `legion-phase-ops.test.ts`
+ * holds the description below to that file.
+ */
+export const GRANT_SUPERSEDED_INSTRUCTION =
+  "end this turn without completing, and never send this completion's report, commit or verdict " +
+  "for the claim's later work: a step is completed only from the turn of its own task, whose handoff_complete mints a fresh grant, " +
+  "and the daemon sends you any next task itself";
+
+/**
  * The `legion` tool's description on every host, one template: what the tool is, then `before`,
  * then `handoff_complete`'s contract, then `after`, then where a question for another role goes,
  * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
@@ -614,7 +626,7 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
+    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion other than the retro's, which carries none whatever its role (the daemon refuses a verdict from " +
     "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
     "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
@@ -666,6 +678,8 @@ export function legionToolDescription(host: {
     "completing), " +
     "HANDOFF_STALE_ENTRY (this completion is of a phase entry behind the one your role's phases row names, because the phase was entered " +
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
+    "HANDOFF_GRANT_SUPERSEDED (a step key names your claim's agent, and the daemon gave the claim other work, or took its work back, " +
+    `after this completion's grant was minted, and nothing was recorded: ${GRANT_SUPERSEDED_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
     "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +

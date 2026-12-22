@@ -254,11 +254,9 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 // checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
 // request before the implementer, whatever the deployment. A server given no deployment judges
 // against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
-// implementer.
+// `reviewer implementer` refused, `implementer reviewer` taken.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
-	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
+	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
 	for _, tc := range []struct {
@@ -273,8 +271,7 @@ func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
 		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
 		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
-		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
-			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
+		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)

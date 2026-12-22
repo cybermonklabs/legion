@@ -672,23 +672,9 @@ func Line(steps []Step, merges bool) []phase.Phase {
 	return append(line, phase.Retro, phase.Merging)
 }
 
-// CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task that Supported and Validate take (Refusals), since a task
-// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
-// read off those two checks, over every order of every choice of Legion's five roles and two roles
-// of a deployment, so a later release whose checks take another line moves the set with them.
-// A join is no other line: the steps of one walk the phases they walk unjoined (Line), so the
-// joins Supported takes add no pair, and the set reads the steps unjoined. A step of a role the
-// deployment defines runs as step wherever it stands, whatever its name, so two such roles of the
-// type testing, which may stand before the implementer or after it, stand for every role a
-// deployment defines, and make the pairs of step, step-step among them. In this release it holds
-// 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line: each step phase,
-// step among them, to retro or to merging, and retro to merging, since the retro and the merge end
-// every line that holds them; and implementing to testing, reviewing or accepting, since every
-// tester, reviewer and acceptance step comes after the implementer's (stepReasons). The
-// configuration loader takes a hook's moves from this set alone (config's
-// readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
-// reason MoveBackRefusal gives.
+// CanMoveBack says whether to stands before from on a task line that Refusals takes.
+// The two places may run in the same phase. Phase.MovePairs separately defines the pairs a hook
+// can name.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
@@ -698,45 +684,43 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	if CanMoveBack(from, to) {
 		return ""
 	}
-	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
+	return "retro and merging end every line, and testing and review steps follow the last implementation"
 }
 
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
 var movesBack = sync.OnceValue(func() map[string]bool {
-	roles := slices.Clone(builtinRoles)
-	for _, name := range []string{"deployment-a", "deployment-b"} {
-		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	words := make([]Step, 0, len(builtinRoles)+1)
+	for _, role := range builtinRoles {
+		word := Step{Role: role.Name}
+		if role.Name == "acceptance" {
+			word.Key = "owner"
+		}
+		words = append(words, word)
 	}
-	d := Deployment{Roles: map[string]RoleDef{}}
-	for _, role := range roles {
-		d.Roles[role.Name] = role
-	}
+	const design = "before-or-after"
+	words = append(words, Step{Role: design})
+	d := Deployment{Roles: BuiltinRoles()}
+	d.Roles[design] = RoleDef{Name: design, Type: TypeDesign}
 	found := map[string]bool{}
-	var choose func(steps []Step)
-	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+	// A witness needs only the two places of the pair and the required implementer, if neither
+	// place is it. Keeping those steps in order preserves acceptance of the shortened line.
+	for _, a := range words {
+		for _, b := range words {
+			implementer := Step{Role: "implementer"}
+			for _, steps := range [][3]Step{{implementer, a, b}, {a, implementer, b}, {a, b, implementer}} {
+				p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps[:]}}}
+				if len(Refusals(p, d)) != 0 {
+					continue
+				}
+				line := Line(steps[:], true)
+				for at, from := range line {
+					for _, to := range line[:at] {
+						found[phase.Pair(from, to)] = true
+					}
 				}
 			}
 		}
-		for _, role := range roles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
-				continue
-			}
-			step := Step{Role: role.Name}
-			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
-			}
-			choose(append(slices.Clone(steps), step))
-		}
 	}
-	choose(nil)
 	return found
 })

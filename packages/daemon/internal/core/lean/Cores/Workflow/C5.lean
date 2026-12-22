@@ -3020,8 +3020,16 @@ theorem returnTarget_congr {a b : Task} (h1 : a.line = b.line) (h2 : a.«at» = 
   have hs : ∀ p, isStepPlace a p = isStepPlace b p := fun p => by
     unfold isStepPlace stepAt
     rw [h1]
+  have hstep : stepAt a a.«at» = stepAt b b.«at» := by
+    unfold stepAt
+    rw [h1, h2]
+  have hselect (last : Bool) (l : List LineStep) (p : Int64) :
+      implementationBefore a last l p = implementationBefore b last l p := by
+    induction l generalizing p with
+    | nil => rfl
+    | cons step rest ih => simp only [implementationBefore, h2, hs, ih]
   unfold returnTarget
-  simp only [hs, h1, h2]
+  rw [hstep, h1, hselect]
 
 /-- The report's own task in a stepping the report reaches before it moves a task: at the first index of
 its id, with the input's id, place and line. -/

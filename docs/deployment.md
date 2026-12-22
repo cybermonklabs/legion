@@ -1130,6 +1130,11 @@ The loader and `legion config check` judge both keys, and the state's `settings`
 Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role.
 `register_plan` accepts deployment roles and roles the issue's plan defines.
 `default_steps` and the operator's `legion claims spawn` accept Legion's roles and the deployment's, but no role an issue's plan defines.
+`default_steps` passes the step-order checks a task of a plan passes, by the type of each step's role.
+A step of the type `testing` or `review`, Legion's tester, reviewer and `acceptance:owner` among them, comes after the task's last step of the type `implementation`, and the list names `acceptance:owner` at most once.
+A role of the deployment counts by its type there: one of the type `testing` or `review` stands after the last implementation step whether or not it reads the implementer's pull request.
+A `legion.yaml` whose `default_steps` breaks this order fails `legion config check`, and the daemon does not boot: the refusal names `projects.<KEY>.default_steps` and the step.
+To fix such a list, move each such step after the last implementation step.
 Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
 Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.

@@ -72,6 +72,9 @@ func TestTheRetroTaskAfterACloseNamesTheRootArchitect(t *testing.T) {
 			r.person(t, "LEGION-210", "done")
 
 			start := assertOneRetroStart(t, r.pool, "LEGION-210", 3, mark)
+			if !strings.Contains(start.Task, "skill://legion-retro") {
+				t.Fatalf("the queued retro task after close has no retro skill link:\n%s", start.Task)
+			}
 			if root := architectTopic(t, "LEGION-208"); !strings.Contains(start.Task, root) {
 				t.Fatalf("the retro task after the close names no %s, the root architect's topic:\n%s", root, start.Task)
 			}
@@ -209,6 +212,9 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 				t.Fatalf("starts of the grandchild's retro = %+v, want one", retro)
 			}
 			task, root := retro[0].Task, architectTopic(t, "LEGION-208")
+			if tc.beside && !strings.Contains(task, "skill://legion-retro") {
+				t.Fatalf("the queued retro task beside the merge has no retro skill link:\n%s", task)
+			}
 			if tc.stacked && (!strings.Contains(task, findingsClause(root)) || strings.Contains(task, openMergedFindingsClause)) {
 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to send its findings to %s, the root architect's topic, and not to report_defect:\n%s",
 					tc.base, root, task)

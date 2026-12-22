@@ -119,6 +119,7 @@ go_library(
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
         "contract_20261221081853_child-start-after-signoff.go",
+        "contract_20261221131837_grant-superseded.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

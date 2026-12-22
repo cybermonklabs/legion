@@ -145,11 +145,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
 	}
 	if r.ReturnTo > 0 {
-		site := stepOfRole(t, r.Role)
-		if current {
-			site = t.At
-		}
-		if words := returnRefusal(s.Issue, t, site, reported, r.ReturnTo); words != "" {
+		if words := returnRefusal(s.Issue, t, place, reported, r.ReturnTo); words != "" {
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
@@ -352,10 +348,6 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
-// returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
-// report names a step; else the first step before it of the type implementation (returnTarget);
-// else, where none stands before it, the step itself, which runs again. A failed fix with no step of
-// that type before it so returns to itself, as does a failed first step of a task.
 func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
 		return returnTo
@@ -682,15 +674,6 @@ func rolePlace(t Task, role string) int64 {
 	return 0
 }
 
-func stepOfRole(t Task, role string) int64 {
-	for p := int64(1); p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Role == role && isStepPlace(t, p) {
-			return p
-		}
-	}
-	return 0
-}
-
 func stepCount(t Task) int64 {
 	var n int64
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
@@ -702,10 +685,27 @@ func stepCount(t Task) int64 {
 }
 
 func returnTarget(t Task) int64 {
-	for p := int64(1); p < t.At && p <= int64(len(t.Line)); p++ {
-		if t.Line[p-1].Implements && isStepPlace(t, p) {
-			return p
+	if t.At < 2 {
+		return 0
+	}
+	step, _ := stepAt(t, t.At)
+	return int64(ImplementationBefore(int(min(t.At-1, int64(len(t.Line)))), step.Attests, func(place int) bool {
+		return t.Line[place-1].Implements && isStepPlace(t, int64(place))
+	}))
+}
+
+// ImplementationBefore chooses from the n preceding steps. An attesting failure returns to the
+// last implementation; any other failure returns to the first. Zero means none.
+func ImplementationBefore(n int, attests bool, implements func(place int) bool) int {
+	place, advance := 1, 1
+	if attests {
+		place, advance = n, -1
+	}
+	for place >= 1 && place <= n {
+		if implements(place) {
+			return place
 		}
+		place += advance
 	}
 	return 0
 }
@@ -787,24 +787,33 @@ func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
-	var found *Run
-	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
-			found = &s.Runs[i]
-			break
-		}
+	if found := exactReportRun(s.Runs, r); found != nil {
+		return *found, true
 	}
-	if found == nil {
-		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-				found = &s.Runs[i]
-			}
+	var found *Run
+	for i := range s.Runs {
+		run := &s.Runs[i]
+		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
+			found = run
 		}
 	}
 	if found == nil {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+func exactReportRun(runs []Run, r Report) *Run {
+	if r.Entry <= 0 || r.Claim == "" {
+		return nil
+	}
+	for i := range runs {
+		run := &runs[i]
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry {
+			return run
+		}
+	}
+	return nil
 }
 
 // ActivePlace says the place of task's line is one of t's active places, where t's current runs
@@ -878,11 +887,8 @@ type ReportSite struct {
 	Ran   bool
 }
 
-// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
-// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
-// role its task gives no place, the row and run of that role's run of the highest entry
-// (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
-// the step applied on the same site.
+// ReportSiteOf reads the task and place of a report and the latest row and run there.
+// For a role its task gives no place, it reads the row and run of the role's highest entry.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -890,14 +896,32 @@ func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	}
 	t := s.Tasks[ti]
 	place := rolePlace(t, r.Role)
-	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
+	if entry.Entry != r.Entry || entry.Claim != r.Claim {
+		if exact := exactReportPlace(s.Runs, t, r); exact != 0 && exact != place {
+			place = exact
+			entry, ran = entryRun(s.Runs, t.ID, place, r.Role)
+		}
+	}
+	row := rowAt(s.Rows, t.ID, place, r.Role)
 	if place == 0 {
 		if entry, ran = roleEntryRun(s.Runs, r.Role); ran {
 			row = rowAt(s.Rows, entry.Task, entry.Place, r.Role)
 		}
 	}
 	return ReportSite{Task: ti, Place: place, Row: row, Entry: entry, Ran: ran}, true
+}
+
+func exactReportPlace(runs []Run, t Task, r Report) int64 {
+	run := exactReportRun(runs, r)
+	if run == nil || run.Task != t.ID {
+		return 0
+	}
+	step, found := stepAt(t, run.Place)
+	if !found || step.Role != run.Role {
+		return 0
+	}
+	return run.Place
 }
 
 func entryRun(runs []Run, task string, place int64, role string) (Run, bool) {

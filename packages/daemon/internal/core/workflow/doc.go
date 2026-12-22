@@ -444,18 +444,15 @@
 // busy), and no start of it there is owed above the run of the highest entry Runs holds there (a
 // refused start, whose run the record does not hold; a task with no run and nothing owed still runs
 // its step). Rule 8 reads it.
-// rolePlace(T, role) is T's place where role works it, else the first place
-// of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
-// role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
-// the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// An exact reporting entry reads the place of its own run where the line still holds that role.
+// Otherwise rolePlace(T, role) is T's place where role works it, else the first place with that
+// role, else 0. Read the row and the run with the highest entry at the selected place. If the task
+// gives the role no place, read the highest entry of the role on the issue, preferring the later
+// task and then the later place on equal entries, and that run's row.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route
-// refuses such a report before the fact. r.ReturnTo 0 names no step: a fail returns to the first
-// step before it that implements (To return, below).
+// refuses such a report before the fact. r.ReturnTo 0 asks for the default return (To return).
 //
 //  1. No rule: Step reads no applied key. The runner answers a report whose key it spent before
 //     the step (corerun's Result.Repeat), and the loader keeps Applied empty (workflowcore's Load).
@@ -507,9 +504,9 @@
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
 //  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
 //     meets a stopped step.
-//  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
-//     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
-//     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
+//  13. r.ReturnTo above 0, judged from the reporting place: T is the one task of an issue with no
+//     plan rows, which has no step to name, site 0, ReturnTo past T's last step, or ReturnTo not
+//     before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
@@ -643,10 +640,9 @@
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
-// with no step of the type implementation before it so runs again. A return to another place than
+// the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
+// before an attesting step, or the first before any other step. If none precedes it, the failed
+// step runs again. A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice

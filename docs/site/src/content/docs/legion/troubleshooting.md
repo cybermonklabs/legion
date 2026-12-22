@@ -2543,6 +2543,16 @@ These arrive as messages on the Dispatch issue:
   hold`, and the version that ends the hold starts each task it leaves standing at a step with no
   run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
   step with no run`.
+- **A worker's completion refused `HANDOFF_GRANT_SUPERSEDED`.** A step key names the claim's agent,
+  so that agent can work a later step of its task under the same claim, and the daemon gave the
+  claim other work, or took its work back, after the completion's grant was minted: the turn that
+  sent it is behind the claim's work, as an old turn's request sent again after its step was taken
+  is. Nothing is recorded and no task is queued. The refusal names the issue and the role and tells
+  the worker, in the words the `legion` tool's description gives for the code
+  (`packages/contracts/fixtures/daemon-api/grant-superseded.json` holds the two equal), to end the
+  turn without completing and never send that report, commit or verdict for the later work: a
+  step is completed only from the turn of its own task, whose `handoff_complete` mints a fresh
+  grant, and the daemon sends any next task itself. A claim with no key is not checked this way.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
   task stands in, but not of the task's own current run at the step the task stands at: the run
   it reports is of another step of the task in the same phase (a late report of a step the task

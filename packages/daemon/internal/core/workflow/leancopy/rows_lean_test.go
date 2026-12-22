@@ -1359,7 +1359,7 @@ func TestLean_Rows_OpenSpec_Rows_subjectOf_doc(t *testing.T) {
 
 var mrRowsReturn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Return",
 	"Workflow.Rows.at_ne_zero_of_stepAt",
-	"Workflow.Rows.firstImpl_spec",
+	"Workflow.Rows.implementationBefore_spec",
 	"Workflow.Rows.ids_put",
 	"Workflow.Rows.implements_of_stepAt",
 	"Workflow.Rows.mem_of_getD_implements",
@@ -1372,15 +1372,15 @@ var mrRowsReturn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Retur
 	"Workflow.Rows.returnWork_eq",
 	"Workflow.Rows.stepAt_place",
 	"Workflow.Rows.tailOf_spec",
-	"Workflow.Rows.targetLoop",
+	"Workflow.Rows.returnTarget_zero_iff",
 )
 
 func TestLean_Rows_Return_Rows_at_ne_zero_of_stepAt(t *testing.T) {
 	mrRowsReturn.Check(t, "Workflow.Rows.at_ne_zero_of_stepAt")
 }
 
-func TestLean_Rows_Return_Rows_firstImpl_spec(t *testing.T) {
-	mrRowsReturn.Check(t, "Workflow.Rows.firstImpl_spec")
+func TestLean_Rows_Return_Rows_implementationBefore_spec(t *testing.T) {
+	mrRowsReturn.Check(t, "Workflow.Rows.implementationBefore_spec")
 }
 
 func TestLean_Rows_Return_Rows_ids_put(t *testing.T) {
@@ -1431,8 +1431,8 @@ func TestLean_Rows_Return_Rows_tailOf_spec(t *testing.T) {
 	mrRowsReturn.Check(t, "Workflow.Rows.tailOf_spec")
 }
 
-func TestLean_Rows_Return_Rows_targetLoop(t *testing.T) {
-	mrRowsReturn.Check(t, "Workflow.Rows.targetLoop")
+func TestLean_Rows_Return_Rows_returnTarget_zero_iff(t *testing.T) {
+	mrRowsReturn.Check(t, "Workflow.Rows.returnTarget_zero_iff")
 }
 
 var mrRowsReturnRule = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.ReturnRule",

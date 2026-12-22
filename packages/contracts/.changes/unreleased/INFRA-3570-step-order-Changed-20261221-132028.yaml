@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `fixtures/daemon-api/grant-superseded.json` carries the code `HANDOFF_GRANT_SUPERSEDED` and the
+  words that refusal tells the worker, and `fixtures/daemon-api/contracts/` the grant-superseded
+  entry (`20261221131837`), which changes no request or answer shape.
+time: 2026-12-21T13:20:28Z
+custom:
+    Issue: INFRA-3570

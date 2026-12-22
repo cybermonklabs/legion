@@ -849,6 +849,56 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 	})
 }
 
+func TestRetroRecoveryKeepsTheStartingPlansRoleAndEntry(t *testing.T) {
+	for _, tc := range []struct {
+		role  claim.Role
+		entry int64
+	}{
+		{role: claim.RoleImplementer, entry: 7},
+		{role: "coder", entry: 9},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			st := migratedStore(t)
+			store := NewStore()
+			ctx := t.Context()
+			impl := PlanStep{Role: "implementer", Type: plan.TypeImplementation}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, writeIssue(ctx, tx, store, issueFixture(planIssue)))
+				steps := []PlanStep{impl}
+				if tc.role != claim.RoleImplementer {
+					steps = append(steps, PlanStep{Role: string(tc.role), Type: plan.TypeImplementation})
+				}
+				putKeyedPlan(t, tx, 1, 1, steps...)
+				_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, step_task, step_place, entry, entry_task)
+					values ($1, 'implementer', '', '', '', 'a', 0, 7, 'legacy retro'),
+					       ($1, 'coder',       '', '', '', 'a', 0, 9, 'revised retro')`, planIssue)
+				must(t, err)
+				place := TaskPlace{Kind: PlaceRetro}
+				worker := claim.Token("legion-legion-legion-208-" + string(tc.role))
+				opened, err := store.OpenUncountedStep(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, place, RunStart{
+					Claim: worker,
+					Record: func(ref StepRef) StepRecord {
+						return StepRecord{ID: "retro", Task: "a", Kind: PlaceRetro, Role: string(tc.role), Agent: string(worker), Generation: ref.Generation()}
+					},
+				})
+				if err != nil || !opened {
+					t.Fatalf("recover retro for %s: opened=%t, error=%v", tc.role, opened, err)
+				}
+				check := func() {
+					t.Helper()
+					got, found, err := store.LatestRun(ctx, tx, planIssue, place.StepPlace("a"))
+					if err != nil || !found || got.Role != tc.role || got.Entry.Entry != tc.entry || got.PlanVersion != 1 {
+						t.Fatalf("retro run = %+v, found=%t, error=%v; want role %s, entry %d and plan version 1", got, found, err, tc.role, tc.entry)
+					}
+				}
+				check()
+				putKeyedPlan(t, tx, 1, 2, impl, PlanStep{Role: "replacement", Type: plan.TypeImplementation})
+				check()
+			})
+		})
+	}
+}
+
 // A re-admission clears a generation's facts (ClearGeneration, ClearTreeGeneration), and the runs
 // are none of them: the generation is part of a record's id already, and a count that started again
 // would give a later run of the same generation and place the id of an earlier one. So each clear

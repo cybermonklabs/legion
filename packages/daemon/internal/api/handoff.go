@@ -126,6 +126,14 @@ const handoffRecordRetired = "this completion names handoffId or handoffVersion,
 	"The daemon writes that record now, from the report the completion carries. Nothing was recorded. " +
 	"Complete again with report, the handoff as one JSON object, and without handoffId and handoffVersion"
 
+// GrantSupersededInstruction is what a HANDOFF_GRANT_SUPERSEDED refusal tells the worker after the
+// clause that names the claim: the one text the plugins' GRANT_SUPERSEDED_INSTRUCTION holds. The
+// turn that sent the completion is behind the claim's work, and a retry from it would mint a grant
+// of the later work, so the words send the report nowhere but to the end of the turn.
+const GrantSupersededInstruction = "end this turn without completing, and never send this completion's report, commit or verdict " +
+	"for the claim's later work: a step is completed only from the turn of its own task, whose handoff_complete mints a fresh grant, " +
+	"and the daemon sends you any next task itself"
+
 // HandoffCompleteResponse confirms that the completion fact committed. It carries nothing: the
 // daemon merges nothing and reads no head, so no completion has anything to answer with.
 type HandoffCompleteResponse struct{}
@@ -314,6 +322,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			grant.Issue, intake.LookIDRule))
 		return
 	}
+	// A keyed session can work a later step under the same claim. Its old grant must not
+	// authorize a completion against the snapshot of that later assignment. This refusal queues
+	// nothing.
+	if _, keyed := c.SessionAgent.Key(); keyed && c.WorkRevision != grant.WorkRevision {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_GRANT_SUPERSEDED", fmt.Sprintf(
+			"%s's %s claim was given other work, or had its work taken back, after the grant of this completion was minted, and this call recorded nothing: %s",
+			grant.Issue, grant.Role, GrantSupersededInstruction))
+		return
+	}
 	// One snapshot supplies the stored claim, the served retro, the phase this completion is of,
 	// and the run and entry of a phase completion: two reads could straddle a delivery's
 	// confirmation. The retro the claim serves chooses the retro's route (the doc above), but for a
@@ -378,18 +395,20 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// writes no handoff record; its type gives a built-in role's rules to no claim.
 	role := position.stepRole(grant.Role)
 	deploymentRole := claim.IsDeploymentRole(role)
+	customStep := deploymentRole && of != phase.Retro
 	if (role == claim.RoleImplementer || role == claim.RoleMerger || deploymentRole) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	if role == claim.RoleTester && req.Verdict != "pass" && req.Verdict != "fail" {
+	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
+	if role == claim.RoleTester && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
 	}
-	if deploymentRole && req.Verdict != "pass" && req.Verdict != "fail" {
+	if customStep && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
 		return
 	}
@@ -1346,12 +1365,17 @@ func namesCurrentLook(check record.ProductionCheck, lookID string) bool {
 // (record.RunRetro.Entry), so a completion of the claim of the retro's agent serving that run and
 // that entry is that retro's report. Without it, the close of an issue in its retro would refuse
 // the very report the close kept the turn for.
-func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetro) uint64 {
+func (p *completionPosition) servedRetroRun(c *supervise.Claim, caller claim.Token) uint64 {
 	if run := c.ServingRetro(); run > 0 {
 		return uint64(run)
 	}
+	retro := p.retro
+	role := claim.RoleImplementer
+	if p.completion == phase.Retro {
+		role = p.stepRole(role)
+	}
 	if retro != nil && retro.Open() && retro.Entry > 0 && retro.Agent == caller &&
-		c.ServingRun() == retro.Generation && c.ServingEntry(record.PlaceRole(record.PlaceRetro, record.PlanStep{})) == retro.Entry {
+		c.ServingRun() == retro.Generation && c.ServingEntry(role) == retro.Entry {
 		return retro.Generation
 	}
 	return 0

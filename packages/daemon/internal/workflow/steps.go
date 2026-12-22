@@ -51,7 +51,11 @@ type stepRole string
 func stepOfWalk(w Walk, place record.TaskPlace) (agent plan.AgentID, role stepRole, typ plan.Type, ok bool) {
 	switch place.Kind {
 	case record.PlaceRetro:
-		return retroAgentID(w), "implementer", "", true
+		step, found := w.stepAt(place)
+		if found {
+			return stepAgentOf(w, step), stepRole(step.Role), "", true
+		}
+		return "", stepRole(claim.RoleImplementer), "", true
 	case record.PlaceMerge:
 		return "", "merger", "", true
 	case record.PlaceStep:
@@ -80,12 +84,8 @@ func stepAgentOf(w Walk, step record.PlanStep) plan.AgentID {
 // step of the type implementation (stepAgentOf), "" for a walk with no plan rows or none of that
 // type.
 func retroAgentID(w Walk) plan.AgentID {
-	for i := len(w.Steps) - 1; i >= 0; i-- {
-		if w.Steps[i].Type == plan.TypeImplementation {
-			return stepAgentOf(w, w.Steps[i])
-		}
-	}
-	return ""
+	agent, _, _, _ := stepOfWalk(w, record.TaskPlace{Kind: record.PlaceRetro})
+	return agent
 }
 
 // standing is the step an issue stands in: its place, its role and its type (stepAt), the identity
@@ -541,9 +541,9 @@ func (e *Engine) upgradedStart(ctx context.Context, tx pgx.Tx, s TaskScope, step
 	}
 	raised := phaseRowIn(rows, issue, w, worker).EntryRaisedAt
 	if at == phase.Merging {
-		// The retro's completion is recorded on the row of the role that works the retro, its row
-		// at the retro.
-		retro := phaseRowIn(rows, issue, w, record.PlaceRole(record.PlaceRetro, record.PlanStep{}))
+		// Read the retro row at place 0, not a row of the same role's implementation step.
+		retroRole := record.PlaceRoleAt(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
+		retro, _ := record.StepRowOf(rows, retroRole, w.storedTask(), 0)
 		if raised.IsZero() || raised.Before(retro.CompletedAt) {
 			agent, err := e.startAgent(ctx, tx, s, at)
 			return agent, time.Time{}, err

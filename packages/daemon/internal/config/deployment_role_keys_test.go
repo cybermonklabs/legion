@@ -186,12 +186,23 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 	if got := cfg.Hooks[0].Roles; len(got) != 1 || got[0] != "checker" {
 		t.Errorf("Hooks[0].Roles = %v, want [checker]", got)
 	}
-	cfg, err = Load(writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")+checkerRole), noEnv)
-	if err != nil {
-		t.Fatalf("Load of default_steps naming the role: %v", err)
-	}
-	if got := cfg.Projects["DEMO"].DefaultSteps; len(got) != 2 || got[1].Role != "checker" {
-		t.Errorf("DefaultSteps = %v, want [implementer checker]", got)
+	for _, tc := range []struct{ steps, role string }{
+		{"implementer, checker", checkerRole},
+		{"implementer, checker, reviewer, checker", checkerRole},
+		{"implementer, checker", strings.Replace(checkerRole, "type: testing", "type: implementation", 1)},
+	} {
+		cfg, err = Load(writeConfigFile(t, steps("  DEMO: {default_steps: ["+tc.steps+"]}\n")+tc.role), noEnv)
+		if err != nil {
+			t.Fatalf("Load with default_steps [%s]: %v", tc.steps, err)
+		}
+		got := cfg.Projects["DEMO"].DefaultSteps
+		var names []string
+		for _, step := range got {
+			names = append(names, step.Role)
+		}
+		if strings.Join(names, ", ") != tc.steps {
+			t.Errorf("DefaultSteps = %v, want [%s]", got, tc.steps)
+		}
 	}
 
 	for _, tc := range []struct{ name, path, want string }{
@@ -209,13 +220,8 @@ func TestAHooksRolesAndDefaultStepsTakeARoleOfTheDeployment(t *testing.T) {
 			"hooks[0].roles entry 1 is outside the role grammar: a role's name is " + roleGrammarWords},
 		{"default_steps of the role without roles", writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")),
 			"projects.DEMO.default_steps: step 2 of task default names the role checker, which neither the deployment nor the plan defines."},
-		{"default_steps whose role of the deployment does implementation work after the implementer",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker]}\n")+strings.Replace(checkerRole, "type: testing", "type: implementation", 1)),
-			"projects.DEMO.default_steps: task default names checker at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."},
-		// A role runs at most one step of a task, a role of the deployment as Legion's own.
-		{"default_steps that name a role of the deployment at two steps",
-			writeConfigFile(t, steps("  DEMO: {default_steps: [implementer, checker, reviewer, checker]}\n")+checkerRole),
-			"projects.DEMO.default_steps: task default names the role checker at steps 2 and 4. This release of Legion does not carry it out yet."},
+		{"default_steps of a testing role of the deployment before the implementer", writeConfigFile(t, steps("  DEMO: {default_steps: [checker, implementer]}\n")+checkerRole),
+			"projects.DEMO.default_steps: step 1 of task default names checker before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."},
 		{"a refusal of an earlier key first", writeConfigFile(t, steps("  DEMO: {default_steps: [tester]}\n")+"admission_cap: 0\n"),
 			"admission_cap must be a positive integer"},
 	} {

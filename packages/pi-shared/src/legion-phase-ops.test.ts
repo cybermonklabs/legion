@@ -11,6 +11,7 @@ import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-
 import {
   type ClaimCapability,
   executePhaseOp,
+  GRANT_SUPERSEDED_INSTRUCTION,
   legionToolDescription,
   NOT_CURRENT_STEP_INSTRUCTION,
   PHASE_OP_SENTENCES,
@@ -481,6 +482,25 @@ test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instructio
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
+});
+
+// The daemon refuses a keyed claim's completion whose grant was minted for earlier work of that
+// claim HANDOFF_GRANT_SUPERSEDED and ends that refusal with an instruction of its own
+// (`GrantSupersededInstruction` in packages/daemon/internal/api/handoff.go), which its golden test
+// (TestGrantSupersededInstructionGolden) writes to `grant-superseded.json`: this case holds the
+// tool's constant to the daemon's, and the description to ending that code's clause with it.
+test("the description ends HANDOFF_GRANT_SUPERSEDED's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("grant-superseded.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_GRANT_SUPERSEDED");
+  expect(GRANT_SUPERSEDED_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(GRANT_SUPERSEDED_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head

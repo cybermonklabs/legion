@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    A plan's task and a project's `default_steps` place each step of the type `testing` or `review`, the tester, the reviewer and `acceptance:owner` among them, after the task's last step of the type `implementation`, and name `acceptance:owner` at most once. A role of the deployment of the type `testing` or `review` before `implementer`, which the earlier release took, is now refused: a `legion.yaml` whose `default_steps` has that order fails `legion config check` and the daemon does not boot. Before upgrading, move each such step after the last implementation step; the earlier release takes the reordered list too (`docs/deployment.md`, "Roles the deployment defines").
+    A completion whose grant is of earlier work of a keyed claim is refused `409 HANDOFF_GRANT_SUPERSEDED`, records nothing and queues nothing, rather than taken as the completion of the later step the same agent works (daemon API contract entry `20261221131837`). Its words tell the worker to end the turn and to complete a step only from the turn of its own task.
+time: 2026-12-21T13:20:28Z
+custom:
+    Issue: INFRA-3570

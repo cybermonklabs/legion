@@ -327,7 +327,7 @@ func selectCompletion(position completionPosition, c *supervise.Claim, token cla
 	case c.Role == claim.RoleArchitect:
 		of = position.phase
 	}
-	return of, servedRetroRun(*c, token, position.retro)
+	return of, position.servedRetroRun(c, token)
 }
 
 // completionStanding is the position of a completion by the claim completing of issue, read
