@@ -77,8 +77,9 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 // ClearTreeGeneration, and the start of a next change: StartNextChange), the read of each pull
 // request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
 // read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
-// that merged or closed in the old run and keeps its link (dispatch://INFRA-5910 decision 23), and
-// a link whose pull request the record holds no row of is a read still owed, which holds the close
+// that merged or closed in the old run, save the own pull request of a member standing at its
+// merge, which a tree's clear keeps (record.Postgres.keptAtMerge), and keeps its link, and a link
+// whose pull request the record holds no row of is a read still owed, which holds the close
 // (setHolds). The read records the pull request only where GitHub shows it open, for the new run
 // (pullRequestLinkRead, D3): one reopened since the clear joins the new run's set, and a merge or a
 // close the clear deleted is the earlier run's and does not come back, so no leave of the new run
