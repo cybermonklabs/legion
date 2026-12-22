@@ -43,7 +43,7 @@ func readInTransaction(t *testing.T, ctx context.Context, conn *pgx.Conn, versio
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	sum := pmdoc.TextSum("A text nobody stored.")
-	rows, err := tx.Query(ctx, readKeysQuery, version, [][]byte{sum[:]}, []int16{int16(pmdoc.DisplayLatest)})
+	rows, err := tx.Query(ctx, ReadStatement, version, [][]byte{sum[:]}, []int16{int16(pmdoc.DisplayLatest)})
 	if err != nil {
 		t.Fatalf("run the read: %v", err)
 	}
