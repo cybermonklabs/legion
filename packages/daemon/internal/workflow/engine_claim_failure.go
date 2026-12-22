@@ -28,6 +28,11 @@ import (
 // task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
+// claimFailedLost is what the worker-died of a failed claim of a step whose role or model the
+// deployment no longer defines says the daemon did (claimFailed).
+const claimFailedLost = "nothing is held: the deployment no longer defines the role or model of its step, so its start is refused, " +
+	"and the project's controller is told of that once"
+
 // claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
 // tells the architect of the hold and of the worker-died that comes with it. The controller is told
 // neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
@@ -94,6 +99,10 @@ const phaseHeldLine = "workflow: a phase is held"
 // as a report of pending would (endFailedLook): a done issue has no phase to hold, and the look's
 // next wake starts the claim again, a backoff out that doubles with each failed look in a row. A
 // failure of that role between looks counts the same (failedBetweenLooks), and either is told.
+//
+// The failed claim of a step whose role or model the deployment no longer defines holds nothing:
+// the step's start is handed to the workflow core, which refuses it (handLostStart), and the
+// architect is told of the death with claimFailedLost.
 func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFailed) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -235,6 +244,22 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
+	}
+	// A failed claim of a step whose role or model the deployment no longer defines holds nothing
+	// (design row 3): a retry could only be refused, so the step's start is handed to the workflow
+	// core, which refuses it (handLostStart), and the start stays owed and the controller is told
+	// once. A relaunch of such a claim cannot build its launch for a role nobody defines, so its
+	// claim fails here: the boot's relaunch of an unfinished launch or of a recorded death, and the
+	// relaunch after its process died. The architect is told of the death, and that nothing is held.
+	if lost, err := e.handLostStart(ctx, tx, s.of(fact.Role), fact.Role, s.workPhase(), taskPull{}); err != nil {
+		return intake.Result{}, err
+	} else if lost {
+		reason := claimFailedLost
+		if said := deathReason(fact, failure != nil); said != "" {
+			reason = said + "; " + reason
+		}
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
+			Failure: failure, Reason: reason})
 	}
 	from := s.at()
 	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the

@@ -129,34 +129,28 @@ func (e *Engine) projectResumed(ctx context.Context, tx pgx.Tx, fact intake.Proj
 // holds a lane of the outbox, and until it runs it covers the role, so the claim's ready gives the
 // worker no phase task (queuedRowCovers). The ready of the relaunched claim gives it that task
 // (readyWorkerTask), and a claim whose relaunch was decided and left it queued is started here. A
-// claim of a step whose role or model the deployment no longer defines is started neither: the
-// step's start is handed to the workflow core (start, handOff), as every start the core did not owe
-// is, and the core's door refuses it (StartHandedStep, refuseLostStart), so no agent launches, the
-// start stays owed and the controller is told once. A step whose start the core already owes
-// refused (CoreEvents.Refused) was told once already, and the boot's hand-back judged it before
-// this (handBackRefusedStarts), so it is handed nothing again.
+// claim of a step whose role or model the deployment no longer defines is started neither, whether
+// or not the boot's relaunch takes it up: the step's start is handed to the workflow core, which
+// refuses it (handLostStart), so the start stays owed and the controller is told once. The
+// hand-off's settle ends the step's open run, so a relaunch that comes after it finds its start's
+// work gone and starts no process (supervise's startLeftWhileParked); one that came before it
+// fails its launch, and that claim's failure holds nothing (claimFailed). A step whose start the
+// core already owes refused was told once already, and the boot's hand-back judged it before this
+// (handBackRefusedStarts), so it is handed nothing again.
 func (e *Engine) startQueuedOwners(ctx context.Context, tx pgx.Tx, owners phaseOwners, by string) error {
 	for _, owner := range owners.queued {
 		issue, at := owner.scope.issue, owner.scope.at()
-		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
-			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
-				"issue", issue.Key, "role", owner.role, "phase", at)
-			continue
-		}
 		if !StartFor(owner.run, owner.root, issue.Generation, at) {
 			continue
 		}
-		step := owner.scope.of(owner.role)
-		if _, _, lost := step.walk.lostWork(step.walk.Place, e.cfg.Deployment); lost {
-			refused, err := e.coreEvents.Refused(ctx, tx, issue.Key, step.walk.Task, step.walk.Place)
-			if err != nil {
-				return err
-			}
-			if !refused {
-				if err := e.start(ctx, tx, step, owner.role, record.WaitedStart{StepWaitFrom: at}, taskPull{}); err != nil {
-					return err
-				}
-			}
+		if lost, err := e.handLostStart(ctx, tx, owner.scope.of(owner.role), owner.role, at, taskPull{}); err != nil {
+			return err
+		} else if lost {
+			continue
+		}
+		if e.cfg.BootRelaunches != nil && e.cfg.BootRelaunches(owner.token) {
+			e.logOnCommit(ctx, "workflow: the "+by+" leaves a queued claim that owns its issue's phase to the boot's relaunch of its unfinished launch",
+				"issue", issue.Key, "role", owner.role, "phase", at)
 			continue
 		}
 		entry, err := e.entryRunOn(ctx, tx, issue, owner.scope.walk, owner.role)

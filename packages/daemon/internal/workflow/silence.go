@@ -253,6 +253,11 @@ type phaseWorkerReading struct {
 // When the repair works, the worker's own steps move the tree through the quiet measure
 // (record.QuietTrees), which is where a recovery is read.
 //
+// A worker of a step whose role or model the deployment no longer defines is sent nothing: the
+// step's start is handed to the workflow core, which refuses it (handLostStart), so the start stays
+// owed and the controller is told once; the architect is still told of the silence, and its notice
+// says that.
+//
 // The log line goes through warnOnCommit, so a fact that rolls back logs no repair.
 func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root record.Issue, run record.RoleRun, entry record.Run,
 	fact intake.WorkerSilent, now time.Time,
@@ -260,11 +265,17 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	issue, current := s.issue, s.workPhase()
 	given := GivenEntry(run, fact.Role)
 	behind := OwedEntry(run, root, fact.Role, entry.Entry.Entry)
-	if behind {
+	lost, err := e.handLostStart(ctx, tx, s.of(fact.Role), fact.Role, current, taskPull{})
+	if err != nil {
+		return err
+	}
+	switch {
+	case lost:
+	case behind:
 		if err := e.sendOwedEntry(ctx, tx, s, fact.Role, entry, nil, startMarks{}); err != nil {
 			return err
 		}
-	} else {
+	default:
 		resume, err := e.ResumeTask(ctx, tx, s.of(fact.Role))
 		if err != nil {
 			return err
@@ -275,26 +286,32 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 	}
 	// A held worker that stopped as its hold says is up between turns with no task, so the work
 	// goes with the hold, by the rule of every start (holdSentWorker), to the worker of the step of
-	// s's task.
-	if err := e.holdSentWorker(ctx, tx, s, fact.Role, entry.Claim, nil); err != nil {
-		return err
+	// s's task. A worker sent nothing is held with nothing.
+	if !lost {
+		if err := e.holdSentWorker(ctx, tx, s, fact.Role, entry.Claim, nil); err != nil {
+			return err
+		}
 	}
-	found := workerSilentRecord(issue, fact.Role, current, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, entry.Entry.Entry, given))
+	found := workerSilentRecord(issue, fact.Role, current, fact.LastStep, now.Sub(fact.LastStep), configuredSilence,
+		workerSilentDid(lost, behind, entry.Entry.Entry, given))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return err
 	}
 	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", current, "entry", entry.Entry.Entry, "given", given, "behind", behind, "record", found)
+		"issue", issue.Key, "role", fact.Role, "phase", current, "entry", entry.Entry.Entry, "given", given, "behind", behind, "lost", lost, "record", found)
 	return nil
 }
 
 // workerSilentDid is what the notice says the daemon did: which work the start row sends, read
-// from the entry the run names (entry) and the one the claim was last given (given). It
-// names the start row and not a prompt: the outbox runs the start later, against the claim as it
-// stands then, which no record this handler reads shows.
-func workerSilentDid(behind bool, entry, given int64) string {
+// from the entry the run names (entry) and the one the claim was last given (given), or that it
+// wrote none, where the deployment no longer defines the step's role or model (lost). It names the
+// start row and not a prompt: the outbox runs the start later, against the claim as it stands
+// then, which no record this handler reads shows.
+func workerSilentDid(lost, behind bool, entry, given int64) string {
 	var did string
 	switch {
+	case lost:
+		did = workerSilentLostDid
 	case behind:
 		did = fmt.Sprintf("the daemon wrote the start row that sends the work of phase entry %d its run names, which its claim, last given entry %d, never had", entry, given)
 	case entry > 0:
@@ -304,6 +321,11 @@ func workerSilentDid(behind bool, entry, given int64) string {
 	}
 	return did + "."
 }
+
+// workerSilentLostDid is what the notice says the daemon did for a worker of a step whose role or
+// model the deployment no longer defines (repairSilence).
+const workerSilentLostDid = "the daemon wrote no start row: the deployment no longer defines the role or model of its step, " +
+	"so its start is refused, and the project's controller is told of that once"
 
 // configuredSilence is the bound the repair's notice says the silence passed: this deployment's
 // `worker_silence_minutes`, named by its setting alone.

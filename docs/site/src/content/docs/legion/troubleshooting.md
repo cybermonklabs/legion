@@ -1100,6 +1100,10 @@ no task stops, and the step's start stays owed. The daemon logs
 project's controller is told once, in a notice that names the role or the model and the
 deployment's setting. The step starts once that setting defines the role or lists the model again,
 or once the owner gives the step another role.
+A worker already at work on such a step goes on in its own session, but the daemon sends it nothing
+again: its retry, its ready, the silence repair and admission's send of an owed entry each refuse
+the step's start in the same way, and so does the failure of its claim, which holds nothing. The
+controller is told of the refusal once.
 A root's architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
@@ -1535,6 +1539,7 @@ The daemon then logs `workflow: a ready phase worker is given no phase task`, wi
 One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
 Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
 Another is `a queued start or stop covers the role`: a start row the outbox still holds carries the phase's task, and delivers it when it runs, or a stop is about to end the claim.
+Another is `the deployment no longer defines the role or model of its step`: the step's start is refused, and the project's controller is told once.
 The boot writes no start row for a claim whose unfinished launch its own relaunch takes up, so a worker the boot relaunched is given its task at its ready.
 
 The rule measures silence from the claim's last recorded step alone.

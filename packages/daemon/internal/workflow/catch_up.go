@@ -296,6 +296,7 @@ const (
 	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
+	ReadyNoTaskLost          = "the deployment no longer defines the role or model of its step"
 )
 
 // readyWorkerTask gives a phase worker its owed entry, or its phase resume when this session has
@@ -365,6 +366,10 @@ const (
 // (readyStepOf): the open step of the role whose open run the ready claim runs, on that step's
 // task at the phase its step runs as (scopeOfStepOn), on which the step's worker is given its task.
 // rows is the issue's phases rows, which claimReady read once for the ready.
+//
+// A worker of a step whose role or model the deployment no longer defines is given neither: where
+// either would be sent, the step's start is handed to the workflow core, which refuses it
+// (handLostStart), so the start stays owed and the controller is told once (ReadyNoTaskLost).
 func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Issue, scope TaskScope, fact intake.ClaimReady, token claim.Token,
 	rows []record.PhaseRow) error {
 	if record.OutOfWorkflow(issue.Status) {
@@ -432,16 +437,25 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	if OwedEntry(run, *root, role, entry.Entry.Entry) {
+	behind := OwedEntry(run, *root, role, entry.Entry.Entry)
+	if !behind && held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), scope.workPhase(), scope.pullRequestTask(), entry.Entry.Entry, held.WorkRevision) {
+		e.gaveNoTask(ctx, fact, at, ReadyNoTaskCompleted)
+		return nil
+	}
+	// A worker of a step whose role or model the deployment no longer defines is sent nothing: the
+	// step's start is handed to the workflow core, which refuses it (handLostStart).
+	if lost, err := e.handLostStart(ctx, tx, scope.of(role), role, scope.workPhase(), taskPull{}); err != nil || lost {
+		if lost {
+			e.gaveNoTask(ctx, fact, at, ReadyNoTaskLost)
+		}
+		return err
+	}
+	if behind {
 		if err := e.sendOwedEntry(ctx, tx, scope, role, entry, rows, startMarks{}); err != nil {
 			return err
 		}
 		e.logOnCommit(ctx, "workflow: a ready worker behind the entry its run names is sent that entry's work",
 			"issue", issue.Key, "role", role, "phase", at, "entry", entry.Entry.Entry, "launch", fact.Launch)
-		return nil
-	}
-	if held.CompletedPhase.Matches(held.Session, issue.GenerationOf("start", role), scope.workPhase(), scope.pullRequestTask(), entry.Entry.Entry, held.WorkRevision) {
-		e.gaveNoTask(ctx, fact, at, ReadyNoTaskCompleted)
 		return nil
 	}
 	// The resume task writes the reports of the steps before from the ready's read of the rows

@@ -45,18 +45,16 @@ import (
 // no entry, and no run keeps the retry's task.
 //
 // restart sends the held task's work again, using the pull request already read for its retry. A
-// step whose role or model the deployment no longer defines is sent nothing again: its retry is a
-// start of the step handed to the workflow core (start, handOff), as every start the core did not
-// owe is, and the core's door refuses it (StartHandedStep, refuseLostStart), so the start stays
-// owed, the controller is told once and no task is held.
+// step whose role or model the deployment no longer defines is sent nothing again: its retry is
+// handed to the workflow core, which refuses it (handLostStart).
 func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, pull taskPull, told func(Standing) string, freshSession bool) error {
 	if role == "" || role == claim.RoleArchitect {
 		return nil
 	}
-	issue, w := s.issue, s.walk
-	if _, _, lost := w.lostWork(w.Place, e.cfg.Deployment); lost {
-		return e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.workPhase()}, pull)
+	if lost, err := e.handLostStart(ctx, tx, s, role, s.workPhase(), pull); err != nil || lost {
+		return err
 	}
+	issue, w := s.issue, s.walk
 	rows, err := e.store.Phases(ctx, tx, issue.Key)
 	if err != nil {
 		return err
@@ -85,6 +83,29 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	return e.started(ctx, tx, s, role, sent, entry.Entry.Entry, startMarks{resend: true, freshSession: freshSession})
 }
 
+// handLostStart hands the start of role's step on s to the workflow core where the deployment no
+// longer defines that step's role or model (Walk.lostWork), and answers whether the step is lost.
+// Every door that sends a step's work again comes here first: a retry of a held step (restart),
+// the boot's or a project resume's start of a queued owner (startQueuedOwners), the silence repair
+// (repairSilence), the ready of a launched claim (readyWorkerTask), admission's send of an owed
+// entry (SendOwedEntry) and the failure of a claim (claimFailed). The start is handed as every
+// start the core did not owe is (start, handOff): its settle ends the step's open run, and the
+// core's door refuses the start (StartHandedStep, refuseLostStart), so no agent launches, the
+// start stays owed, the controller is told once and nothing is held. A start the core already owes
+// refused (CoreEvents.Refused) was told once already, and is handed nothing again. from is the
+// phase the start names as the one its step left (record.WaitedStart.StepWaitFrom), and pull the
+// pull request the caller read for it, the zero one where it read none.
+func (e *Engine) handLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, from phase.Phase, pull taskPull) (bool, error) {
+	if _, _, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); !lost {
+		return false, nil
+	}
+	refused, err := e.coreEvents.Refused(ctx, tx, s.issue.Key, s.walk.Task, s.walk.Place)
+	if err != nil || refused {
+		return true, err
+	}
+	return true, e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}, pull)
+}
+
 // SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim
 // that is behind it. run is that run, read by the caller: the admission pass weighs the claim
 // against the entry of the open run of the role's step and hands it here, so the run the rule was
@@ -108,12 +129,11 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // worker another role's open merge holds is held with the work (holdSentWorker), as a worker a
 // move starts is; the ready of a launch holds it itself and sends through sendOwedEntry. A claim of
 // a step whose role or model the deployment no longer defines is sent nothing, so the sweep
-// launches no agent of a lost role: its start is refused (refuseLostStart), which owes no
-// obligation here, so it is logged and tells nobody.
+// launches no agent of a lost role: the step's start is handed to the workflow core, which refuses
+// it (handLostStart).
 func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, run record.Run) error {
-	step := s.of(role)
-	if why, named, lost := step.walk.lostWork(step.walk.Place, e.cfg.Deployment); lost {
-		return e.refuseLostStart(ctx, tx, step.issue, step.walk.Task, step, why, named, record.ObligationRef{}, 0)
+	if lost, err := e.handLostStart(ctx, tx, s.of(role), role, s.workPhase(), taskPull{}); err != nil || lost {
+		return err
 	}
 	if err := e.sendOwedEntry(ctx, tx, s, role, run, nil, startMarks{}); err != nil {
 		return err

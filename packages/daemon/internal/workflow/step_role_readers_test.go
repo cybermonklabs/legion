@@ -1,8 +1,11 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,8 +57,8 @@ func checkerRunning(issue record.Issue) []record.RunningStep {
 // running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
 // (readyWorkerTask), the boot's resume by rule (booted, through queuedPhaseOwners) and the
 // silence repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) each give the
-// checker its work. Held from step, the issue stands in held, which no role works, so none of them
-// gives the checker anything.
+// checker its work, under a deployment that defines it. Held from step, the issue stands in held,
+// which no role works, so none of them gives the checker anything.
 func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -73,7 +76,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 				seedPhaseWorker(t, pool, key, deploymentChecker, "")
 
 				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: deploymentChecker, Launch: 2},
-					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+					withDeployment(testEngine(config.DesignGateRootIssues, nil)), admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}
 				want := map[string]int{key + "/" + string(deploymentChecker): 1}
@@ -116,7 +119,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 					Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"}, held)
 				seedSilentWorker(t, pool, issue, deploymentChecker)
 
-				if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(deploymentChecker, 1)); err != nil {
+				if err := applySilence(t, pool, withDeployment(testEngine(config.DesignGateRootIssues, nil)), aSilenceOf(deploymentChecker, 1)); err != nil {
 					t.Fatalf("apply the silence: %v", err)
 				}
 				rows, notices := silenceSuperviseRows(t, pool), noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
@@ -130,6 +133,189 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A worker already at work on a step whose role the deployment no longer defines is sent nothing
+// again by any door that brings a worker back to its work, and its failed claim holds nothing
+// (design row 3; handLostStart): the step's start is handed to the workflow core, whose door
+// refuses it (StartHandedStep, refuseLostStart). After each path below, under a deployment that no
+// longer defines the checker, no checker start is queued, task a runs at step 2 with its start
+// owed, the issue is not held, the refusal is recorded once against that owed start and the
+// controller is told once; the same path a second time records and tells nothing more. The paths
+// are the ready of the checker's claim (readyWorkerTask), admission's send of an owed entry
+// (SendOwedEntry), the silence repair (repairSilence), whose architect is still told of the
+// silence, the boot's start of a queued owner its own relaunch takes up (startQueuedOwners under
+// Config.BootRelaunches), and the failure of the checker's claim (claimFailed), whose worker-died
+// says nothing is held.
+//
+// The faults it catches are each of those doors without its hand-off: the ready's and the silence
+// repair's start the checker; admission's send logs its refusal and records none; the boot's
+// passes the claim to its relaunch, which cannot launch a role nobody defines, and records
+// nothing; and the failure holds the task. The controls, each path under a deployment that defines
+// the checker, are TestTheResumePathsGiveTheRunningDeploymentRoleItsWork and
+// TestAHeldStepOfTheDeploymentNamesItsRole; the boot's control here is the same claim with the
+// role kept, which the boot leaves to its relaunch and starts nothing for.
+func TestADoorThatSendsAStepsWorkAgainHandsALostRolesStartToTheCoresRefusal(t *testing.T) {
+	t.Parallel()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// lost is an engine whose deployment holds Legion's own roles and no checker (testEngine's).
+	lost := func() *Engine { return testEngine(config.DesignGateRootIssues, nil) }
+	// assertRefusedOnce fails the test unless key's checker at step 2 of task a was refused once,
+	// as after its door handed the start to the core: no checker start, task a running at step 2,
+	// key not held, one start error and one controller notice of the refusal, naming the step's
+	// obligation.
+	assertRefusedOnce := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, after string) {
+		t.Helper()
+		if starts := roleStartsOf(t, pool, key, deploymentChecker); len(starts) != 0 {
+			t.Fatalf("the checker's starts of %s %s = %+v, want none: the deployment no longer defines it", key, after, starts)
+		}
+		if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
+			t.Fatalf("task a of %s %s = %s at %+v, want it running at step 2", key, after, task.State, task.Place)
+		}
+		if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Held || issue.Hold != nil {
+			t.Fatalf("%s %s stands in %s with hold %+v, want it not held: a lost role holds nothing", key, after, issue.Phase, issue.Hold)
+		}
+		if errors := startErrorsOf(t, pool, key); !slices.Equal(errors, []string{checkerRefused}) {
+			t.Fatalf("the start errors of %s %s = %q, want the one refusal %q", key, after, errors, checkerRefused)
+		}
+		notices := coreObligationControllerNotices(t, pool, key)
+		if len(notices) != 1 || notices[0].Reason != checkerRefused || notices[0].Obligation == nil || notices[0].Obligation.Kind != obligationStepKind {
+			t.Fatalf("the controller notices of %s %s = %+v, want exactly one, of the refusal, naming the step's obligation", key, after, notices)
+		}
+	}
+
+	t.Run("the ready of a claim", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		const key = "LEGION-209"
+		standAtStep(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, false)
+		seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
+		seedPhaseWorker(t, pool, key, deploymentChecker, "")
+		engine := lost()
+		for launch, after := range []string{"after its ready", "after a second ready"} {
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready:"+after,
+				intake.ClaimReady{Issue: key, Role: deploymentChecker, Launch: uint64(launch + 2)}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the ready: %v", err)
+			}
+			assertRefusedOnce(t, pool, engine, key, after)
+		}
+	})
+
+	t.Run("admission's send of an owed entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		const key = "LEGION-209"
+		standAtStep(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, false)
+		seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
+		seedPhaseWorker(t, pool, key, deploymentChecker, "")
+		engine := lost()
+		for _, after := range []string{"after admission's send", "after a second send"} {
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := engine.store.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				s, err := engine.PromotedScope(ctx, tx, *issue, deploymentChecker)
+				if err != nil {
+					return err
+				}
+				entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, deploymentChecker)
+				if err != nil {
+					return err
+				}
+				return engine.SendOwedEntry(ctx, tx, s, deploymentChecker, entry)
+			})
+			assertRefusedOnce(t, pool, engine, key, after)
+		}
+	})
+
+	t.Run("the silence repair", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		issue := standAtStep(t, pool, record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Generation: 1, Status: "in_progress", Rank: "U"}, false)
+		seedSilentWorker(t, pool, issue, deploymentChecker)
+		engine := lost()
+		silence := aSilenceOf(deploymentChecker, 1)
+		if err := applySilence(t, pool, engine, silence); err != nil {
+			t.Fatalf("apply the silence: %v", err)
+		}
+		assertRefusedOnce(t, pool, engine, silenceIssue, "after the silence")
+		notices := noticesOfKind(t, pool, silenceIssue, workerSilentNotice)
+		if len(notices) != 1 || !strings.Contains(notices[0].Reason, workerSilentLostDid) {
+			t.Fatalf("the %s notices of %s = %+v, want one, saying %q", workerSilentNotice, silenceIssue, notices, workerSilentLostDid)
+		}
+		silence.LastStep = silence.LastStep.Add(time.Minute)
+		if err := applySilence(t, pool, engine, silence); err != nil {
+			t.Fatalf("apply the second silence: %v", err)
+		}
+		assertRefusedOnce(t, pool, engine, silenceIssue, "after a second silence")
+	})
+
+	for _, kept := range []bool{false, true} {
+		name := "the boot's start of a queued owner its relaunch takes up"
+		if kept {
+			name += ", the role kept"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			const key = "LEGION-212"
+			standAtStep(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: key, Project: "LEGION", Title: "a root", Generation: 1, Status: "in_progress", Rank: "U"}, false)
+			seedTreeLifecycle(t, pool, key)
+			seedRuleSuspendedOwner(t, pool, project, key, deploymentChecker)
+			owner, err := claim.NewToken(project, key, deploymentChecker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := lost()
+			if kept {
+				engine = withDeployment(engine)
+			}
+			engine.cfg.BootRelaunches = func(token claim.Token) bool { return token == owner }
+			for boot, after := range []string{"after the boot", "after a second boot"} {
+				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", fmt.Sprintf("boot:LEGION:%d", boot+1),
+					intake.DaemonBooted{Boot: int64(boot + 1)}, engine, admissionStub{}); err != nil {
+					t.Fatalf("apply the boot: %v", err)
+				}
+				if !kept {
+					assertRefusedOnce(t, pool, engine, key, after)
+					continue
+				}
+				if rows := oneStartRowsOf(t, pool, key, engine.now()); len(rows) != 0 {
+					t.Fatalf("the start rows of %s %s = %+v, want none: the boot's relaunch takes the claim up", key, after, rows)
+				}
+				if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
+					t.Fatalf("the start errors of %s %s = %q, want none: the deployment defines the checker", key, after, errors)
+				}
+			}
+		})
+	}
+
+	t.Run("the failure of the claim", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := lostChecker()
+		root := checkerAtStep2(t, pool)
+		for i, after := range []string{"after its claim failed", "after its claim failed again"} {
+			mustTake(t, "the failure of the checker's claim", applyFacts(t, pool, engine)(fmt.Sprintf("checker-failed-%d", i),
+				intake.ClaimFailed{Issue: root.Key, Role: deploymentChecker, Reason: "the pane died"}))
+			assertRefusedOnce(t, pool, engine, root.Key, after)
+		}
+		reasons := noticeKindReasons(t, pool, root.Key)
+		if _, held := reasons["held"]; held {
+			t.Fatalf("the notices of %s after the checker's failed claim hold a held notice %q, want none: a lost role holds nothing", root.Key, reasons["held"])
+		}
+		if died := reasons["worker-died"]; !strings.Contains(died, claimFailedLost) {
+			t.Fatalf("the worker-died of %s's checker says %q, want it to say %q", root.Key, died, claimFailedLost)
+		}
+	})
 }
 
 // Each other reader of the workflow that names the worker of an issue's phase reads the role

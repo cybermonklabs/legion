@@ -47,11 +47,11 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
 // the deployment no longer defines, for why (Walk.lostWork over the engine's deployment, the one
 // lookup every door of a step's start reads: StartStep, EnterStep, StartWaitedStep and
-// StartHandedStep, which a retry of a held step (restart) and the boot's start of a queued owner
-// (startQueuedOwners) reach too, and admission's owed-entry sweep (SendOwedEntry), so no start of
-// a lost role reaches a launch). The daemon still runs (design row 3: one dropped role must not stop
-// a whole project): no start is queued and nothing is stopped or held, so the step's obligation
-// stays open and the owner can give the step another role (row 2). The refusal, naming the role or
+// StartHandedStep, which every door that sends a step's work again reaches too, through the
+// hand-off of handLostStart, so no start of a lost role reaches a launch). The daemon still runs
+// (design row 3: one dropped role must not stop a whole project): no start is queued and nothing
+// is stopped or held, so the step's obligation stays open and the owner can give the step another
+// role (row 2). The refusal, naming the role or
 // the model and the deployment's setting, is recorded against the step's owed start
 // (record.Store.RecordRefusedStart, the start error StartFailure reads), and the controller is told
 // once, in a core obligation notice that names the obligation: a refusal already recorded for the
