@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -49,6 +50,11 @@ type routeTour struct {
 	secrets *tourSecretsBroker
 	// brokerTokens decides a broker-issued token a step presents (ciphertokentest).
 	brokerTokens *ciphertokentest.StubBroker
+	// brokerAnswersMu guards brokerAnswers, what a step told brokerTokens to answer for each
+	// token it presents (brokerSays), which the undeclared-key probe reads for the one session tie
+	// a refused request may write (expectedTie).
+	brokerAnswersMu sync.Mutex
+	brokerAnswers   map[string]ciphertoken.Introspection
 	// serviceTokens signs the service-account tokens the server verifies, among them the
 	// projectRepositoryReader's, which the server lists as a project repository reader.
 	serviceTokens *serviceTokenIssuer
@@ -63,6 +69,32 @@ type routeTour struct {
 	statements *statementCounter
 	// keys numbers the projects the fixtures make, so each is a project of its own.
 	keys atomic.Int32
+}
+
+// brokerSays tells the tour's broker to answer answer for token, and keeps the answer for
+// expectedTie.
+func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {
+	tour.brokerTokens.Says(token, answer)
+	tour.brokerAnswersMu.Lock()
+	defer tour.brokerAnswersMu.Unlock()
+	if tour.brokerAnswers == nil {
+		tour.brokerAnswers = make(map[string]ciphertoken.Introspection)
+	}
+	tour.brokerAnswers[token] = answer
+}
+
+// expectedTie is the session_owners row ("<session> <person>") that presenting token may write
+// before its route answers (recordSessionToken): its session's tie to the person it names. It is
+// empty for a token the tour told the broker nothing of, one that names no person, and a results
+// token, none of which ties a session.
+func (tour *routeTour) expectedTie(token string) string {
+	tour.brokerAnswersMu.Lock()
+	answer, told := tour.brokerAnswers[token]
+	tour.brokerAnswersMu.Unlock()
+	if !told || answer.Person == "" || answer.ProjectScope == ciphertoken.ProjectScopeResults {
+		return ""
+	}
+	return answer.Session + " " + answer.Person
 }
 
 const (
