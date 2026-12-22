@@ -152,6 +152,10 @@ type Table struct {
 	// whose judge names no function.
 	Judges      []string
 	JudgeUnread bool
+	// Bound is each route goingToolRoutesV2 binds a tool to ("<METHOD> <pattern>", Binding's
+	// Route); BoundUnread marks a table the reader cannot read whole (ReadBindings).
+	Bound       []string
+	BoundUnread bool
 }
 
 func (*Table) AFact() {}
@@ -550,6 +554,85 @@ func (r *reader) table() {
 	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
 	}
+	r.result.Table.BoundUnread = true
+	if literal, ok := ast.Unparen(astread.Value(files, "goingToolRoutesV2")).(*ast.CompositeLit); ok {
+		bindings, unread := ReadBindings(r.pass, literal)
+		for _, each := range bindings {
+			r.result.Table.Bound = append(r.result.Table.Bound, each.Route)
+		}
+		r.result.Table.BoundUnread = len(unread) > 0
+	}
+}
+
+// Binding is one /api/v2 row of goingToolRoutesV2, the going catalogue's table: the tool, the
+// route it writes ("<METHOD> <pattern>"), and where.
+type Binding struct {
+	Tool, Route string
+	At          token.Pos
+}
+
+// BindingFault is a part of goingToolRoutesV2 its reader cannot read, and where.
+type BindingFault struct {
+	At   token.Pos
+	What string
+}
+
+// ReadBindings reads literal, the value of goingToolRoutesV2, into its rows, with each part it
+// cannot read; a tool whose rows are nil binds no route.
+func ReadBindings(pass *analysis.Pass, literal *ast.CompositeLit) ([]Binding, []BindingFault) {
+	var bindings []Binding
+	var faults []BindingFault
+	unread := func(at token.Pos, what string) {
+		faults = append(faults, BindingFault{At: at, What: what})
+	}
+	for _, element := range literal.Elts {
+		pair, ok := element.(*ast.KeyValueExpr)
+		if !ok {
+			unread(element.Pos(), "an entry")
+			continue
+		}
+		tool, ok := astread.StringValue(pass, pair.Key)
+		if !ok {
+			unread(pair.Key.Pos(), "a tool")
+			continue
+		}
+		if ident, isNil := ast.Unparen(pair.Value).(*ast.Ident); isNil && ident.Name == "nil" {
+			continue
+		}
+		rows, ok := ast.Unparen(pair.Value).(*ast.CompositeLit)
+		if !ok {
+			unread(pair.Value.Pos(), "the rows of "+tool)
+			continue
+		}
+		for _, each := range rows.Elts {
+			fields, ok := ast.Unparen(each).(*ast.CompositeLit)
+			if !ok {
+				unread(each.Pos(), "a row of "+tool)
+				continue
+			}
+			var method, pattern string
+			var methodRead, patternRead bool
+			for _, field := range fields.Elts {
+				keyed, ok := field.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				switch key, _ := keyed.Key.(*ast.Ident); {
+				case key == nil:
+				case key.Name == "Method":
+					method, methodRead = astread.StringValue(pass, keyed.Value)
+				case key.Name == "Pattern":
+					pattern, patternRead = astread.StringValue(pass, keyed.Value)
+				}
+			}
+			if !methodRead || !patternRead {
+				unread(each.Pos(), "the method or the pattern of a row of "+tool)
+				continue
+			}
+			bindings = append(bindings, Binding{Tool: tool, Route: method + " " + pattern, At: each.Pos()})
+		}
+	}
+	return bindings, faults
 }
 
 // judge reads call, a call of declareCapabilityJudge, into Table.Judges: the function its second

@@ -129,3 +129,22 @@ func rings(ctx context.Context) error {
 	var wrapped indexer.Titler = wrappedTitler{t}
 	return wrapped.Title(ctx, "")
 }
+
+// notes builds both kinds of indexer.Notes: only NewNotes' literal runs what this call hands it.
+func notes() error {
+	if err := indexer.NewNotes(func() error { return ErrServed }).Run(); err != nil {
+		return err
+	}
+	return indexer.KeyNotes(nil, "key").Run()
+}
+
+// chime is an indexer.Chime whose Chime runs something a rule reads; only the handler of a GET
+// route no walk of the census runs calls Chime's method, so its conversion counts for none.
+type chime struct{}
+
+func (chime) Chime() error {
+	resetServed()
+	return ErrServed
+}
+
+func chimes() error { return indexer.ChimeAll(chime{}) }

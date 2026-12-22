@@ -501,18 +501,22 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 // type that implements context.Context with an Err of its own while no type of package api's
 // program does (a type that only embeds a context is none), a conversion to an interface whose
 // calls package api's pass follows, a write of a variable that program writes func values into
-// and reads (OnTitle, which indexer.KindStep calls), and a call of a function of that program that
-// writes its parameter there. A call or a read counts only where a walk of the census reaches it,
-// from a route's handler, routeLayers, judgeStep or a judge: served's conversion to indexer.Pager
-// and write of indexer.OnPage, which no function of package api reaches, and its conversion to
-// indexer.Bell, which only ringUnwalked reaches, a function of package api no walk reaches, are
-// not reported, and its conversion to indexer.Gong, which judgeTitler alone reaches, is. A type
-// none of whose methods of the interface runs something a rule reads (quietTitler), a write of a
-// function that runs nothing (indexer.OnQuiet), and a setter's call that passes only such a
-// function (rings' Queue.Add) are not reported either, while a type whose method of the interface
-// an interface it embeds answers (wrappedTitler) is. The server has test files of its own
-// package, as the real one does, so the checks run once, in its test variant, which go vet vets
-// in its place.
+// and reads (OnTitle, which indexer.KindStep calls), a call of a function of that program that
+// writes its parameter there, and one of a function that writes there a literal running a func
+// value it captures from what the call passes (notes' indexer.NewNotes). A call or a read counts
+// only where a walk of the census reaches it, from the handler of a route but a GET no row of
+// goingToolRoutesV2 binds, routeLayers, judgeStep or a judge: served's conversion to
+// indexer.Pager and write of indexer.OnPage, which no function of package api reaches, its
+// conversion to indexer.Bell, which only ringUnwalked reaches, a function of package api no walk
+// reaches, and its conversion to indexer.Chime, which only the handler of the unbound GET
+// /api/v2/forwards/chime reaches, are not reported, and its conversion to indexer.Gong, which
+// judgeTitler alone reaches, is. A type none of whose methods of the interface runs
+// something a rule reads (quietTitler), a write of a function that runs nothing
+// (indexer.OnQuiet), a setter's call that passes only such a function (rings' Queue.Add), and a
+// call of a function whose literal runs nothing the call hands it (notes' indexer.KeyNotes) are
+// not reported either, while a type whose method of the interface an interface it embeds answers
+// (wrappedTitler) is. The server has test files of its own package, as the real one does, so the
+// checks run once, in its test variant, which go vet vets in its place.
 func TestTheServedProgramIsCheckedWhole(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(forwarded), linttest.Unmatched, serverTree),
@@ -527,6 +531,7 @@ var servedReports = []string{
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.titler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.wrappedTitler to internal/dispatch/indexer.Titler",
 	servedVariant + "cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
+	servedVariant + "internal/dispatch/served/served.go:135: capabilitycensus: rule: served.notes: it calls indexer.NewNotes, which writes internal/dispatch/indexer.Notes.note",
 	servedVariant + "internal/dispatch/served/served.go:18: capabilitycensus: rule: served.installTransport: it changes net/http.DefaultTransport",
 	servedVariant + "internal/dispatch/served/served.go:27: capabilitycensus: rule: served.resetServed: it assigns internal/dispatch/served.ErrServed",
 	servedVariant + "internal/dispatch/served/served.go:50: capabilitycensus: rule: served.install: it calls indexer.Queue.Add, which writes internal/dispatch/indexer.Queue.steps",

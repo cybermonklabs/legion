@@ -124,6 +124,10 @@ type walk struct {
 	cut     bool
 	// rowWatches is, by function, each parameter whose readings a rowHold waits on (rowreads.go).
 	rowWatches map[*node][]rowWatch
+	// storedFor is, by function, each call through a variable or a field that can hold it which
+	// the walk met before it walked the function (walk.callees): the walk enters it there once it
+	// walks it.
+	storedFor map[*node][]edge
 }
 
 type edge struct {
@@ -143,7 +147,7 @@ type atCall struct {
 
 func (r *run) walkFrom(route string, origins ...*node) *walk {
 	w := &walk{run: r, route: route, visited: map[*node]bool{}, dropped: map[*node]bool{}, typeGate: newTypeGate[edge](r),
-		values: map[*node][]fieldValue{}, origins: origins}
+		values: map[*node][]fieldValue{}, origins: origins, storedFor: map[*node][]edge{}}
 	for _, origin := range origins {
 		w.walk(origin)
 	}
@@ -330,9 +334,14 @@ func (w *walk) walk(n *node) {
 // enter runs n, stopped or not, and walks what it calls (walk.callees), the literals it holds and
 // the value of each write of an error field it reads (node.values). A call of a method of an
 // interface declared outside the module enters a callee only once the walk admits a type it
-// implements the method for (admits), and holds it until then.
+// implements the method for (admits), and holds it until then; a call through a variable or a
+// field enters n there now if it met n before (storedFor).
 func (w *walk) enter(n *node) {
 	w.visited[n] = true
+	for _, held := range w.storedFor[n] {
+		w.enterEdge(held.caller, held.call, n)
+	}
+	delete(w.storedFor, n)
 	w.convert(w.run.c.convertedBy(n))
 	for _, c := range n.calls {
 		if c.atCall {

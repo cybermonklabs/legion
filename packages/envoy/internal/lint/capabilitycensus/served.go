@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -353,8 +354,10 @@ func funcDeclName(decl *ast.FuncDecl) string {
 // a literal written there (servedPass). A call or a read counts where a function of package api's
 // program that a walk of the census reaches makes it (walkRoots, apiReach). A conversion of a type
 // that runs nothing a rule reads through the interface (keptMethods), a write of functions the
-// summary keeps none of, and a setter's call that passes such functions alone (keptValues,
-// keptArgument) do not count: the walk would enter nothing there.
+// summary keeps none of, a setter's call that passes such functions alone (keptValues,
+// keptArgument), and a call of a function whose literal runs no func value it captures from the
+// call (runsCaptured) do not count: the walk would enter nothing there that its own program does
+// not hold.
 func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[string]bool, table *routes.Table) {
 	others := func(yield func(*program.Package) bool) {
 		for _, pkg := range prog.Packages {
@@ -369,8 +372,14 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 			apiPackages = append(apiPackages, pkg)
 		}
 	}
+	held := map[*program.Func][]*program.Func{}
+	for _, fn := range prog.Functions {
+		if fn.Within != nil {
+			held[fn.Within] = append(held[fn.Within], fn)
+		}
+	}
 	var walked []*program.Func
-	for fn := range apiReach(prog, walkRoots(prog, table)) {
+	for fn := range apiReach(prog, walkRoots(prog, table), held) {
 		if api[fn.Package.Path] {
 			walked = append(walked, fn)
 		}
@@ -427,7 +436,7 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 				}
 			}
 			for _, value := range store.Values {
-				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil {
+				if fn := prog.Function(pkg, value.Func); fn != nil && fn.Function.Name == "" && fn.Declaring != nil && runsCaptured(fn, held) {
 					writers[fn.Declaring] = append(writers[fn.Declaring], setter{key: key, param: -1})
 				}
 			}
@@ -462,12 +471,17 @@ func servedFollows(pass *analysis.Pass, prog *program.Program, served, api map[s
 }
 
 // walkRoots is where the census's walks start in the server's program: the handler of each route
-// of api's table, routeLayers and judgeStep, whose calls through a layer's fields run the table's
+// of api's table but a GET no row of goingToolRoutesV2 binds, which no walk of the census runs
+// (checker.rows), routeLayers and judgeStep, whose calls through a layer's fields run the table's
 // rows, and each judge declareCapabilityJudge names; every function of package api where the
-// program holds no table, or the table names a handler or a judge the reader cannot read.
+// program holds no table, or the table holds a route, a judge or goingToolRoutesV2 the reader
+// cannot read whole.
 func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 	var roots []*program.Func
-	if table == nil || table.JudgeUnread || slices.ContainsFunc(table.Declarations, func(d routes.Declaration) bool { return d.Handler == "" }) {
+	unread := func(d routes.Declaration) bool {
+		return d.Unknown(routes.FieldMethod) || d.Unknown(routes.FieldPattern) || d.Unknown(routes.FieldHandler)
+	}
+	if table == nil || table.JudgeUnread || table.BoundUnread || slices.ContainsFunc(table.Declarations, unread) {
 		for _, fn := range prog.Functions {
 			if fn.Package.Path == apiPath {
 				roots = append(roots, fn)
@@ -480,8 +494,10 @@ func walkRoots(prog *program.Program, table *routes.Table) []*program.Func {
 			roots = append(roots, fn)
 		}
 	}
-	for index := range table.Declarations {
-		add(prog.Handler(&table.Declarations[index]))
+	for _, route := range table.Routes() {
+		if route.Method != http.MethodGet || slices.Contains(table.Bound, route.Name()) {
+			add(prog.Handler(route.Declaration))
+		}
 	}
 	add(prog.Func(apiPath, strings.TrimPrefix(routeLayersName, "api.")))
 	add(prog.Func(apiPath, strings.TrimPrefix(judgeStepName, "api.")))
@@ -571,17 +587,47 @@ func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, 
 	})
 }
 
-// apiReach is each function of the server's program the walks reach from roots: what each call of
-// a reached function can run (CallSite.Targets and Handed, which in the server's program hold
-// every type and every store it links), and each literal a reached function holds, which only a
-// run of that function makes.
-func apiReach(prog *program.Program, roots []*program.Func) map[*program.Func]bool {
-	held := map[*program.Func][]*program.Func{}
-	for _, fn := range prog.Functions {
-		if fn.Within != nil {
-			held[fn.Within] = append(held[fn.Within], fn)
+// runsCaptured reports whether literal, a function literal written into a variable or a field, or
+// a literal it holds (held), calls or passes on a func value it captures (program.ReadCapture)
+// that can be more than a function the program names, nil or inert: a value its declaring
+// function was handed, the result of a call, or one the census cannot read. Only such a value
+// can come from what a call of the declaring function passes, so only then does a caller outside
+// package api's program change what the literal runs.
+func runsCaptured(literal *program.Func, held map[*program.Func][]*program.Func) bool {
+	var fromCaller func(reads []program.Read, captured bool) bool
+	fromCaller = func(reads []program.Read, captured bool) bool {
+		for _, read := range reads {
+			within := captured
+			switch read.Kind {
+			case program.ReadUnread:
+				return true
+			case program.ReadCapture:
+				within = true
+			case program.ReadFunc, program.ReadNil, program.ReadInert, program.ReadOutside, program.ReadStored, program.ReadEither:
+			default:
+				if captured {
+					return true
+				}
+			}
+			if fromCaller(read.Of, within) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range literal.Function.Calls {
+		if fromCaller(c.Through, false) || slices.ContainsFunc(c.Funcs, func(argument program.ArgFrom) bool { return fromCaller(argument.From, false) }) {
+			return true
 		}
 	}
+	return slices.ContainsFunc(held[literal], func(fn *program.Func) bool { return runsCaptured(fn, held) })
+}
+
+// apiReach is each function of the server's program the walks reach from roots: what each call of
+// a reached function can run (CallSite.Targets and Handed, which in the server's program hold
+// every type and every store it links), and each literal a reached function holds (held), which
+// only a run of that function makes.
+func apiReach(prog *program.Program, roots []*program.Func, held map[*program.Func][]*program.Func) map[*program.Func]bool {
 	reached := map[*program.Func]bool{}
 	var queue []*program.Func
 	add := func(fn *program.Func) {

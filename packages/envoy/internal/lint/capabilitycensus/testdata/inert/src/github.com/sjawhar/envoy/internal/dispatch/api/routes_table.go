@@ -35,10 +35,15 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/inert/forms", Handler: s.handleInertForms, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/late", Handler: s.handleInertLate, Versions: onlyV2}
+})
+
 type goingToolRoute struct {
 	Method, Pattern string
 }
 
 var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_inert_forms": {{Method: http.MethodPost, Pattern: "/api/v2/inert/forms"}},
+	"dispatch_inert_late":  {{Method: http.MethodPost, Pattern: "/api/v2/inert/late"}},
 }

@@ -392,3 +392,17 @@ func RunIndexed() {
 }
 
 func Step() {}
+
+// Queue runs, in Run, each step Add stored on it, as a transaction's write queue does.
+type Queue struct{ steps []func() error }
+
+func (q *Queue) Add(step func() error) { q.steps = append(q.steps, step) }
+
+func (q *Queue) Run() error {
+	for _, step := range q.steps {
+		if err := step(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
