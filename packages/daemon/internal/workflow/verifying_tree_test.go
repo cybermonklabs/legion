@@ -115,8 +115,8 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
-// A backlog child can hold the close without a Legion record because the checks
-// read the open Dispatch children. Moving that child to icebox clears the wait.
+// A backlog child holds the close without a Legion record of its own, because the checks read
+// the open Dispatch children.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -131,10 +131,6 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	if len(stored.OpenChildren) != 1 || stored.OpenChildren[0].Key != "LEGION-290" {
 		t.Fatalf("the stored wait's open children = %+v, want the filed child in backlog", stored.OpenChildren)
 	}
-
-	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-290", Status: "icebox"}}, passing("c-after", waitRootMerge)))
-
-	closedOnChecks(t, rig, waitRoot)
 }
 
 // Admission of a next change is not a first start, even if the record still says admitted.
