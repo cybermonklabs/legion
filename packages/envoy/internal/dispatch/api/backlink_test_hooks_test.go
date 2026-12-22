@@ -156,7 +156,7 @@ const backlinkHookLeaseNamespace int32 = 0x4C4F4F50
 
 // backlinkHookPool is the pool a check hands the process's count definition to make its sweep stop:
 // every statement goes to the pool beneath it, and a BeginTx fails while fail is set, so the sweep
-// stops at the first issue it compares.
+// stops at the first transaction it opens, its rank's.
 type backlinkHookPool struct {
 	refs.BacklinkPool
 	fail atomic.Bool
@@ -173,7 +173,7 @@ func (p *backlinkHookPool) BeginTx(ctx context.Context, options pgx.TxOptions) (
 // this build's count definition (Deps.BacklinkCounts) and the lease pool of its daily sweep
 // (Deps.BacklinkSweepLeases), with a worker of the definition the check passes itself, as no test
 // server runs the mark loop. Project ACME holds cited, which a comment on host cites, host, and
-// bystander, which nothing cites; the worker has counted every issue.
+// bystander, which nothing cites; the worker has counted every issue, and no fill has run.
 type backlinkHookRig struct {
 	handler    http.Handler
 	raw        *store.Store
@@ -239,6 +239,32 @@ func (r *backlinkHookRig) settle(t *testing.T) {
 	}, r.definition)
 }
 
+// endFill runs the process's fill loop (refs.RunBacklinkFill) until the definition's fill has
+// ended, as a process's fill does after its start: the worker has counted every issue, so its
+// first round finds none to count and ends the fill.
+func (r *backlinkHookRig) endFill(t *testing.T) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		refs.RunBacklinkFill(ctx, r.identity, 1)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.Receive(t, "the fill loop to return once its context ends", done)
+	})
+	testwait.Eventually(t, "the definition's fill to end", func() bool {
+		var ended bool
+		if err := r.raw.Pool.QueryRow(context.Background(), `select fill_ended_at is not null from issue_backlink_count_definitions where id = $1`, r.definition).Scan(&ended); err != nil {
+			t.Fatalf("read the fill's end: %v", err)
+		}
+		return ended
+	})
+	stop()
+	testwait.Receive(t, "the fill loop to return once its context ends", done)
+}
+
 // lines is every line of the definition's logger whose msg is msg, each as its attributes.
 func (r *backlinkHookRig) lines(t *testing.T, msg string) []map[string]any {
 	t.Helper()
@@ -294,17 +320,27 @@ func (r *backlinkHookRig) sweepPeriods(t *testing.T) []string {
 
 // TestTheSweepHookRunsOneWholeSweep holds POST /api/v1/_test/backlink-sweep to one whole sweep after
 // the sweep at the process's start has served the day, as RunBacklinkSweep runs it at a process's
-// start. With the sweep's lease held elsewhere, the hook finds it held, tries again, and sweeps once
+// start. Before the definition's fill has ended the hook sweeps nothing: it answers 500
+// TEST_HOOK_FAILED and records no start. Once the fill has ended and the start's sweep has served
+// the day, with the sweep's lease held elsewhere, the hook finds it held, tries again, and sweeps once
 // it is free, answering 204: the definition's last sweep is then the hook's, started after the
 // first one ended and ended, the first pair still the first sweep's; its `sweep ended` line
 // compared every issue and marked none, the counts being settled; and the lease's record of the
 // periods it served is the one the start's sweep wrote, since the hook's sweep has no period. A
 // hook that the daily period skipped would find the day served and sweep nothing. A sweep that
-// stops, its first issue's transaction refused, answers 500 TEST_HOOK_FAILED and records no end.
+// stops, its first transaction refused, answers 500 TEST_HOOK_FAILED and records no end.
 func TestTheSweepHookRunsOneWholeSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	rig := newBacklinkHookRig(t)
+	held := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/_test/backlink-sweep", nil, "alice")
+	if held.Code != http.StatusInternalServerError || responseCode(t, held) != "TEST_HOOK_FAILED" {
+		t.Errorf("the hook before the definition's fill ended answered %d %s, want 500 TEST_HOOK_FAILED", held.Code, held.Body.String())
+	}
+	if record := rig.sweepRecord(t); record != (backlinkHookSweepRecord{}) {
+		t.Errorf("the hook before the definition's fill ended left the sweep record %+v, want no start", record)
+	}
+	rig.endFill(t)
 	var issues int
 	if err := rig.raw.Pool.QueryRow(ctx, `select count(*) from issues`).Scan(&issues); err != nil {
 		t.Fatal(err)

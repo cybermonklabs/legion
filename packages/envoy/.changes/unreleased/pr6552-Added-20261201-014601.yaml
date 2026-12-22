@@ -2,12 +2,14 @@ kind: Added
 body: |-
   Dispatch keeps each issue's count of what references it in the background, so the two issue
   pages read it rather than count it. Each statement that writes a relation the count reads leaves
-  a mark in its own transaction (statement triggers of migrations `20261219120001` to `20261219120014`),
+  a mark in its own transaction (statement triggers of migrations `20261221090001` to `20261221090014`),
   and a worker in each process counts each marked issue again with the same statement, in one
   snapshot, stores the count and acknowledges the marks it read in one transaction, then, when
   the count changed, tells the open pages through the live socket's new `backlink_count` view; a
   count equal to the one stored acknowledges its marks and stores and tells nothing. No save waits
-  for a count. A frame that waits for a page's read in flight sends no read while the page is
+  for a count. A process's worker counts a marked issue once its oldest mark is 250 ms old, so a
+  writer's page reads the issue before the count runs beside that read, and a burst of writes to
+  one issue is counted once. A frame that waits for a page's read in flight sends no read while the page is
   hidden, and the page reads at most once when it is shown again.
   A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
   only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
@@ -22,8 +24,14 @@ body: |-
   access-log line names `count_source`. A fill
   counts every issue after a deploy, the issues with the most links first; a daily sweep (tried
   again after a minute, then after twice as long up to an hour, until a sweep of the day ends),
-  the restore script, `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
-  bypasses the marks; each process logs and records once a minute the age of its oldest unacknowledged
+  every restore and bulk load the repository runs (the copy run's `corpus-copy.sh`, the restore task
+  of `envoy-infra:aws:Dispatch`, `dev-postgres.sh`'s move and the load test's seed restores),
+  `envoy-dispatch mark-backlink-counts` and a rewriting migration repair what
+  bypasses the marks. The sweep starts only once a definition's fill has ended, so its ranks never
+  run beside the fill's counts. The fill counts its largest issues, those of 20,000 links or more
+  up to 228,000 links in all, one at a time across every process with no other count of the fill
+  beside them. The fill and the sweep plan no parallel worker, and a write that changes
+  nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 130 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit

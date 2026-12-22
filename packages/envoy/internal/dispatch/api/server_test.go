@@ -262,9 +262,17 @@ type testServerOptions struct {
 	// routes' own) is the deployment with no model configured, where a run is recorded and its
 	// stream carries the no-model-configured error.
 	answerer Answerer
+	// answerModel is the model the answerer asks, which the capability route names.
+	answerModel string
+	// goingFrozenSearch is the card's frozen seeding search (Deps.GoingFrozenSearch); nil, as a
+	// deployment has it, seeds every card from the local search.
+	goingFrozenSearch *GoingFrozenSearch
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
+	// largeFileStorage is DISPATCH_LARGE_FILE_STORAGE, the place the deployment keeps files larger
+	// than an upload may be; empty is the deployment that names none.
+	largeFileStorage string
 	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
 	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
 	// test's own context (t.Context()), which ends before the cleanups that wait those
@@ -293,7 +301,7 @@ type testServerOptions struct {
 	defineBound time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
-	// (xid_window_test.go) pass a storetest.XidTracer.
+	// (xid_window_test.go) pass an xidwindowtest.XidTracer.
 	tracer pgx.QueryTracer
 	// liveSocketAge is the server's Deps.LiveSocketAge: nil draws each socket's age as
 	// production does.
@@ -681,7 +689,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AgentPublisher:           agentPublisher,
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
+		AnswerModel:              options.answerModel,
+		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
 		TestModels:               options.testModels,
@@ -930,9 +941,13 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 }
 
 // databaseFingerprint hashes every row of every table, so a test can tell a request wrote nothing
-// anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
-// waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
-// fingerprints reads as the write of the request between them.
+// anywhere: no row inserted, updated or deleted. A table's digest is its row count and the sum of a
+// 64-bit hash of each row's text. Like an md5 of its rows' texts taken in sorted order, the sum is
+// a hash of the multiset of rows the table holds: it depends on which rows it holds and how many
+// of each, not on the order a scan returns them, so a write of one row changes it; and it needs no
+// sort of the table's rows. A test whose earlier requests left writes running waits them out before
+// its first fingerprint (awaitBackgroundWrites): one that commits between two fingerprints reads as
+// the write of the request between them.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
@@ -949,7 +964,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	digests := make([]string, len(tables))
 	for index, table := range tables {
-		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t)`,
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s t)`,
 			pgx.Identifier{table}.Sanitize())
 	}
 	var values []string
@@ -2928,10 +2943,10 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 
 // quietProjects reads every project key of database: the keys a statistics refresh runs under
 // (ensureSearchTermStats), which the quiet wait joins, read as the statistics pass reads them
-// (searchTermStatsProjects).
+// (SearchTermStatsProjects).
 func quietProjects(t testing.TB, database *store.Store) []string {
 	t.Helper()
-	projects, err := searchTermStatsProjects(context.Background(), database.Pool)
+	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("read the projects whose statistics may be refreshing: %v", err)
 	}

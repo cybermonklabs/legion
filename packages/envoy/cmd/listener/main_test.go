@@ -37,6 +37,26 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// A listener built without the refill rig's -X flags (this test's binary, and every release build)
+// gives its session registry zero read waits, which keeps the production 10 s scan idle timeout and
+// 5 s wait before a timed-out read is read again
+// (session's TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem). Only
+// listener_test_quick_reread, the build e2e-refill.sh's interrupt(stop) phase starts, sets them.
+// The two flag values parse to the waits that build is meant to have.
+func TestAReleaseBuildKeepsTheSessionRegistrysProductionReadWaits(t *testing.T) {
+	t.Parallel()
+	if sessionScanIdleBuild != "" || sessionRereadDelayBuild != "" || listenerSessionScanIdle != 0 || listenerSessionRereadDelay != 0 {
+		t.Fatalf("build variables %q and %q, waits %v and %v; want both unset and zero",
+			sessionScanIdleBuild, sessionRereadDelayBuild, listenerSessionScanIdle, listenerSessionRereadDelay)
+	}
+	if got := listenerBuildDuration("sessionScanIdleBuild", "2s", 0); got != 2*time.Second {
+		t.Fatalf("sessionScanIdleBuild=2s is %v, want 2s", got)
+	}
+	if got := listenerBuildDuration("sessionRereadDelayBuild", "500ms", 0); got != 500*time.Millisecond {
+		t.Fatalf("sessionRereadDelayBuild=500ms is %v, want 500ms", got)
+	}
+}
+
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
@@ -1433,7 +1453,7 @@ func TestAdminInterestsHandler_ListAll(t *testing.T) {
 		"ses_list_b": {"notifications.test.>"},
 		"ses_list_a": {"notifications.github.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1459,7 +1479,7 @@ func TestAdminInterestsHandler_GetBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_get_test": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodGet, "/v1/interests/ses_get_test", nil)
 	rec := httptest.NewRecorder()
@@ -1495,7 +1515,7 @@ func TestAdminInterestsHandler_GetAnswers404OnlyForAnUnknownSession(t *testing.T
 	if err != nil {
 		t.Fatalf("failed to create session registry: %v", err)
 	}
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 	get := func(sessionID string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/interests/"+sessionID, nil))
@@ -1525,7 +1545,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 	registry, sessions := setupSessionsTest(t, map[string][]string{
 		"ses_delete_target": {"notifications.test.>"},
 	}, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_delete_target", nil)
 	rec := httptest.NewRecorder()
@@ -1548,7 +1568,7 @@ func TestAdminInterestsHandler_DeleteBySession(t *testing.T) {
 func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodDelete, "/v1/interests/ses_nonexistent", nil)
 	rec := httptest.NewRecorder()
@@ -1562,7 +1582,7 @@ func TestAdminInterestsHandler_DeleteIdempotent(t *testing.T) {
 func TestAdminInterestsHandler_MethodNotAllowed(t *testing.T) {
 	t.Parallel()
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"))
+	handler := adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/interests/", nil)
 	rec := httptest.NewRecorder()
@@ -1679,7 +1699,7 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
 	wantLastSeen(t, "GET /v1/interests/", list[live], beat)
 	wantLastSeen(t, "GET /v1/interests/"+live, single[live], beat)
 	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[unknown], "GET /v1/interests/" + unknown: single[unknown]} {
@@ -1716,7 +1736,7 @@ func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testin
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test")))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
 }
@@ -1919,10 +1939,12 @@ func TestSessionsHandler_IncludesTitle(t *testing.T) {
 	}
 	waitForRegistry(t, registry)
 	waitForSessions(t, sessions)
-	// The two waits above end once each copy has completed its first read of its bucket, not once
-	// it holds the row written above while that read ran: such a write can still be removed by the
-	// read's end until the watcher delivers its record (kvwatch.Copy.BeginRead names those gaps).
-	// The list is read once both copies hold their row.
+	// The two waits above end once each copy's first read of its bucket has ended (kvwatch's
+	// readEnded), which here is its completion. A read completes only once its watcher has
+	// delivered the newest record the bucket held when the read's scan ended
+	// (kvwatch.Watcher.completeRead), so a row written before that end is in the copy by then, and
+	// one written after it reaches the copy with the watcher's next delivery. The list is read once
+	// both copies hold their row.
 	testwait.Until(t, "the session copy to hold ses_titled and the interest copy its row", func() (string, bool) {
 		entry, sessionErr := sessions.Get("ses_titled")
 		interest, cached := registry.Cached("ses_titled")
@@ -3050,7 +3072,7 @@ func TestStartListenerSubscriptionMigratesLegacyDurableConsumer(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	legacyConn := testnats.Connect(t, uri)
-	legacyJS, err := legacyConn.JetStream()
+	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open legacy JetStream: %v", err)
 	}
@@ -3192,7 +3214,7 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	controllerTopic := contracts.RoleTopicPrefix + controller
 	// The claims above name no process, so the release that frees one is the forced one DELETE
 	// /v1/interests/<session_id> makes (store.RoleReleaseAuthority.Force).
-	if _, err := harness.registry.Remove(context.Background(), "ses_role", []string{controllerTopic}, store.RoleReleaseAuthority{Force: true}); err != nil {
+	if _, err := harness.registry.Remove(context.Background(), "ses_role", []string{controllerTopic}, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
 		t.Fatalf("release controller role: %v", err)
 	}
 
@@ -4077,13 +4099,22 @@ func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []s
 // stores give the interest registry a clock of its own (store.WithClock) keeps that clock for it.
 func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
+	return newListenerDeliveryHarnessOver(t, client, client.Conn, now, stores, sessionOptions...)
+}
+
+// newListenerDeliveryHarnessOver is newListenerDeliveryHarnessAt whose interest and role claim
+// registry is opened on interests, a connection of its own, while its session registry and every
+// other part stay on client: a row that freezes the proxy interests goes through makes the
+// registry's reads fail and leaves the session registry's writes up.
+func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
 	sessionClock := clocktest.New(time.Now())
 	if now == nil {
 		now = sessionClock.Now
 	}
-	// The stores below create the buckets they find missing, on a fixture's connection.
+	// The stores below create the buckets they find missing, on a fixture's connections.
 	bustest.Fixture(client.Conn)
-	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
+	registry, err := store.Open(t.Context(), bustest.Fixture(interests), append([]store.OpenOption{store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)), store.WithClock(now)}, stores...)...)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -4260,7 +4291,7 @@ func (h listenerDeliveryHarness) registerConsumerTarget(t *testing.T, sessionID,
 // inlineForward is a role forward seam (listenerDeliveryHandlerConfig.forwardRole) whose publish
 // always succeeds and whose wait is forward: a test that stands in for the stream's answer.
 func inlineForward(forward func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) error) roleForwardStart {
-	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
+	return func(_ context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, _ bus.Keep) (func() (bus.StoredAck, error), error) {
 		return func() (bus.StoredAck, error) { return bus.StoredAck{}, forward(subject, item, msgID, timeout) }, nil
 	}
 }
@@ -5229,7 +5260,8 @@ func TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError(t *testing.T) {
 // and drain the connection once its wait for the monitor runs out. So the monitor returns without
 // probing again, logging the result, counting it or terminating, as it does for a rebuild the
 // shutdown cut with an error. The threshold is one, so a counted failure would terminate; each
-// row allows only the lines the monitor wrote before the cancel, and names the probes it runs.
+// row allows only the start line and the lines the monitor wrote before the cancel, and names the
+// probes it runs.
 func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 	t.Parallel()
 	stuck := errors.New("interest watcher stopped")
@@ -5250,6 +5282,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 			},
 			rebuild: func(func()) func() error { return nil },
 			probes:  1,
+			allowed: []string{"self-health monitor started"},
 		},
 		{
 			name:  "a rebuild the shutdown cut short with no error",
@@ -5258,7 +5291,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { cancel(); return nil }
 			},
 			probes:  1,
-			allowed: []string{"self-health probe failed"},
+			allowed: []string{"self-health monitor started", "self-health probe failed"},
 		},
 		{
 			name: "the probe after a rebuild",
@@ -5272,7 +5305,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { return nil }
 			},
 			probes:  2,
-			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
 		},
 		{
 			// A cut durable check reads as success (durableProbe), so a probe the shutdown cut can
@@ -5289,7 +5322,7 @@ func TestRunSelfHealthMonitor_ShutdownCutProbeLogsNothing(t *testing.T) {
 				return func() error { return nil }
 			},
 			probes:  2,
-			allowed: []string{"self-health probe failed", "self-health rebuild started"},
+			allowed: []string{"self-health monitor started", "self-health probe failed", "self-health rebuild started"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -5414,7 +5447,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator(t *testing.T
 		t.Fatalf("open interest registry: %v", err)
 	}
 	waitForRegistry(t, registry)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -5862,7 +5895,7 @@ func TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt(t *testing.T
 		// bind right after an unsubscribe can find the old subscription still bound. PushBound true
 		// before the unsubscribe and then false after it proves the loop read both. The reads go on
 		// observer, so no request joins the ones settle counts on client.
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream on the observer: %v", err)
 		}

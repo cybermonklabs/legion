@@ -32,6 +32,7 @@ import {
   recordCheckResult,
   userHeaders,
 } from "./api";
+import { printFocusLog } from "./focus-log";
 import { withIssuePage } from "./issue-page-option";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -251,6 +252,7 @@ export async function expectViewTookFocus(page: Page): Promise<void> {
  * or a press that opens a view, for the view's take (`expectViewTookFocus`).
  */
 export async function focusThePage(page: Page): Promise<void> {
+  // The page places a focus it has decided on within two frames, so this one read is settled.
   const holder = await page.evaluate(async () => {
     const twoFrames = () => {
       const frames = Promise.withResolvers<void>();
@@ -270,6 +272,7 @@ export async function focusThePage(page: Page): Promise<void> {
       .slice(0, 60);
     return `${active.tagName.toLowerCase()}${role === null ? "" : ` role="${role}"`} "${words}"`;
   });
+  if (holder !== null) await printFocusLog(page, holder);
   expect(holder, `the focus left for the page itself, and ${holder} took it back`).toBeNull();
 }
 

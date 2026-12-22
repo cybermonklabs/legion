@@ -78,8 +78,8 @@ func TestTheBootHandsTheRuntimeTheAppOfEachRoleOfTheDeploymentAndOfAPlan(t *test
 // issue. The project works acme/widgets and globex/gadgets, the implement App is installed on acme
 // and globex and the review App on acme alone, so the owners show which App the role acts as:
 // under tmux, whose pane holds its own App's bundle, coder, of the type implementation, is named
-// acme and globex, where the review App's coder would be named acme alone; an issue pod under
-// Kubernetes projects only the directories both Apps' bundles hold, so there coder is named acme.
+// acme and globex, where the review App's coder would be named acme alone; under Kubernetes the
+// owners are read for both Apps of the role's pod (sandbox.PodAppRoles), so there coder is named acme.
 // The role is its issue's alone, so the same name on another issue, whose plan defines no such
 // role, resolves to no App and its addressing names no owner.
 func TestTheAddressingOfARoleOfAPlanNamesTheOwnersItsAppReaches(t *testing.T) {

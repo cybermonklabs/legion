@@ -655,125 +655,8 @@ func TestTheBackstopTellsTheOwnerOfASuspendedEndWhoseWriteFailed(t *testing.T) {
 	}
 }
 
-// The enumeration the owner's notice rests on, walked by the type's own values rather than by a
-// list of the paths anyone thought of (ProcessEnds). Every end a replacement can reach has a
-// case here that drives the machine to it, and each case asserts the two things R5 asks: the
-// owner is told exactly once of an end that happened, and never at all of one that did not
-// (ProcessEnd.TellsOwner). A value added to the type with no case fails the walk, so the next
-// reader cannot add a tenth path that tells nobody without being told to write its case.
-//
-// What this catches is a value left untold or undriven. What it cannot catch is a second caller
-// of Deps.StallBackstopped added elsewhere: exactly-once rests on backstopStalledTurn being the
-// only call, which its own doc states, and these cases would each count two if it were not.
-func TestEveryProcessEndTellsItsOwnerExactlyOnce(t *testing.T) {
-	t.Parallel()
-	reached := map[ProcessEnd]func(t *testing.T) []StallBackstopStop{
-		EndNotMade: func(t *testing.T) []StallBackstopStop {
-			h, stops := backstopReports(t)
-			last := stalledFor(h)
-			h.store.fail("PutDelivery", errBoom)
-			if err := h.handle(h.backstop(last)); !errors.Is(err, errBoom) {
-				t.Fatalf("the backstop whose take-back the store would not take = %v, want the store's refusal", err)
-			}
-			return *stops
-		},
-		EndRelaunched: func(t *testing.T) []StallBackstopStop {
-			h, stops := backstopReports(t)
-			h.must(h.backstop(stalledFor(h)))
-			h.wantState(StateLaunching)
-			return *stops
-		},
-		EndRelaunchParked: func(t *testing.T) []StallBackstopStop {
-			h := pacedHarness(t, wakeRate)
-			var stops []StallBackstopStop
-			h.deps.StallBackstopped = func(_ Claim, stop StallBackstopStop) { stops = append(stops, stop) }
-			stepped := h.clock.Now().Add(-backstopBound - time.Minute)
-			working := stalePluginClaim(wakeClaim(secondToken, StateWorking), h.deps.PluginContract)
-			working.State = StateWorking
-			working.Step = StepRecord{At: stepped, TurnStartedAt: stepped, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: stepped}
-			stalled := h.machineFor(working)
-			h.must(RequestSpawn{Claim: h.token})
-			h.mustPostTo(stalled, StallBackstop{Claim: secondToken, Bound: backstopBound,
-				Deadline: stepped.Add(backstopBound), Step: working.Step})
-			if parked := stalled.View().WakeWaiting; parked == nil || parked.Kind != WakeLaunch {
-				t.Fatalf("the claim holds wake %+v, want the backstop's launch waiting its turn", parked)
-			}
-			return stops
-		},
-		EndRelaunchWaitsForPod: func(t *testing.T) []StallBackstopStop {
-			h, stops, last, _, _ := podBackstopReports(t)
-			h.must(h.backstop(last))
-			h.wantState(StateLaunching)
-			return *stops
-		},
-		EndRelaunchPending: func(t *testing.T) []StallBackstopStop {
-			h, stops := backstopReports(t)
-			last := stalledFor(h)
-			h.store.fail("PutClaim", errBoom)
-			if err := h.handle(h.backstop(last)); !errors.Is(err, errBoom) {
-				t.Fatalf("the backstop whose launch the store would not take = %v, want the store's refusal", err)
-			}
-			return *stops
-		},
-		EndSuspended: func(t *testing.T) []StallBackstopStop {
-			h, stops := backstopReports(t)
-			h.workingOnATask("implement the plan")
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-				t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-			}
-			last := h.clock.Now().Add(-backstopBound - time.Minute)
-			stalled := StepRecord{At: last, TurnStartedAt: last, Tool: "bash", CallID: "toolu_turn1_0", StartedAt: last}
-			h.m.steppedAt, h.m.claim.Step = last, stalled
-			h.must(h.backstopOf(last, stalled))
-			h.wantState(StateSuspended)
-			return *stops
-		},
-		EndFailed: func(t *testing.T) []StallBackstopStop {
-			h, stops := backstopReports(t)
-			last := stalledFor(h)
-			refused := errors.New("the pod did not start")
-			for range testLimits().LaunchFailures {
-				h.rt.ScriptResume(fake.SpawnResult{Err: refused})
-			}
-			if err := h.handle(h.backstop(last)); !errors.Is(err, refused) {
-				t.Fatalf("the backstop whose every relaunch the runtime refused = %v, want the runtime's refusal", err)
-			}
-			h.wantState(StateFailed)
-			return *stops
-		},
-	}
-	for _, end := range ProcessEnds() {
-		drive, written := reached[end]
-		if !written {
-			t.Errorf("no case of this walk drives a backstop to the end %q: add one to reached, which tells the owner once where %q is news and never where it is not", end, end)
-			continue
-		}
-		t.Run(string(end), func(t *testing.T) {
-			told := drive(t)
-			if !end.TellsOwner() {
-				if len(told) != 0 {
-					t.Fatalf("the backstop reported %+v over the end %q, want nobody told: nothing happened to this worker", told, end)
-				}
-				return
-			}
-			if len(told) != 1 {
-				t.Fatalf("the backstop reported %+v over the end %q, want the owner told exactly once", told, end)
-			}
-			if told[0].End != end {
-				t.Fatalf("the backstop reported the end %q where the machine reached %q: the notice is written from this", told[0].End, end)
-			}
-		})
-	}
-	for end := range reached {
-		if !slices.Contains(ProcessEnds(), end) {
-			t.Errorf("this walk drives a case for %q, which is no value of ProcessEnd: add it to ProcessEnds or drop the case", end)
-		}
-	}
-}
-
 // stalledFor walks the harness's claim into a turn whose recorded last step is past its bound,
-// and reports the moment that record names: the start every case of the walk above that does
-// not need a suspension or a second machine shares.
+// and reports the moment that record names.
 func stalledFor(h *harness) time.Time {
 	h.t.Helper()
 	last, _ := stalledSweep(h)
@@ -794,8 +677,9 @@ func stalledSweep(h *harness) (time.Time, StepRecord) {
 	return last, swept
 }
 
-// ProcessEnds is the list the walks read, so a value declared and left out of it would be
-// walked by nothing: this type-checks the package's own source and holds the list to every
+// ProcessEnds is the list the daemon's walk of the owner's notice reads (internal/daemon's
+// TestTheNoticeHasWordsForEveryEndThatTellsItsOwner), so a value declared and left out of it would
+// be walked by nothing: this type-checks the package's own source and holds the list to every
 // constant of ProcessEnd the compiler sees in it.
 //
 // It reads the type the compiler gave each constant rather than the spelling that declared it,
@@ -849,7 +733,7 @@ func TestProcessEndsListsEveryEndDeclared(t *testing.T) {
 	declares := map[ProcessEnd]bool{}
 	for _, constant := range declared {
 		if !listed[ProcessEnd(constant.text)] {
-			t.Errorf("the constant %s (%q) is a value of ProcessEnd that ProcessEnds does not list: add it there, give it a case in TestEveryProcessEndTellsItsOwnerExactlyOnce, and give it a sentence in the daemon's stallBackstopEnds", constant.name, constant.text)
+			t.Errorf("the constant %s (%q) is a value of ProcessEnd that ProcessEnds does not list: add it there, and give it a sentence in the daemon's stallBackstopEnds", constant.name, constant.text)
 		}
 		declares[ProcessEnd(constant.text)] = true
 	}

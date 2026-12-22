@@ -19,7 +19,7 @@ const (
 )
 
 var _ = declareSettingGroup(settingGroup{
-	Order: 96,
+	Order: 97,
 	Settings: []setting{
 		{Name: "DISPATCH_BACKLINK_COUNT_PASSES", Default: fmt.Sprintf("`%d`", backlinkCountPassesShipped), Required: "no",
 			Description: fmt.Sprintf("How many count passes the backlink count's fill (`refs.RunBacklinkFill`) runs at once for one count definition, across every process of it: each count transaction of a pass holds one of that many slots, transaction advisory locks of the definition, so the processes of one build run that many between them, each on a connection of the shared pool for the whole of one issue's count. A whole number from 1 to %d; any other value refuses the start. A process runs no more passes than a quarter of its shared pool's connections, and at least 1, and logs the number it runs (`dispatch: backlink count fill passes`).", backlinkCountPassesMost)},

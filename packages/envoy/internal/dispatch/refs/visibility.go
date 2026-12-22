@@ -2,10 +2,13 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -387,6 +390,79 @@ func ResolvableKinds() []string { return slices.Clone(nodeKinds) }
 // its placeholder in each predicate it renders, whatever kinds those are.
 func VisibilityArg(who model.Actor) any {
 	return graphstore.ActingCredential(who)
+}
+
+// canonicalLoginFile is the file of the credential rule (backlinkCredentialFiles) that declares
+// the canonical login the author rule names a person by (model.CanonicalLogin): its path in
+// packages/envoy, and its text as the build embeds it.
+func canonicalLoginFile() (path, text string) {
+	return "internal/dispatch/model/canonical_login.go", model.CanonicalLoginSource()
+}
+
+// backlinkCredentialActors is one actor of each branch of graphstore's author rule, in the order
+// provedAuthor takes them: a person, whose login the rule canonicalizes; a session or a personal
+// token that carries its owner; a session the broker proved and nobody owns; a session a body
+// named beside the workload a service-account token proved; a session a body named and nothing
+// proved; and no credential at all.
+var backlinkCredentialActors = map[string]model.Actor{
+	"canonical-person":       {Kind: "user", ID: " Ada@Example.com "},
+	"owned-session":          {Kind: "session", ID: "session-owned", Owner: new(" Ada@Example.COM")},
+	"proved-unowned-session": {Kind: "session", ID: "session-proved", Proven: true},
+	"workload":               {Kind: "session", ID: "session-named", Service: new("system:serviceaccount:acme:worker")},
+	"proves-nobody":          {Kind: "session", ID: "session-named"},
+	"no-credential":          {},
+}
+
+// backlinkCredentials is the credential VisibilityArg binds for each of backlinkCredentialActors,
+// as its JSON text, and null for one that binds none.
+func backlinkCredentials() map[string]any {
+	credentials := make(map[string]any, len(backlinkCredentialActors))
+	for name, actor := range backlinkCredentialActors {
+		switch credential := VisibilityArg(actor).(type) {
+		case nil:
+			credentials[name] = nil
+		case []byte:
+			credentials[name] = string(credential)
+		default:
+			credentials[name] = fmt.Sprint(credential)
+		}
+	}
+	return credentials
+}
+
+// QueueStoredBacklinkCountRow queues row in b for issue key, bound with the arguments of the stored
+// read of key's count under definition, a definition of this build, for who: $1 the key and $3
+// who's credential as every visibility predicate binds it (VisibilityArg). scan reads the row and
+// its last column into count, and into is the stored count that column answers: none where it is
+// null, or where scan reads no row.
+func QueueStoredBacklinkCountRow(b *pgx.Batch, row StoredBacklinkCountRow, key, definition string, who model.Actor, into *StoredBacklinkCount, scan func(row pgx.Row, count **int) error) {
+	_, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
+	b.Queue(row.statement, args...).QueryRow(func(answered pgx.Row) error {
+		var count *int
+		if err := scan(answered, &count); err != nil {
+			return err
+		}
+		if count != nil {
+			*into = StoredBacklinkCount{Count: *count, Stored: true}
+		}
+		return nil
+	})
+}
+
+// ReadStoredBacklinkCount sends the stored read of issue key's count under definition, a
+// definition of this build, for who, alone.
+func ReadStoredBacklinkCount(ctx context.Context, q store.Queryer, key, definition string, who model.Actor) (StoredBacklinkCount, error) {
+	statement, args := storedBacklinkCountStatement(key, definition, thisBacklinkBuild(), VisibilityArg(who))
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return StoredBacklinkCount{}, fmt.Errorf("read the stored backlink count of %s: %w", key, err)
+	}
+	defer rows.Close()
+	var stored StoredBacklinkCount
+	if err := ScanStoredBacklinkCount(rows, &stored); err != nil {
+		return StoredBacklinkCount{}, err
+	}
+	return stored, nil
 }
 
 // VisibleKind is the predicate of one node kind: the SQL that is true of a node of that kind

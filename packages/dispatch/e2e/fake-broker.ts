@@ -12,7 +12,26 @@ import type {
   RecordResponse,
   StateResponse,
 } from "../web/src/api/types";
-import { fakeBrokerAnswer } from "./fake-broker-token";
+import {
+  type ExchangeState,
+  emptyExchangeState,
+  podTrade,
+  readExchangeConfig,
+  registerPodSession,
+  releasePodSessions,
+} from "./fake-broker-exchange";
+import {
+  carriedEnrollments,
+  createEnrollment,
+  deleteEnrollment,
+  emptyLauncherState,
+  type LauncherState,
+  readLauncherConfig,
+  readSelf,
+  renewEnrollment,
+  tokenLogin,
+} from "./fake-broker-launcher";
+import { fakeBrokerAnswer, fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
 // The secrets broker's reads Dispatch relays on every Inbox and Settings load: `GET /v1/pending`
@@ -39,7 +58,18 @@ import { harnessPorts } from "./harness-ports";
 // the RFC 7662 introspection Dispatch asks about every token presented under the DPoP scheme:
 // a token minted by e2e/fake-broker-token.ts is live with the answer it carries, and every other
 // token is not. It verifies no caller: the token the server presents,
-// e2e/fake-broker-account-token's, is never read. Every other broker route answers 404.
+// e2e/fake-broker-account-token's, is never read. It answers `POST /v1/oauth/token`, the
+// RFC 8693 trade a Legion daemon on `dispatch_token_broker` makes for its own Dispatch token
+// (tradeAnswer), and, where FAKE_BROKER_EXCHANGE_AUDIENCE configures a pod exchange, a pod's trade
+// of its Kubernetes ServiceAccount token and the daemon's `POST /v1/oauth/exchange/pod-sessions`
+// and `.../release` (e2e/fake-broker-exchange.ts, which says what each reads and refuses). It
+// answers a Legion daemon's token login at `POST /v1/launcher-credentials/token`, its enrolments
+// of its pods' keys at `/v1/enrollments` (`POST`, `DELETE /{id}`, `POST /carried`) and a pod's
+// `POST /v1/enrollments/{id}/renew` and `GET /v1/enrollments/self` (e2e/fake-broker-launcher.ts,
+// configured by FAKE_BROKER_SERVICE_LOGINS, FAKE_BROKER_SERVICES and FAKE_BROKER_SERVICE_ENROLLERS).
+// Every other broker route answers 404. With FAKE_BROKER_TLS_CERT and FAKE_BROKER_TLS_KEY naming
+// a PEM certificate and its key it serves https, on FAKE_BROKER_HOSTNAME where that is set
+// (127.0.0.1 otherwise), as scripts/e2e/lib/kind-broker.sh runs it in a kind cluster.
 // A box-approve request seeded through /__fixture/machine-logins names its sign-in by id.
 // /__fixture/decisions exposes the received decision scopes and browser header beside each id.
 
@@ -105,6 +135,10 @@ interface FakeBrokerState {
   machineLogins: FakeMachineLogin[];
   pending: FakePendingRequest[];
   signIns: FakeSignIn[];
+  /** The pod-session registrations and the registrar each session name is bound to. */
+  exchange: ExchangeState;
+  /** The launcher credentials and enrolments (e2e/fake-broker-launcher.ts). */
+  launcher: LauncherState;
 }
 
 function emptyState(): FakeBrokerState {
@@ -117,6 +151,8 @@ function emptyState(): FakeBrokerState {
     machineLogins: [],
     pending: [],
     signIns: [],
+    exchange: emptyExchangeState(),
+    launcher: emptyLauncherState(),
   };
 }
 
@@ -285,11 +321,100 @@ async function dismiss(recordID: string, request: Request): Promise<Response> {
   return Response.json(dismissal);
 }
 
+/** The person every token the trade mints names: the operator an exchange entry acts for, which
+ *  the daemon requires its own token to name (checkDaemonCaller, packages/daemon). */
+const fakeBrokerOperator = "fake-broker-operator@example.com";
+
+/** What starts the session a Legion daemon writes its project's issues under (oauthwire's
+ *  LegionDaemonSessionPrefix). */
+const legionDaemonSessionPrefix = "legion-daemon:";
+
+/** The key a DPoP proof's header carries, or undefined for a header that is no such proof: the
+ *  fake checks no signature, as it verifies no caller, and takes the key whole. */
+function proofKey(proof: string | null): JsonWebKey | undefined {
+  const header = proof?.split(".")[0];
+  if (header === undefined || header === "") return undefined;
+  try {
+    const decoded: unknown = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
+    if (typeof decoded !== "object" || decoded === null || !("jwk" in decoded)) return undefined;
+    const jwk = decoded.jwk;
+    return typeof jwk === "object" && jwk !== null ? (jwk as JsonWebKey) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The pod exchange FAKE_BROKER_EXCHANGE_AUDIENCE and its fellows configure, read once at start;
+ *  undefined serves no pod (e2e/fake-broker-exchange.ts). */
+const exchangeConfig = readExchangeConfig(process.env);
+/** The token login and enrolments' configuration (e2e/fake-broker-launcher.ts). */
+const launcherConfig = readLauncherConfig(process.env);
+
+/** The broker's answer to an RFC 8693 trade, as packages/envoy's cipherclient reads it
+ *  (`access_token`, `token_type` DPoP and a positive `expires_in`): a token e2e/fake-broker-token.ts
+ *  makes, issued to the exchange, bound to the proof's key (`jkt`) and naming the form's `session`
+ *  and fakeBrokerOperator. A pod's trade of its Kubernetes ServiceAccount token, where a pod
+ *  exchange is configured, is answered by the registrations and the exchange's entries instead
+ *  (podTrade). For the session `legion-daemon:<P>` it is the daemon's own token, which
+ *  the kubernetes provider's daemon entry mints and acceptance/writer-refusals-broker.ts mints
+ *  too: the one project P named, and the scope `legion-status`. Any other session's token names
+ *  no project and holds no scope. The fake checks no subject token, as it verifies no caller; a
+ *  trade with no proof key or no session is refused 400, as the broker refuses it. */
+async function tradeAnswer(request: Request): Promise<Response> {
+  const form = new URLSearchParams(await request.text());
+  const key = proofKey(request.headers.get("DPoP"));
+  if (key === undefined) {
+    return Response.json(
+      {
+        error: "invalid_dpop_proof",
+        error_description: "the trade carries no DPoP proof whose header holds a key",
+      },
+      { status: 400 }
+    );
+  }
+  const pod = await podTrade(exchangeConfig, state.exchange, form, key);
+  if (pod !== undefined) return pod;
+  const session = form.get("session") ?? "";
+  if (session === "") {
+    return Response.json(
+      { error: "invalid_request", error_description: "the trade names no session" },
+      { status: 400 }
+    );
+  }
+  const expiresIn = 3600;
+  const project = session.startsWith(legionDaemonSessionPrefix)
+    ? session.slice(legionDaemonSessionPrefix.length)
+    : "";
+  const token = fakeBrokerToken({
+    active: true,
+    client_id: "dispatch-token-exchange",
+    exp: Math.floor(Date.now() / 1000) + expiresIn,
+    jkt: await jwkThumbprint(key),
+    person: fakeBrokerOperator,
+    project_scope: "named",
+    session,
+    ...(project === "" ? {} : { projects: [project], scope: "legion-status" }),
+  });
+  return Response.json({
+    access_token: token,
+    token_type: "DPoP",
+    expires_in: expiresIn,
+    issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+  });
+}
+
 // FAKE_BROKER_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads.
+// address bound, which e2e/harness-start.ts reads.
+const tlsCert = process.env.FAKE_BROKER_TLS_CERT ?? "";
+const tlsKey = process.env.FAKE_BROKER_TLS_KEY ?? "";
+if ((tlsCert === "") !== (tlsKey === "")) {
+  throw new Error("FAKE_BROKER_TLS_CERT and FAKE_BROKER_TLS_KEY are set together or not at all");
+}
+const hostname = process.env.FAKE_BROKER_HOSTNAME || "127.0.0.1";
 const server = Bun.serve({
-  hostname: "127.0.0.1",
+  hostname,
   port: harnessPorts().fakeBroker.port,
+  ...(tlsCert === "" ? {} : { tls: { cert: Bun.file(tlsCert), key: Bun.file(tlsKey) } }),
   async fetch(request) {
     const url = new URL(request.url);
     // The broker's own row shape names no approver: it lists one approver's requests. It lists
@@ -367,6 +492,51 @@ const server = Bun.serve({
     if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
       const form = new URLSearchParams(await request.text());
       return Response.json(fakeBrokerAnswer(form.get("token") ?? ""));
+    }
+    if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
+      return tradeAnswer(request);
+    }
+    if (
+      exchangeConfig !== undefined &&
+      request.method === "POST" &&
+      url.pathname === "/v1/oauth/exchange/pod-sessions"
+    ) {
+      return registerPodSession(exchangeConfig, state.exchange, request);
+    }
+    if (
+      exchangeConfig !== undefined &&
+      request.method === "POST" &&
+      url.pathname === "/v1/oauth/exchange/pod-sessions/release"
+    ) {
+      return releasePodSessions(exchangeConfig, state.exchange, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/launcher-credentials/token") {
+      return tokenLogin(launcherConfig, state.launcher, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/enrollments") {
+      return createEnrollment(launcherConfig, state.launcher, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/enrollments/carried") {
+      return carriedEnrollments(state.launcher, request);
+    }
+    if (request.method === "GET" && url.pathname === "/v1/enrollments/self") {
+      return readSelf(state.launcher, request);
+    }
+    const enrollment = /^\/v1\/enrollments\/([^/]+)(\/renew)?$/.exec(url.pathname);
+    if (
+      enrollment?.[1] !== undefined &&
+      request.method === "DELETE" &&
+      enrollment[2] === undefined
+    ) {
+      return deleteEnrollment(state.launcher, request, decodeURIComponent(enrollment[1]));
+    }
+    if (enrollment?.[1] !== undefined && request.method === "POST" && enrollment[2] !== undefined) {
+      return renewEnrollment(
+        launcherConfig,
+        state.launcher,
+        request,
+        decodeURIComponent(enrollment[1])
+      );
     }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.
@@ -476,4 +646,6 @@ const server = Bun.serve({
   },
 });
 
-console.log(`fake broker listener on 127.0.0.1:${server.port}`);
+console.log(
+  `fake broker listener on ${hostname}:${server.port}${tlsCert === "" ? "" : " (https)"}`
+);

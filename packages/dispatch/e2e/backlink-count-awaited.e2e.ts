@@ -49,6 +49,7 @@ import {
   type WindowApiRequest,
   windowRequestLine,
 } from "./event-feed-flush";
+import { installFocusLog } from "./focus-log";
 import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -84,6 +85,7 @@ test.describe("awaited saves", () => {
         // What the page has in flight, from before it loads anything, so an act's `after` can wait
         // for the page to go quiet (`removeUpload`).
         const traffic = { quietFor: watchInFlight(page) };
+        await installFocusLog(page);
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);

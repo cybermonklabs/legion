@@ -22,6 +22,7 @@ go_library(
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
@@ -79,6 +80,7 @@ go_test(
         "rum_test.go",
         "served_origins_base_test.go",
         "served_origins_test.go",
+        "session_expiry_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
     ],
@@ -112,6 +114,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",

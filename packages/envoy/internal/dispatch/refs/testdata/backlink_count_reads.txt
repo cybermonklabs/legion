@@ -2,7 +2,7 @@
 # reads it from the pg_depend rows of a temporary view of the statement and, recursively, of each
 # SQL function's body it calls: captured at 63ade0de7ec2, the base the count kept in the background
 # stands on. A line that begins with # is no part of the inventory. Each relation here carries the
-# four triggers that mark it (migrations 20261219120001 to 20261219120014, one relation each), and a
+# four triggers that mark it (migrations 20261221090001 to 20261221090014, one relation each), and a
 # change of this file is a change of what the marks must cover.
 relation artifacts: id, issue_key, ref_key
 relation ask_block_refs: ask_id, block_id, from_node, to_id, to_kind

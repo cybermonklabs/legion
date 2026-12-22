@@ -284,11 +284,392 @@ func fillUnstored(t *testing.T, q store.Queryer, definition string) []string {
 	if err != nil {
 		t.Fatalf("read the issues %s holds no stored count of: %v", definition, err)
 	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var key string
+		var alone bool
+		err := row.Scan(&key, &alone)
+		return key, err
+	})
 	if err != nil {
 		t.Fatalf("read the issues %s holds no stored count of: %v", definition, err)
 	}
 	return issues
+}
+
+// newLargeFillSeed is the fill's seed (newFillSeed) with an issue of ACME for each key of large,
+// each with that many rows of block_refs that point at it, from blocks of a document of its own.
+func newLargeFillSeed(t *testing.T, large map[string]int) *store.Store {
+	t.Helper()
+	database := newFillSeed(t)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		document, _ := createReferenceArtifact(t, tx, "", "ACME", "large")
+		for _, key := range slices.Sorted(maps.Keys(large)) {
+			createFillIssue(t, tx, key)
+			execFixture(t, tx, fmt.Sprintf("cite %s from %d blocks", key, large[key]), `
+				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				select $1::uuid, $2::text || '-' || n::text, 'large-' || $2::text || '-' || n::text, 'issue', $2::text, 'mentions', 1
+				from pg_catalog.generate_series(1, $3::int) n
+			`, document, key, large[key])
+		}
+	})
+	return database
+}
+
+// fillSlotsHeld is how many of definition's slots slots of its fill (backlinkFillSlotSQL) each
+// backend holds, by pid, read in pg_locks through q.
+func fillSlotsHeld(t *testing.T, q store.Queryer, definition string, slots int) map[int32]int {
+	t.Helper()
+	rows, err := q.Query(context.Background(), `
+		select l.pid, pg_catalog.count(*)::int from pg_catalog.pg_locks l
+		join pg_catalog.generate_series(0, $3::int - 1) s (slot)
+			on l.objid::pg_catalog.int8 = pg_catalog.hashtext($2::text || ':' || s.slot::text)::pg_catalog.int8 & 4294967295
+		where l.locktype = 'advisory' and l.objsubid = 2 and l.granted
+		and l.classid::pg_catalog.int8 = $1::pg_catalog.int8
+		and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+		group by l.pid
+	`, backlinkFillSlotNamespace, definition, slots)
+	if err != nil {
+		t.Fatalf("read the slots of the fill of %s: %v", definition, err)
+	}
+	held := map[int32]int{}
+	var pid int32
+	var count int
+	if _, err := pgx.ForEachRow(rows, []any{&pid, &count}, func() error {
+		held[pid] = count
+		return nil
+	}); err != nil {
+		t.Fatalf("read the slots of the fill of %s: %v", definition, err)
+	}
+	return held
+}
+
+// requireCountedAlone waits until a fill pass of definition waits at barrier on issue, which the
+// fill counts alone, and requires it to be the only pass there and to hold every one of the
+// definition's slots slots, so that no other count of the fill, in any process, can start until it
+// commits. stopped says why a process or a round that could take issue has ended.
+func requireCountedAlone(t *testing.T, database *store.Store, definition string, barrier *backlinkFillBarrier, issue string, slots int, stopped func() string) {
+	t.Helper()
+	waits := testwait.Until(t, "a fill pass to wait at the barrier on "+issue, func() ([]backlinkFillWait, bool) {
+		waits := barrier.waiting(t, database.Pool)
+		on := slices.ContainsFunc(waits, func(wait backlinkFillWait) bool { return wait.issue == issue })
+		if why := stopped(); !on && why != "" {
+			t.Fatalf("with the passes at the barrier %v, %s", waits, why)
+		}
+		return waits, on
+	})
+	if held := fillSlotsHeld(t, database.Pool, definition, slots); len(waits) != 1 || len(held) != 1 || held[waits[0].pid] != slots {
+		t.Fatalf("while the fill counts %s, which it counts alone, the passes at the barrier are %v and the fill's slots are held %v (pid: slots), want that pass alone, holding all %d slots",
+			issue, waits, held, slots)
+	}
+}
+
+// requireCountedTogether waits until the fill passes of definition at barrier are exactly the ones
+// that wait on issues, and requires each to hold one slot of the definition's slots slots.
+func requireCountedTogether(t *testing.T, database *store.Store, definition string, barrier *backlinkFillBarrier, issues []string, slots int, stopped func() string) {
+	t.Helper()
+	slices.Sort(issues)
+	waits := testwait.Until(t, fmt.Sprintf("fill passes to wait at the barrier on %v at once", issues), func() ([]backlinkFillWait, bool) {
+		waits := barrier.waiting(t, database.Pool)
+		together := slices.Equal(slices.Sorted(slices.Values(waitingIssues(waits))), issues)
+		if why := stopped(); !together && why != "" {
+			t.Fatalf("with the passes at the barrier %v, %s", waits, why)
+		}
+		return waits, together
+	})
+	held := fillSlotsHeld(t, database.Pool, definition, slots)
+	for _, wait := range waits {
+		if held[wait.pid] != 1 {
+			t.Fatalf("the fill counts %v at once, past the stretch it counts alone, and its slots are held %v (pid: slots), want one slot each", waits, held)
+		}
+	}
+}
+
+// TestALargeIssueIsCountedAlone holds the stretch of the fill's order that it counts alone, in one
+// process's round with N = 2, over the fill's seed with ACME-7 and ACME-8 of
+// backlinkFillAloneLinks + 2 and + 1 links and ACME-9 of one less than backlinkFillAloneLinks, each
+// pass waiting at the barrier after its slots and its claim. The pass that holds ACME-7, the first
+// of the order, holds both slots, so the other pass takes no issue, and no second count starts
+// beside it for several of its back-offs; once ACME-7 is let go, ACME-8 is counted alone the same
+// way. Once ACME-8 is let go the stretch has ended: ACME-9, with fewer links than
+// backlinkFillAloneLinks, and ACME-3, the next in the order, are counted at once, one slot each.
+// The round then counts every issue and ends the fill, and every stored count is Q.
+func TestALargeIssueIsCountedAlone(t *testing.T) {
+	t.Parallel()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{
+		"ACME-7": backlinkFillAloneLinks + 2, "ACME-8": backlinkFillAloneLinks + 1, "ACME-9": backlinkFillAloneLinks - 1,
+	})
+	worker := newBacklinkWorker(t, database, "definition")
+	issues := append(slices.Sorted(maps.Keys(fillLinks)), "ACME-7", "ACME-8", "ACME-9")
+	barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+	atBacklinkFillBarrier(worker, backlinkFillBarrierKey, 0)
+	run := startFillRound(t, worker, passes, func() { barrier.releaseAll(t) })
+	stopped := func() string {
+		if run.over() {
+			return fmt.Sprintf("the round ended (%v)", run.err)
+		}
+		return ""
+	}
+	for _, issue := range []string{"ACME-7", "ACME-8"} {
+		requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
+		testwait.Span(t, 4*backlinkFillBackOff,
+			"a pass that finds the fill reserved or a slot held takes nothing and writes nothing a check could wait for: the span lets the other pass look for its slot again several times")
+		requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
+		barrier.release(t, issue)
+	}
+	requireCountedTogether(t, database, worker.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
+	barrier.releaseAll(t)
+	if round := run.wait(t); !round.ended || round.counted != len(issues) {
+		t.Errorf("the round counted %d issues and ended %t, want every issue, %d, and its end", round.counted, round.ended, len(issues))
+	}
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}
+
+// TestALargeIssueIsCountedAloneAcrossProcesses holds the same over two processes of the
+// definition, each a child of this test binary (TestTheBacklinkFillChild) with N = 2, over the same
+// seed: while a pass of either process holds ACME-7, and then ACME-8, it is the only pass of
+// either at the barrier and holds both of the definition's slots, for several back-offs; past the
+// stretch, ACME-9 and ACME-3 are counted at once, one slot each, by whichever passes take them.
+// Once the barrier is let go both rounds end, a worker ends the fill, and every stored count is Q.
+func TestALargeIssueIsCountedAloneAcrossProcesses(t *testing.T) {
+	t.Parallel()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{
+		"ACME-7": backlinkFillAloneLinks + 2, "ACME-8": backlinkFillAloneLinks + 1, "ACME-9": backlinkFillAloneLinks - 1,
+	})
+	worker := newBacklinkWorker(t, database, "definition")
+	issues := append(slices.Sorted(maps.Keys(fillLinks)), "ACME-7", "ACME-8", "ACME-9")
+	barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+	t.Cleanup(func() { barrier.releaseAll(t) })
+	child := backlinkFillChild{Database: database.Pool.Config().ConnString(), Definition: "definition", Passes: passes, Barrier: backlinkFillBarrierKey}
+	var processes []*backlinkFillProcess
+	for _, name := range []string{"backlink-fill-a", "backlink-fill-b"} {
+		child.Process = name
+		processes = append(processes, startBacklinkFillProcess(t, child))
+	}
+	stopped := func() string {
+		for _, process := range processes {
+			if process.exited() {
+				return fmt.Sprintf("%s ended (%v):\n%s", process.name, process.err, process.output.String())
+			}
+		}
+		return ""
+	}
+	for _, process := range processes {
+		process.awaitRanked(t)
+	}
+	for _, issue := range []string{"ACME-7", "ACME-8"} {
+		requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
+		testwait.Span(t, 4*backlinkFillBackOff,
+			"a pass that finds the fill reserved or a slot held takes nothing and writes nothing a check could wait for: the span lets the other processes' passes look for their slots again several times")
+		requireCountedAlone(t, database, worker.Definition, barrier, issue, passes, stopped)
+		barrier.release(t, issue)
+	}
+	requireCountedTogether(t, database, worker.Definition, barrier, []string{"ACME-3", "ACME-9"}, passes, stopped)
+	barrier.releaseAll(t)
+	for _, process := range processes {
+		if roundErr := process.requireEnded(t); roundErr != "<nil>" {
+			t.Errorf("%s's round ended with %s", process.name, roundErr)
+		}
+	}
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}
+
+// TestAStretchIssueOfALaterRoundReservesTheFill holds the wait of a count the fill makes alone to
+// the counts running when it begins. Over the fill's seed with ACME-7 of backlinkFillAloneLinks + 1
+// links and ACME-8 to ACME-19 of none, a first process, a child of this test binary with N = 2,
+// ranks while the check holds ACME-7's claim as another worker's count would, skips ACME-7, and
+// then keeps both slots with counts of single slots at the barrier, taking a new slot as soon as
+// one is let go. A second process then ranks with ACME-7 unstored at the front of its order, as a
+// later round finds a stretch issue an earlier one left, and its pass reserves the fill. When the
+// check lets one of the first process's counts go, that process takes no new slot while the
+// reservation stands; once the other count that ran when the reservation was made is let go,
+// ACME-7 is counted alone, holding both slots. Then the barrier is let go, both rounds end, a
+// worker ends the fill, and every stored count is Q.
+func TestAStretchIssueOfALaterRoundReservesTheFill(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{"ACME-7": backlinkFillAloneLinks + 1})
+	issues := append(slices.Sorted(maps.Keys(fillLinks)), "ACME-7")
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		for n := 8; n <= 19; n++ {
+			key := fmt.Sprintf("ACME-%d", n)
+			createFillIssue(t, tx, key)
+			issues = append(issues, key)
+		}
+	})
+	worker := newBacklinkWorker(t, database, "definition")
+	barrier := holdBacklinkFillBarrier(t, database, backlinkFillBarrierKey, issues)
+	t.Cleanup(func() { barrier.releaseAll(t) })
+	if _, err := database.Pool.Exec(ctx, `insert into issue_backlink_count_claims (issue_key) values ('ACME-7') on conflict do nothing`); err != nil {
+		t.Fatalf("make ACME-7's claim row: %v", err)
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the hold of ACME-7's claim: %v", err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `select 1 from issue_backlink_count_claims where issue_key = 'ACME-7' for update`); err != nil {
+		t.Fatalf("hold ACME-7's claim: %v", err)
+	}
+
+	child := backlinkFillChild{Database: database.Pool.Config().ConnString(), Definition: "definition", Passes: passes, Barrier: backlinkFillBarrierKey}
+	child.Process = "backlink-fill-single"
+	processes := []*backlinkFillProcess{startBacklinkFillProcess(t, child)}
+	stopped := func() string {
+		for _, process := range processes {
+			if process.exited() {
+				return fmt.Sprintf("%s ended (%v):\n%s", process.name, process.err, process.output.String())
+			}
+		}
+		return ""
+	}
+	running := testwait.Until(t, "the first process's two passes to wait at the barrier", func() ([]backlinkFillWait, bool) {
+		waits := barrier.waiting(t, database.Pool)
+		if why := stopped(); len(waits) < passes && why != "" {
+			t.Fatalf("with the passes at the barrier %v, %s", waits, why)
+		}
+		return waits, len(waits) == passes
+	})
+	if slices.ContainsFunc(running, func(wait backlinkFillWait) bool { return wait.issue == "ACME-7" }) {
+		t.Fatalf("the first process's passes wait at the barrier on %v, want two issues of single slots: ACME-7's claim is held", running)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let ACME-7's claim go: %v", err)
+	}
+
+	child.Process = "backlink-fill-stretch"
+	stretch := startBacklinkFillProcess(t, child)
+	processes = append(processes, stretch)
+	stretch.awaitRanked(t)
+	testwait.Span(t, 4*backlinkFillBackOff,
+		"the second process's pass for ACME-7 then reserves the fill and waits for the counts that run, or, with no reservation, looks for every slot and backs off, and neither writes anything a check could wait for: the span lets it get there")
+	barrier.release(t, running[0].issue)
+	testwait.Span(t, 4*backlinkFillBackOff,
+		"a pass that finds the fill reserved takes no slot and writes nothing a check could wait for: the span lets the first process's freed pass look for a slot again several times")
+	if waits := barrier.waiting(t, database.Pool); !slices.Equal(waits, running[1:]) {
+		t.Fatalf("with the second process waiting to count ACME-7 alone and %s let go, the passes at the barrier are %v, want only the count still running, %v: a new count of a single slot started",
+			running[0].issue, waits, running[1:])
+	}
+	barrier.release(t, running[1].issue)
+	requireCountedAlone(t, database, worker.Definition, barrier, "ACME-7", passes, stopped)
+	barrier.releaseAll(t)
+	for _, process := range processes {
+		if roundErr := process.requireEnded(t); roundErr != "<nil>" {
+			t.Errorf("%s's round ended with %s", process.name, roundErr)
+		}
+	}
+	fillToTheEnd(t, worker)
+	settleBacklinks(t, database, worker)
+	requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+}
+
+// TestAStretchIssueFoundStoredHoldsBackNoCount holds a pass whose round ranked a stretch issue that
+// another process has counted since: over the fill's seed with ACME-7 of backlinkFillAloneLinks + 1
+// links, filled to the end, while the check holds a count of a single slot open (the fill's gate
+// shared and a slot, backlinkFillSlotSQL), a count transaction whose cursor holds ACME-7 to count
+// alone skips it as stored at once, without waiting for the gate: a wait there would hold back every
+// new count of a single slot, in every process, until the counts running then end.
+func TestAStretchIssueFoundStoredHoldsBackNoCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{"ACME-7": backlinkFillAloneLinks + 1})
+	worker := newBacklinkWorker(t, database, "definition")
+	fillToTheEnd(t, worker)
+	running, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the count that runs: %v", err)
+	}
+	t.Cleanup(func() { _ = running.Rollback(context.Background()) })
+	var slot int
+	if err := running.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, worker.Definition, passes).Scan(&slot); err != nil {
+		t.Fatalf("take a slot of the fill as a count of a single slot does: %v", err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 4*backlinkFillBackOff)
+	defer cancel()
+	cursor := &backlinkFillCursor{issues: []backlinkFillIssue{{key: "ACME-7", alone: true}}}
+	try, err := worker.fillCount(bounded, passes, cursor)
+	if err != nil || try != backlinkFillSkipped {
+		t.Fatalf("with a count of a single slot running, a pass whose round ranked ACME-7, stored since, answered %v (%v), want it skipped within %s without waiting for the counts that run",
+			try, err, 4*backlinkFillBackOff)
+	}
+	if !cursor.done() {
+		t.Errorf("the pass that skipped ACME-7 left it in its round's cursor")
+	}
+}
+
+// TestAPassWaitingToCountAloneLeavesItsIssueNext holds the issue a pass waits to count alone at the
+// front of its round's cursor until the pass holds every slot. Over the fill's seed with ACME-7 of
+// backlinkFillAloneLinks + 1 links, unstored, while the check holds a count of a single slot open (the
+// fill's gate shared and a slot, backlinkFillSlotSQL), a count transaction whose cursor holds ACME-7
+// to count alone and then ACME-3 reserves the fill and waits for the gate; while it waits, ACME-7 is
+// still the cursor's next issue. Had the pass taken it before its wait began, another pass of the
+// round would find ACME-3 next and could take a slot for it in between, and the count of ACME-7
+// would wait for that count as well. Once the check ends its count, the pass counts ACME-7 and
+// leaves ACME-3 next.
+func TestAPassWaitingToCountAloneLeavesItsIssueNext(t *testing.T) {
+	t.Parallel()
+	const passes = 2
+	database := newLargeFillSeed(t, map[string]int{"ACME-7": backlinkFillAloneLinks + 1})
+	worker := newBacklinkWorker(t, database, "definition")
+	running, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the count that runs: %v", err)
+	}
+	t.Cleanup(func() { _ = running.Rollback(context.Background()) })
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	var slot int
+	if err := running.QueryRow(ctx, backlinkFillSlotSQL, backlinkFillSlotNamespace, worker.Definition, passes).Scan(&slot); err != nil {
+		t.Fatalf("take a slot of the fill as a count of a single slot does: %v", err)
+	}
+	type fillTry struct {
+		try backlinkFillTry
+		err error
+	}
+	cursor := &backlinkFillCursor{issues: []backlinkFillIssue{{key: "ACME-7", alone: true}, {key: "ACME-3"}}}
+	done := make(chan fillTry, 1)
+	go func() {
+		try, err := worker.fillCount(ctx, passes, cursor)
+		done <- fillTry{try, err}
+	}()
+	testwait.Until(t, "the pass that counts ACME-7 alone to wait for the fill's gate", func() (int, bool) {
+		select {
+		case got := <-done:
+			t.Fatalf("with a count of a single slot running, the pass for ACME-7 answered %v (%v) without waiting for the fill's gate", got.try, got.err)
+		default:
+		}
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `
+			select pg_catalog.count(*)::int from pg_catalog.pg_locks l
+			where l.locktype = 'advisory' and l.objsubid = 2 and not l.granted
+			and l.classid::pg_catalog.int8 = $1::pg_catalog.int8
+			and l.objid::pg_catalog.int8 = pg_catalog.hashtext($2::text || ':gate')::pg_catalog.int8 & 4294967295
+			and l.database = (select d.oid from pg_catalog.pg_database d where d.datname = pg_catalog.current_database())
+		`, backlinkFillSlotNamespace, worker.Definition).Scan(&waiting); err != nil {
+			t.Fatalf("read the waits for the fill's gate: %v", err)
+		}
+		return waiting, waiting == 1
+	})
+	cursor.mu.Lock()
+	next := cursor.issues[cursor.next].key
+	cursor.mu.Unlock()
+	if next != "ACME-7" {
+		t.Errorf("while a pass waits for the fill's gate to count ACME-7 alone, the round's next issue is %s: the pass took ACME-7 before it held every slot, so another pass could take a slot for %s in between", next, next)
+	}
+	if err := running.Rollback(ctx); err != nil {
+		t.Fatalf("end the count that runs: %v", err)
+	}
+	if got := testwait.Receive(t, "the count of ACME-7 once the running count ended", done); got.err != nil || got.try != backlinkFillCounted {
+		t.Fatalf("once the running count ended, the pass for ACME-7 answered %v (%v), want it counted", got.try, got.err)
+	}
+	if issue, ok := cursor.take(len(cursor.issues)); !ok || issue != "ACME-3" {
+		t.Errorf("after the count of ACME-7 the round's next issue is %q (%t), want ACME-3", issue, ok)
+	}
 }
 
 // requireFillOrderAtTheBarrier holds the fill of definition, whose passes wait at barrier, to its

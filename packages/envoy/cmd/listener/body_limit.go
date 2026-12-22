@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/internal/bodybudget"
 )
 
 // apiBodyLimit bounds the body of every /v1 route that reads one: 4 MiB, twice the largest request
@@ -22,8 +22,8 @@ import (
 const apiBodyLimit = 4 << 20
 
 // apiBodyTooLarge is the error a /v1 route answers, with 413, to a body past apiBodyLimit: the
-// webhook routes' text (webhook.BodyTooLarge), so every route names its limit in the same words.
-var apiBodyTooLarge = webhook.BodyTooLarge(apiBodyLimit)
+// webhook routes' text (bodybudget.BodyTooLarge), so every route names its limit in the same words.
+var apiBodyTooLarge = bodybudget.BodyTooLarge(apiBodyLimit)
 
 // readAPIBody decodes the JSON body of a /v1 request into into. A body past apiBodyLimit is
 // answered 413 naming the limit, whatever it holds. A request whose Content-Length is past the

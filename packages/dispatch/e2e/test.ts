@@ -13,16 +13,17 @@
  *  - one copy of one hook in each spec file: as many places to read it, and one chance to
  *  forget it in every spec written since. As an automatic fixture it runs by default for every
  *  row of every file that imports this `test`, so a new spec resets by importing from here, and
- *  a row goes without one only where its file overrides the fixture, as two files do (below).
+ *  a row goes without one only where its file overrides the fixture, as three files do (below).
  *  A file whose setup does more than the reset still writes a hook, for that extra work alone.
  *
- *  Two files opt out, each only in groups of its own: the three rows of
- *  e2e/conversation-large.e2e.ts read one issue whose seed takes about a minute, so that serial
- *  group overrides `freshDatabase` with a fixture that resets nothing (`test.use`), and its
- *  `beforeAll` calls `resetDatabase` once before it seeds; each of those rows still opens a
- *  browser context of its own. The rows of e2e/task-form.e2e.ts run in groups whose `beforeAll`
- *  resets once, and whose pages the group's first row that reads each opens and later rows
- *  reuse, since each row writes only issues of its own.
+ *  Three kinds of group opt out, each only for its own rows. The serial group of
+ *  e2e/conversation-large.e2e.ts reads one issue whose seed takes about a minute, and a block that
+ *  calls `seedOncePerBlock` (e2e/block-seed.ts; e2e/accessibility.e2e.ts's blocks) holds rows that
+ *  only read one seed: each overrides `freshDatabase` with a fixture that resets nothing
+ *  (`test.use`), and its `beforeAll` calls `resetDatabase` once before it seeds. Each of those
+ *  rows still opens a browser context of its own. The rows of e2e/task-form.e2e.ts run in groups
+ *  whose `beforeAll` resets once, and whose pages the group's first row that reads each opens and
+ *  later rows reuse, since each row writes only issues of its own.
  *
  *  **The sign-in is the default context's, not the row's.** Most rows of this suite open contexts
  *  of their own - `asUser(browser, "alice")`, `withAlice(browser, ...)` (e2e/users.ts) - and those
@@ -79,8 +80,9 @@ type DispatchOptions = {
 type DispatchFixtures = {
   /** The emptied database a row starts from by default. It is automatic, so no row asks for it,
    *  and it carries no value: what a row takes from it is that it ran. The serial group of
-   *  e2e/conversation-large.e2e.ts and the groups of e2e/task-form.e2e.ts override it with no
-   *  reset, since their `beforeAll` resets once for the group. */
+   *  e2e/conversation-large.e2e.ts, each block of `seedOncePerBlock` (e2e/block-seed.ts) and the
+   *  groups of e2e/task-form.e2e.ts override it with no reset, since their `beforeAll` resets once
+   *  for the group (and the first two then write the one seed their rows read). */
   freshDatabase: undefined;
 };
 

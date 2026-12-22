@@ -26,8 +26,8 @@ import (
 // package imports nothing of refs.
 
 // The kinds of a stored part's key beside the first part's empty one: an author's part is keyed
-// by BacklinkAuthorPart and the author's key (graphstore.AuthorSQL), a credential's by
-// BacklinkCredentialPart and the credential (graphstore.CredentialSQL), so no author's key and no
+// by BacklinkAuthorPart and the author's key (graphstore.AuthorKeySQL), a credential's by
+// BacklinkCredentialPart and the credential (graphstore.CredentialKeySQL), so no author's key and no
 // credential name one part.
 const (
 	BacklinkAuthorPart     = "author:"
@@ -132,12 +132,12 @@ func (p BacklinkReaderPart) Count(t testing.TB, q store.Queryer, key string) int
 
 // BacklinkReaderParts is the two parts the stored read of a reader bound as credential
 // (refs.VisibilityArg), a reader who proves an author, sums beside the first part, read through q:
-// its author part, keyed by the bound side of the author rule (graphstore.BoundAuthorSQL), and its
+// its author part, keyed by the bound side of the author rule (graphstore.BoundAuthorKeySQL), and its
 // credential part, keyed by the bound side of the credential comparison
-// (graphstore.BoundCredentialSQL). Each names its part whether or not one is stored.
+// (graphstore.BoundCredentialKeySQL). Each names its part whether or not one is stored.
 func BacklinkReaderParts(t testing.TB, q store.Queryer, credential any) (author, credentialPart BacklinkReaderPart) {
 	t.Helper()
-	authorKey, credentialAlone := graphstore.BoundAuthorSQL("$1"), graphstore.BoundCredentialSQL("$1")
+	authorKey, credentialAlone := graphstore.BoundAuthorKeySQL("$1"), graphstore.BoundCredentialKeySQL("$1")
 	if err := q.QueryRow(context.Background(), `
 		select '`+BacklinkAuthorPart+`' || (`+authorKey+`)::text, jsonb_build_object('author', `+authorKey+`),
 			'`+BacklinkCredentialPart+`' || (`+credentialAlone+`)::text, `+credentialAlone,
@@ -148,14 +148,14 @@ func BacklinkReaderParts(t testing.TB, q store.Queryer, credential any) (author,
 }
 
 // backlinkCandidateParts is every part a node reserved for its author can add to a count, read
-// through q: for each author such a node names (graphstore.AuthorSQL), that author's part, and for
-// each credential such a node records (graphstore.CredentialSQL), that credential's part. A node
+// through q: for each author such a node names (graphstore.AuthorKeySQL), that author's part, and for
+// each credential such a node records (graphstore.CredentialKeySQL), that credential's part. A node
 // whose kind's predicate compares the author adds nothing to a credential's count, and one whose
 // kind's predicate compares the credential nothing to an author's, so the part it cannot reach
 // counts 0 and is no part (wantBacklinkParts).
 func backlinkCandidateParts(t testing.TB, q store.Queryer) []BacklinkReaderPart {
 	t.Helper()
-	author, credential := graphstore.AuthorSQL("n.made_by"), graphstore.CredentialSQL("n.made_by")
+	author, credential := graphstore.AuthorKeySQL("n.made_by"), graphstore.CredentialKeySQL("n.made_by")
 	rows, err := q.Query(context.Background(), `
 		select distinct p.part, p.credential from graph_nodes n
 		cross join lateral (

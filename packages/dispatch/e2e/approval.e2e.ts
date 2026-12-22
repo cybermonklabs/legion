@@ -71,8 +71,7 @@ const session = {
   as: "agent" as const,
 };
 
-// @pr: Create through answer to close: an approval requested, answered in the Inbox, made stale by an edit, and changes requested from the header.
-test("a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the header @pr", async ({
+test("a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the header", async ({
   browser,
 }) => {
   await createProject({ key: "GATE", name: "Gate" });
@@ -167,8 +166,7 @@ test("a spec's approval is a human review pinned to its version: requested by th
   }
 });
 
-// @pr: A write the server refuses: a reason past the server's bound shows the server's own words in the Request changes dialog.
-test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog @pr", async ({
+test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog", async ({
   browser,
 }) => {
   await createProject({ key: "LONGREASON", name: "Long reason" });
@@ -241,6 +239,80 @@ test("Approve in today's issue header approves the primary document at a phone's
       .toBe("approved");
     await expect(state.getByRole("button", { name: "Approved v1" })).toBeVisible();
     await expect(state.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// Today's page draws an open approval request twice: in the margin's Needs you, whose card reads
+// the ask through the page's read of several records, and in the Conversation, whose card reads it
+// alone. The event batch after Request changes refreshes the ask's thread, and the reads the review
+// makes stale (the issue and its asks) are held here until that refresh has gone, so neither card
+// has drawn the answer before it and the refresh's route cannot follow whichever card drew last.
+// SLOW(>=2s): an approval request seeded, a load, a second with no request, then the save.
+test("today's page reads an answered approval request's thread alone after Request changes, whichever card drew last", async ({
+  browser,
+}) => {
+  await createProject({ key: "ASKREFRESH", name: "Ask refresh" });
+  const issue = await createIssue({
+    assignee: "alice",
+    project: "ASKREFRESH",
+    spec: "The plan.",
+    title: "Refresh of an answered approval request",
+  });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const thread = `/api/v1/asks/${requested.ask.id}`;
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(page.locator(`[data-turn="ask:${requested.ask.id}"]`)).toHaveCount(1);
+    await expect(
+      page.locator(`[data-margin-section="needs-you"][data-margin-item="${requested.ask.id}"]`)
+    ).toHaveCount(1);
+
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { exact: true, name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
+    await dialog.getByLabel("Reason").fill("The plan needs a rollback step.");
+    // A second with no request, as the awaited saves wait before their click
+    // (`awaitPreparationQuiet`), by when every card the load and the dialog drew has drawn.
+    let lastRequest = performance.now();
+    page.on("request", () => {
+      lastRequest = performance.now();
+    });
+    await expect
+      .poll(() => performance.now() - lastRequest, { intervals: [100] })
+      .toBeGreaterThan(1_000);
+
+    const refreshed = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === thread ||
+        (url.pathname === "/api/v1/reference-reads" &&
+          url.searchParams.getAll("read").includes(thread))
+      );
+    });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    const stale = new Set([`/api/v1/issues/${issue.key}`, `/api/v1/issues/${issue.key}/asks`]);
+    await page.route(
+      (url) => stale.has(url.pathname),
+      async (route) => {
+        held += 1;
+        await released.promise;
+        await route.continue();
+      }
+    );
+    await dialog.getByRole("button", { exact: true, name: "Request changes" }).click();
+
+    const refresh = await refreshed;
+    released.resolve();
+    expect(held).toBeGreaterThan(0);
+    expect(`${refresh.method()} ${new URL(refresh.url()).pathname}`).toBe(`GET ${thread}`);
+    await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
   } finally {
     await alice.close();
   }

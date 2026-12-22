@@ -44,7 +44,7 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 		}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry) values ($1, 'implementer', $2, $3, 1, '', 1)`,
+		if _, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry) values ($1, 'implementer', $2, $3, '', 1)`,
 			r.key, string(r.token(claim.RoleImplementer)), stepRecordsHead); err != nil {
 			return err
 		}

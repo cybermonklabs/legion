@@ -4,9 +4,14 @@
 import type { AgentStreamResponder } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 
-import type { DeliveryFreshness } from "../features/delivery/lib/freshness";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import type { DeliveryLiveBody, DeliveryLiveRevs, DeliveryLiveView, LiveEnded } from "./types";
+import type {
+  DeliveryLiveBody,
+  DeliveryLiveRevs,
+  DeliveryLiveView,
+  DeliveryTimelineWithMeasures,
+  LiveEnded,
+} from "./types";
 
 export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "closed";
 
@@ -14,7 +19,7 @@ export type LiveSocketConnection = "connecting" | "open" | "reconnecting" | "clo
  *  every subscriber when the verdict changes and to a subscription right after its first answer:
  *  the freshness object and the sources past their threshold. */
 export interface DeliveryLiveVerdict {
-  readonly freshness: DeliveryFreshness;
+  readonly freshness: DeliveryTimelineWithMeasures["freshness"];
   readonly stale: readonly string[];
 }
 
@@ -74,8 +79,7 @@ export interface BacklinkCountHandlers {
    *  frame, on its first send and again on each reconnect's, carries the reader's stored count of
    *  the issue, a number, or `null` where none is stored: the page reads the issue again only where
    *  that differs from the number it shows, or is `null`. Every later frame (a notice: the issue's
-   *  stored count moved), and every frame of a build that predates the count, carries none
-   *  (`undefined`): the page reads the issue again for the number. */
+   *  stored count moved) carries none (`undefined`): the page reads the issue again for the number. */
   onFrame(count: number | null | undefined): void;
   /** An error frame that ends this subscription: the issue is one the caller may not read, or
    *  Dispatch refuses the view for another reason. Terminal: the page drops the subscription,

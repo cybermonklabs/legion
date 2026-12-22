@@ -419,8 +419,11 @@ func largestRemainder(total int, weights []int) []int {
 // roundDivide is a / b rounded to the nearest whole number, half up.
 func roundDivide(a, b int) int { return (2*a + b) / (2 * b) }
 
-// fillerChunkLinks is the most links of the filler one transaction writes, under a host of its own.
-const fillerChunkLinks = 200_000
+// fillerChunkLinks is the most links of the filler one transaction writes under a host of its own,
+// unless one filler issue alone has more. At this size a host holds about as many comments and asks
+// as one of production's largest issues, so no host leads the statistics of issue_key that the
+// planner reads for every other issue.
+const fillerChunkLinks = 10_000
 
 // writeFiller writes the sources citing the filler's issues (copyOfR7), which writeNamed wrote,
 // in transactions of at most fillerChunkLinks links, each under a host issue of project AAA of its

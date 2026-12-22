@@ -51,6 +51,13 @@
  *  (`e2e/harness-signin.ts`) the servers have no dev sign-in to check that with; there the one
  *  spec it runs signs a person in through the issuer and asks both processes who they are.
  *
+ *  THE CORPUS RUN'S WAIT. A `DISPATCH_E2E_CORPUS=1` run's stacks boot over a seeded or copied
+ *  database, where each server's first start counts every ask (refs' kept counts) beside
+ *  whatever a row would time. After the preflight it waits, for each stack's database, until that
+ *  count is settled, at most `DISPATCH_E2E_KEPT_SETTLE_SECONDS` (default 1,800), and fails the run
+ *  past it (`e2e/kept-settle.ts`). Every other run boots over a fresh, migrated database and does
+ *  not wait.
+ *
  *  THE COMMAND'S TRANSPILER CACHE. Every run that reaches a server - the stacks this hook starts,
  *  a deployed server, or servers a person started - gets one directory of its own where Bun keeps
  *  the compiled modules of each `dispatch` command a row starts (`e2e/cli-transpiler-cache.ts`
@@ -66,6 +73,7 @@ import { chromium, type FullConfig, type FullProject, firefox, webkit } from "@p
 
 import { resetFakeEnvoy, setLiveSessions } from "./agents";
 import { baseUrlOf, devSignInPath, listAgents, sessionCookieFrom } from "./api";
+import { buildChromiumNetlinkLibrary } from "./chromium-network";
 import { openCliTranspilerCache } from "./cli-transpiler-cache";
 import { askCardPicturesProject, busRunOf, stubProjectNames } from "./configurations";
 import { githubEventsRun } from "./harness-github-events";
@@ -78,6 +86,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
+import { settleCorpusStacks } from "./kept-settle";
 import { stubSelection } from "./stub/selection";
 
 /** What this module's own lines are prefixed with, as the pool's are with its name. */
@@ -241,6 +250,11 @@ async function requireOneCookieKey(url: string): Promise<void> {
 }
 
 export default async function globalSetup(config: FullConfig): Promise<(() => void) | undefined> {
+  // First, before any return below: every run launches its Chromium with this library preloaded
+  // (e2e/chromium-network.ts), the stubbed layer's and one against servers a person started
+  // included, and a loader that finds no library there preloads nothing and says so only on the
+  // browser's own stderr.
+  buildChromiumNetlinkLibrary();
   // The two runs that address servers this one does not start. The stub-only answer is read
   // exactly as the config reads it (`e2e/stub/selection.ts`): the config ran first, in this
   // process, so this asks the same question of the same command line and the same environment.
@@ -293,6 +307,9 @@ export default async function globalSetup(config: FullConfig): Promise<(() => vo
   }
   const which = count === 1 ? "the stack" : `each of the ${count} stacks`;
   console.error(`${named}: the preflight passed: ${which} answers from this run's fake Envoy`);
+  // A corpus run's servers booted over a seeded or copied database: no row starts before the ask
+  // kept count is settled there (e2e/kept-settle.ts).
+  await settleCorpusStacks(stacks, process.env);
   // Last, once every check has passed: a hook that throws returns no function to remove it, so a
   // directory made before a check that failed would be left behind.
   return openCliTranspilerCache();

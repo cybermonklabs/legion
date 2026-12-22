@@ -64,8 +64,9 @@ import (
 // statesCasesEnv names the cases a run makes; empty, it makes every one.
 const statesCasesEnv = "CHECK_STATES_E2E_CASES"
 
-// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start; unset,
-// the driver builds ./cmd/dispatch itself (testbuild.EnvoyBinary).
+// statesDispatchBinEnv names a prebuilt envoy-dispatch of this checkout for the run to start, the
+// test server (`go build -tags testhooks ./cmd/dispatch`); unset, the driver builds it itself
+// (testbuild.EnvoyBinary).
 const statesDispatchBinEnv = "CHECK_STATES_DISPATCH_BIN"
 
 // statesRecordLifetime is the age limit of the run's CI record bucket (makeCIBucket): a record
@@ -187,7 +188,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = "CS" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
-	proof.cfg.ReviewRoundCap = 3
 	proof.cfg.AdmissionCap = 16
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {

@@ -3,10 +3,8 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { Query } from "./paths";
 import type { Artifact, ArtifactWithTrees, DocumentRole, Issue, IssueDetails } from "./types";
 
-/** The two count forms the issue pages send to `GET /api/v1/issues/{key}`, narrowed from the
- *  generated route query contract: the new page asks for the stored count or null (`stored`), and
- *  today's page asks for the stored count or the live one (`stored_or_live`). Neither page sends
- *  `none`; other surfaces omit the option, which answers what `stored_or_live` answers. */
+/** Page entries stay separate because `stored` can answer null while `stored_or_live` answers
+ *  the live count. An older server can refuse either form; `api.getIssue` handles that fallback. */
 export type IssuePageCountForm = Extract<
   Query<"/api/v1/issues/{key}", "get">["referenced_by_count"],
   "stored" | "stored_or_live"
@@ -22,8 +20,6 @@ const ISSUE_PAGE_COUNT_FORMS = Object.keys(
   ISSUE_PAGE_COUNT_FORM_SET
 ) as readonly IssuePageCountForm[];
 
-/** The count form the reader's issue page sends: the new page's `stored`, today's page's
- *  `stored_or_live`. */
 export function issuePageCountForm(newPage: boolean): IssuePageCountForm {
   return newPage ? "stored" : "stored_or_live";
 }

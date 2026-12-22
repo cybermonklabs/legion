@@ -817,8 +817,14 @@ func TestAnItemBlockMovedBetweenKeysMarksBothKeysIssues(t *testing.T) {
 			worker := newBacklinkWorker(t, database, "definition")
 			settleBacklinks(t, database, worker)
 			left, reached := baseBacklinkCount(t, database.Pool, "ACME-4", nil), baseBacklinkCount(t, database.Pool, "ACME-5", nil)
+			// The guard of the ask's kept count refuses an ask_blocks row whose node_id is not
+			// ask/<ask_id>#<block_id>, so an ask's block moves with its node.
+			move := ``
+			if kind == ItemAsk {
+				move = `, node_id = 'ask/' || ask_id || '#b9'`
+			}
 			commitBacklinkWrite(t, database, func(tx pgx.Tx) {
-				execFixture(t, tx, "move the block to b9", `update `+tables.blocks+` set block_id = 'b9' where `+tables.item+` = $1::uuid and block_id = 'b1'`, item)
+				execFixture(t, tx, "move the block to b9", `update `+tables.blocks+` set block_id = 'b9'`+move+` where `+tables.item+` = $1::uuid and block_id = 'b1'`, item)
 			})
 			requireBacklinkQChanged(t, database, "ACME-4", nil, left)
 			requireBacklinkQChanged(t, database, "ACME-5", nil, reached)

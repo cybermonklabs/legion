@@ -4203,6 +4203,11 @@ replay_prepare_run() {
   # the lines below start is that run's.
   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
+  # pg_restore loads every table's rows before it makes the triggers, so no row it loads marks the
+  # issue backlink count: every issue is marked for counting again. A seed from before the count's
+  # migrations holds no such function, and Dispatch fills its counts once it migrates it.
+  psql_write dispatch "do \$\$ begin if to_regprocedure('public.issue_backlink_mark_every_issue(text)') is not null then perform public.issue_backlink_mark_every_issue('restore'); end if; end \$\$" >/dev/null ||
+    die "marking every issue's backlink count in the restored seed failed"
   local before want_before
   before=$(psql_at dispatch 'select max(version) from schema_migrations') || die "reading the restored seed's migration failed"
   want_before=$(jq -r .seed.migration "$manifest")
@@ -4374,9 +4379,24 @@ run_replay_logged() { go_on "replay $1" run_replay "$@"; }
 # ---- collect --------------------------------------------------------------------------------------
 
 # zstd_compress: stdin to stdout as zstd (level 19), through the zstandard wheel at a pinned
-# version; the worker image carries no zstd command.
+# version; the worker image carries no zstd command. uv fetches the wheel into its cache first, in a
+# call of its own on no standard input, and the compression then runs from that cache with
+# --offline, so no fetch reads the stream and one that fails leaves it unread. uv bounds only each
+# request it sends (four tries of its 30 s timeout: about 125 s against an index that accepts and
+# never answers), so the fetch is bounded at ZSTD_FETCH_SECONDS in all: a fetch into an empty cache
+# takes about 2 s, and the bound leaves room for a slow index and for one of uv's own retries.
+ZSTD_WHEEL=zstandard==0.23.0
+ZSTD_FETCH_SECONDS=60
 zstd_compress() {
-  uv run -q --with zstandard==0.23.0 --no-project python3 -c \
+  local rc=0 why
+  timeout "$ZSTD_FETCH_SECONDS" uv run -q --with "$ZSTD_WHEEL" --no-project python3 -c 'import zstandard' </dev/null || rc=$?
+  if ((rc != 0)); then
+    why="uv exited $rc (its words above)"
+    ((rc != 124)) || why="it did not end within $ZSTD_FETCH_SECONDS s"
+    note "fetching $ZSTD_WHEEL into uv's cache failed: $why"
+    return 1
+  fi
+  uv run -q --offline --with "$ZSTD_WHEEL" --no-project python3 -c \
     'import sys, zstandard; zstandard.ZstdCompressor(level=19, threads=-1).copy_stream(sys.stdin.buffer, sys.stdout.buffer)'
 }
 
