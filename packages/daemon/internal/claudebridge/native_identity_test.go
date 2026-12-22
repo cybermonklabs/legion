@@ -109,7 +109,7 @@ func identityReport(t *testing.T, reports <-chan claim.TurnOutcomeRequest) claim
 	select {
 	case report := <-reports:
 		return report
-	case <-time.After(deadlineWait(t)):
+	case <-time.After(waitBound(t)):
 		t.Fatal("no turn reported")
 		return claim.TurnOutcomeRequest{}
 	}

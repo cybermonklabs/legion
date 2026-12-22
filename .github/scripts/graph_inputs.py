@@ -31,9 +31,6 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  expect lines list.
   every-test-target-placed       some CI unit runs each test target: the full route as targets.py
                                  selects it, or what that route leaves the test to instead.
-  tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
-                                 bazel/tree-aggregates.sh --check passes: each tree aggregate lists
-                                 the packages under its directory.
 Every graph question is read from one query of every rule of the main repository
 (bazel_patterns.RuleGraph), asked once: none asks Bazel for the tests' dependencies, whose
 external repositories it would fetch and load first.
@@ -46,7 +43,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -54,7 +50,6 @@ sys.dont_write_bytecode = True
 sys.path[:0] = ["bazel", ".github/scripts/ci-targets"]
 import targets  # noqa: E402
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
-from tree_aggregates import nested  # noqa: E402
 
 BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
@@ -71,15 +66,6 @@ STEP_DIRECTORIES = {
     "//packages/envoy/cmd/spec-check:guard_repository": [
         ".github/workflows/", ".github/actions/", ".github/scripts/", "scripts/"],
 }
-# bazel/tree_aggregates.py's nested() over a scratch tree in which d holds a go.mod (the module
-# whose directory the aggregate is for), d/n holds one (a module of its own below d), and d/a/b
-# holds none: each row is a package, its answer and why.
-NESTED = [
-    ("d", False, "the directory itself, whose go.mod is its own module's"),
-    ("d/a/b", False, "a package with no go.mod between it and the directory"),
-    ("d/n", True, "a package that holds a go.mod of its own"),
-    ("d/n/p", True, "a package below a go.mod under the directory"),
-]
 CI_LEG = Path(".github/scripts/ci-leg.sh")
 IMAGE_TARGET = re.compile(r"^([A-Z_]+_IMAGE_TARGET)=(//\S+)$", re.M)
 # ci-leg.sh prepare builds an image only for a test of its part that inherits the image's variable.
@@ -413,21 +399,6 @@ def every_test_target_placed():
         problems.append(f"{name}: {unrun[name]}, so no CI unit runs it")
 
 
-def tree_aggregates_complete():
-    with tempfile.TemporaryDirectory() as root:
-        for directory in ("d/a/b", "d/n/p"):
-            Path(root, directory).mkdir(parents=True)
-        for module in ("d", "d/n"):
-            Path(root, module, "go.mod").write_text("module example.com/m\n")
-        for package, want, what in NESTED:
-            got = nested(f"{root}/d", f"{root}/{package}")
-            if got != want:
-                problems.append(f"bazel/tree_aggregates.py: nested(d, {package}) is {got}, not {want}: {what}")
-    if subprocess.run(["bazel/tree-aggregates.sh", "--check"], env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1")).returncode != 0:
-        problems.append("a tree aggregate does not list every package under its directory; run bazel/tree-aggregates.sh, "
-                        "which writes what they lack")
-
-
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     parser.add_argument("--execution", required=True, help="the JSON bazel run //tools/bazelci/cmd/ci-executed printed")
@@ -447,7 +418,6 @@ def main(argv):
         ("ignored-directories-untracked", ignored_directories_untracked),
         ("pin-inputs", lambda: pin_inputs(execution)),
         ("every-test-target-placed", every_test_target_placed),
-        ("tree-aggregates-complete", tree_aggregates_complete),
     ]
     failed = False
     for name, case in cases:

@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "g
 
 # The tests that read the checkout's module (realEnvoy): they read the module notes, and walk
 # packages/envoy through tables.TreePackages and tables.LintPackages (its go.mod,
-# cmd/dispatch-modules' baseline.txt, internal/dispatch/tables/lint-packages.txt,
+# cmd/dispatch-modules' baseline.txt, the markers of internal/dispatch/tables/lint-packages,
 # .golangci-boundaries.yml and each Go file's name, build constraint and imports), and the real
 # notes' proof copies its every tracked file (git ls-files). dispatch-modules_real_test runs them,
 # the one target that holds every file of the module.
@@ -13,7 +13,7 @@ REAL = [
     "TestPatternsPrintsTheCoveringPatternsOfTheRealCheckout",
     "TestTheBaselineHoldsEachRefusedPairAtTheHeadOfTheRealCheckout",
     "TestTheProofRowsCoverEveryPairAndEveryFixedRuleOfTheRealNotes",
-    "TestWriteKeepsEveryLineOutsideTheMarkersOfTheRealLintFile",
+    "TestTheFillKeepsEveryLineOutsideTheMarkersOfTheRealLintFile",
 ]
 
 go_library(
@@ -22,6 +22,7 @@ go_library(
         "baseline.go",
         "check.go",
         "depguard.go",
+        "lint.go",
         "lintfile.go",
         "main.go",
         "model.go",
@@ -55,6 +56,7 @@ go_test(
         "baseline_test.go",
         "check_test.go",
         "fixture_test.go",
+        "lint_test.go",
         "moves_test.go",
         "patterns_test.go",
         "policy_test.go",
@@ -67,10 +69,10 @@ go_test(
         "-test.skip",
         anchored(REAL),
     ],  # keep
-    # Its tests run the declared go (go list) and the runner's git (LEGION_RUNNER_TOOLS) over
-    # fixture trees in their temporary directories, with the declared module proxy, and read
-    # testdata; they read no file of the checkout, so they run in the sandbox and Bazel can reuse
-    # their result.
+    # Its tests run the declared go (go list, and go mod edit -json on the pinned golangci-lint
+    # module) and the runner's git (LEGION_RUNNER_TOOLS) over fixture trees in their temporary
+    # directories, with the declared module proxy, and read testdata; they read no file of the
+    # checkout, so they run in the sandbox and Bazel can reuse their result.
     data = glob(["testdata/**"]),
     embed = [":dispatch-modules_lib"],
     tools = ["go"],  # keep

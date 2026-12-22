@@ -6,6 +6,7 @@
 # is added with the first test that starts its image: an entry in tags.bzl and an oci.pull of its
 # name in MODULE.bazel. That oci.pull also needs its per-platform repositories in MODULE.bazel's
 # use_repo call, which `bazel mod tidy` adds.
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "ci_image_loaders")
 
 exports_files(
@@ -13,12 +14,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
 # Last, so it sees every other rule of this package (defs.bzl).
 ci_image_loaders()

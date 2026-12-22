@@ -125,6 +125,46 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 	}
 }
 
+func TestWindowOnlyReadyPullRequestsHoldConflictingWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, status string
+		push         bool
+		want, title  string
+	}{
+		{name: "active and approved at the head", status: "todo", want: "failure", title: "Held by #2"},
+		{name: "backlog and approved only before the push", status: "backlog", push: true, want: "success"},
+		{name: "backlog even with approval at the head", status: "backlog", want: "success"},
+		{name: "active but approved only before the push", status: "todo", push: true, want: "success"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := mergewindowtest.NewHarness(t, storetest.Open(t))
+			h.Issue("ACME-1", "ACME", 1, "0050")
+			h.Issue("ACME-2", "ACME", 1, "0010")
+			h.Exec(`update issues set status = $1 where key = 'ACME-2'`, row.status)
+			base := h.Origin.SHA("main")
+			low := h.Commit(base, "lower-ranked edit", map[string]string{"s.txt": "low\n"})
+			high := h.Commit(base, "higher-ranked edit", map[string]string{"s.txt": "high\n"})
+			h.Open(1, "ACME-1", low, "low", "main")
+			h.Open(2, "ACME-2", high, "high", "main")
+			h.Approve(1, low)
+			h.Approve(2, high)
+			if row.push {
+				high = h.Commit(high, "unreviewed edit", map[string]string{"s.txt": "changed high\n"})
+				h.Push(2, high)
+			}
+			h.Settle(1, low)
+			h.Settle(2, high)
+			h.Pass()
+			got, ok := h.GitHub.LatestCheckRun(low)
+			if !ok || got.Conclusion != row.want || row.title != "" && got.Title != row.title {
+				t.Fatalf("lower-ranked head's merge-window check = %q %q (posted: %t), want %q %q", got.Conclusion, got.Title, ok, row.want, row.title)
+			}
+		})
+	}
+}
+
 // The snapshot reads each pull request's issue's rank through deliveryrank's loader over every
 // project, in its own snapshot of the database. #1's issue L (ACME-90) is a start prerequisite of
 // BETA-95, which has no pull request and is in turn a start prerequisite of OTHER-10, so L takes
