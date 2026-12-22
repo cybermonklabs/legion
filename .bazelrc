@@ -149,6 +149,8 @@ test:ci --test_env=GOPROXY
 # GOROOT, and a rules_go binary knows no GOROOT of its own (runtime.GOROOT is the literal GOROOT):
 # a job whose tests type-check sources exports GOROOT=$(go env GOROOT).
 test:ci --test_env=GOROOT
+# A test that compares with the change base fails where LEGION_BASE_SHA is unset (bazel/change_base.bzl's state unset).
+test:ci --test_env=LEGION_BASE_REQUIRED=1
 
 # A run on an operator's executor service, which an operator's file names (bazel/remote/README.md):
 # `bazel --bazelrc=<the operator's file> test --config=remote …`. This repository names no executor,
@@ -178,7 +180,7 @@ build:race --@rules_go//go/config:race
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
 # the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
 # tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
-# moto), forced-order.sh its own -tags odatrace to the host go, and the daemon cores' Lean targets
+# moto), forced-order.sh its own -tags odatrace to the go tool, and the daemon cores' Lean targets
 # (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
 # which links the Lean copies, through a transition of their own, so none of them has a
 # configuration here.

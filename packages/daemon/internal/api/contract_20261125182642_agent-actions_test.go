@@ -48,6 +48,7 @@ func agentActionBodies() []any {
 	for i, state := range agentActionStates {
 		bodies = append(bodies, AgentActionResponse{
 			State:             state.Value,
+			Claim:             "legion-legion-legion-209-tester",
 			SuspendedBy:       suspendSources[i%len(suspendSources)].Value,
 			SuspensionHeld:    true,
 			SuspensionHeldBy:  suspendSources[(i+1)%len(suspendSources)].Value,

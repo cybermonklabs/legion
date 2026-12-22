@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -432,9 +433,9 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 //
 // Negative control: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s.
+//
+//nolint:paralleltest // the latency is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
-	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
-	// test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)
@@ -460,7 +461,7 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 	}
 	// One batch of the worker's own: it takes the lock every batch takes, so it returns only once
 	// any batch in flight has committed, and it would take and write a row the write had queued.
-	if _, err := database.DrainSearchItemsQueue(context.Background()); err != nil {
+	if _, err := database.DrainSearchItemsQueue(context.Background(), versions.HeadForm); err != nil {
 		t.Fatalf("drain the search items queue after reserving %s %s's node: %v", key.kind, key.id, err)
 	}
 	after, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
@@ -792,8 +793,9 @@ func holdSearchItemsFillLease(t *testing.T, database *store.Store, caller string
 //
 // Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
 // (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
 }
 
@@ -802,8 +804,9 @@ func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 // sentinel (store.ErrSearchItemsFillGone).
 //
 // Negative control: as the row's above; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
 }
 

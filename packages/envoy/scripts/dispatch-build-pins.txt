@@ -25,6 +25,9 @@ PREVIOUS_RELEASE_COMMIT=62dcd0c3176ca25911611e2bb32d07d3f7bd01de
 # packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
 FIRST_ROLLOUT_COMMIT=edb69e0d7588ec037847182e74a04a343a0664c9
 FIRST_ROLLOUT_TAG=legion-envoy-v30.20.2
+# INCLUDE_PARENT_COMMIT: the build that still applies include_parent to ancestors,
+# which TestIncludeParentPatchAcrossTwoBuilds reads from DISPATCH_INCLUDE_PARENT_BUILD.
+INCLUDE_PARENT_COMMIT=62dcd0c3176ca25911611e2bb32d07d3f7bd01de
 # BASE_COMMIT: the base release TestNoReadReachesTheDecisionsDocument (document_gone_test.go, tag
 # basebuild) reads at $TMPDIR/base-dispatch.
 BASE_COMMIT=62110c253b58ea2c852b60b85a7cd371f4951eac

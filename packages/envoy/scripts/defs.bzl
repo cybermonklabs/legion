@@ -124,8 +124,8 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, the servers' start included, may take
-        (service_runner_test); the inner's Go timeout is what is left of it when the inner starts,
-        which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+        (service_runner_test). bazel/go/wrapper.sh sets TEST_TIMEOUT from what is left of
+        deadline.sh's budget, which ends 5 s before the deadline.
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
@@ -253,8 +253,13 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
-# extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2)
+# extracts in place of `bun install` (build-dispatch-build.sh --node-modules). Without the
+# workspaces no part of a release reads: the agent plugins (pi-envoy, pi-legion, pi-shared,
+# claude-envoy, whose native Oh My Pi build alone is 366 MB) and the docs site. The whole install
+# was 1.5 GB. The root and every workspace the build reads stay, so the root's own dependencies
+# (spdx-expression-parse, prosemirror-model) resolve as before, and so does scripts/, whose
+# third-party-notices the web build's vite config imports (with its zod, since #10528).
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion' --filter '!./packages/pi-shared' --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
 (cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),

@@ -1611,6 +1611,7 @@ test("a move back may go to step and name the place it returns to", () => {
 
 test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -1768,6 +1769,14 @@ test("the state golden carries the experiments each issue was drawn for", () => 
     (row) => row.experiment === "planning"
   );
   expect(planned?.plan).toBe("default");
+  const child = issueOf("LEGION-209");
+  const childDraws = child.assignments;
+  const selectedDraws = [
+    { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
+  ];
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
+  child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   expect(parses()).toBeTrue();
@@ -4417,6 +4426,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4426,7 +4440,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4442,6 +4457,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -5692,6 +5708,34 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one
