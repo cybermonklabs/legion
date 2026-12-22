@@ -212,8 +212,12 @@ func TestTheTypeOfTheStepInForceDecidesBothCommitSentences(t *testing.T) {
 	}
 }
 
-// Each version has one critic step. Moving it preserves the same agent's history, but a key
-// change must not turn the previous agent's review into this agent's own, at either position.
+// Each version has one critic step. A version that keeps the same agent at the same position
+// changes the running task's text alone, which it takes, and preserves the agent's history. A
+// version that moves the critic's step or gives it another key changes the running task's steps,
+// so it is refused (plan.RunningChange: a started task takes a change of its text alone), and the
+// critic's reviewed head stays as its review left it: no version gives the previous agent's review
+// to another agent, at either position.
 func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -230,10 +234,13 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			key, generation := root.Key, root.Generation
-			give := func(version int, text string, steps ...string) {
+			given := func(version int, text string, steps ...string) intake.PlanGiven {
 				given := ownersPlan(t, key, generation, version, givenTask(t, text, steps...))
 				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
-				mustTake(t, "the critic plan", applyFacts(t, pool, engine)(planID(key, generation, version), given))
+				return given
+			}
+			give := func(version int, text string, steps ...string) {
+				mustTake(t, "the critic plan", applyFacts(t, pool, engine)(planID(key, generation, version), given(version, text, steps...)))
 			}
 			give(1, "Build and review.", "implementer", "critic:one")
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
@@ -243,52 +250,34 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			steps := []string{"implementer", "critic:" + tc.key}
 			if tc.moved {
 				steps = []string{"implementer", "tester", "critic:" + tc.key}
+				before := planStandingOf(t, pool, engine, key, generation)
+				id := planID(key, generation, 2)
+				assertPlanRefusal(t, pool, engine, key, generation, id,
+					applyFacts(t, pool, engine)(id, given(2, "Build and review the updated change.", steps...)), runningRefusal(), before)
+				if got := rowNowOf(t, pool, key, "critic").ReviewedHead; got != stepCommitX {
+					t.Fatalf("the critic's reviewed head after the refused version = %q, want %s as critic:one's review left it", got, stepCommitX)
+				}
+				return
 			}
 			give(2, "Build and review the updated change.", steps...)
 			reportsAtEntry(t, pool, engine, "impl-again", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-			if tc.moved {
-				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
-				testerClaim := claim.Token(treeRoleToken(t, key, claim.RoleTester))
-				mustTake(t, "tester pass", complete(t, pool, engine, "tester-pass", intake.HandoffComplete{
-					Generation: generation, Issue: key, Role: claim.RoleTester, Claim: testerClaim,
-					Verdict: "pass", Commit: stepCommitY, Entry: tester.Entry, HandoffRecord: "test-1", HandoffVersion: 1,
-				}))
-			}
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			own := tc.key == "one"
 			if got := strings.Contains(second.EntryTask, reviewround.CommitSentence(stepCommitX)); got != own {
 				t.Fatalf("the critic's next task = %q, own history = %t, want %t", second.EntryTask, got, own)
 			}
-			if tc.moved && !own && !strings.HasSuffix(second.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) {
-				t.Fatalf("the new agent's task names no earlier agent's review: %s", second.EntryTask)
-			}
 			if (second.ReviewedHead != "") != own {
 				t.Fatalf("the new entry's reviewed head = %q, want history only for the same agent", second.ReviewedHead)
-			}
-			if tc.moved {
-				if !own {
-					reportsAtEntry(t, pool, engine, "critic-two-fail", key, generation, "critic", "fail", stepCommitY, second.Entry)
-				}
-				third := ownersPlan(t, key, generation, 3, givenTask(t, "Review in a replacement task.", "implementer", "critic:one"))
-				third.Plan.Tasks[0].ID = "b"
-				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
-				mustTake(t, "the replacement task", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
-				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
-				returned := roleEntryRowOf(t, pool, engine, key, "critic")
-				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
-					strings.Contains(returned.EntryTask, reviewround.CommitLabel) ||
-					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitX)) ||
-					strings.Contains(returned.EntryTask, reviewround.AnotherAgentsSentence(stepCommitY)) {
-					t.Fatalf("the replacement task inherited review history from task a: %+v", returned)
-				}
 			}
 		})
 	}
 }
 
 // A reviewer's legacy reviewed head with no historical provenance stays uncredited
-// (reviewround: "such a head stays uncredited"): after the agent key changes, the row keeps it
-// only for the agent whose run left it, and no reviewer's task names it.
+// (reviewround: "such a head stays uncredited"): a version that keeps the reviewer's key changes the
+// running task's text alone, and the row keeps the head for the agent whose run left it while no
+// reviewer's task names it. A version that changes the key changes the running task's steps, so it
+// is refused (plan.RunningChange) and no other agent's entry can take the head.
 func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T) {
 	t.Parallel()
 	for _, agent := range []string{"one", "two"} {
@@ -297,10 +286,11 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
+			given := func(version int, key, text string) intake.PlanGiven {
+				return ownersPlan(t, root.Key, root.Generation, version, givenTask(t, text, "implementer", "reviewer:"+key))
+			}
 			give := func(version int, key, text string) {
-				given := ownersPlan(t, root.Key, root.Generation, version,
-					givenTask(t, text, "implementer", "reviewer:"+key))
-				mustTake(t, "reviewer plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given))
+				mustTake(t, "reviewer plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, version), given(version, key, text)))
 			}
 			give(1, "one", "Build and review.")
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -318,15 +308,18 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			if _, err := pool.Exec(t.Context(), "update phases set claim = '', entry = $2, reviewed_heads = '{}'::jsonb where issue = $1 and role = 'reviewer'", root.Key, previous.Entry.Entry); err != nil {
 				t.Fatal(err)
 			}
+			if agent != "one" {
+				before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+				id := planID(root.Key, root.Generation, 2)
+				assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,
+					applyFacts(t, pool, engine)(id, given(2, agent, "Build and review the updated change.")), runningRefusal(), before)
+				return
+			}
 			give(2, agent, "Build and review the updated change.")
 			reportsAtEntry(t, pool, engine, "impl-two", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 			next := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
-			want := ""
-			if agent == "one" {
-				want = stepCommitX
-			}
-			if next.ReviewedHead != want || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence("")) {
-				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want the row holding %q and the task naming no commit", next, want)
+			if next.ReviewedHead != stepCommitX || !strings.HasSuffix(next.EntryTask, reviewround.RoundSentence("")) {
+				t.Fatalf("the next reviewer inherited or lost another agent's history: %+v, want the row holding %q and the task naming no commit", next, stepCommitX)
 			}
 		})
 	}

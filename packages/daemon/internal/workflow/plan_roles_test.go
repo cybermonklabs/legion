@@ -14,11 +14,10 @@ import (
 
 // A role the owner's plan defines is kept with the version that defines it, and a step that names
 // it is stored with the role's type, the type the plan gives it. While the task whose step names
-// the role runs at an earlier step, a later version that gives the role as it was is taken, since
-// the plan in force is compared with its roles, and one that changes that role's prompt is taken
-// too: the prober's step has not started, so the version may change it (plan.RunningChange, design
-// row 2). The role is then kept as the new version gives it, and the agent that runs, the
-// implementer, keeps its own prompt.
+// the role runs, a later version that gives the role as it was is taken, since the plan in force
+// is compared with its roles, and one that changes only that role's prompt changes the task, so it
+// is refused, naming the task, and the role as it was stays (plan.RunningChange: a started task
+// takes a change of its text alone). So no agent that runs gets another prompt.
 func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -59,13 +58,9 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 		t.Fatalf("the roles of version 2 = %+v, want %+v", kept.plan.Roles, want)
 	}
 	id := planID(key, gen, 3)
-	mustTake(t, "version 3 with the prober's prompt changed", apply(id, withProber(3, "Probe again.")))
-	after := planStandingOf(t, pool, engine, key, gen)
-	if task := after.task(t); task.State != record.TaskRunning || task.Place != running.task(t).Place {
-		t.Fatalf("task a after version 3 = %+v, want it running where it stood: its step 1 started, the prober's did not", task)
-	}
-	if want := prober(3, "Probe again."); !reflect.DeepEqual(after.plan.Roles, want) {
-		t.Fatalf("the roles of version 3 = %+v, want %+v", after.plan.Roles, want)
+	assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, withProber(3, "Probe again.")), runningRefusal(), kept)
+	if after := planStandingOf(t, pool, engine, key, gen); !reflect.DeepEqual(after.plan.Roles, prober(2, "Probe.")) {
+		t.Fatalf("the roles after the refused version 3 = %+v, want version 2's as it gave them", after.plan.Roles)
 	}
 }
 

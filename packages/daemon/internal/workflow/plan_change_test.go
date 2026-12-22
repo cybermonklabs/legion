@@ -331,14 +331,13 @@ func runningRefusal() *intake.Refusal {
 	return intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})
 }
 
-// A later version changes a task that waits, and of a running task its text and the steps it has
-// not started (TestALaterVersionChangesARunningTasksStepsThatHaveNotStartedAndItsNextAttempt).
-// While task a runs, a version that removes it is refused naming a, and writes nothing. A version
-// that leaves a's block as it is, and changes only the prose outside the task and role blocks, is
-// taken, a goes on at its step, and the run's plan node is written again at that version. A
-// version at or below the one in force, and a version of another document, are refused. A version
-// that changes a's steps after the one it runs is taken, a goes on where it stood on the new
-// steps, and no pass, pair, round or hook is counted.
+// A later version changes a task that waits, and of a running task its text alone
+// (plan.RunningChange). While task a runs, a version that changes its steps is refused naming a,
+// and writes nothing. A version that leaves a's block as it is, and changes only the prose outside
+// the task and role blocks, is taken, a goes on at its step, and the run's plan node is written
+// again at that version. A version at or below the one in force, and a version of another
+// document, are refused. A version that changes a's steps after the one it runs is refused too,
+// and a goes on where it stood on its steps, its entry and counts as they were.
 // A version that changes a task that is done, or one whose issue left the workflow, is refused.
 func TestALaterVersionChangesAWaitingOrRunningTask(t *testing.T) {
 	t.Parallel()
@@ -393,25 +392,11 @@ func TestALaterVersionChangesAWaitingOrRunningTask(t *testing.T) {
 		entry := roleEntryOf(t, pool, engine, key, claim.RoleImplementer).Entry.Entry
 		prompts := len(hookPrompts(t, pool))
 
-		mustTake(t, "version 6 with the steps after step 1 changed", apply(planID(key, gen, 6),
-			ownersPlan(t, key, gen, 6, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
-
-		after := planStandingOf(t, pool, engine, key, gen)
-		if after.issue.Phase != phase.Implementing || after.issue.Hold != nil {
-			t.Fatalf("%s after version 6 stands in %s with hold %+v, want implementing, the phase of step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
-		}
-		task := after.task(t)
-		if task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) || task.PlanVersion != 6 {
-			t.Fatalf("task a after version 6 = %+v, want version 6's, running at step 1", task)
-		}
-		if got := stepsOfTask(after.plan, "a"); !slices.Equal(got, []string{"implementer/implementation", "reviewer/review"}) {
-			t.Fatalf("the steps of a after version 6 = %v, want version 6's", got)
-		}
-		if !sameReturnCounts(task.Counts, kept.task(t).Counts) {
-			t.Fatalf("task a counts %+v after version 6, want %+v: its running attempt goes on", task.Counts, kept.task(t).Counts)
-		}
+		id = planID(key, gen, 6)
+		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 6, givenTask(t, "Build the widget.", "implementer", "reviewer"))),
+			runningRefusal(), kept)
 		if got := len(hookPrompts(t, pool)); got != prompts {
-			t.Fatalf("version 6 fired %d hook prompts, want none", got-prompts)
+			t.Fatalf("the refused version 6 fired %d hook prompts, want none", got-prompts)
 		}
 		if run := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); run.Entry.Entry != entry {
 			t.Fatalf("the implementer's run has entry %d, want the entry %d it had: the attempt that runs is never interrupted", run.Entry.Entry, entry)
@@ -446,12 +431,14 @@ func TestALaterVersionChangesAWaitingOrRunningTask(t *testing.T) {
 	})
 }
 
-// A version refused because it changed the phase of the step its task runs is judged again when
-// the owner's same call comes after a return took the task off that step, which the route names by
-// the same id (issue, generation, document, version): the workflow judges every PlanGiven whatever
-// its id's mark (intake's factApplies), so it is taken, rather than answered as a duplicate that
-// took nothing. The refusal leaves the id unmarked, which only a release before reads.
-func TestARefusedVersionIsTakenWhenGivenAgainAfterAReturn(t *testing.T) {
+// A version refused because it changed the steps of its running task is judged again when the
+// owner's same call comes after a return took the task off the step it ran, which the route names
+// by the same id (issue, generation, document, version): the workflow judges every PlanGiven
+// whatever its id's mark (intake's factApplies), so it is refused again, for the same reason, rather
+// than answered as a duplicate that took nothing. Each refusal leaves the id unmarked, which only a
+// release before reads, and the plan as it stood. (A started task takes a change of its text alone,
+// plan.RunningChange, so the return makes the version no more acceptable.)
+func TestARefusedVersionIsJudgedAgainWhenGivenAgainAfterAReturn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -472,16 +459,12 @@ func TestARefusedVersionIsTakenWhenGivenAgainAfterAReturn(t *testing.T) {
 	}
 	assertWalksAt(t, pool, engine, key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 
-	mustTake(t, "version 2 given again after the return", apply(id, version2))
-
-	after := planStandingOf(t, pool, engine, key, gen)
-	if !processed(t, pool, id) || !reflect.DeepEqual(after.versions, []string{"1 owner", "2 owner"}) || after.issue.Phase != phase.Implementing {
-		t.Fatalf("version 2 given again left %s %s with versions %v (processed %v), want it taken: implementing on version 2, its id marked",
-			key, after.issue.Phase, after.versions, processed(t, pool, id))
+	before := planStandingOf(t, pool, engine, key, gen)
+	result := apply(id, version2)
+	if result.Duplicate {
+		t.Fatalf("version 2 given again after the return = %+v, want it judged again, not answered as a duplicate", result)
 	}
-	if got := stepsOfTask(after.plan, "a"); !slices.Equal(got, []string{"implementer/implementation", "reviewer/review", "tester/testing"}) {
-		t.Fatalf("the steps of a after version 2 = %v, want version 2's", got)
-	}
+	assertPlanRefusal(t, pool, engine, key, gen, id, result, runningRefusal(), before)
 }
 
 // seedDefaultPlan writes the plan key's run holds at generation when its owner gave none: the

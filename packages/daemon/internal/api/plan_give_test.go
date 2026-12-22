@@ -290,17 +290,16 @@ func TestAPlanVersionPassedOverIsJudgedWhenGivenAgain(t *testing.T) {
 	}
 }
 
-// defaultStepsText is the project's default steps as a plan block names them, the steps the task
-// default runs from an issue's first step on the default steps (the workflow's default plan).
-const defaultStepsText = "planner implementer tester reviewer acceptance:owner"
-
-// The twin of the refusal above: a passed-over version that keeps the running task default, with
-// the default steps and new text, is a later version the running task takes, so given again it is
-// stored. Version 1 of childDoc holds that one task here. The sub-architect gives it, its issue
-// then stands in a tree of its own, so LEGION-209's first step passes it over and runs the default
-// steps; then version 1 is given again by the root's architect, or by the sub-architect once its
-// issue is in the tree again. It is answered 200, and the store holds the default steps' version
-// and the owner's version 1 beside it, with the one task default carrying the version's text.
+// The twin of the refusal above: a passed-over version that keeps the running task default, whose
+// block names no steps, so it runs the default steps as the task runs them, with new text, is a
+// later version the running task takes, so given again it is stored. A block that named the
+// default steps would change them (the workflow's heldPlan holds a block that named none as naming
+// none), which a running task does not take (plan.RunningChange). Version 1 of childDoc holds that
+// one task here. The sub-architect gives it, its issue then stands in a tree of its own, so
+// LEGION-209's first step passes it over and runs the default steps; then version 1 is given again
+// by the root's architect, or by the sub-architect once its issue is in the tree again. It is
+// answered 200, and the store holds the default steps' version and the owner's version 1 beside
+// it, with the one task default carrying the version's text.
 //
 // The fault it catches is a give answered as taken for its id alone, 200 with nothing stored (its
 // control: intake.ApplyFact answering a PlanGiven whose id is marked as a duplicate, under which
@@ -316,7 +315,7 @@ func TestAPassedOverVersionThatKeepsTheRunningTaskIsStoredWhenGivenAgain(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock(plan.DefaultTask, defaultStepsText))
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock(plan.DefaultTask, ""))
 			if first := registerPlan(w.h, w.sub.grant(t), "LEGION-209", childDoc, 1); first.Code != http.StatusOK {
 				t.Fatalf("premise: the sub-architect's version 1 = %d %s, want 200", first.Code, first.Body)
 			}

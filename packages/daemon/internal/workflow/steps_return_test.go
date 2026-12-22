@@ -600,15 +600,12 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 	})
 }
 
-// A tester's fail can arrive after a later version of the plan took its step off the task's line:
-// the tester's fail of a run with no step named returned task a to its implementer's step 1, and
-// version 3, `implementer reviewer`, then took the tester's step out, which the task had not
-// started again. The late fail of the run the daemon ended without it (the workflow core's
-// leftItsPhase) names a returnTo that is no step of the task now, so it is refused 409
-// RETURN_REFUSED with what to send instead, and moves nothing, as every returnTo the task's steps
-// cannot take is. The same fail naming no step is then taken on the tester's own row and moves
-// nothing. Before, the walk's error answered the route 500 FACT_APPLY_FAILED at every retry of the
-// same fail.
+// A tester's fail returns task a to its implementer's step 1, and the task, started, keeps its line:
+// version 3, `implementer reviewer`, which would take the tester's step out, changes the running
+// task's steps, so it is refused, naming the task (plan.RunningChange: a started task takes a change
+// of its text alone), and the plan and the walk stand as they were. So no late fail of the
+// tester's run can name a step of a line that lost its phase. Before, under stop_task, a version
+// over the stopped task took the step out, and that fail was refused 409 RETURN_REFUSED.
 func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -633,27 +630,9 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	later := intake.PlanGiven{Issue: root.Key, Generation: root.Generation, GivenBy: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)),
 		Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 3, Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 			Text: "Build the widget."}}}}
-	if result := apply("version 3", later); result.Refusal != nil {
-		t.Fatalf("version 3 of the plan, which takes the tester's step out, was refused: %+v", result.Refusal)
-	}
+	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
+	assertPlanRefusal(t, pool, engine, root.Key, root.Generation, "version 3", apply("version 3", later), runningRefusal(), before)
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	before := standingOf(t, pool, engine, root.Key, true)
-
-	assertRefusedReturnTo(t, pool, engine, root.Key, complete(t, pool, engine, "late fail", failedTest(t, root.Key, 1, "test-1")),
-		"returnTo is 1, and task a of LEGION-208 has no step that runs as testing now (its steps are implementer reviewer), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing",
-		before)
-
-	if result := complete(t, pool, engine, "late fail again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
-		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
-	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	// A role's rows are kept by place: the late fail is recorded on the tester's row of step 2,
-	// the step it ran, which version 3 took off the line.
-	var recorded string
-	if err := pool.QueryRow(t.Context(), `select handoff_record from phases where issue = $1 and role = 'tester' and step_task = 'a' and step_place = 2`,
-		root.Key).Scan(&recorded); err != nil || recorded != "test-1" {
-		t.Fatalf("the tester's row of step 2 records %q (%v), want its late fail recorded, naming test-1", recorded, err)
-	}
 }
 
 // The scope takes the task its read names (Engine.scopeOf), and for a read that names none the

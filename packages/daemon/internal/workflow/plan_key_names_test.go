@@ -18,7 +18,8 @@ import (
 // A name a key held is that key's alone: in a later version where a step with no key, or another
 // key, would take it, the key keeps its name and the other agent gets a name of its own, the role
 // with the first free number from 2 (record.NameAgents). The version is taken, and version 1's
-// rows, with their names, stand.
+// rows, with their names, stand. Both versions come before task a starts, since a started task
+// takes a later version of its text alone (plan.RunningChange).
 func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -42,7 +43,7 @@ func TestALaterVersionThatWouldTakeAKeysNameNumbersTheOtherAgent(t *testing.T) {
 			root := stepRoot(t, pool, phase.Admitted)
 			key, gen := root.Key, root.Generation
 			mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", tc.first...))))
-			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			// Task a waits for the gate, so version 2 may change its steps.
 			if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, tc.firstWant) {
 				t.Fatalf("the agents of version 1 = %q, want %q", got, tc.firstWant)
 			}
@@ -77,7 +78,9 @@ func TestARegivenTaskKeepsTheNamesOfItsKeys(t *testing.T) {
 // tester, version 2 drops k and its step, which writes over the rows that showed k's name, and
 // version 3's tester step has no key. Version 3 is taken, and its tester gets a name of its own,
 // tester-2, read from the lasting record of the names keys held (record.KeyNames, plan_key_names),
-// since no plan_steps row shows k's name any more: the name tester stays key k's.
+// since no plan_steps row shows k's name any more: the name tester stays key k's. Each version
+// comes before task a starts, since a started task takes a later version of its text alone
+// (plan.RunningChange).
 func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -86,12 +89,11 @@ func TestANameAKeyHeldStaysItsAfterAVersionDropsTheKey(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	key, gen := root.Key, root.Generation
 	mustTake(t, "version 1", apply(planID(key, gen, 1), ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget.", "implementer", "tester:k", "reviewer:k"))))
-	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	// Task a waits for the gate, so each later version may change its steps.
 	if got := storedAgentNames(t, planStandingOf(t, pool, engine, key, gen).plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "tester", "tester"}) {
 		t.Fatalf("the agents of version 1 = %q, want key k named tester", got)
 	}
-	// Task a runs at step 1, the implementer's, so version 2 may change each step after it
-	// (plan.RunningChange): it drops key k and its steps.
+	// Version 2 drops key k and its steps.
 	mustTake(t, "version 2", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, givenTask(t, "Build the widget.", "implementer", "reviewer"))))
 	before := planStandingOf(t, pool, engine, key, gen)
 	if got := storedAgentNames(t, before.plan, "a"); !slices.Equal(got, []claim.Agent{"implementer", "reviewer"}) {
