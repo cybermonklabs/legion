@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -18,16 +16,13 @@ import (
 
 const heldPullRequestReadRetryCap = time.Hour
 
-type startBranch struct{ issue, repo, branch string }
-
 type startTaskInventory struct {
-	reads        []startRead
-	heldPulls    map[pullRead]bool
-	heldBranches map[startBranch]bool
+	reads     []startRead
+	heldPulls map[pullRead]bool
 }
 
-// A held report uses the live enqueue's eligibility check. An ordinary task that has
-// begun but has no open or merged pull request still needs its branch listed once.
+// A held report uses the live enqueue's eligibility check and never lists a branch on GitHub.
+// Keep the separate startup branch lookup for unheld tasks that have begun.
 func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startTaskInventory, error) {
 	var tasks startTaskInventory
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
@@ -63,27 +58,22 @@ func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startT
 			}
 			return rows, phaseErr
 		}
-		addHeld := func(task, branch string) (bool, error) {
+		addHeld := func(task string) (bool, error) {
 			_, pr, held, err := w.engine.HeldPullRequestReadIn(ctx, tx, issue, stored, task, phases)
 			if err != nil || !held {
 				return false, err
 			}
 			tasks.reads = append(tasks.reads, startRead{issue: issue.Key, task: task, held: true})
-			if pr != nil {
+			if pr != nil && pr.State == record.PullRequestOpen && pr.Number > 0 {
 				if tasks.heldPulls == nil {
 					tasks.heldPulls = make(map[pullRead]bool)
 				}
 				tasks.heldPulls[pullReadOf(pr.Repo, pr.Number)] = true
-			} else {
-				if tasks.heldBranches == nil {
-					tasks.heldBranches = make(map[startBranch]bool)
-				}
-				tasks.heldBranches[startBranch{issue.Key, strings.ToLower(issue.GitHubRepo), branch}] = true
 			}
 			return true, nil
 		}
 		if stored == nil {
-			if _, err := addHeld("", claim.IssueBranch(issue.Key)); err != nil {
+			if _, err := addHeld(""); err != nil {
 				return tasks, err
 			}
 			continue
@@ -92,9 +82,8 @@ func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startT
 			if task.State != record.TaskRunning && task.State != record.TaskDone {
 				continue
 			}
-			branch := task.BranchOf(issue.Key)
 			if task.State == record.TaskRunning {
-				held, err := addHeld(task.Task, branch)
+				held, err := addHeld(task.Task)
 				if err != nil {
 					return tasks, err
 				}
@@ -105,6 +94,7 @@ func (w *workflowRuntime) startTaskReads(ctx context.Context, tx pgx.Tx) (startT
 			if !record.InWorkflow(issue) {
 				continue
 			}
+			branch := task.BranchOf(issue.Key)
 			if slices.ContainsFunc(pulls[issue.Key], func(pr record.PullRequest) bool {
 				return pr.Branch == branch && record.LetsImplementationMove(&pr)
 			}) {
@@ -158,17 +148,43 @@ func (r *outbox) heldPullRequestRead(ctx context.Context, row record.OutboxRow, 
 }
 
 func (w *workflowRuntime) readHeldPullRequest(ctx context.Context, key string, queued record.HeldPullRequestRead) error {
-	var stillHeld bool
+	var pr *record.PullRequest
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, key)
 		if err != nil || issue == nil || issue.Generation != queued.Generation {
 			return err
 		}
-		current, held, err := w.engine.HeldPullRequestReadAt(ctx, tx, *issue, queued.Task)
-		stillHeld = held && current == queued
+		current, candidate, held, err := w.heldPullRequestReadForTask(ctx, tx, *issue, queued.Task)
+		if held && current == queued {
+			pr = candidate
+		}
 		return err
-	}); err != nil || !stillHeld {
+	}); err != nil {
 		return err
 	}
-	return w.readHandoffPullRequest(ctx, taskRead{issue: key, task: queued.Task})
+	return w.readHandoffPullRequest(ctx, pr)
+}
+
+func (w *workflowRuntime) heldPullRequestReadForTask(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (record.HeldPullRequestRead, *record.PullRequest, bool, error) {
+	stored, err := w.records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return record.HeldPullRequestRead{}, nil, false, err
+	}
+	return w.engine.HeldPullRequestReadIn(ctx, tx, issue, stored, task, nil)
+}
+
+// Startup's inventory can miss a report committed just after it. Check the task again before
+// listing its branch, or before taking a numbered answer into the legacy startup follow.
+// A hold on one numbered pull request must not change the read of another pull request.
+func (w *workflowRuntime) startReadIsHeld(ctx context.Context, read startRead) (held bool, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, read.issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		_, pr, eligible, err := w.heldPullRequestReadForTask(ctx, tx, *issue, read.task)
+		held = eligible && (read.pull.number == 0 || pr != nil && pullReadOf(pr.Repo, pr.Number) == read.pull)
+		return err
+	})
+	return held, err
 }

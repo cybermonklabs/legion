@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -27,26 +26,38 @@ func (keptReviewHolds) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (int
 	return intake.Result{}, nil
 }
 
-// An implementer's completion whose open pull request could not be recorded because a review kept
-// for it could not be read is refused with FACT_APPLY_FAILED, and the refusal names the kept review
-// and its read's error, so the implementer can tell it from a fault of the database. Nothing is
-// recorded.
-//
-// Control: answer the old sentence ("could not apply the open pull request read from GitHub") for
-// every failure, and the refusal names neither the review nor the error.
-func TestHandoffCompleteNamesAKeptReviewThatHeldBackItsPullRequest(t *testing.T) {
-	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard, func(o *Options) { o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...) })
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+// A kept review can make an opened event retry, but it cannot make the implementation report
+// fail. The report is held until the same opened event can be recorded.
+func TestHandoffCompleteIsHeldWhileAnOpenedEventRetriesItsKeptReview(t *testing.T) {
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) {
+		o.Handlers = append([]intake.Handler{keptReviewHolds{}}, o.Handlers...)
+	})
+	seedIssueAt(t, h, key, phase.Implementing)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+		Commit: headSHA, Report: implementer.report("implement", 1)}))
 
-	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
-		Report: implementer.report("implement", 1)}), http.StatusInternalServerError, "FACT_APPLY_FAILED")
-	for _, want := range []string{"github/review-901", "acme/widgets#42", "GitHub answered 502 Bad Gateway", "this completion changed nothing"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal is %q, want it to name %q", message, want)
+	opened := intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, Base: "main",
+		HeadSHA: headSHA, UpdatedAt: github.pullUpdatedAt}
+	engine := handoffEngine()
+	_, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", "opened-42", opened, keptReviewHolds{}, engine)
+	var held *intake.KeptReviewHold
+	if !errors.As(err, &held) {
+		t.Fatalf("apply opened = %v, want KeptReviewHold", err)
+	}
+	for _, want := range []string{"github/review-901", "acme/widgets#42", "GitHub answered 502 Bad Gateway"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the opened event error is %q, want it to name %q", err, want)
 		}
 	}
-	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
-		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
+	if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+		t.Fatalf("after the failed opened event %s is in %s with implementer row %+v and pull request %+v, want the report held without a pull request", key, at, row, pr)
 	}
+	result, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", "opened-42", opened, engine)
+	if err != nil || result.Duplicate || result.Refusal != nil {
+		t.Fatalf("retry the opened event = %+v, %v; want a newly applied event", result, err)
+	}
+	assertIssuePhase(t, h, phase.Testing)
 }

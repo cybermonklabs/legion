@@ -237,12 +237,12 @@ after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the 
 after an outage it can come hours late. Here is what those reads apply and what still needs a
 webhook or a separate read:
 
-- **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
-  request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
-  that branch that the daemon does not record open is applied as its opened webhook would be,
-  and none replaces another. This holds only for the
-  repository itself, not a fork, and is a reopen when the record holds the same pull request. The
-  workflow records it in whatever phase the issue is. An implementing issue whose implementer
+- **An opened or reopened pull request.** At startup, a task that has begun, has no held completion
+  and has no recorded open or merged pull request can have its branch, `legion/<KEY>`, looked up.
+  Each open pull request on that branch that the daemon does not record open is applied as its
+  opened webhook would be, and none replaces another. This holds only for the repository itself,
+  not a fork, and is a reopen when the record holds the same pull request.
+  The workflow records it in whatever phase the issue is. An implementing issue whose implementer
   completed moves on to its task's next step, or to its merge and its retro where that step is the
   task's last (toward its retro, before its merge, on a run from before the retro moved beside the
   merge). Each open pull request the record holds is read too, each in its own repository.
@@ -258,8 +258,8 @@ webhook or a separate read:
   A merge made before the current run remains excluded.
   An issue already done is not read, so its links reopen nothing.
 
-- **A merge or an unmerged close.** The task's start and handoff reads record GitHub's merge,
-  as do the merge-state ladder, the base's batch and the conflict confirm.
+- **A merge or an unmerged close.** The daemon's startup and post-handoff reads record GitHub's
+  merge of a known pull request, as do the merge-state ladder, the base's batch and the conflict confirm.
   They record GitHub's actual merged head, merge commit, base and merge time, even when the record
   holds an older head or a whole GraphQL answer reports a merge after an open REST answer.
   A merged answer ends that reader without a head follow, mergeability fact or review read.
@@ -303,26 +303,22 @@ webhook or a separate read:
   The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
-- **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
-  confirm follow a head GitHub shows open but the record does not hold.
-  They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
-  first, then the synchronize its webhook would have carried, under GitHub's `updated_at` clock.
+- **A head that moved.** A handoff read follows a known pull request by repository and number.
+  It records the head GitHub shows under GitHub's `updated_at` clock. It does not read branch
+  activity. The merge-state ladder, its base batch and conflict confirmation can still apply
+  the pushes they recover before they record that head.
   A read older than the record's clock moves nothing.
   The synchronize also applies nothing if the recorded head or its clock changed after the read's
   lookup, checked inside the synchronize's transaction.
   A push the read cannot rebuild is left to its own webhook.
-  An issue read also recovers missing pushes after the pull request head has already been recorded.
-  A push recovered from GitHub's activity is recorded once for the repository and branch, even
-  when two pull requests share that branch. If a reset makes the same push possible again, GitHub
-  gives the new push a different activity ID.
   The merge-queue read remains bound to its head and applies no synchronize.
-- **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
-  a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
+- **Mergeability and merge state.** The separate merge-state readers record GitHub's answer for
+  the head, including conflicts with the base. An approval waits for that answer in `reviewing`.
+  A held completion's read does not apply a mergeability answer or read base rules.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in.
-- **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
-  or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
-  `pull-request-missing`, once per handoff commit
+- **A missing pull request.** A report that waits for its pull request is told to the architect
+  as `pull-request-missing`, once per handoff commit
   ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
 
 Each read's facts have event ids of their own.
@@ -330,10 +326,12 @@ Replaying an id applies nothing twice, and the workflow deduplicates a merge obs
 read or by its webhook.
 These reads share the implement App's hourly limit with the `gh` of each
 implementer's and merger's pane. A rate-limit answer ends the direct startup reads there.
-Held reports keep their queued reads and retry independently. The
-implementer's completion of implementing reads its branch's open pull request with the implement
-App too, and is refused `HANDOFF_NO_PULL_REQUEST` when no eligible own pull request is open or recorded
-merged, or when the open pull request's head is not the completion's commit.
+Held reports keep their queued reads and retry independently. The implementer's completion
+reads a recorded pull request by repository and number with the implement App. With no known
+number the report waits for an opened or reopened event, without looking up the branch. If the
+numbered read finds the pull request closed or at another head, the completion is refused with
+`HANDOFF_NO_PULL_REQUEST`. If GitHub shows the pull request open but the daemon still records
+it closed, complete again after the reopened event reaches the daemon.
 For a next change after a retained merge, with no own pull request and only an external record corrected,
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.
@@ -402,11 +400,12 @@ a start whose `read` falls short of `listed` read only part of the record and pr
 stretch of starts shows that the start read recovers nothing only where both `recovered` and
 `failed` stay 0.
 
-The daemon saves the pull request read for a held implementation report in its outbox. At startup
-it queues any missing reads and keeps the retry deadlines for reads already queued. The read does
-not need the issue's pod. If the read releases the report after an idle release, the next start
-can wake the pod. These reads do not count toward `boot_read_summary` and do not produce
-`recovered_by_boot_read` lines.
+The daemon saves the numbered pull request read for a held implementation report in its outbox.
+At startup it queues missing reads and keeps the retry deadlines for reads already queued. If the
+daemon has no open pull request number, the completion waits for an opened or reopened event
+instead of listing the branch on GitHub. The read does not need the issue's pod. If it releases
+the report after an idle release, the next start can wake the pod. These reads do not count
+toward `boot_read_summary` and do not produce `recovered_by_boot_read` lines.
 
 The start reads nothing before the daemon's GitHub consumer has applied every event the stream
 held when the daemon started: a daemon that was down leaves the events GitHub sent meanwhile on

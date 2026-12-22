@@ -253,13 +253,10 @@ func TestTheStartReadReadsTheOpenPullRequestOfEachTask(t *testing.T) {
 	}
 }
 
-// Startup queues a durable branch read for task b's held report and reads task a's
-// open pull request directly. The outbox lists b's branch and tells the architect
-// that the pull request for handoff-b is missing.
-//
-// The fault it catches is an issue left out of the start's look-up because one of its tasks has a
-// pull request open, so another task's completion waits for one with nobody told.
-func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *testing.T) {
+// The held report for task b must not cause a branch lookup, even though the same startup
+// reads task a's recorded pull request. Until an opened event names b's pull request, its
+// report waits without a read or a missing-pull-request notice.
+func TestTheStartReadWaitsForAnOpenedEventForTheHeldTask(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", "pushed"))
@@ -294,15 +291,18 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 		t.Fatalf("startup listed b's held branch inline %d times, want none", inline)
 	}
 	runHeldPullRequestReads(t, w)
+	if count := outboxRowsOfKind(t, pool, "CAPTURE-1", heldReadTestKind); count != 0 {
+		t.Fatalf("after draining, %d held reads remain; want the unnumbered read settled", count)
+	}
 	mu.Lock()
 	got, a := append([]string(nil), listed...), read
 	mu.Unlock()
-	if a != 1 || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
-		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v, want #86 once and b's branch alone, once", a, got)
+	if a != 1 || len(got) != 0 {
+		t.Fatalf("the start read a's #86 %d times and listed the open pull requests on %v; want #86 once and no branch lists", a, got)
 	}
 	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the start told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
+	if len(reasons) != 0 {
+		t.Fatalf("the start told pull-request-missing %q; want no notice before an opened event", reasons)
 	}
 }
 
@@ -404,25 +404,23 @@ func TestTheReadJudgesTheNamedTaskElseTheImplementersElseTheOneThatMerges(t *tes
 	}
 }
 
-// Startup selection and the missing-PR notice both read the stored task's standing. A stale
-// copied issue hold must suppress neither the branch lookup nor the architect's notice.
-// Reading the copied issue phase instead of the task's stored standing would skip the
-// held report and its notice.
+// Startup queues the held report from the stored task and step even when the copied issue
+// phase and hold are stale. A task with no known pull request then waits for opened.
 func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, branch, commit string
-		ids                  []string
-		reviewing            string
+		name, task, commit string
+		ids                []string
+		reviewing          string
 		// prs is each pull request recorded open: task a's #86 where a stands at its review, so the
 		// start reads #86 by its number and looks up no branch of a, as in
-		// TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff.
+		// TestTheStartReadWaitsForAnOpenedEventForTheHeldTask.
 		prs []record.PullRequest
 	}{
-		{name: "one task", ids: []string{"a"}, branch: "legion/CAPTURE-1", commit: "handoff-a"},
-		{name: "upgraded default task", branch: "legion/CAPTURE-1", commit: "handoff"},
-		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", branch: "legion/CAPTURE-1.b", commit: "handoff-b",
-			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1", "code")}},
+		{name: "one task", ids: []string{"a"}, task: "a", commit: "handoff-a"},
+		{name: "upgraded default task", task: "default", commit: "handoff"},
+		{name: "several tasks", ids: []string{"a", "b"}, reviewing: "a", task: "b", commit: "handoff-b",
+			prs: []record.PullRequest{openOn(86, "legion/CAPTURE-1", "pushed")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -436,18 +434,26 @@ func TestTheStartReadUsesTheStoredTaskDespiteStaleStandingCopies(t *testing.T) {
 				hold_reason = 'escalated' where key = 'CAPTURE-1'`); err != nil {
 				t.Fatalf("leave the copied standing stale: %v", err)
 			}
-			server, listed := listingStandIn(t)
-			w := readRuntime(pool, server.URL, quietLogger())
+			github := newIssueReadStandIn(t, captureHeadUpdated.Add(time.Second))
+			w := readRuntime(pool, github.URL, quietLogger())
 
 			w.readIssuesAtStart(context.Background())
+			var task, commit string
+			if err := pool.QueryRow(t.Context(), `select coalesce(payload->>'task', ''), payload->>'commit' from outbox
+				where issue = 'CAPTURE-1' and kind = $1`, heldReadTestKind).Scan(&task, &commit); err != nil {
+				t.Fatalf("read the startup's queued report: %v", err)
+			}
+			if count := outboxRowsOfKind(t, pool, "CAPTURE-1", heldReadTestKind); count != 1 || task != tc.task || commit != tc.commit {
+				t.Fatalf("startup queued %d reads for task %q at commit %q; want one for %s at %s", count, task, commit, tc.task, tc.commit)
+			}
 			runHeldPullRequestReads(t, w)
 
-			if got := listed(); len(got) != 1 || got[0] != "acme:"+tc.branch {
-				t.Fatalf("the start listed %v, want only the stored task's branch %s once", got, tc.branch)
+			if reads := github.counts(); len(reads) != len(tc.prs) || reads["/repos/acme/widgets/pulls/86"] != len(tc.prs) {
+				t.Fatalf("startup sent %v, want only one numbered read per seeded open pull request (%d)", reads, len(tc.prs))
 			}
 			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if len(reasons) != 1 || !strings.Contains(reasons[0], tc.branch) || !strings.Contains(reasons[0], tc.commit) {
-				t.Fatalf("the start told missing pull request %q, want the stored task's branch %s and commit %s", reasons, tc.branch, tc.commit)
+			if len(reasons) != 0 {
+				t.Fatalf("the start told pull-request-missing %q; want no notice before an opened event", reasons)
 			}
 		})
 	}

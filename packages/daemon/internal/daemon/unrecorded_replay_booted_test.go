@@ -22,7 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -31,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -44,9 +42,8 @@ import (
 // intake's test hooks of that row are keyed by its pull request's number
 // (intake.UseTestHooksFor), so no row's hold reaches another's fact. A fact reaches the daemon
 // as GitHub's envelope on the stream, as Envoy relays it; a recorder runs as the daemon runs it:
-// the opened from the stream, the handoff route's read through the API (an implementer's
-// completion), the read of a task's branches and the read of a linked pull request through the
-// live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
+// the opened from the stream, the read of a task's branches and the read of a linked pull request
+// through the live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
 // boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
@@ -190,16 +187,13 @@ func (b *replayBoot) rewriteIssues(value any) {
 }
 
 // replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
-// issue's reviewer completed its round (a person's approval then decides it), whether its
-// implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
-// issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
-// and the facts spell.
+// issue's reviewer completed its round (a person's approval then decides it), whether its facts
+// take no project barrier (testpg.TransactUnserialized), its pull request branch ("" for the
+// issue's own) and, for a renamed repository, the names in the record and on GitHub.
 type replayRowSpec struct {
 	name         string
 	at           phase.Phase
 	reviewer     bool
-	implementer  bool
 	unserialized bool
 	branch       string
 	recordAs     string
@@ -224,7 +218,6 @@ type replayRow struct {
 	applied            []string
 	keptRead           map[string]bool
 	published          []replayPublished
-	agent              *replayAgent
 	other              int
 	otherPull          *replayPull
 	// run is the test of the run the row is in, nil before it runs (t); startedAt is when the run
@@ -351,18 +344,6 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	defer st.Close()
 	if _, err := st.OpenTreeLifecycle(ctx, b.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", key, err)
-	}
-	if spec.implementer {
-		if _, err := st.AdmitClaim(ctx, supervise.Claim{Token: r.implementer, Project: b.project, Tree: key, Issue: key, Role: claim.RoleImplementer,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
-			t.Fatalf("record %s's implementer mid-launch: %v", key, err)
-		}
-		task := fmt.Sprintf("Continue %s. Issue: %s. Phase: implementing.", key, key)
-		if err := st.PutDelivery(ctx, r.implementer, supervise.Delivery{ID: "seeded-start-" + randomSuffix(t), Task: task, Generation: 1,
-			Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-			t.Fatalf("record the task %s's implementer start left pending: %v", key, err)
-		}
-		writePrompt(t, b.cfg, r.implementer)
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)
@@ -850,25 +831,20 @@ func replayIsEvent(id string) func(string, string, intake.Fact) bool {
 }
 
 // replayIsRecorder matches the fact of each recorder a run holds: a link's read, a branch read,
-// the opened of a read of GitHub (replayIsOpenedRead) and the boot's fact (replayIsBoot). An
-// opened the handoff route applies carries that read's mark beside its event id
-// (intake.PullRequestOpened.ForCompletion), which is what the stand-in matches it by, since it
-// names no event id (applied). The opened a stream message delivers records the pull request as
-// well and matches none of them.
+// the opened of a legacy branch read and the boot's fact. It does not match an opened event from
+// the stream.
 func replayIsRecorder(source, eventID string, fact intake.Fact) bool {
-	switch f := fact.(type) {
+	switch fact.(type) {
 	case intake.PullRequestLinkReadDone, intake.PullRequestBranchReadDone:
 		return true
 	case intake.PullRequestOpened:
-		return f.ForCompletion || replayIsOpenedRead(source, eventID, fact)
+		return replayIsOpenedRead(source, eventID, fact)
 	}
 	return replayIsBoot(source, eventID, fact)
 }
 
 // replayIsOpenedRead matches the opened a read of GitHub applies for a pull request it found open,
-// each under an "opened-read:" event id: the daemon's read of a task's branch (issuePullRequest),
-// the start read's among them (readIssuesAtStart), and the handoff route's read of an
-// implementer's completion (intake.OpenedRead).
+// under an "opened-read:" event ID. The startup branch read uses the same ID prefix.
 func replayIsOpenedRead(_, eventID string, fact intake.Fact) bool {
 	_, opened := fact.(intake.PullRequestOpened)
 	return opened && strings.HasPrefix(eventID, "opened-read:")
@@ -1230,7 +1206,7 @@ func (g *replayGitHub) applied(r *replayRow, fact intake.Fact) {
 	p := r.pull
 	switch f := fact.(type) {
 	case intake.PullRequestOpened:
-		if f.Number == r.number && !replayIsRecorder("github", "", fact) {
+		if f.Number == r.number {
 			p.told.state, p.told.head = "open", f.HeadSHA
 		}
 	case intake.PullRequestSynchronized:
@@ -1468,8 +1444,7 @@ func (g *replayGitHub) miss(w http.ResponseWriter, req *http.Request) {
 
 // ---- the recorders ----------------------------------------------------------------------------------
 
-// replayRecorders are the paths of the matrix that record a pull request.
-var replayBootRecorders = []string{"opened", "handoff", "branch read", "link read"}
+var replayBootRecorders = []string{"opened", "branch read", "link read"}
 
 // awaitMark waits, failing the row's run, for the mark of source's eventID, a LIKE pattern.
 func (r *replayRow) awaitMark(source, eventID string) {
@@ -1532,95 +1507,4 @@ func (r *replayRow) seedOther() {
 	}); err != nil {
 		r.t().Fatalf("record %s's pull request #%d: %v", r.key, r.other, err)
 	}
-}
-
-// ---- the handoff route's implementer ----------------------------------------------------------------
-
-// replayAgent is the process of a row's implementer on the daemon's worker stream: it says hello
-// with its launch's boot token, answers the protocol negotiation and every question about a turn,
-// and takes each task it is given into a turn it holds open, as an agent holds the turn it
-// completes in.
-type replayAgent struct {
-	*cutoverAgent
-	session string
-	secret  string
-}
-
-// connectImplementer brings the row's implementer up in the launch the boot made of its claim,
-// registered and ready, and waits until it holds its implementing task.
-func (r *replayRow) connectImplementer() {
-	t := r.t()
-	t.Helper()
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "a launch of "+r.key+"'s implementer", func() bool {
-		for _, call := range r.b.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == r.implementer {
-				return true
-			}
-		}
-		return false
-	})
-	launch := lastLaunch(t, r.b.rt, r.implementer)
-	r.b.built.mu.Lock()
-	address := r.b.built.address
-	r.b.built.mu.Unlock()
-	agent := dialCutoverAgent(t, address, launch.BootToken, nil)
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
-		return r.b.d.claim(r.implementer).State == string(supervise.StateShimConnected)
-	})
-	held := r.b.d.claim(r.implementer)
-	session := held.Session
-	if session == "" {
-		// One booted daemon serves every row and refuses a session another of its claims recorded
-		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
-		session = "ses_impl_" + r.key
-	}
-	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
-		OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: "agent-" + r.key, PluginContract: api.DaemonAPIVersion()}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s's implementer = %d %s", r.key, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode %s's registration: %v", r.key, err)
-	}
-	if status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{ClaimToken: r.implementer, SessionID: session,
-		Secret: registered.Secret, Generation: registered.Generation}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
-	}
-	r.agent = &replayAgent{cutoverAgent: agent, session: session, secret: registered.Secret}
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
-		return len(agent.told()) > 0
-	})
-}
-
-// complete is the row's implementer completing implementing at commit through the daemon's own
-// route, with a grant minted for its session, in one call carrying its implement report, which the
-// daemon writes to Dispatch, and answers the daemon's status and body: a grant refused is answered
-// as the grant's own. It fails no test, so a goroutine of its own may call it (completeAsync).
-func (r *replayRow) complete(commit string) (int, string) {
-	status, body := r.b.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: r.agent.session, Secret: r.agent.secret,
-		Tree: r.key, Issue: r.key}, false)
-	if status != http.StatusOK {
-		return status, "the grant: " + string(body)
-	}
-	var granted api.GrantResponse
-	if err := json.Unmarshal(body, &granted); err != nil {
-		return 0, fmt.Sprintf("decode the grant %s: %v", body, err)
-	}
-	report := fmt.Sprintf(`{"head":%q}`, commit)
-	status, body = r.b.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{GrantID: granted.GrantID,
-		Summary: "implemented", Commit: commit, Report: report}, false)
-	return status, string(body)
-}
-
-// completeAsync is complete on a goroutine of its own, its status on the first channel it returns
-// and its body on the second.
-func (r *replayRow) completeAsync(commit string) (<-chan int, <-chan string) {
-	statuses, bodies := make(chan int, 1), make(chan string, 1)
-	go func() {
-		status, body := r.complete(commit)
-		statuses <- status
-		bodies <- body
-	}()
-	return statuses, bodies
 }

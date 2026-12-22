@@ -2,7 +2,6 @@ package api
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -87,37 +86,27 @@ func newTransferHandoffHarness(t *testing.T, api string, renames ghrepo.Renames,
 	return h, facts
 }
 
-// transferGitHub is GitHub over sjawhar/legion's transfer to cybermonklabs, as the implementer's
-// completion reads it. The repository answers under either name, since a REST call to the one it
-// moved away from redirects to it; what no redirect translates is the `head=<owner>:<branch>`
-// filter of the pull-request list, whose owner GitHub reads literally. So a list asked for
-// head=sjawhar:legion/LEGION-208 names an owner that heads no pull request of the repository and
-// is answered the empty list, while the same list asked for head=cybermonklabs: holds #42. Every
-// request is recorded as `<METHOD> <path> head=<head> <bearer>`: the repository the request
-// addressed, the filter it carried and the owner its token was minted for.
+// transferGitHub serves #42 under the name GitHub now uses. Each request records the path,
+// query and bearer, so the test also checks which installation the route used.
 type transferGitHub struct {
-	url string
-	// serving is the owner GitHub holds the repository under now, the one a head= filter must
-	// name for the list to hold the pull request.
-	serving string
-	mu      sync.Mutex
-	made    []string
+	url  string
+	mu   sync.Mutex
+	made []string
 }
 
 func newTransferGitHub(t *testing.T, serving string) *transferGitHub {
 	t.Helper()
-	g := &transferGitHub{serving: serving}
+	g := &transferGitHub{}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		head := r.URL.Query().Get("head")
 		g.mu.Lock()
-		g.made = append(g.made, r.Method+" "+r.URL.Path+" head="+head+" "+r.Header.Get("Authorization"))
+		g.made = append(g.made, r.Method+" "+r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
 		g.mu.Unlock()
-		if head != g.serving+":legion/LEGION-208" {
-			_, _ = io.WriteString(w, "[]")
+		if r.URL.Path != "/repos/"+serving+"/pulls/42" {
+			githubtest.Unexpected(t, w, r)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `[{"number":42,"state":"open","html_url":"https://github.com/%s/legion/pull/42","body":"Dispatch: LEGION-208",`+
-			`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":"%s/legion"}},"base":{"ref":"main","repo":{"full_name":"%s/legion"}}}]`, g.serving, headSHA, g.serving, g.serving)
+		_, _ = fmt.Fprintf(w, `{"number":42,"state":"open","head":{"sha":%q,"repo":{"full_name":%q}},`+
+			`"base":{"ref":"main","repo":{"full_name":%q}}}`, headSHA, serving, serving)
 	}})
 	return g
 }
@@ -129,25 +118,19 @@ func (g *transferGitHub) requests() []string {
 	return slices.Clone(g.made)
 }
 
-// An implementer completing implementing on a tree recorded before its repository's transfer is
-// the handoff the production refusal came from. The route reads the open pull requests on the
-// issue's branch (implementationPullRequest, through githubrest.OpenPullRequestsOn), and that read
-// is a `head=<owner>:<branch>` list whose owner GitHub translates across no transfer: the path
-// redirects, the filter does not. So the owner the filter names has to be the owner GitHub holds
-// the repository under now, which is what the resolution answers from the record's own name.
-//
-// In both owner-set states the route answers 200, the request addresses the repository the
-// project serves and the filter names its owner. Under the owner rule this replaces, state B
-// asked head=sjawhar:, GitHub answered the empty list, and the route refused the completion 409
-// HANDOFF_NO_PULL_REQUEST: that is what held 47 trees for 42 minutes on 2026-11-06. The pull
-// request the read finds is recorded under the name the record keeps, which no resolution moves.
-func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfTheOwnerGitHubServes(t *testing.T) {
+// The numbered read uses the installation that serves the repository now. The synchronize is
+// applied under the identity the run recorded, including its original repository spelling.
+func TestHandoffCompleteReadsTheNumberOnTheRepositoryGitHubServes(t *testing.T) {
 	for _, tc := range transferStates {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := ghrepo.MustParse(tc.serving).Owner()
-			github := newTransferGitHub(t, owner)
+			github := newTransferGitHub(t, tc.serving)
 			h, facts := newTransferHandoffHarness(t, github.url, tc.renames, tc.served)
 			seedIssueOn(t, h, "LEGION-208", phase.Implementing, "sjawhar/legion")
+			seedNumberedHandoffPull(t, h, record.PullRequest{
+				State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+				Branch: "legion/LEGION-208", HeadSHA: pushedSHA,
+			})
 			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 			written := implementer.report("implement", 2)
 
@@ -158,26 +141,18 @@ func TestHandoffCompleteOfAnImplementerOnATransferredRepositoryListsTheHeadOfThe
 				t.Fatalf("the implementer's completion of a tree recorded as sjawhar/legion = %d %s; want 200 off %s",
 					recorder.Code, recorder.Body, tc.serving)
 			}
-			want := []string{"GET /repos/" + tc.serving + "/pulls head=" + owner + ":legion/LEGION-208 Bearer implement-token-for-" + owner}
+			want := []string{"GET /repos/" + tc.serving + "/pulls/42 Bearer implement-token-for-" + owner}
 			if got := github.requests(); !slices.Equal(got, want) {
 				t.Fatalf("GitHub calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
-			opened := 0
-			for _, fact := range facts.recorded() {
-				read, ok := fact.(intake.PullRequestOpened)
-				if !ok {
-					continue
-				}
-				opened++
-				if read.Repo != "sjawhar/legion" || read.Number != 42 {
-					t.Errorf("the pull request read was recorded on %s#%d, want sjawhar/legion#42: a record keeps the name it was written under", read.Repo, read.Number)
-				}
+			applied := facts.recorded()
+			if len(applied) != 2 {
+				t.Fatalf("the completion applied %+v, want a synchronize and the completion", applied)
 			}
-			if opened != 1 {
-				t.Fatalf("the completion recorded %d pull requests read from GitHub, want the one open on the branch", opened)
+			read, ok := applied[0].(intake.PullRequestSynchronized)
+			if !ok || read.Repo != "sjawhar/legion" || read.Number != 42 || read.HeadSHA != headSHA || read.ReadHeadSHA != pushedSHA {
+				t.Errorf("the first fact is %#v, want a synchronize of sjawhar/legion#42 from %s to %s", applied[0], pushedSHA, headSHA)
 			}
-			t.Logf("a record naming sjawhar/legion: the request addressed /repos/%s/pulls, it carried head=%s:legion/LEGION-208, its token was minted for %s, and the route answered %d",
-				tc.serving, owner, owner, recorder.Code)
 		})
 	}
 }

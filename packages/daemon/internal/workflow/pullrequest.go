@@ -491,7 +491,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 	if reopened {
 		kind = "reopened"
 	}
-	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, !fact.ForCompletion, fact.UpdatedAt)
+	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, pr, true, fact.UpdatedAt)
 }
 
 // logOpenedBeside logs, at the commit of the open of pr, one line that names pr and each other open
@@ -692,7 +692,7 @@ func (e *Engine) pushedTo(ctx context.Context, tx pgx.Tx, fact intake.Push, pr *
 	prior := *pr
 	var dropped classify.Dropped
 	*pr, dropped = classify.ApplyPushDropping(*pr, record.ClassifiedPush{SHA: fact.After, Before: fact.Before,
-		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender, ActivityID: fact.ActivityID, ActivityAt: fact.ActivityAt})
+		ByReviewApp: e.byReviewApp(fact.Pusher), Sender: fact.Sender})
 	takeBackPushedDecision(pr)
 	e.holdPrior(ctx, prior)
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {

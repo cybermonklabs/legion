@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,13 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// baseGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
-// list of the open pull requests on the branch the read asks for, which lists the pull request
-// open holds for that branch, its head and its base branches of acme/widgets itself, and none for
-// any other branch. A test changes open between calls.
+// baseGitHub serves numbered pull request detail for acme/widgets.
 type baseGitHub struct {
 	mu   sync.Mutex
-	open map[string]openPull
+	open map[int]openPull
 }
 
 // openPull is one open pull request of baseGitHub. An empty head uses headSHA.
@@ -44,40 +42,47 @@ type openPull struct {
 	head   string
 }
 
-// newBaseGitHub serves a baseGitHub that lists nothing, and answers the harness's view of it.
+// newBaseGitHub starts with no pull request details.
 func newBaseGitHub(t *testing.T) (*baseGitHub, *handoffGitHub) {
 	t.Helper()
-	g := &baseGitHub{open: map[string]openPull{}}
+	g := &baseGitHub{open: map[int]openPull{}}
 	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/pulls" {
+		n, matched := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/pulls/")
+		number, err := strconv.Atoi(n)
+		if !matched || err != nil {
 			githubtest.Unexpected(t, w, r)
 			return
 		}
-		_, branch, _ := strings.Cut(r.URL.Query().Get("head"), ":")
 		g.mu.Lock()
-		pull, ok := g.open[branch]
+		pull, ok := g.open[number]
 		g.mu.Unlock()
 		if !ok {
-			_, _ = io.WriteString(w, "[]")
+			githubtest.Unexpected(t, w, r)
 			return
 		}
-		key, _ := claim.BranchIssue(branch)
 		head := pull.head
 		if head == "" {
 			head = headSHA
 		}
-		_, _ = fmt.Fprintf(w, `[{"number":%d,"state":"open","html_url":"https://github.com/acme/widgets/pull/%d","body":"Dispatch: %s",`+
-			`"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":"2026-11-22T06:00:00Z"}]`,
-			pull.number, pull.number, key, branch, head, pull.base)
+		_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"sha":%q,"repo":{"full_name":"acme/widgets"}},`+
+			`"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"updated_at":"2026-11-22T06:00:00Z"}`,
+			pull.number, head, pull.base)
 	}})
 	return g, &handoffGitHub{url: url}
 }
 
-// opens makes pull the open pull request on branch.
-func (g *baseGitHub) opens(branch string, pull openPull) {
+// opens sets the detail returned for pull's number.
+func (g *baseGitHub) opens(pull openPull) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.open[branch] = pull
+	g.open[pull.number] = pull
+}
+
+func seedBaseHandoffPull(t *testing.T, h *harness, key, branch, base, head string, number int) {
+	t.Helper()
+	seedNumberedHandoffPull(t, h, record.PullRequest{
+		State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: number, Branch: branch, Base: base, HeadSHA: head,
+	})
 }
 
 // seedTasksOfBases gives key, at generation 1, an owner's plan of five tasks, each of one
@@ -173,7 +178,8 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 			h, facts := newHandoffHarness(t, served, nil, nil)
 			seedTasksOfBases(t, h, tc.key, tc.task)
 			seedIssueAt(t, h, tc.key, phase.Implementing)
-			github.opens(tc.branch, openPull{number: tc.number, base: "main"})
+			seedBaseHandoffPull(t, h, tc.key, tc.branch, tc.base, pushedSHA, tc.number)
+			github.opens(openPull{number: tc.number, base: "main"})
 			complete := completeImplementing(t, h, tc.key)
 
 			refusedSaying(t, complete(), http.StatusConflict, "HANDOFF_PULL_REQUEST_BASE", fmt.Sprintf(
@@ -183,7 +189,7 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 				t.Fatalf("the refused completion applied %#v, want nothing", got)
 			}
 
-			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
+			github.opens(openPull{number: tc.number, base: tc.base, head: pushedSHA})
 			message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			if !strings.Contains(message, "at head "+pushedSHA+", not at this completion's commit "+headSHA) {
 				t.Fatalf("wrong-head refusal = %q, want both heads", message)
@@ -192,14 +198,16 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 				t.Fatalf("the wrong-head completion applied %#v, want nothing", got)
 			}
 
-			github.opens(tc.branch, openPull{number: tc.number, base: tc.base})
+			github.opens(openPull{number: tc.number, base: tc.base})
 			completion(t, complete())
 			if fact := lastCompletion(t, facts); fact.Task != tc.task || fact.Role != claim.RoleImplementer || !fact.RequireRecordedHead {
 				t.Fatalf("the completion applied %+v, want the implementer's completion of task %s requiring the recorded head", fact, tc.task)
 			}
-			if opened, ok := facts.recorded()[0].(intake.PullRequestOpened); !ok || opened.Number != tc.number ||
-				opened.Branch != tc.branch || opened.Base != tc.base || opened.HeadSHA != headSHA || !opened.ForCompletion {
-				t.Fatalf("the first fact applied = %#v, want #%d on %s at %s against %s, opened for completion", facts.recorded()[0], tc.number, tc.branch, headSHA, tc.base)
+			if synchronized, ok := facts.recorded()[0].(intake.PullRequestSynchronized); !ok || synchronized.Number != tc.number ||
+				synchronized.Branch != tc.branch || synchronized.Base != tc.base || synchronized.HeadSHA != headSHA ||
+				synchronized.ReadHeadSHA != pushedSHA || !synchronized.CompletionRead {
+				t.Fatalf("the first fact applied = %#v, want a completion read of #%d on %s against %s from %s to %s",
+					facts.recorded()[0], tc.number, tc.branch, tc.base, pushedSHA, headSHA)
 			}
 		})
 	}
@@ -228,7 +236,8 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		// a's implementer step: seeded first, the issue would run the default plan's task instead.
 		seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskWaiting})
 		seedIssueAt(t, h, key, phase.Implementing)
-		github.opens("legion/LEGION-214", openPull{number: 9, base: "legion/LEGION-300"})
+		seedBaseHandoffPull(t, h, key, "legion/LEGION-214", "legion/LEGION-300", headSHA, 9)
+		github.opens(openPull{number: 9, base: "legion/LEGION-300"})
 
 		completion(t, completeImplementing(t, h, key)())
 		if fact := lastCompletion(t, facts); fact.Role != claim.RoleImplementer || fact.Task != "a" {
@@ -243,7 +252,8 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 		const key = "LEGION-215"
 		seedTasksOfBases(t, h, key, "b")
 		seedIssueAt(t, h, key, phase.Implementing)
-		github.opens("legion/LEGION-215.b", openPull{number: 10, base: "legion/LEGION-300"})
+		seedBaseHandoffPull(t, h, key, "legion/LEGION-215.b", "legion/LEGION-300", headSHA, 10)
+		github.opens(openPull{number: 10, base: "legion/LEGION-300"})
 
 		completion(t, completeImplementing(t, h, key)())
 		if fact := lastCompletion(t, facts); fact.Role != claim.RoleImplementer || fact.Task != "b" {
@@ -281,7 +291,8 @@ func TestARefusalAtAnotherHeadNamesTheCompletingTasksWorkingCopy(t *testing.T) {
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
 			seedTasksOfBases(t, h, tc.key, tc.task)
 			seedIssueAt(t, h, tc.key, phase.Implementing)
-			github.opens(tc.branch, openPull{number: tc.number, base: tc.base, head: pushedSHA})
+			seedBaseHandoffPull(t, h, tc.key, tc.branch, tc.base, pushedSHA, tc.number)
+			github.opens(openPull{number: tc.number, base: tc.base, head: pushedSHA})
 
 			message := refused(t, completeImplementing(t, h, tc.key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			for _, want := range []string{
@@ -340,7 +351,9 @@ func TestHandoffRecoverySelectsTheRemoteBranchNotItsTag(t *testing.T) {
 			h, facts := newHandoffHarnessWith(t, served, nil, nil, func(opts *Options) { opts.WorkingCopyArg = engine.WorkingCopyArg })
 			seedTasksOfBases(t, h, key, "c")
 			seedIssueAt(t, h, key, phase.Implementing)
-			github.opens(branch, openPull{number: 13, base: "legion/" + key + ".b", head: want})
+			base := "legion/" + key + ".b"
+			seedBaseHandoffPull(t, h, key, branch, base, want, 13)
+			github.opens(openPull{number: 13, base: base, head: want})
 
 			message := refused(t, completeImplementing(t, h, key)(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			if got := facts.recorded(); len(got) != 0 {

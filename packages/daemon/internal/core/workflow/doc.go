@@ -276,10 +276,9 @@
 //     after that handler's write of the record. Task, the task whose branch it is on (workflow's
 //     pullRequestScope); PullRequest, the row the record holds for the pull request
 //     (workflowcore's Events.PullRequest), every field as State's; Tells, whether a pull request
-//     open at another head than a held completion's commit is told: true for an opened or a reopen
-//     other than the one the completion route applies for its own read
-//     (intake.PullRequestOpened.ForCompletion), and for a synchronize that moved the head; false
-//     for a merge and a close.
+//     open at another head than a held completion's commit is told: true for an opened or a
+//     reopen and for a synchronize that moved the head, except for the completion route's own
+//     synchronize read (intake.PullRequestSynchronized.CompletionRead); false for a merge or a close.
 //
 // # Effects
 //

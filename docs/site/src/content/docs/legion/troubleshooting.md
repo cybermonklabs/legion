@@ -3021,14 +3021,15 @@ names it. If the completion's commit is newer and GitHub still shows the pull re
 head, the implementer carries it with an empty commit of its own, pushes it and completes at that
 new commit. If GitHub already shows the completion's commit, the daemon moves the issue on once
 its record reaches that head.
-The daemon queues the held report's pull request read in its outbox, so a restart does not lose it.
-It doubles the wait between failed reads from one second up to an hour and stops retrying when
-the read succeeds or the completion no longer waits.
-The read does not need the issue's pod. If the daemon released an idle pod, the next start or notice
-can wake it once the read records the head.
+For a known pull request, the daemon queues a read by repository and number in its outbox, so
+a restart does not lose it. It doubles the wait between failed reads from one second up to an
+hour and stops retrying when the read succeeds or the completion no longer waits. If the daemon
+has no open pull request number, it waits for the opened or reopened event instead of looking
+for the pull request by branch. The read does not need the issue's pod. If the daemon released
+an idle pod, the next start or notice can wake it once the read records the head.
 
 The notice comes when the daemon holds the completion and each time the pull request opens,
-reopens or moves to another head while the completion is held. A pull request the daemon records
+reopens or moves to another head while the completion is held. A head the daemon records
 from a completion's own read of GitHub tells nothing about the held report: the completion in the
 same request decides the issue.
 

@@ -342,37 +342,27 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	}
 }
 
-// An implementer's completion moves its issue to its task's next step (testing, in the default
-// steps) only once the pull request is recorded, and the record comes only from the opened
-// webhook: one lost, or hours back in the queue, held the issue in implementing with its pull
-// request open on GitHub. The read looks up the open pull request on the branch of each
-// implementing issue with a recorded handoff and no open record, and applies the opened the
-// webhook would have carried, which records it and moves the issue on; a pull request the record
-// holds closed is applied as its reopen. It names the repository as a webhook's fact does, the
-// spelling GitHub intake hears it by when the heard set names it (heardSpelling), so the webhooks
-// that follow find the record. An issue whose pull request is recorded open or merged costs no
-// read. An issue whose implementer has not completed costs one list of its branch, since its task
-// has begun with no pull request recorded there (taskBranchesUnrecorded): the read records the open
-// pull request GitHub lists, and the issue stays in implementing with nobody told, since only an
-// implementing task whose implementer completed is told of a missing pull request (tellMissing).
+// Startup keeps branch discovery for a task whose implementer has not completed. A held
+// implementation report with no open pull request waits for the opened or reopened event.
+// An open or merged record needs no branch discovery.
 func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name     string
-		handoff  string
-		recorded record.PullRequestState
-		heard    string
-		want     phase.Phase
-		listed   int32
-		repo     string
+		name          string
+		handoff       string
+		recorded      record.PullRequestState
+		heard         string
+		waitForOpened bool
+		listed        int32
+		repo          string
 	}{
-		{"the implementer completed", "handoff", "", "", phase.Testing, 1, "acme/widgets"},
-		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", phase.Testing, 1, "acme/widgets"},
-		{"GitHub intake hears the repository in another spelling", "handoff", "", "Acme/Widgets", phase.Testing, 1, "Acme/Widgets"},
-		{"the implementer has not completed", "", "", "", phase.Implementing, 1, "acme/widgets"},
-		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", phase.Implementing, 0, ""},
-		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", phase.Implementing, 0, ""},
+		{"the implementer completed", "handoff", "", "", true, 0, "acme/widgets"},
+		{"the implementer completed on a pull request recorded closed", "handoff", record.PullRequestClosed, "", true, 0, "acme/widgets"},
+		{"GitHub intake hears the repository in another spelling", "", "", "Acme/Widgets", false, 1, "Acme/Widgets"},
+		{"the implementer has not completed", "", "", "", false, 1, "acme/widgets"},
+		{"the pull request is recorded open", "handoff", record.PullRequestOpen, "", false, 0, ""},
+		{"the pull request is recorded merged", "handoff", record.PullRequestMerged, "", false, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
@@ -386,18 +376,43 @@ func TestTheReadRecordsAnOpenPullRequestWhoseOpenedHasNotArrived(t *testing.T) {
 				}
 			}
 			var listed atomic.Int32
-			w := readRuntime(pool, pullRequestStandIn(t, "handoff", opened, &listed).URL, quietLogger())
+			var url string
+			if tc.waitForOpened {
+				url = githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+					githubtest.Unexpected(t, w, r)
+				}}).URL
+			} else {
+				url = pullRequestStandIn(t, "handoff", opened, &listed).URL
+			}
+			w := readRuntime(pool, url, quietLogger())
 			if tc.heard != "" {
 				w.heard.Store(&[]ghrepo.Repository{ghrepo.MustParse(tc.heard)})
 			}
 			w.readIssuesAtStart(context.Background())
-			runHeldPullRequestReads(t, w)
 			got, pr := capturePhase(t, pool)
-			if got != tc.want {
-				t.Fatalf("after the read the issue is in %s, want %s", got, tc.want)
+			if got != phase.Implementing {
+				t.Fatalf("after startup the issue is in %s, want implementing", got)
 			}
 			if listed.Load() != tc.listed {
 				t.Fatalf("the read listed the branch's pull requests %d times, want %d", listed.Load(), tc.listed)
+			}
+			if tc.waitForOpened {
+				if tc.recorded == "" && pr != nil || tc.recorded == record.PullRequestClosed && (pr == nil || pr.State != tc.recorded) {
+					t.Fatalf("startup changed the recorded pull request before opened: %+v, want %s", pr, tc.recorded)
+				}
+				runHeldPullRequestReads(t, w)
+				if got, _ := capturePhase(t, pool); got != phase.Implementing || listed.Load() != 0 {
+					t.Fatalf("durable read moved the issue to %s and made %d branch lists; want implementing and no branch lists", got, listed.Load())
+				}
+				applyFact(t, pool, "github", "opened-after-start", intake.PullRequestOpened{
+					Repo: tc.repo, Number: 86, Branch: "legion/CAPTURE-1", Base: "main", HeadSHA: "handoff",
+					UpdatedAt: opened, Reopened: tc.recorded == record.PullRequestClosed,
+				}, w.handlers...)
+				if at, pr := capturePhase(t, pool); at != phase.Testing || pr == nil || pr.State != record.PullRequestOpen ||
+					pr.Number != 86 || pr.HeadSHA != "handoff" || !pr.HeadUpdatedAt.Equal(opened) {
+					t.Fatalf("opened left %s at %+v; want testing for #86 at handoff, clock %v", at, pr, opened)
+				}
+				return
 			}
 			if tc.listed == 0 {
 				if (pr != nil) != (tc.recorded != "") {
@@ -520,7 +535,6 @@ type activityGitHub struct {
 	updated        time.Time
 	activity       []string
 	activityStatus int
-	secondPull     bool
 	// reviews is the JSON array GET /pulls/86/reviews answers, empty for the cases about the head
 	// alone; a case about what a listed review decides at a read-found head sets its own (lists).
 	reviews string
@@ -566,12 +580,6 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 			w.Write([]byte("[" + pull + "]"))
 		case "/repos/acme/widgets/pulls/86":
 			w.Write([]byte(pull))
-		case "/repos/acme/widgets/pulls/87":
-			if !g.secondPull {
-				http.NotFound(w, r)
-				return
-			}
-			w.Write([]byte(strings.NewReplacer(`"number":86`, `"number":87`, "/pull/86", "/pull/87", `"ref":"main"`, `"ref":"release"`).Replace(pull)))
 		case "/repos/acme/widgets/pulls/86/reviews":
 			if g.reviews == "" {
 				w.Write([]byte(`[]`))
@@ -636,67 +644,6 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 	}
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("code", "red-tests", reviewAppLogin))
 	lateWebhookPushDecidesNothing(t, pool, w, webhookPush("red-tests", "more-red-tests", reviewAppLogin))
-}
-
-func TestTwoPullRequestsRecoverOneBranchPushOnce(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	const repo, branch, moved = "acme/widgets", "legion/CAPTURE-1", "pushed"
-	at := captureHeadUpdated.Add(time.Second)
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Implementing, "in_progress")
-	github := &activityGitHub{secondPull: true}
-	github.moved(moved, at, activityEntry(branch, "push", "code", moved, implementerLogin, at))
-	w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutPullRequest(ctx, tx, record.PullRequest{
-			Issue: "CAPTURE-1", Repo: repo, Branch: branch, Base: "release", Number: 87,
-			State: record.PullRequestOpen, HeadSHA: "code", HeadUpdatedAt: captureHeadUpdated,
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Both detail reads prepare their push while neither has written its receipt.
-	var reads []readPush
-	for _, number := range []int{86, 87} {
-		pr, err := w.pullRequestRow(ctx, pullReadOf(repo, number))
-		if err != nil || pr == nil || pr.HeadSHA != "code" || pr.Branch != branch {
-			t.Fatalf("pull request %d before replay = %+v, %v; want the old head on %s", number, pr, err, branch)
-		}
-		client, detail, err := w.readPullRequest(ctx, *pr)
-		if err != nil || detail.Number != number || detail.Head.SHA != moved {
-			t.Fatalf("GitHub's answer for pull request %d = %+v, %v; want head %s", number, detail, err, moved)
-		}
-		pushes, err := w.headPushes(ctx, client, *pr, detail.Head.SHA, detail.baseRepository())
-		if err != nil || len(pushes) != 1 || pushes[0].fact.ActivityID != at.Unix() {
-			t.Fatalf("pull request %d prepared pushes %v, %v; want the branch activity", number, pushes, err)
-		}
-		reads = append(reads, pushes[0])
-	}
-
-	assertPushes := func() {
-		t.Helper()
-		for _, number := range []int{86, 87} {
-			pr, err := w.pullRequestRow(ctx, pullReadOf(repo, number))
-			if err != nil || pr == nil || len(pr.Pushes) != 1 || pr.Pushes[0].ActivityID != at.Unix() {
-				t.Errorf("pull request %d after replay = %+v, %v; want exactly one copy of the branch push", number, pr, err)
-			}
-		}
-	}
-	first, err := intake.ApplyFact(ctx, pool, "github", reads[0].eventID, reads[0].fact, w.handlers...)
-	if err != nil || first.Duplicate || first.Refusal != nil {
-		t.Fatalf("first read applied as %+v, %v; want one new push for the branch", first, err)
-	}
-	assertPushes()
-	second, err := intake.ApplyFact(ctx, pool, "github", reads[1].eventID, reads[1].fact, w.handlers...)
-	if err != nil || !second.Duplicate {
-		t.Errorf("second read applied as %+v, %v; want the existing branch receipt", second, err)
-	}
-	assertPushes()
-	if got := headReads(t, pool, "push-read"); got != 1 {
-		t.Errorf("recovery wrote %d push receipts, want one", got)
-	}
 }
 
 // The implementer pushes onto the recorded head and the push webhook is lost with the synchronize,

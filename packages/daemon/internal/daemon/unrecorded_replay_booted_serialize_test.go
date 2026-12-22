@@ -7,13 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -25,18 +21,11 @@ type serializeRun struct {
 	row      *replayRow
 }
 
-// serializeSpec is the row of a run: the issue stands in merging, so the dequeue writes the
-// merge-queue read, but for the handoff route's, which stands in implementing with its implementer
-// mid-launch, and for the start read's, in implementing with its implementer's handoff recorded
-// (the start reads the pull request of such a task by its branch, as it lists the branch of every
-// begun task on which the record holds no open or merged pull request). Its facts take no fact
-// lock.
+// serializeSpec puts the issue in merging so the dequeue queues a merge-queue read. The start
+// read uses an implementing task that has not handed off, to exercise legacy startup discovery.
 func serializeSpec(name, recorder string) replayRowSpec {
 	spec := replayRowSpec{name: name, at: phase.Merging, unserialized: true}
-	switch recorder {
-	case "handoff opened":
-		spec.at, spec.implementer = phase.Implementing, true
-	case "start read":
+	if recorder == "start read" {
 		spec.at = phase.Implementing
 	}
 	return spec
@@ -78,8 +67,7 @@ func (r *replayRow) serializeEnds(recorder string) {
 // daemon does not record, newer than the recording, is held after its read finds the pull request
 // unrecorded and before it writes its kept fact (it then holds the pull request's identity lock);
 // a path that records the pull request then runs, once for each recorder: the read of a linked
-// pull request and the read of a task's branches through the live outbox, the handoff route's
-// opened (intake.OpenedRead, an implementer's completion through the API), the opened, and the two
+// pull request and the read of a task's branches through the live outbox, the opened, and the two
 // boot recorders, the start read (readIssuesAtStart) and the boot's read of links
 // (DaemonBooted.Links), each on a boot of its own. One more run names the dequeue's repository by
 // the other name of a configured rename pair, in another letter case than the recorder's; one
@@ -109,7 +97,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 		from, to := "acme/u1from9065", "ACME/U1To9065"
 		b.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(from, to))
 		var runs []*serializeRun
-		for _, recorder := range []string{"link read", "branch read", "handoff opened", "opened", "renamed", "recorder first"} {
+		for _, recorder := range []string{"link read", "branch read", "opened", "renamed", "recorder first"} {
 			spec := serializeSpec(recorder, recorder)
 			if recorder == "renamed" {
 				spec.recordAs, spec.spellAs = from, to
@@ -157,12 +145,9 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					}
 					r.awaitMark("github", dequeue)
 				default:
-					recorder := map[string]string{"handoff opened": "handoff", "renamed": "link read"}[run.recorder]
-					if recorder == "" {
-						recorder = run.recorder
-					}
-					if recorder == "handoff" {
-						r.connectImplementer()
+					recorder := run.recorder
+					if recorder == "renamed" {
+						recorder = "link read"
 					}
 					read := r.hold("before", replayIsRecorder)
 					end := r.triggerRead(recorder)
@@ -182,9 +167,8 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 		}
 		t.Logf("the paths boot: boot %s: %s", b.bootTook.Round(time.Millisecond), replayRowTimes(b.rows))
 	})
-	// The two boot recorders run once, as the daemon boots: the start read reads the pull request of
-	// a task whose implementer handed off with none recorded (readIssuesAtStart), and the boot's read
-	// of links reads each link Dispatch shows (DaemonBooted.Links). Each is held at the start of its
+	// The start reads the branch of an unheld task with no recorded pull request.
+	// The separate boot link read reads each link Dispatch shows. Each is held at the start of its
 	// apply, past the stream point it read, before the dequeue is stored, so the dequeue is newer
 	// than the recording; the consumers are open by then (the intake stage precedes the runtime's
 	// reads), so the dequeue is delivered while the recorder is held. The start read also lists the
@@ -199,10 +183,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 			r.runs(t)
 			r.pull.open()
 			isRecorder := replayIsOpenedRead
-			switch recorder {
-			case "start read":
-				r.handedOff()
-			case "boot links":
+			if recorder == "boot links" {
 				r.pull.arm()
 				b.showLinks(r)
 				r.hold("before", replayIsOpenedRead)
@@ -242,17 +223,4 @@ func (r *replayRow) applyOpened() <-chan error {
 		done <- err
 	}()
 	return done
-}
-
-// handedOff records that the row's implementer completed implementing at the row's head with no
-// pull request recorded, the task the start reads the pull request of (readIssuesAtStart).
-func (r *replayRow) handedOff() {
-	t := r.t()
-	t.Helper()
-	if err := store.Transact(context.Background(), r.b.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: r.key, Role: claim.RoleImplementer, Claim: r.implementer, HandoffCommit: r.head,
-			Summary: "implemented", CompletedAt: time.Now().Add(-time.Minute)})
-	}); err != nil {
-		t.Fatalf("record %s's implementer's handoff: %v", r.key, err)
-	}
 }

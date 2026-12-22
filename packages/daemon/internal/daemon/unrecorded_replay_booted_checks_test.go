@@ -29,7 +29,7 @@ func TestAFactNakedBehindItsOpenedIsKeptAndApplied(t *testing.T) {
 	kinds := []string{"dequeue", "close", "review"}
 	rows := map[string]*replayRow{}
 	for _, kind := range kinds {
-		spec := replayMatrixSpec("opened", kind, false, true)
+		spec := replayMatrixSpec(kind, false, true)
 		spec.name = kind
 		rows[kind] = b.row(spec)
 	}

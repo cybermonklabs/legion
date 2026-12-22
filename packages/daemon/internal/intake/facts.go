@@ -1337,20 +1337,10 @@ type PullRequestOpened struct {
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
-	// ForCompletion is whether this opened stands for the read of GitHub an implementer's
-	// completion of implementing made, which the completion route (api's implementationPullRequest)
-	// applies ahead of that completion in the same request; OpenedRead, which builds that opened,
-	// marks it. The completion decides the issue then, so the opened tells the architect nothing of
-	// a completion held at another head than the pull request's (the workflow core's pull_request
-	// event); it still moves the issue on one held at its head. False for the webhook's opened and
-	// the daemon's per-issue read.
-	ForCompletion bool
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
-	// StreamAt is, for an opened that stands for a read of GitHub (OpenedOn: the per-issue read and
-	// the handoff's read), the notification stream's position read just before that read began, the
-	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
-	// message's position is its point.
+	// StreamAt is the notification stream position just before the read that recorded the
+	// pull request (OpenedOn). For an opened event, the message's own position is used.
 	StreamAt StreamPoint
 }
 
@@ -1358,35 +1348,11 @@ func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
 
 // OpenedOn is the PullRequestOpened a read of GitHub that found pull open on branch of repo stands
 // for, as its webhook would have carried it, with its base, which the reads of the merge state
-// follow on before any of them has answered: the one literal of each read that applies an opened
-// (OpenedRead, and the daemon's per-issue read, issuePullRequest). Whether it is a reopen is each
-// reader's to say (Reopened).
+// follow on before any of them has answered. Whether it is a reopen is the reader's to say
+// (Reopened).
 func OpenedOn(repo, branch string, pull githubrest.PullRequest) PullRequestOpened {
 	return PullRequestOpened{Repo: repo, Number: pull.Number, Branch: branch, Base: pull.Base.Ref, HeadSHA: pull.Head.SHA, Body: pull.Body,
 		URL: pull.HTMLURL, UpdatedAt: pull.UpdatedAt, Draft: &pull.Draft}
-}
-
-// OpenedRead is the PullRequestOpened the implementer's completion's read of GitHub that found
-// pull open on branch of repo stands for (api's implementationPullRequest, its one caller), as its
-// webhook would have carried it (OpenedOn) - a reopen when recorded is the same pull request - and
-// the event id, under source "github", it is applied under: the project, the repository and
-// number, what the read observed, the head and GitHub's updated_at, and what the workflow decides
-// an opened by beside it, the issue's generation and its pull request record as the read found it
-// (nil for none: its number, state and clock). It marks the opened for the completion
-// (PullRequestOpened.ForCompletion), which follows the read in the same request and decides the
-// issue. For the same open pull request at a different head, the route uses a synchronize instead
-// and qualifies this id with the previous head. The id holds no read time and no boot, so the
-// same observation against the same record is one fact. A change to the pull request or its record
-// makes a new fact, as when a new generation removes a closed row the opened was declined against.
-// The daemon's per-issue read builds its own opened id (daemon's issuePullRequest).
-func OpenedRead(project, repo, branch string, pull githubrest.PullRequest, generation uint64, recorded *record.PullRequest) (PullRequestOpened, string) {
-	fact := OpenedOn(repo, branch, pull)
-	fact.Reopened, fact.ForCompletion = recorded != nil && recorded.Number == pull.Number, true
-	against := "none"
-	if recorded != nil {
-		against = fmt.Sprintf("%d/%s/%s", recorded.Number, recorded.State, recorded.HeadUpdatedAt.UTC().Format(time.RFC3339Nano))
-	}
-	return fact, fmt.Sprintf("opened-read:%s:%s#%d:%s:%s:%d:%s", project, repo, pull.Number, pull.Head.SHA, pull.UpdatedAt.UTC().Format(time.RFC3339Nano), generation, against)
 }
 
 // PullRequestSynchronized records a new observed head, including the fields the shipped reducer
@@ -1415,7 +1381,7 @@ type PullRequestSynchronized struct {
 	ReadHeadSHA       string
 	ReadHeadUpdatedAt time.Time
 	// CompletionRead tells the architect nothing about a held completion at another head.
-	// The completion in the same request decides, as with PullRequestOpened.ForCompletion.
+	// The completion in the same request decides.
 	CompletionRead bool `json:",omitempty"`
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
@@ -2071,9 +2037,6 @@ type Push struct {
 	// Sender is the login of the account that pushed (the webhook's sender), which a synchronize's
 	// sender names; empty from a listener that predates the field.
 	Sender string
-	// ActivityID and ActivityAt come only from GitHub's branch activity read.
-	ActivityID int64
-	ActivityAt time.Time
 }
 
 func (Push) namedIssue() (string, bool) { return "", false }

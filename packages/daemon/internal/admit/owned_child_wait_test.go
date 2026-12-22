@@ -343,13 +343,10 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 				if run.Claim == "" {
 					t.Fatalf("%s holds no open run of task c's step 1", spParent)
 				}
-				// c's implementer completes as the completion route applies it: the pull request GitHub
-				// shows open on c's branch at the completion's commit is recorded first, the opened the
-				// route's read stands for (intake.OpenedRead), and then the completion of c's step at
-				// that commit, under the claim and the entry of its run.
+				// GitHub's opened event records c's pull request before its implementer completes.
 				const head = "head-c-implemented"
-				pwApplied(t, pool, admission, "github", "opened-read-c", intake.PullRequestOpened{Repo: "acme/widgets", Number: 43,
-					Branch: owTask(t, pool, "c").BranchOf(spParent), Base: "main", HeadSHA: head, UpdatedAt: fixedNow, ForCompletion: true})
+				pwApplied(t, pool, admission, "github", "opened-c", intake.PullRequestOpened{Repo: "acme/widgets", Number: 43,
+					Branch: owTask(t, pool, "c").BranchOf(spParent), Base: "main", HeadSHA: head, UpdatedAt: fixedNow})
 				pwApplied(t, pool, admission, "api", "implemented-c", intake.HandoffComplete{Generation: 1, Issue: spParent,
 					Role: claim.RoleImplementer, Claim: run.Claim, Task: "c", Entry: run.Entry.Entry, Summary: "implemented c", Commit: head,
 					HandoffRecord: "implement-c", HandoffVersion: 1})

@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -182,16 +181,18 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name           string
-		unread         bool
+		rateLimited    bool
 		firstWorks     bool
 		persistent     bool
 		afterInventory bool
+		startupWorks   bool
 	}{
-		{name: "recovers_after_both_reads_fail"},
-		{name: "original_list_was_unread", unread: true},
+		{name: "recovers_after_numbered_read_fails"},
+		{name: "numbered_read_is_rate_limited", rateLimited: true},
 		{name: "first_handoff_read_succeeds", firstWorks: true},
 		{name: "persistent_failure_backs_off", persistent: true},
-		{name: "start_head_follow_fails_after_inventory", afterInventory: true},
+		{name: "startup_numbered_read_fails_after_inventory", afterInventory: true},
+		{name: "startup_numbered_answer_arrives_after_hold", afterInventory: true, startupWorks: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -204,67 +205,43 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 			updated := captureHeadUpdated.Add(time.Second)
 			answer := currentAnswer
 			answer.head = head
+			if tc.startupWorks {
+				answer.mergeable, answer.mergeState = "false", "dirty"
+			}
 			body := answer.json(number, issue, updated)
-			allowLateRead := make(chan struct{})
 			startReading, allowStartRead := make(chan struct{}), make(chan struct{})
-			var detailReads, failedFollows, recoveredFollows atomic.Int32
-			var recovered atomic.Bool
+			var detailReads, failedReads, recoveredReads atomic.Int32
+			var available atomic.Bool
 			github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/repos/acme/widgets/pulls":
-					if r.Method != http.MethodGet || r.URL.Query().Get("head") != "acme:"+branch || r.URL.Query().Get("state") != "open" {
-						githubtest.Unexpected(t, w, r)
-						return
-					}
-					if tc.unread {
-						http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
-						return
-					}
-					fmt.Fprint(w, "["+body+"]")
-				case "/repos/acme/widgets/pulls/86":
-					count := detailReads.Add(1)
-					if count == 2 {
-						select {
-						case <-allowLateRead:
-						case <-r.Context().Done():
-							return
-						}
-					}
-					if count == 3 && tc.afterInventory {
-						close(startReading)
-						select {
-						case <-allowStartRead:
-						case <-r.Context().Done():
-							return
-						}
-					}
-					fmt.Fprint(w, body)
-				case "/repos/acme/widgets/activity":
-					if r.Method != http.MethodGet || r.URL.Query().Get("ref") != "refs/heads/"+branch {
-						githubtest.Unexpected(t, w, r)
-						return
-					}
-					if !recovered.Load() {
-						// Only a rate limit (or cancellation) makes lostPushes fail the head
-						// follow. An ordinary 5xx still lets it synthesize the synchronize.
-						w.Header().Set("Retry-After", "1")
-						failedFollows.Add(1)
-						http.Error(w, `{"message":"You have exceeded a secondary rate limit."}`, http.StatusTooManyRequests)
-						return
-					}
-					recoveredFollows.Add(1)
-					fmt.Fprintf(w, `[{"id":1,"activity_type":"push","ref":%q,"before":%q,"after":%q,"timestamp":%q,"actor":{"login":"worker","type":"User"}}]`,
-						"refs/heads/"+branch, parent, head, updated.Format(time.RFC3339))
-				default:
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/pulls/86" || r.URL.RawQuery != "" {
 					githubtest.Unexpected(t, w, r)
+					return
 				}
+				if count := detailReads.Add(1); count == 1 && tc.afterInventory {
+					close(startReading)
+					select {
+					case <-allowStartRead:
+					case <-r.Context().Done():
+						return
+					}
+				}
+				if !available.Load() {
+					failedReads.Add(1)
+					if tc.rateLimited {
+						w.Header().Set("Retry-After", "1")
+						http.Error(w, `{"message":"You have exceeded a secondary rate limit."}`, http.StatusTooManyRequests)
+					} else {
+						http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
+					}
+					return
+				}
+				recoveredReads.Add(1)
+				fmt.Fprint(w, body)
 			}})
 			w := readRuntime(pool, github.URL, quietLogger())
-			clock := clocktest.New(time.Now().UTC())
-			w.mergeStateClock = clock
+			available.Store(tc.firstWorks)
 			ctx, cancel := context.WithCancel(t.Context())
 			var workers sync.WaitGroup
-			workers.Go(func() { w.readMergeStates(ctx) })
 			defer func() {
 				cancel()
 				workers.Wait()
@@ -314,35 +291,11 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			waitForLadder := func(why string, reads, failures int32) {
-				t.Helper()
-				want := [4]int{int(reads), int(failures), 0, 0}
-				got := testwait.Until(t, why+" (detail reads, failed follows, running, waiting)", func() ([4]int, bool) {
-					running, waiting := ladders(w)
-					got := [4]int{int(detailReads.Load()), int(failedFollows.Load()), running, waiting}
-					return got, got == want || got[0] > want[0] || got[1] > want[1]
-				})
-				if got != want {
-					t.Fatalf("%s: detail reads, failed follows, running and waiting = %v, want %v", why, got, want)
-				}
-			}
 
 			applyFact(t, pool, "github", "synchronize-head", intake.PullRequestSynchronized{
 				Repo: repo, Number: number, Branch: branch, Base: "main", Before: parent, HeadSHA: head, Sender: "worker", UpdatedAt: updated,
 			}, w.handlers...)
 			assertHead(head)
-			waitForLadder("the first synchronize's ladder to finish at the reported head", 1, 0)
-			// This fixture crosses the real list and completion transaction, but not the API
-			// route's report write to Dispatch: it applies the facts the route sends to intake.
-			pulls, err := w.openPullRequestsOn(ctx, repo, branch)
-			if tc.unread {
-				if !githubAnswered(err, http.StatusBadGateway) {
-					t.Fatalf("the report's list read got %v; want GitHub's 502", err)
-				}
-			} else if err != nil || len(pulls) != 1 || pulls[0].Number != number || pulls[0].Head.SHA != head {
-				t.Fatalf("the report's list read got %+v, %v; want #%d at %s", pulls, err, number, head)
-			}
-			clock.Advance(time.Second)
 			applyFact(t, pool, "github", "late-synchronize-parent", intake.PullRequestSynchronized{
 				Repo: repo, Number: number, Branch: branch, Base: "main", Before: "code", HeadSHA: parent, Sender: "worker", UpdatedAt: updated,
 			}, w.handlers...)
@@ -362,8 +315,6 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				writeReport()
 			}
 
-			close(allowLateRead)
-			waitForLadder("the late synchronize's independent ladder to fail its head follow and stop on clean", 2, 1)
 			if tc.afterInventory {
 				done := make(chan struct{})
 				workers.Go(func() {
@@ -383,8 +334,23 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				}
 				await("the numbered startup read to get past inventory", startReading)
 				writeReport()
+				if tc.startupWorks {
+					available.Store(true)
+					close(allowStartRead)
+					await("the numbered startup read to finish", done)
+					// The in-flight startup answer must not lead to a branch activity or rules
+					// read once the task holds a report. The handler refuses every such call.
+					if calls := detailReads.Load(); calls != 1 {
+						t.Fatalf("startup made %d numbered reads, want one", calls)
+					}
+					runHeldPullRequestReads(t, w)
+					if at, pr := capturePhase(t, pool); at != phase.Testing || pr == nil || pr.HeadSHA != head {
+						t.Fatalf("after startup and its durable read: %s at %+v, want testing at %s", at, pr, head)
+					}
+					return
+				}
 				// An older daemon could accept the report after the inventory, but write no
-				// durable read. Leave recovery to the startup read whose head follow will fail.
+				// durable read. Leave recovery to the startup read, which GitHub fails.
 				deleted, err := pool.Exec(ctx, "delete from outbox where issue = $1 and kind = $2", issue, record.OutboxKindHeldPullRequestRead)
 				if err != nil || deleted.RowsAffected() != 1 {
 					t.Fatalf("remove the live read to model the prior release: %v, %v", deleted, err)
@@ -392,15 +358,15 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				close(allowStartRead)
 				await("the numbered startup read to finish", done)
 				assertHeld()
-				if detailReads.Load() != 3 || failedFollows.Load() != 2 {
-					t.Fatalf("startup made %d detail reads and %d failed follows; want 3 and 2", detailReads.Load(), failedFollows.Load())
+				if detailReads.Load() != 1 || failedReads.Load() != 1 {
+					t.Fatalf("startup made %d detail reads with %d failures; want one failed numbered read", detailReads.Load(), failedReads.Load())
 				}
 				if got := outboxRowsOfKind(t, pool, issue, record.OutboxKindHeldPullRequestRead); got != 1 {
-					t.Fatalf("the failed startup follow left %d durable reads, want one", got)
+					t.Fatalf("the failed startup read left %d durable reads, want one", got)
 				}
 			}
-			if tc.firstWorks || tc.afterInventory {
-				recovered.Store(true)
+			if tc.afterInventory {
+				available.Store(true)
 			}
 			runner := w.newOutbox(nil, nil, nil, nil, false)
 			runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneDocuments }
@@ -417,12 +383,12 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 			}
 			run()
 			if !tc.firstWorks && !tc.afterInventory {
-				if failedFollows.Load() != 2 {
-					t.Fatalf("the first outbox read did not fail its own head follow: %d failed follows", failedFollows.Load())
+				if failedReads.Load() != 1 {
+					t.Fatalf("the first outbox read did not fail its numbered read: %d failed reads", failedReads.Load())
 				}
 				assertHeld()
 				if !tc.persistent {
-					recovered.Store(true)
+					available.Store(true)
 				}
 				nextRetry := func(failures int32) time.Time {
 					t.Helper()
@@ -432,23 +398,23 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 						issue, record.OutboxKindHeldPullRequestRead).Scan(&attempts, &due); err != nil {
 						t.Fatalf("read durable retry deadline: %v", err)
 					}
-					if got := failedFollows.Load(); got != failures || detailReads.Load() != failures+1 || attempts != int(failures-1) {
-						t.Fatalf("%d detail reads, %d failed follows and %d attempts; want %d reads, %d failures and %d attempts",
-							detailReads.Load(), got, attempts, failures+1, failures, failures-1)
+					if got := failedReads.Load(); got != failures || detailReads.Load() != failures || attempts != int(failures) {
+						t.Fatalf("%d detail reads, %d failed reads and %d attempts; want %d of each",
+							detailReads.Load(), got, attempts, failures)
 					}
 					if wait := due.Sub(now); wait <= 0 || wait > heldPullRequestReadRetryCap {
 						t.Fatalf("held read retry waits %s; want positive backoff up to %s", wait, heldPullRequestReadRetryCap)
 					}
 					return due
 				}
-				due := nextRetry(2)
+				due := nextRetry(1)
 				if tc.persistent {
-					for failures := int32(2); failures < 5; failures++ {
+					for failures := int32(1); failures < 4; failures++ {
 						wait := due.Sub(now)
 						now = due.Add(-time.Nanosecond)
 						run()
-						if got := detailReads.Load(); got != failures+1 {
-							t.Fatalf("GitHub was read before its retry deadline: %d detail reads, want %d", got, failures+1)
+						if got := detailReads.Load(); got != failures {
+							t.Fatalf("GitHub was read before its retry deadline: %d detail reads, want %d", got, failures)
 						}
 						now = due
 						run()
@@ -472,8 +438,8 @@ func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
 				}
 				return state, state == [3]string{string(phase.Testing), string(phase.Testing), head}
 			})
-			if got := recoveredFollows.Load(); got != 1 {
-				t.Fatalf("GitHub answered %d recovered activity reads; want the successful post-handoff follow alone", got)
+			if got := recoveredReads.Load(); got != 1 {
+				t.Fatalf("GitHub answered %d successful numbered reads; want one", got)
 			}
 		})
 	}
