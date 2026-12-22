@@ -70,8 +70,15 @@ var walkStops = map[string]WalkStop{
 // that makes another number of them is reported, a refusal of the same code added beside them
 // included.
 var siteStops = map[string]map[string]SiteStop{
-	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
-	"api.server.planStatusChange":  {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
+	"api.lockPatchOwnersAndParent": {
+		"PARENT_CONTENDED": {Count: 2, Reason: "a bounded retry whose target, the issue's parent or the issues above it, another writer moved at every attempt, which no read can judge"},
+		"NOT_FOUND": {Count: 2, Code: "5bf2b1ae2b1a0596", Reason: "its reads of the path's issue by its key, before the locks and under them " +
+			"(lockChainRead or authorityLockChainRead), which the judge's issueProject, loadIssue or readStatusChange read first by the same key " +
+			"and refused where missing; each statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign " +
+			"key cascades into issues"},
+	},
+	"api.server.createDeployV2":   {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.planStatusChange": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.answerContendedClaim": {
 		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
@@ -100,7 +107,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.server.createIssueFrom": {
-		"":                      {Count: 19, Reason: unreadOriginsReason},
+		"":                      {Count: 16, Reason: unreadOriginsReason},
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {
@@ -332,6 +339,9 @@ var unreadOrigins = map[string]string{
 	"call internal/dispatch/store.OwnerLocker.Query": "the error of a Query on the locker lockOwnersAt is handed: pgx's and pgconn's, and, of the " +
 		"module's implementations, store.Pool's poolguard refusal, cutTx's asof.Bind error and closureBudget's errClosureBudgetSpent; a Query " +
 		"reads no row, so it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
+	"call internal/dispatch/versions.Querier.Query": "the error of the Query versions.Form.Texts runs on the Querier its caller hands it, a pgx.Tx " +
+		"or a *store.Pool: pgx's and pgconn's, of which wrapReadError wraps SQLSTATE XX001 in versions.ErrCorruptVersion; a Query reads no row, so " +
+		"it never answers pgx.ErrNoRows, and writeHandlerError maps none of them",
 	"call io.ReadAll": "the os or io error of reading an upload's spooled file part, which multipart.FileHeader.Open opened (readUpload), " +
 		"which writeHandlerError maps none of",
 	"call itemblocks.UTF16Offset": "its errors are fmt.Errorf texts with no %w (a byte offset outside the body or inside a character), which " +
@@ -394,9 +404,16 @@ var unreadOrigins = map[string]string{
 		"statement it queued: QueueWrite, QueueNodes and QueueCaused, its only callers, hand it only the refusal of checkBaseValues, checkHeldValues " +
 		"or planPointerCheck, which they make themselves as the write is queued, so the census counts each where that entry is called, or a route " +
 		"stop of that entry holds it with its reason; the origin pins hold the holders this names alone",
+	"row scanned into destinations its call does not give inert": "the Scan of the one version row versions.Version or versions.Newest reads, " +
+		"through scanStored, into that row's columns and the destinations Newest's caller adds (an *int and an int64), of which the module " +
+		"declares no Scan method: pgx's own scan and decode errors, and SQLSTATE XX001 wrapped in versions.ErrCorruptVersion, which " +
+		"writeHandlerError maps none of; pgx.ErrNoRows, a version no row holds, the origin pins hold under the stop of each holder, whose " +
+		"reason gives why the version it reads stands (docs.Service.ClosedIssueVersions)",
 	"row the census cannot follow": "the Scan of a pgx.Rows of a Query, or of the pgx.CollectableRow pgx.CollectRows hands its callback, that each " +
 		"holder passes as the row: it answers pgx's own scan and decode errors and never pgx.ErrNoRows, into destinations of built-in and model " +
-		"types, of which the module declares no Scan method",
+		"types, of which the module declares no Scan method; and versions.Text's Scan of one version row, which answers pgx.ErrNoRows for a " +
+		"version no row holds, which the origin pins hold under the stop of each holder, whose reason gives why the version it reads stands " +
+		"(api.specFormMarkdown, docs.Service.FollowClosedIssueVersions)",
 	"var context.Canceled": "context.Canceled itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its " +
 		"client where the client left (accesslog.ClosedByClient)",
 	"var github.com/reearth/ygo/provider/websocket.ErrInjectRefused": ygoSentinelReason,
@@ -568,11 +585,17 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"1b0cc7e4304334c9": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"9d3182818797907c": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
+	"api.sameProjectAncestors": {"8f1694bac7b961ab": "its select has no FROM, only sameProjectAncestorsTerm's scalar subselect, " +
+		"coalesce(array_agg(key order by depth), '{}') over the recursive WITH with no GROUP BY, an aggregate, so it answers one row"},
+	"api.legionManagedStatusBy": {"7c3a03bde8962d07": "each statement its callers hand it, legionManagedStatusSQL and the claim's walk " +
+		"(claimWalkStatement, which only a test makes another), selects exists (…) over a recursive WITH with no FROM at its top, which answers one row"},
+	"api.readChildStatusScope": {"d8d96c39f657f477": "its statement, childStatusScopeSQL, selects from root, which is max(depth) over the chain " +
+		"with no GROUP BY, an aggregate, which answers one row over no rows too, so it answers one row"},
 }
 
 // sameReadStops are the reads of one row whose row an earlier read the route's judge reaches

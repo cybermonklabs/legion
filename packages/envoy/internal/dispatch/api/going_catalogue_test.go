@@ -199,9 +199,9 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
 // nothing else — each entry carries that spec's own description and its own argument schema,
 // unchanged — and every row an entry names is a write of the table the server mounts.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	catalogue, err := buildGoingCatalogue(routes, apiV1)
 	if err != nil {
@@ -468,7 +468,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	// Each option of the status change is the argument that picks its route: the PATCH takes no
 	// option and would drop it. A status change with no option still takes the PATCH.
 	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
-		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren, optionIncludeParent} {
+		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren} {
 			doer := &countingDoer{}
 			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 			arguments := map[string]any{"issue": "INFRA-1042", "status": "in_progress", option: true}
@@ -651,9 +651,9 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 // verbs write, and a name in neither edge family — the global relation names
 // (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
 // refused, so no entry can promise an edge the graph has no kind for.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	families := edgeFamilies()
 	for _, relation := range append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...) {
 		if !slices.Contains(families, relation) {

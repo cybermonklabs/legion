@@ -24,8 +24,9 @@ import (
 // Both rows measure the real ten-second HTTP client contract, so they run without parallel
 // package load. Twelve independent 1100 ms fetches cost the old serial route over thirteen
 // seconds; eight workers need two rounds. The response is read in full under the client deadline.
+//
+//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
 func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	// Not parallel: this test measures the ten-second HTTP client deadline.
 	handler, database, served, github := readThroughGitHub(t, parityRepo)
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "LCP", parityRepo, "Historical commits")
@@ -78,8 +79,8 @@ func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
 func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	// Not parallel: this test measures the ten-second HTTP client deadline.
 	calls := &latencyCalls{counts: map[string]int{}}
 	var slow bool
 	handler, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(base, sha string) (int, string) {
