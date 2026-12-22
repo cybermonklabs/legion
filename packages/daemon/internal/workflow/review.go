@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -933,13 +935,22 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err := e.attachSubmittedReview(ctx, tx, &fact); err != nil {
 		return intake.Result{}, err
 	}
+	return intake.Result{}, e.applyReview(ctx, tx, fact)
+}
+
+// applyReview gives the workflow core the review fact, whose submission the record supplied
+// already (attachSubmittedReview), on the pull request the record holds for it and the scope of
+// its issue that the pull request is read on: at its arrival (review), and once the version that
+// ends the hold of its issue for its plan's unrecorded needs gives it (giveHeldReviews). A fact of
+// a pull request or an issue the record does not hold applies nothing.
+func (e *Engine) applyReview(ctx context.Context, tx pgx.Tx, fact intake.PullRequestReview) error {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil {
-		return intake.Result{}, err
+		return err
 	}
 	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
 	if err != nil || !ok {
-		return intake.Result{}, err
+		return err
 	}
 	// The core records the review (Q5), so the handler writes no field of pr. A row kept under the
 	// other name of a configured rename is written once through putPullRequest, as every other fact's
@@ -947,10 +958,10 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// issue's runs, which is where the core's loader reads the task's own pull request from
 	// (workflowcore's pullRequestRow). The row is otherwise unchanged, so the write marks nothing.
 	if to, err := e.issueSpelling(ctx, tx, *pr); err != nil {
-		return intake.Result{}, err
+		return err
 	} else if to != "" {
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
-			return intake.Result{}, err
+			return err
 		}
 		pr.Repo = to
 	}
@@ -962,10 +973,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	review := coreworkflow.Review{Repo: pr.Repo, Number: int64(pr.Number), ID: fact.ID, State: strings.ToLower(fact.State),
 		Head: e.reviewHead(fact), Base: pr.Base, Author: fact.Author, CanWrite: fact.AuthorCanWrite, ByApp: e.byReviewApp(fact.Author),
 		Claim: string(submitted.Claim), Entry: submitted.Entry, Submitted: submittedAt, Body: fact.Body}
-	// A core that holds the issue for its plan's unrecorded needs applies nothing and records nothing
-	// of the review, and the fact goes on (pastTheSinksHold), as for every event a fact raises: no
-	// task of a held issue steps, so no round of it is decided while the hold stands.
-	return intake.Result{}, pastTheSinksHold(e.coreEvents.Review(ctx, tx, s.issue.Key, reviewEventKey(pr, fact, review.State), s.taskID.String(), *pr, review))
+	key := reviewEventKey(pr, fact, review.State)
+	err = e.coreEvents.Review(ctx, tx, s.issue.Key, key, s.taskID.String(), *pr, review)
+	if errors.Is(err, corerun.ErrSubjectHeld) {
+		// A core that holds the issue for its plan's unrecorded needs applies nothing and records
+		// nothing of the review, and no round of a held issue is decided while the hold stands. The
+		// record keeps no review, so the hold keeps it for the version that ends the hold.
+		return e.keepHeldReview(ctx, tx, s.issue, key, fact)
+	}
+	return err
 }
 
 // reviewEventKey is the key of the workflow core's event of review fact on pr, which the runner

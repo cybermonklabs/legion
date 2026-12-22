@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -34,6 +35,12 @@ const planSinksTodoLine = "workflow: a todo on a root held for its plan's unreco
 // unrecorded needs, which the workflow core refused for the hold (giveStarts): the fact is applied,
 // the task's move written, and the start deferred to the version that ends the hold (endSinksHold).
 const sinksDeferredStartLine = "workflow: a start of an issue held for its plan's unrecorded needs waits for the version that ends the hold"
+
+// sinksHeldReviewLine is the log line of each review of an issue held for its plan's unrecorded
+// needs that the hold keeps (keepHeldReview): the workflow core applied nothing of it, and the
+// version that ends the hold gives it to the core (giveHeldReviews). One line for each review kept,
+// none for the same review again.
+const sinksHeldReviewLine = "workflow: a review of an issue held for its plan's unrecorded needs waits for the version that ends the hold"
 
 // sinksCallRefusedLine is the log line of each call of an agent refused PLAN_SINKS_HELD up front
 // (sinksHeldCall): one for each refused call, naming the call, the issue and the plan's version.
@@ -247,6 +254,10 @@ func (e *Engine) takeHeldTaskMerge(ctx context.Context, tx pgx.Tx, s TaskScope, 
 // with no open run of the issue's at that place is started here, as the step it stands at, once:
 // the workflow core decides each start at the fact's settle, owing it, holding it for its agent, or
 // answering nothing where it owes that start or holds it already (its guard: handedStartRefusedLine).
+//
+// Last it gives the workflow core each review the hold kept (giveHeldReviews): the core applied
+// nothing of a review that arrived while the issue was held, and the record keeps no review, so the
+// hold kept it (keepHeldReview), and the core now judges it as the review it is.
 func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue, version int) error {
 	if !record.HeldFor(held, record.HoldPlanSinks) {
 		return nil
@@ -261,7 +272,57 @@ func (e *Engine) endSinksHold(ctx context.Context, tx pgx.Tx, held record.Issue,
 	}
 	e.logOnCommit(ctx, "workflow: a version of the plan that records its tasks' needs ends the hold of its issue",
 		"issue", held.Key, "generation", held.Generation, "version", version, "phase", written.Phase)
-	return e.startDeferredSteps(ctx, tx, written)
+	if err := e.startDeferredSteps(ctx, tx, written); err != nil {
+		return err
+	}
+	return e.giveHeldReviews(ctx, tx, written)
+}
+
+// keepHeldReview keeps fact, a review of a pull request of issue that the workflow core applied
+// nothing of because it holds issue for its plan's unrecorded needs (applyReview), under key, the
+// core's event key of the review as it arrived, and the entry the daemon's record of its submission
+// names: a webhook of GitHub's and the review App's submission through the daemon (api's
+// submitReview) apply it alike, and the record keeps the review nowhere else, so without the keep
+// it is lost. The same review again, a redelivery or the webhook of a review the daemon submitted,
+// is kept once (record.KeepHeldReview), and each review kept logs one line (sinksHeldReviewLine).
+// The version that ends the hold gives it to the core (giveHeldReviews).
+func (e *Engine) keepHeldReview(ctx context.Context, tx pgx.Tx, issue record.Issue, key string, fact intake.PullRequestReview) error {
+	raw, err := json.Marshal(fact)
+	if err != nil {
+		return fmt.Errorf("encode the review %s of %s to keep it while the issue is held: %w", key, issue.Key, err)
+	}
+	entry := submission(fact).Entry
+	kept, err := record.KeepHeldReview(ctx, tx, record.HeldReview{Issue: issue.Key, Generation: issue.Generation, Key: key,
+		Entry: entry, Review: raw, KeptAt: e.now()})
+	if err != nil || !kept {
+		return err
+	}
+	e.logOnCommit(ctx, sinksHeldReviewLine, "issue", issue.Key, "generation", issue.Generation, "review", key, "entry", entry)
+	return nil
+}
+
+// giveHeldReviews gives the workflow core, once the version ended the hold of issue, each review
+// the hold kept for issue's generation (keepHeldReview), in the order the hold kept them, as the
+// review it is (applyReview): the core judges each on the state the version left, at the pull
+// request's head the record holds now, under the key that head gives it (reviewEventKey), as it
+// judges a review that arrives then. Each kept review is taken as it is given
+// (record.TakeHeldReviews), so a version that ends a hold again gives nothing again; a redelivery
+// of a review given here is one event again for the core.
+func (e *Engine) giveHeldReviews(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	kept, err := record.TakeHeldReviews(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	for _, held := range kept {
+		var fact intake.PullRequestReview
+		if err := json.Unmarshal(held.Review, &fact); err != nil {
+			return fmt.Errorf("decode the review %s the hold of %s kept: %w", held.Key, issue.Key, err)
+		}
+		if err := e.applyReview(ctx, tx, fact); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // startDeferredSteps starts each task of issue's plan that stands running at a step, waiting for

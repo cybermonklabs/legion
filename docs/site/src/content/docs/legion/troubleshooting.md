@@ -2416,7 +2416,11 @@ These arrive as messages on the Dispatch issue:
   start of an issue held for its plan's unrecorded needs waits for the version that ends the
   hold`, and the version that ends the hold starts each task it leaves standing at a step with no
   run, logging `workflow: the version that ends the hold of its issue starts a task that stood at a
-  step with no run`.
+  step with no run`. A review of a pull request of the held issue, from GitHub or from a reviewer's
+  submission through the review App, decides nothing while the hold stands: the daemon keeps it
+  once, logging `workflow: a review of an issue held for its plan's unrecorded needs waits for the
+  version that ends the hold`, the submission is answered as taken, and the version that ends the
+  hold gives each kept review to the workflow core, which decides its round then.
 - **A worker's completion refused `HANDOFF_NOT_CURRENT_STEP`.** The completion is of the phase its
   task stands in, but not of the task's own current run at the step the task stands at: the run
   it reports is of another step of the task in the same phase (a late report of a step the task

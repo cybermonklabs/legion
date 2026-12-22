@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A review that arrives while an issue is held for its plan's unrecorded needs is no longer lost.
+  The daemon keeps each such review once, from GitHub or from the review App's submission, and gives
+  it to the workflow core when the plan version that ends the hold is registered. Migration
+  `20261222151715_sinks_held_reviews` adds the table that keeps them; its way back is the last
+  paragraph of its header.
+time: 2026-12-22T15:46:52Z
+custom:
+  Issue: INFRA-3570

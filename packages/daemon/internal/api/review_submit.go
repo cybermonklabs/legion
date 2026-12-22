@@ -109,11 +109,13 @@ type githubReviewCreate struct {
 // to create it, under a key the same request makes again (reviewRequestKey). A retry excludes
 // those earlier reviews and recovers only one exact, unowned review by the review App; ambiguous
 // recovery is refused. GitHub's review ID is written in the transaction that applies the review
-// to the workflow (submissionRecorder). Submissions on one pull request share a lock, so another
-// request cannot mistake an in-flight create for its own. A supplied Head must still match the
-// record, so a push during a reviewer's turn cannot credit its approval to unread code. A claim
-// that runs the rerun of its step at the merge and serves another entry than that rerun's is
-// refused before anything is recorded or posted (rerunEntryRefusal).
+// to the workflow (submissionRecorder). A review of an issue held for its plan's unrecorded needs
+// is kept in that transaction for the version that ends the hold (workflow's keepHeldReview), so
+// the route answers it, and the same request again, as taken. Submissions on one pull request
+// share a lock, so another request cannot mistake an in-flight create for its own. A supplied Head
+// must still match the record, so a push during a reviewer's turn cannot credit its approval to
+// unread code. A claim that runs the rerun of its step at the merge and serves another entry than
+// that rerun's is refused before anything is recorded or posted (rerunEntryRefusal).
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
