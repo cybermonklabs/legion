@@ -97,7 +97,7 @@ func TestComposedAppliesOfDifferentTreesInOneProjectOverlap(t *testing.T) {
 		if _, err := r.whileHeld(holderPID, func(ctx context.Context) error { return report.apply(ctx, r.runner()) }); err != nil {
 			t.Fatalf("the report of %s while another transaction holds the outage row: %v", otherTree, err)
 		}
-		if err := r.committed(report, 1); err != nil {
+		if err := r.committed(report, 3); err != nil {
 			t.Fatal(err)
 		}
 		outage := r.pointOf(issueKey, composed.PointOutage)
