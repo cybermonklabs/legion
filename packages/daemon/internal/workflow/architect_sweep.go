@@ -72,7 +72,7 @@ import (
 func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
 ) (bool, error) {
-	if !claim.IsTreeRoot(root.Key, root.LifecycleTree()) || root.ManagingTree() != root.Tree {
+	if !startsOwnRootArchitect(root) {
 		return false, nil
 	}
 	if root.Phase == phase.Admitted {
@@ -86,6 +86,10 @@ func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root re
 	}
 	handed, err := ArchitectCarried(ctx, tx, store, root)
 	return handed != nil, err
+}
+
+func startsOwnRootArchitect(root record.Issue) bool {
+	return claim.IsTreeRoot(root.Key, root.LifecycleTree()) && root.ManagingTree() == root.Tree
 }
 
 // resumeOwed is the third root of ArchitectAtWork, asked of a root that stands in a phase that
@@ -354,6 +358,9 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 // startArchitect is StartArchitect's and StartPromotedArchitect's one body, promoted being whether
 // the start names the root's re-admission.
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
+	if !startsOwnRootArchitect(root) {
+		return nil
+	}
 	if record.OnNextChange(root) {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {

@@ -162,6 +162,40 @@ func TestBootResumeFollowsLifecycleWithoutMovingTheWorker(t *testing.T) {
 	}
 }
 
+func TestProjectReleaseBootResumesTheTransferredWorkerInItsEnvironment(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		parked string
+		want   int
+	}{
+		{bootTakenOldRoot, 1},
+		{bootTakenRoot, 0},
+	} {
+		t.Run(tc.parked, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedBootTakeover(t, pool, tc.parked)
+			if _, err := pool.Exec(t.Context(), `update claims set suspended_by = $1 where issue = $2`,
+				supervise.SuspendedByProjectRelease, bootTakenMember); err != nil {
+				t.Fatal(err)
+			}
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1",
+				intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				t.Fatal(err)
+			}
+			starts := superviseRowsOf(t, pool, bootTakenMember, "start")
+			if len(starts) != tc.want {
+				t.Fatalf("with %s parked, project release boot queued %d starts, want %d", tc.parked, len(starts), tc.want)
+			}
+			for _, start := range starts {
+				if start.Tree != bootTakenOldRoot || start.Generation != 1 || start.Role != claim.RoleImplementer || !start.RuleResume {
+					t.Fatalf("project release start = %+v, want the retained implementer in %s", start, bootTakenOldRoot)
+				}
+			}
+		})
+	}
+}
+
 func TestStrandedFollowsLifecycleBeforeEnvironmentJoin(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

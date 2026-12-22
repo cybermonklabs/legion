@@ -217,7 +217,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	}
 	waits := at == phase.AwaitingChildren
 	writeStatus := true
-	if issue.Status == "todo" && issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.Status == "todo" && issue.HandedOver && claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		// A wait does not open a queued root's tree or take it out of the admission line.
 		// Use the same promotion rule that prevents a run from opening before promotion.
 		writeStatus, err = e.generationStarted(ctx, tx, issue, nil)
@@ -799,7 +799,7 @@ func (e *Engine) HoldPromotedStart(ctx context.Context, tx pgx.Tx, s TaskScope, 
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: a re-admitted tree's first run holds a member's phase for its open Dispatch children", "issue", issue.Key,
-		"tree", issue.Tree, "phase", at, "role", role, "children", openChildNames(open))
+		"tree", issue.LifecycleTree(), "phase", at, "role", role, "children", openChildNames(open))
 	return true, e.awaitChildren(ctx, tx, s, at, childrenHold{Start: at, Task: task, TaskPull: pull, Open: open,
 		Cause: fmt.Sprintf("the re-admitted tree's first run brought the %s's %s phase back", role, at), Readmission: readmission})
 }

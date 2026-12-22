@@ -369,7 +369,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)
-	at, err := e.standingPart(ctx, tx, rs, nil, readPull(pr))
+	at, _, err := e.readStanding(ctx, tx, rs, nil, readPull(pr))
 	if err != nil {
 		return err
 	}
@@ -384,7 +384,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	var text string
 	switch {
 	case !plan.besideMerge:
-		topic, err := architectTopicOfRoot(stood, plan.findingRoot)
+		topic, err := rootArchitectTopic(stood, plan.findingRoot)
 		if err != nil {
 			return err
 		}
@@ -392,7 +392,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	case plan.mergeTaken:
 		text = retroMergedTask(stood, at, pr == nil)
 	case record.MergedIntoIssueBranch(pr):
-		topic, err := rootArchitectTopic(issue)
+		topic, err := rootArchitectTopic(stood, plan.findingRoot)
 		if err != nil {
 			return err
 		}
@@ -517,12 +517,22 @@ func (e *Engine) retroScope(ctx context.Context, tx pgx.Tx, stood record.Issue) 
 	return s, err
 }
 
-// rootArchitectTopic names the physical root's architect on the existing stacked render path.
-func rootArchitectTopic(issue record.Issue) (string, error) {
-	return architectTopicOfRoot(issue, issue.Tree)
+// phaseRetroArchitectTopic uses the saved recipient when recomposing an existing retro's
+// task. On its first start the same fact records the issue's managing root with the step.
+func (e *Engine) phaseRetroArchitectTopic(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return "", err
+	}
+	root := issue.ManagingTree()
+	if run != nil && run.RetroHad() {
+		root = run.FindingRoot()
+	}
+	return rootArchitectTopic(issue, root)
 }
 
-func architectTopicOfRoot(issue record.Issue, root string) (string, error) {
+// rootArchitectTopic addresses the architect of the root selected for this retro's findings.
+func rootArchitectTopic(issue record.Issue, root string) (string, error) {
 	token, err := stepClaim(issue, root, claim.RoleArchitect)
 	if err != nil {
 		return "", fmt.Errorf("the root architect's topic of %s: %w", issue.Key, err)

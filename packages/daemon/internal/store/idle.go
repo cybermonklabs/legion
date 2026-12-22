@@ -146,11 +146,10 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
 // a close holds (pods.IdleView.RetroHolds, pods.Standing.RetroHolds): a retro after the close of
-// the issue itself is open, whose agent works in the pod, or the issue is its tree's root and the
-// tree takes the wake of a retro's finding (pods.RetroWakeHoldsSQL, read at the store's own clock):
-// a retro after the close of any issue of its tree is open, or the last one ended within the hour
-// Envoy keeps the finding's message (pods.RetroWakeWindow), whose wake brings the root's architect
-// back in the root's pod. Such a pod is the workflow's to run although its issue or its root has
+// the issue itself is open, whose agent works in the pod, or the issue is the root addressed by an
+// open retro's finding or one that ended within the hour Envoy keeps the message
+// (pods.RetroWakeHoldsSQL at the store's clock). The finding wakes that root's own architect.
+// Such a pod is the workflow's to run although its issue or its root has
 // left the workflow or lingers: an idle release takes it as it takes the pod of an issue in the
 // workflow, so a message to the released role brings it back, and a left pod's close passes over
 // it, since the retro's end, or for the architect its idle release, stops it. Every read here that
@@ -355,12 +354,11 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 // (migrations/0062_live_issue_reads.up.sql) serves the issue rows of the live part: its
 // i.phase <> 'done' implies that index's predicate, which an `or` of the retro predicate in the
 // same filter would no longer imply. The retro part is driven by the rows of run_retros that hold
-// a retro after a close, each reaching its issue, and its tree's root, by key, and each candidate
-// is held to retroHoldsPod, the gate's own predicate. An ended retro's row stays, so the part reads
-// every retro after a close the table holds, one for each closed run that owed one, where an open
-// one stands a day at most; the predicate's read of a tree's retros has no index for the ended
-// ones and reads that table. Each of the two subqueries over claims (unownedClaims) probes
-// claims_issue, on (issue, project), for its candidate issue, and IdlePods reads the live claims
+// a retro after a close, each reaching its issue and the recorded finding recipient's root by
+// key. Each candidate is held to retroHoldsPod, the gate's own predicate. An ended retro's row
+// stays, so the part reads every retro after a close the table holds, one for each closed run
+// that owed one. Each of the two subqueries over claims (unownedClaims) probes claims_issue, on
+// (issue, project), for its candidate issue, and IdlePods reads the live claims
 // through claims_live.
 func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, outOfWorkflow []string) ([]string, error) {
 	what := "list the pods of " + project + " no claim owns"
@@ -376,7 +374,7 @@ func (s *Store) UnownedPods(ctx context.Context, project, claimProject string, o
 			and `+unownedClaims+`
 			union
 			select i.key from run_retros rr
-			join issues i on i.key = rr.issue or (i.key = rr.tree and i.tree = rr.tree)
+			join issues i on i.key = rr.issue or (i.key = i.tree and i.key = coalesce(rr.recipient_root, rr.tree))
 			join issues root on root.key = i.tree
 			where rr.opened_at is not null and i.project = $1
 			and `+string(retroHoldsPod)+`

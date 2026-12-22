@@ -291,6 +291,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	var c supervise.Claim
 	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c, false)
 	if err != nil {
+		s.logRequestFailure(r, err, "api: read a completion position", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
@@ -450,6 +451,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
 		return
 	}
+	// A moved worker must use its saved attempt, never either root's current tree run.
+	if works && role != claim.RoleArchitect && issue.ManagingTree() != issue.Tree && position.run.HandoffTreeRun == 0 {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the saved completion attempt")
+		return
+	}
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; the workflow core records it where the completion ends the retro and drops it
 	// on any other (retroRatingOptionalContract). It is read before the report is written to
@@ -513,7 +519,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 	}
-	treeGeneration, pass := position.treeGeneration, position.pass
+	pass := position.pass
 	// One phase's completion is identified by the phase it is of (of: the phase of the run its claim
 	// runs or last ran, else the phase its task stands in), the issue's generation and the pass
 	// through that phase, with the role, the entry its claim serves and what it reported: the
@@ -537,12 +543,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// refused as of a run that is over, whose key it spends, takes no key of the new run's
 	// completion of the same phase with the same report, which would be answered ALREADY_RECORDED
 	// and never reach the core: the new run's completion carries the new issue generation and
-	// serving run, another key. The tree's generation is part of it for the same reason:
-	// re-admission starts a new generation of the tree by bumping only the root's, and restarts a
-	// child's worker in the phase it stood in, so a child's completion refused before (while the
-	// tree lingered, or while the old gate was closed) would otherwise take the new generation's
-	// key. The entry is part of it so that a phase entered again at the same commit takes a key of
-	// its own.
+	// serving run, another key. Ordinary readmission restarts a member without raising its own
+	// generation, so its key also names the tree's run. Takeover freezes that part of the key for
+	// any existing attempt, including one whose report Dispatch took before the fact committed.
+	// A later transferred attempt instead uses its saved step reference: neither root's current
+	// generation distinguishes a new attempt from a replay. The entry distinguishes re-entry at
+	// the same commit.
 	//
 	// For an issue with plan rows the pass is the completing task's (completionPosition), and the
 	// task is in the key before it, so a new task at pass 0 takes no key an earlier task of the
@@ -570,7 +576,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
+	var attempt any = position.treeGeneration
+	switch treeRun := position.run.HandoffTreeRun; {
+	case treeRun > 0:
+		attempt = treeRun
+	case treeRun < 0:
+		ref := position.run.Ref
+		attempt = fmt.Sprintf("step/%s/%s/%d/%d", ref.Task(), ref.Kind(), ref.Position(), ref.Starts())
+	}
+	eventID := fmt.Sprintf("handoff:%s:%v:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, attempt, issue.Generation, serving, completionWho(grant), of, counted,
 		entry, req.Commit, req.Verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {

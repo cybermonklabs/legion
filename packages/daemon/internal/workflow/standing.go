@@ -508,22 +508,39 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 	return closed[:line+label], text, task[last+1:], true
 }
 
-// standingPart composes the worker's task, its working copy and the inputs it reads.
-// A supplied pull request is reused rather than read again.
+// standingPart composes a phase worker's standing, including the findings recipient when
+// its retro follows a merge into another issue's branch.
 func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, error) {
+	at, pr, err := e.readStanding(ctx, tx, s, rows, pull)
+	if err != nil {
+		return Standing{}, err
+	}
+	if at.phase == phase.Retro && record.MergedIntoIssueBranch(pr) {
+		topic, err := e.phaseRetroArchitectTopic(ctx, tx, s.issue)
+		if err != nil {
+			return Standing{}, err
+		}
+		at.pullNotes += findingsClause(topic)
+	}
+	return at, nil
+}
+
+// readStanding composes the common standing and returns the pull request named in it. A supplied
+// pull request is reused rather than read again. A no-phase retro adds its own findings clause.
+func (e *Engine) readStanding(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow, pull taskPull) (Standing, *record.PullRequest, error) {
 	issue, w := s.issue, s.walk
 	if place, _ := w.placeIn(w.workPhase(issue)); w.Stored && place.Kind == record.PlaceStep && rows == nil {
 		var err error
 		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
-			return Standing{}, err
+			return Standing{}, nil, err
 		}
 	}
 	told, err := planToldOf(issue, s.plan, w.Task)
 	if err != nil {
-		return Standing{}, err
+		return Standing{}, nil, err
 	}
 	if pull, err = e.readTaskPull(ctx, tx, s, pull); err != nil {
-		return Standing{}, err
+		return Standing{}, nil, err
 	}
 	// A task's first start names no pull request in its text, whatever row its start resolved.
 	pr := pull.row
@@ -532,12 +549,12 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows, told, pr)
 	if err != nil {
-		return Standing{}, err
+		return Standing{}, nil, err
 	}
 	if at.pull, at.links, err = e.pullRequestText(ctx, tx, s, pr); err != nil {
-		return Standing{}, err
+		return Standing{}, nil, err
 	}
-	return at, nil
+	return at, pr, nil
 }
 
 // A historical pull-request read can judge or resume its run, but cannot select a new run.
@@ -769,9 +786,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
 	}
 	at.own = pullRequestPart(works, pr, scopedPulls{})
-	if at.pullNotes, err = pullRequestNotes(issue, works, pr); err != nil {
-		return Standing{}, err
-	}
+	at.pullNotes = pullRequestNotes(works, pr)
 	at.pull = at.own
 	if !w.Stored {
 		return at, nil

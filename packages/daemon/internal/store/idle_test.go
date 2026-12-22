@@ -658,6 +658,23 @@ func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
 	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
 		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
 	}
+
+	// A new retro can address its finding to the receiving architect without moving its worker.
+	tag, err := st.Pool().Exec(ctx, `update run_retros set recipient_root = $1 where issue = $2 and generation = 1`,
+		lingeringRoot, retroOpen)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the receiving architect for the retro: updated %d rows, %v", tag.RowsAffected(), err)
+	}
+	if view := idleViewOf(t, st, retroOpen); view.Tree != retroRoot || !view.RetroHolds {
+		t.Fatalf("the retro worker's pod has tree %s and retro hold %t, want %s and a hold", view.Tree, view.RetroHolds, retroRoot)
+	}
+	candidates, err = st.UnownedPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{lingeringRoot, unowned, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
+		t.Fatalf("the candidates with a saved retro recipient = %v, want %v: the receiving architect replaces the physical root's architect, and the worker's pod remains eligible", candidates, want)
+	}
 }
 
 // Candidate discovery must agree with the lifecycle standing the actual release reads, in both

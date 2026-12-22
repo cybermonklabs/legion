@@ -18,7 +18,7 @@ import (
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
-// snapshot: the issue record, its tree's generation (the root's) and whether the tree lingers, the
+// snapshot: the issue record, the ordinary completion key's tree generation and the governing tree's linger, the
 // task of its plan whose step completes (completingTask; "" for an issue with no plan rows at its
 // generation, which walks today's line), its pass — that task's count of returns to an earlier
 // step, which an issue with no plan rows keeps on its implementer's phases row
@@ -213,12 +213,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		root := issue
-		if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-			if root, err = s.records.Issue(ctx, tx, issue.Tree); err != nil {
-				return err
+		governor := issue.LifecycleTree()
+		if issue.Key != governor {
+			if root, err = s.records.Issue(ctx, tx, governor); err != nil {
+				return fmt.Errorf("read the governing root %s of %s for linger: %w", governor, issue.Key, err)
 			}
 			if root == nil {
-				return fmt.Errorf("the tree root %s of %s is not recorded", issue.Tree, issue.Key)
+				return fmt.Errorf("the governing root %s of %s is not recorded", governor, issue.Key)
 			}
 		}
 		var served *supervise.Claim
@@ -232,11 +233,11 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		if err != nil {
 			return err
 		}
-		pos.treeGeneration = root.TreeRun()
-		if issue.LifecycleTree() == issue.Tree {
-			pos.lingers = root.Lingers()
-		} else if pos.lingers, err = record.IssueTreeLingers(ctx, s.records, tx, *issue); err != nil {
-			return err
+		pos.lingers = root.Lingers()
+		// Ordinary attempts still use the old key. A takeover reports under the
+		// saved attempt, whose key does not depend on either root's current run.
+		if pos.run.HandoffTreeRun == 0 && issue.ManagingTree() == issue.Tree {
+			pos.treeGeneration = root.TreeRun()
 		}
 		if pos.entries, err = s.records.EntryRuns(ctx, tx, []string{key}); err != nil {
 			return err

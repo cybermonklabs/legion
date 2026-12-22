@@ -37,8 +37,9 @@ import (
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
 
-// SuperviseTreeLingerSuspend stops a role when its tree begins to linger, keeping the session.
-// It does not stop roles of a member now managed by another tree but still running in this one.
+// SuperviseTreeLingerSuspend stops a role when its governing tree begins to linger, keeping the
+// session. A delayed row must not stop a claim in the issue's current environment after another
+// lifecycle tree takes over; it may still stop a claim in an environment the issue has left.
 const SuperviseTreeLingerSuspend SuperviseOp = "tree_linger_suspend"
 
 // SuperviseRequest describes the session operation the outbox runner performs.

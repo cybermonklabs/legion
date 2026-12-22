@@ -362,6 +362,9 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
 	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
 	store.ApplyVersion(t, st, store.AttestationBlockIdentityVersion)
+	// Current run reads and starts use the takeover attempt key and its manager lookup.
+	store.ApplyVersion(t, st, 20261221135801)
+	store.ApplyVersion(t, st, 20261222010854)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"

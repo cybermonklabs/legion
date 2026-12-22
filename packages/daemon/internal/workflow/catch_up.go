@@ -77,6 +77,10 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		return intake.Result{}, nil
 	}
 	if fact.Role == claim.RoleArchitect {
+		current, err := ownArchitectMayCatchUp(ctx, tx, e.store, *issue, fact.Claim, fact.Launch)
+		if err != nil || !current {
+			return intake.Result{}, err
+		}
 		if err := e.conflictNoticesAtLaunch(ctx, tx, *issue, nil, fact, ""); err != nil {
 			return intake.Result{}, err
 		}
@@ -134,7 +138,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 		}
 		return intake.Result{}, e.readyWorkerTask(ctx, tx, *issue, scope, fact, ready, rows)
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) {
 		if issue.Lingers() || record.OutOfWorkflow(issue.Status) {
 			return intake.Result{}, nil
 		}
@@ -201,10 +205,49 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
 // ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
 func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
+	current, err := ownArchitectMayCatchUp(ctx, tx, store, issue, "", launch)
+	if err != nil || !current {
+		return err
+	}
 	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
 }
 
-// queueCatchUp is QueueCatchUp, and with a hold it writes the catch-up held instead: the row's
+// ownArchitectMayCatchUp checks the issue's own architect, never the receiving tree's claim.
+// Authority can return to the environment while the old session is still ending. Only in
+// that case do we need to compare the stored ending session with the exact physical launch.
+func ownArchitectMayCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, named claim.Token, launch uint64) (bool, error) {
+	if issue.ManagingTree() != issue.Tree {
+		return false, nil
+	}
+	if issue.Managing == "" {
+		return true, nil
+	}
+	managers, err := store.IssueManagers(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return false, err
+	}
+	ending := managers[issue.Key].EndingSession
+	if ending == "" {
+		return true, nil
+	}
+	token, err := claimOf(issue, claim.RoleArchitect, "")
+	if err != nil {
+		return false, err
+	}
+	if named != "" && named != token {
+		return false, nil
+	}
+	claims, err := store.RoleClaims(ctx, tx, []claim.Token{token})
+	if err != nil {
+		return false, err
+	}
+	held := claims[token]
+	return held != nil && held.Tree == issue.Tree && held.Launch == launch &&
+		held.Session != "" && held.Session != ending && supervise.HoldsRole(held.State, held.SuspendedBy), nil
+}
+
+// queueCatchUp writes the catch-up after the caller has checked the architect's authority.
+// With a hold it writes the catch-up held instead: the row's
 // next_at and the moment the notice carries are record.CatchUpHeldAt, which is no due moment,
 // with now beside it as the moment the hold began (record.Notice.PacedAt, PacedFrom), and hold is
 // called with the row's id once the transaction commits, which is where the daemon joins the row
@@ -223,8 +266,9 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
 		return err
 	}
+	lifecycle := issue.LifecycleTree()
 	var kept *record.KeptDecisions
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if claim.IsTreeRoot(issue.Key, lifecycle) {
 		// A decision kept since the start's task was written (one a person made while the tree's
 		// architect claim had ended, before this relaunch), and one a start or catch-up that
 		// reached no architect handed over, are told here. The catch-up names only what no other
@@ -241,10 +285,10 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 	}
 	notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: CatchUpReason(relaunch, reason), CatchUp: &catchUp}
 	if hold == nil {
-		return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
+		return EnqueueNaming(ctx, tx, records, issue.Key, lifecycle, notice, kept, now)
 	}
 	notice.PacedAt, notice.PacedFrom = record.CatchUpHeldAt, now
-	id, err := enqueueNamingID(ctx, tx, records, issue.Key, issue.Tree, notice, kept, record.CatchUpHeldAt)
+	id, err := enqueueNamingID(ctx, tx, records, issue.Key, lifecycle, notice, kept, record.CatchUpHeldAt)
 	if err != nil {
 		return err
 	}
@@ -609,7 +653,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 // and its routing use the same management snapshot.
 func TreeCatchUpIn(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, members []record.Issue, byKey map[string]record.Issue) (record.CatchUpTree, string, error) {
 	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
-	root := claim.IsTreeRoot(issue.Key, issue.Tree)
+	root := issue.IsManagingRoot()
 	if root {
 		handed, err := ArchitectCarried(ctx, tx, store, issue)
 		if err != nil {

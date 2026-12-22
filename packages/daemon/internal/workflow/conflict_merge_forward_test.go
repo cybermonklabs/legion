@@ -1818,15 +1818,12 @@ func TestAMergerOfAMergedPullRequestIsToldNoMergeOfIt(t *testing.T) {
 	pr := record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: forwardHead,
 		MergeForward: &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleMerger, Phase: phase.Merging, Landed: forwardHead}}
 	says := record.MergedHeadApproval("head " + forwardHead)
-	if open, err := pullRequestNotes(issue, phase.Merging, &pr); err != nil || !strings.Contains(open, says) {
-		t.Fatalf("UNKNOWN: the merger of the open pull request is told %q (error %v), want %q: the control", open, err, says)
+	if open := pullRequestNotes(phase.Merging, &pr); !strings.Contains(open, says) {
+		t.Fatalf("UNKNOWN: the merger of the open pull request is told %q, want %q: the control", open, says)
 	}
 	for _, state := range []record.PullRequestState{record.PullRequestMerged, record.PullRequestClosed} {
 		pr.State = state
-		notes, err := pullRequestNotes(issue, phase.Merging, &pr)
-		if err != nil {
-			t.Fatalf("the notes of the %s pull request failed: %v", state, err)
-		}
+		notes := pullRequestNotes(phase.Merging, &pr)
 		if strings.Contains(notes, says) {
 			t.Errorf("the merger of the %s pull request is told %q, want no merge of it", state, notes)
 		}

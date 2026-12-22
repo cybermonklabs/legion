@@ -259,30 +259,20 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	return text
 }
 
-// pullRequestNotes is what a start of issue's task at phase at is told of its own pull request
-// after the line that names it (Standing.pullNotes). A resume names the line alone (resumeText).
-// A stacked retro sends findings to the root architect; a topic that cannot be built is returned
-// to standingPart rather than silently omitting those findings.
-func pullRequestNotes(issue record.Issue, at phase.Phase, pr *record.PullRequest) (string, error) {
+// pullRequestNotes is the advice a start adds after the line that names its pull request.
+// standingPart adds the recipient for a stacked retro, which needs the saved route.
+func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if pr == nil {
-		return "", nil
+		return ""
 	}
-	var text string
 	if at == phase.Retro && record.IssueMerged(pr) {
-		text += openMergedFindingsClause
-	}
-	if at == phase.Retro && record.MergedIntoIssueBranch(pr) {
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return "", err
-		}
-		text += findingsClause(topic)
+		return openMergedFindingsClause
 	}
 	if at == phase.Merging && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
+		return fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
 			record.MergedHeadApproval("head "+pr.HeadSHA)
 	}
-	return text, nil
+	return ""
 }
 
 // sentence is s ended as a sentence: s itself where it already ends with a full stop, a question

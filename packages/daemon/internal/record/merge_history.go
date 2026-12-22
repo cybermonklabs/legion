@@ -193,7 +193,7 @@ func RequestRunsToday(ctx context.Context, store Store, tx pgx.Tx, issue Issue) 
 // step (api's planOwner, workflow's waitsAtZero). A tree's root at done is admission's to re-admit,
 // so it is none.
 func ReentersAtFirstStep(ctx context.Context, store Store, tx pgx.Tx, issue Issue) (bool, error) {
-	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || OnNextChange(issue) {
+	if StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.LifecycleTree()) || OnNextChange(issue) {
 		return false, nil
 	}
 	return RequestRunsToday(ctx, store, tx, issue)

@@ -527,7 +527,7 @@ func placedAfter(root record.Issue, mark record.EventMark) bool {
 // and the root would keep waiting with its gate open. An approval that changes no gate state has
 // no such claim, and answers only a wait it follows.
 func (e *Engine) answerAwaitedGate(ctx context.Context, tx pgx.Tx, gate record.DesignGate, fact intake.DispatchArtifact, carried, gateUnchanged bool) (bool, error) {
-	issue, err := e.store.Issue(ctx, tx, gate.Issue)
+	issue, err := e.recordedRoot(ctx, tx, gate.Issue)
 	if err != nil || issue == nil || !issue.AwaitingPerson() || issue.Awaiting.AnsweredAt != nil {
 		return false, err
 	}
@@ -668,7 +668,7 @@ func (e *Engine) answerVerdictOpening(ctx context.Context, tx pgx.Tx, gate recor
 // own review answers it, since comparing versions of two documents would wait on a number the new
 // one may never reach.
 func (e *Engine) answerRegisteredGate(ctx context.Context, tx pgx.Tx, fact intake.GateRegistered, gate record.DesignGate, changesRequested bool) (bool, error) {
-	issue, err := e.store.Issue(ctx, tx, fact.Issue)
+	issue, err := e.recordedRoot(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || !issue.AwaitingPerson() || issue.Awaiting.AnsweredAt != nil {
 		return false, err
 	}

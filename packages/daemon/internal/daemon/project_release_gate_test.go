@@ -374,7 +374,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"a suspend", record.SuperviseRequest{Op: "suspend"}, false},
 			{"a tree's linger suspension", record.SuperviseRequest{Op: record.SuperviseTreeLingerSuspend}, false},
 			{"a takeover's suspension of the former architect's session", record.SuperviseRequest{Op: "suspend_session"}, false},
-			{"a takeover's retirement of the former architect's session", record.SuperviseRequest{Op: "forget_session"}, false},
+			{"a takeover forgetting the former architect's session", record.SuperviseRequest{Op: "forget_session"}, false},
 			{"an issue's close", record.SuperviseRequest{Op: "issue_close"}, false},
 			{"a tree's close", record.SuperviseRequest{Op: "tree_close"}, false},
 			{"a project pause's role stop", record.SuperviseRequest{Op: "pause_stop", Pause: 3}, false},
