@@ -74,3 +74,38 @@ func byMissingConstant(q Q) { q.Query(ctx, absent, repo) }
 		t.Errorf("a Query call naming a constant the file does not hold read as %q, want an error", query)
 	}
 }
+
+// sim query prints the SQL a function of the source runs (its first Query call's literal or
+// constant) or a named constant's, so a preflight EXPLAINs the code's own query by name, never a
+// copy: route D's expiredReceiptNeeds passes its constant dueReceiptDebts to a helper, not to Query.
+// A name the source does not hold is an error.
+func TestTheQueryCommandPrintsAFunctionsOrAConstantsSQL(t *testing.T) {
+	dir := t.TempDir()
+	source := `package p
+
+const debts = ` + "`select 3 from ci_receipt_debts limit $2`" + `
+
+func byLiteral(q Q) { q.Query(ctx, ` + "`select 2 from ci_repair_needs`" + `, repo) }
+`
+	path := filepath.Join(dir, "source.go")
+	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-source", path, "-func", "byLiteral"}, "select 2 from ci_repair_needs\n"},
+		{[]string{"-source", path, "-const", "debts"}, "select 3 from ci_receipt_debts limit $2\n"},
+	} {
+		var out strings.Builder
+		if err := queryCmd(c.args, &out); err != nil || out.String() != c.want {
+			t.Errorf("query %v printed %q (%v), want %q", c.args, out.String(), err, c.want)
+		}
+	}
+	for _, args := range [][]string{{"-source", path, "-const", "absent"}, {"-source", path, "-func", "absent"}, {"-source", path}} {
+		if err := queryCmd(args, &strings.Builder{}); err == nil {
+			t.Errorf("query %v printed no error", args)
+		}
+	}
+}
