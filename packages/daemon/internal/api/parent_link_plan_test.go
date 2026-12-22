@@ -170,6 +170,7 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 		steps := []record.PlanStep{
 			{Issue: member, Generation: 1, Task: "a", Position: 1, Role: "planner", Type: "planning", Agent: "planner"},
 			{Issue: member, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation", Agent: "implementer"},
+			{Issue: member, Generation: 1, Task: "a", Position: 3, Role: "reviewer", Type: "review", Agent: "reviewer"},
 		}
 		return a.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
 	}); err != nil {
@@ -182,13 +183,13 @@ func TestACommittedMoveKeepsTheRecordedMembersPlan(t *testing.T) {
 	if before == nil || len(before.Tasks) != 1 || before.Tasks[0].Task != "a" || before.Tasks[0].State != record.TaskRunning {
 		t.Fatalf("the plan of %s at planning = %+v, want its one task a running", member, before)
 	}
-	original := taskBlock("a", "planner implementer")
+	original := taskBlock("a", "planner implementer reviewer")
 	original.Text = "Original plan."
 	a.statuses.documents = map[string]string{doc: member}
 	a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 2}}
 	a.statuses.plans = map[string]dispatch.DocumentVersion{}
 	a.statuses.givePlan(doc, 1, original)
-	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer"))
+	a.statuses.givePlan(doc, 2, taskBlock("a", "planner implementer reviewer"))
 	a.shows(member, "in_progress", adoptionTree, 2, false)
 	refused(t, registerPlan(a.harness, a.architect.grant(t), member, doc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 	if got := a.planAt(member, 0); got != nil {

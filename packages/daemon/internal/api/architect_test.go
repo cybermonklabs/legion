@@ -691,6 +691,10 @@ func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.Pl
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+	r.taken = append(r.taken, "PutAttestation "+key)
+	return nil
+}
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
 	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil

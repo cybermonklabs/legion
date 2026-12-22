@@ -197,10 +197,10 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 // the one slot of the cap: the state shows A in admission.waiting with no slot, B alone in
 // admission.active, and the outbox holds the implementer's start, unsent. While it waits the owner
 // gives version 2, whose one change is the text "Text two", and A waits still. B's implementer
-// completes its task's last step, which moves B into merging with its retro beside it, where B,
-// whose task has no review step and so no live binding, keeps no slot, and A takes the slot: its
-// implementer's delivered start holds "Text two" in its owner's part, which ends the task, and no
-// "Text one".
+// completes and its tester passes its task's last step, which moves B into merging with its retro
+// beside it, where B, whose task has no review step and so no live binding, keeps no slot, and A
+// takes the slot: its implementer's delivered start holds "Text two" in its owner's part, which
+// ends the task, and no "Text one".
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
@@ -210,7 +210,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	implementer := r.worker(claim.RoleImplementer)
 	holdsText(t, "implementer", takeText(implementer), one, two)
 	r.on(holding)
-	r.givePlan("implementer")
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()
@@ -228,7 +228,8 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
-	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Merging)
+	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
@@ -269,17 +270,18 @@ func (r *ownerStepsRig) waitsForTheSlot(holder, after string) {
 }
 
 // acceptingWaitsAfterItsMerge walks the walk's issue A, a root whose owner's task a runs
-// `implementer acceptance:owner` with the text one, to awaiting_children holding accepting after
-// its own pull request merged: its implementer completes, A enters accepting, and its owner, A's
-// architect, is told the step once, with one; a person's Dispatch Todo on a child of A moves A to
-// awaiting_children holding accepting, on the task of the acceptance; A's own pull request merges
-// and is recorded merged; and the owner gives version 2, whose one change is the text two. It
-// answers the plan's artifact and the child's key.
+// `implementer tester acceptance:owner` with the text one, to awaiting_children holding accepting
+// after its own pull request merged: its implementer completes, its tester passes, A enters
+// accepting, and its owner, A's architect, is told the step once, with one; a person's Dispatch
+// Todo on a child of A moves A to awaiting_children holding accepting, on the task of the
+// acceptance; A's own pull request merges and is recorded merged; and the owner gives version 2,
+// whose one change is the text two. It answers the plan's artifact and the child's key.
 func (r *ownerStepsRig) acceptingWaitsAfterItsMerge(one, two string) (plan, child string) {
 	t := r.t
 	t.Helper()
-	plan = r.startsImplementing("implementer acceptance:owner", one)
-	r.runStep("implementer", answerPass, phase.Accepting)
+	plan = r.startsImplementing("implementer tester acceptance:owner", one)
+	r.runStep("implementer", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Accepting)
 	first := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)
 	holdsTextThen(t, "first owner-step", first[0].Payload, one, "", two)
 

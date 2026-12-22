@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A session's edit of a child whose Dispatch status is todo changes no status, so it is no unproven
@@ -82,7 +83,10 @@ func unprovenTold(t *testing.T, pool *pgxpool.Pool) (architect, controller map[s
 func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, target int64, facts ...intake.DispatchIssue) {
 	t.Helper()
 	position := intake.DispatchConsumerPosition{AckFloorStream: target, Idle: true}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, facts, target, position); err != nil {
 			return err

@@ -110,10 +110,11 @@ func RunsAgain(issue Issue) bool {
 // work merged (Issue.NextChange, workflow's StartNextChange and StartRequestedChange), still open.
 // The branch row of such a generation starts from the newest merge of the run it left in the
 // issue's own repository (Issue.NextChangeStart, IssueBranchOf), from none where that run merged
-// nothing there, and while such a merge stands each start of a phase worker moves the working copy
-// to that branch until a start there has run (Issue.BranchStartedGeneration, workflow's started).
-// A next change takes no earlier generation's plan (workflow's planFirstStep). A closed tree's member
-// moves to another tree only once its change ends (workflow's adoptMember).
+// nothing there, and while such a merge stands each start of a phase worker names that branch to
+// its role, whose task tells it to start its working copy there (workflow's started). A next
+// change takes no earlier generation's plan (workflow's planFirstStep). An open change holds a
+// member's move out of a closed tree unless linger close lets that change move with the member
+// (workflow's adoptMember).
 func OnNextChange(issue Issue) bool {
 	return issue.NextChange != 0 && issue.NextChange == issue.Generation
 }
@@ -1510,18 +1511,6 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	}
 	return CanWaitOnPerson(issue, gate, slotted)
 }
-
-// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
-// under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
-// placement, never a position: which place it gives an issue depends on what else waits. The
-// texts that state the line's order carry this fragment word for word — the
-// daemon's own comments, the architect's skills and the operator's guides — and workflow's
-// TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
-// it. That test reads whether a file carries the words, never whether the sentence around them
-// is true, which is why it also bans, in every one of those files, the wording that claims a
-// position instead.
-const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in

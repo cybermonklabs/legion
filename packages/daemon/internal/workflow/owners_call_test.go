@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // treeArchitectsRead is what an architect route reads of key for the architect of key's tree root
@@ -185,7 +186,7 @@ func TestAnOwnersStopIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				// The same owner gives the new run a plan whose task has the same id.
 				todo := intake.DispatchIssue{Key: child.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated", Status: "todo",
 					Title: child.Key, Parent: "LEGION-208", Rank: "V"}
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "dispatch", "todo", todo, engine, admissionStub{}); err != nil {
 					t.Fatalf("the person's todo: %v", err)
 				}
 				now := issueOf(t, pool, engine, child.Key)
@@ -284,9 +285,11 @@ func TestAnOwnersPlanIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 			t.Fatalf("the refused plan changed the running generation:\n before %+v\n after  %+v", running, now)
 		}
 		// Given again at the generation the record holds, the plan meets the rules of a later
-		// version over the default steps, which the child already runs.
+		// version over the default steps, which the child already runs: it would remove default,
+		// whose branch and run are implementation work.
 		again := apply(planID("LEGION-209", 1, 1), ownersPlan(t, "LEGION-209", 1, 1, widget(t)))
-		if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged(plan.DefaultTask)}); !reflect.DeepEqual(again.Refusal, want) {
+		if want := intake.PlanRefused([]plan.Refusal{intake.TaskWorkRemoved(plan.DefaultTask,
+			[]string{"the branch " + claim.IssueBranch("LEGION-209"), "a run of step 1"})}); !reflect.DeepEqual(again.Refusal, want) {
 			t.Fatalf("the plan given again at generation 1 = %+v, want %+v", again.Refusal, want)
 		}
 	})

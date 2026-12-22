@@ -30,7 +30,7 @@ func TestAPlanGivenBeforeAChildsTodoRunsItsFirstStep(t *testing.T) {
 		if latest == 2 {
 			a.statuses.givePlan(doc, 1, taskBlock("a", "implementer reviewer"))
 		}
-		a.statuses.givePlan(doc, latest, taskBlock("a", "planner implementer"))
+		a.statuses.givePlan(doc, latest, taskBlock("a", "planner implementer reviewer"))
 	}
 
 	for _, tc := range []struct {

@@ -3471,7 +3471,7 @@ test("the controller reads the state without a grant and recovers a claim with i
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role',
+      'fresh_session does not accept field "status"; it takes issue, role, claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3543,6 +3543,119 @@ test("read_state's summary lists the claim of a role of the deployment under its
   ]);
 });
 
+test("read_state's summary names every claim of the same role", async () => {
+  const first = "legion-legion-legion-209-implementer";
+  const second = "legion-legion-legion-209-implementer-2";
+  for (const names of [[first], [first, second]]) {
+    const state = legionState({
+      issues: {
+        "LEGION-209": {
+          key: "LEGION-209",
+          generation: 1,
+          phase: "implementing",
+          status: "in_progress",
+          workers: {},
+          claims: Object.fromEntries(
+            names.map((token, index) => [
+              token,
+              { role: "implementer", claim: { session: `session-${index}`, state: "working" } },
+            ])
+          ),
+        },
+      },
+    });
+    const { daemon } = recordingDaemon({ state });
+    const lines = await summaryLinesOf(daemon);
+    const rows = lines.filter((line) => line.startsWith("  implementer "));
+    const want = names.map((token) => `  implementer ${token} working - -`);
+    expect(rows).toEqual(want);
+    if (names.length === 2) {
+      const secondOnly = rows.filter((line) => line !== want[0]);
+      expect(secondOnly).not.toEqual(want);
+    }
+  }
+});
+
+test("read_state omits retired claims under done and unrecorded issues", async () => {
+  const retired = "legion-legion-legion-201-implementer";
+  const live = "legion-legion-legion-202-implementer-2";
+  const waiting = "legion-legion-legion-203-implementer";
+  const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
+  const state = legionState({
+    issues: {
+      "LEGION-201": {
+        key: "LEGION-201",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
+        claims: { [retired]: claim("retired") },
+      },
+      "LEGION-202": {
+        key: "LEGION-202",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
+        claims: {
+          "legion-legion-legion-202-implementer": claim("retired"),
+          [live]: claim("working"),
+        },
+      },
+      "LEGION-203": {
+        key: "LEGION-203",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [waiting]: claim("ready") },
+      },
+      "LEGION-204": {
+        key: "LEGION-204",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { "legion-legion-legion-204-implementer": claim("retired") },
+      },
+    },
+  });
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const retiredOnly = lines.indexOf("LEGION-201 done done");
+  expect(retiredOnly).toBeGreaterThan(-1);
+  expect(lines[retiredOnly + 1]).toBe("LEGION-202 done done");
+  const mixed = lines.indexOf("LEGION-202 done done");
+  expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
+    "  gate 2 approved 2",
+    `  implementer ${live} working - -`,
+  ]);
+  expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
+    `  implementer ${live} working - -`,
+    `  implementer ${waiting} ready - -`,
+  ]);
+});
+
+test("the controller can stop the claim named in read_state", async () => {
+  const claimToken = "legion-legion-legion-209-implementer-2";
+  const answer = { claim: claimToken, state: "retired" };
+  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
+  const result = await controllerTool(daemon, []).execute(
+    "",
+    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(result.details).toEqual(answer);
+  expect(calls.at(-1)).toEqual([
+    "stopAgent",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
+  ]);
+});
+
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
   const minted: string[] = [];
   // What the daemon answers each action (agent-*.json): the claim's state after it, and who
@@ -3587,7 +3700,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     [{ op: "suspend", role: "tester" }, "suspend requires issue"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role',
+      'resume_agent does not accept field "reason"; it takes issue, role, claim',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -4940,6 +5053,29 @@ test("read_state's summary prints the slots line", async () => {
   expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
   // The legend says what each line of the summary is, the slots line among them.
   expect(lines[0]).toContain("slots");
+});
+
+// A blocked_by cycle reaches the controller in `read_state` with no field: the daemon's `cycle` on
+// a blocked row is printed after the blockers, and a row without one prints its blockers alone.
+// The legend says what the word means.
+test("read_state's summary names a blocked_by cycle on its blocked line", async () => {
+  const state = legionState({
+    admission: {
+      cap: 2,
+      active: [],
+      waiting: [],
+      blocked: [
+        { issue: "INFRA-100", blockedBy: ["INFRA-101"] },
+        { issue: "INFRA-101", blockedBy: ["INFRA-100"], cycle: "INFRA-100" },
+      ],
+    },
+  });
+  const lines = await summaryLinesOf(recordingDaemon({ state }).daemon);
+  expect(lines.filter((line) => line.startsWith("blocked "))).toEqual([
+    "blocked INFRA-100 on INFRA-101",
+    "blocked INFRA-101 on INFRA-100 cycle INFRA-100",
+  ]);
+  expect(lines[0]).toContain("[cycle <issue>]");
 });
 
 // The slots line gives the number of P0 holders after the slots in use: every holder is

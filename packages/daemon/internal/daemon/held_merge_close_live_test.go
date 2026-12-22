@@ -56,8 +56,8 @@ func (c *heldMergeChild) verification() string {
 	return "verification-" + c.key
 }
 
+//nolint:paralleltest // the broker's stream and the daemon log belong to this proof.
 func TestHeldMergeCloseLive(t *testing.T) {
-	// Not parallel: the broker's stream and the daemon log belong to this proof.
 	r := newHeldMergeCloseLive(t)
 	r.run("a-the-merge-stands-the-held-child-in-verifying", r.mergeStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)

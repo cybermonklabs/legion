@@ -315,15 +315,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not

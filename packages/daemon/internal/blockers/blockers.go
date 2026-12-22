@@ -151,35 +151,48 @@ func LineWaitsOn(rows map[string]Row, entry record.LineEntry) []string {
 // awaiting_children. Each rule reads the mirror's parent column against the daemon's records
 // rather than an issue's blocked-by links, so it cannot be made here, and it must still reach the
 // one list a reader reads. A key both deciders name keeps one row, with each one's issues in it —
-// the deciders are independent, and an issue can wait on a link and on a child at once.
+// the deciders are independent, and an issue can wait on a link and on a child at once — and
+// with the cycle the children-first judgement names for it (record.BlockedIssue.Cycle), which only
+// a child's row of ChildRows carries: the same child's own link row (Holds) names the ancestor as a
+// blocker and not as a cycle, so the merged row keeps the cycle whichever row came first.
 func Blocked(rows map[string]Row, issues []record.Issue, line []record.LineEntry, facts record.LineFacts) []record.BlockedIssue {
 	more := ChildRows(issues, facts)
 	blocked := make([]record.BlockedIssue, 0, len(line)+len(more))
 	at := make(map[string]int, len(line)+len(more))
-	add := func(key string, waits []string) {
-		if index, named := at[key]; named {
-			for _, wait := range waits {
-				if !slices.Contains(blocked[index].BlockedBy, wait) {
-					blocked[index].BlockedBy = append(blocked[index].BlockedBy, wait)
-				}
-			}
+	add := func(row record.BlockedIssue) {
+		index, named := at[row.Issue]
+		if !named {
+			// The row's list is the caller's own — a line entry's Waits, which the pass's facts
+			// share (record.LineFacts.Waits), or a renderer's — and a merge below appends to it.
+			// Clipped, that append copies the list rather than writing into spare capacity of an
+			// array another reader holds, which a second Blocked over the same line would then
+			// write again under the first one's rows.
+			row.BlockedBy = slices.Clip(row.BlockedBy)
+			at[row.Issue] = len(blocked)
+			blocked = append(blocked, row)
 			return
 		}
-		at[key] = len(blocked)
-		blocked = append(blocked, record.BlockedIssue{Issue: key, BlockedBy: waits})
+		for _, wait := range row.BlockedBy {
+			if !slices.Contains(blocked[index].BlockedBy, wait) {
+				blocked[index].BlockedBy = append(blocked[index].BlockedBy, wait)
+			}
+		}
+		if row.Cycle != "" {
+			blocked[index].Cycle = row.Cycle
+		}
 	}
 	for _, entry := range line {
 		if waits := LineWaitsOn(rows, entry); len(waits) > 0 {
-			add(entry.Issue.Key, waits)
+			add(record.BlockedIssue{Issue: entry.Issue.Key, BlockedBy: waits})
 		}
 	}
 	for _, issue := range issues {
 		if waits := Holds(rows, issue); len(waits) > 0 {
-			add(issue.Key, waits)
+			add(record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 	}
 	for _, row := range more {
-		add(row.Issue, row.BlockedBy)
+		add(row)
 	}
 	slices.SortFunc(blocked, func(a, b record.BlockedIssue) int { return cmp.Compare(a.Issue, b.Issue) })
 	return blocked

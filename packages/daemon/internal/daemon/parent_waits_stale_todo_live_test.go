@@ -24,8 +24,9 @@ import (
 // The change's actual marked todo remains in HTTP history while its change resolves and the
 // checks close commits. A real controller read, not a pre-classified tick, must keep that close
 // and the parent's work. Later passes make no new reading, including after the marked delivery.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, marked := closedAfterRealNextChange(t)
 	// Writing todo when Dispatch already shows todo changes no status. The actual newest status
 	// source remains the marked write, not this later person's event at observation sequence V.
@@ -71,8 +72,9 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 
 // With no marked source at all, a newer todo holds before its own event and afterward. The close
 // is the real checks close, not a seeded done state or a fact carrying a fabricated source flag.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
 	r.holdDone.Store(true)
@@ -91,8 +93,9 @@ func TestANewerUnmarkedTodoReadingHoldsTheParentBeforeItsEventLive(t *testing.T)
 }
 
 // An unmatched identity from an earlier daemon write must not hide a person's later reopen.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAPersonsTodoWithAnUnmatchedWriteHoldsBeforeItsEventLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, _, _, marked := closedAfterRealNextChange(t)
 	r.releaseClose()
 	r.holdChangeWrites.Store(false)

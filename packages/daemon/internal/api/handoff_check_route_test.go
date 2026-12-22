@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -30,10 +30,11 @@ import (
 // apply, a completion through the workflow core's runner over the same engine
 // (Options.Completions), over a real Postgres and the GitHub stand-in a completing implementer
 // reads; the routes read which role works each place of a task's line from record.PlaceRole, as
-// the daemon's do. The workflow judges sign_off and close_root before they write in Dispatch
-// (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its own
-// facts with — a settlement, a status a person set, a failed claim — and the recorder of every fact
-// the routes applied.
+// the daemon's do, and judge a plan against cfg's deployment (Options.Deployment), as the workflow
+// does, as the daemon wires both. The workflow judges sign_off and close_root before they write in
+// Dispatch (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its
+// own facts with — a settlement, a status a person set, a failed claim — and the recorder of every
+// fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -47,7 +48,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs,
+		Handlers: []intake.Handler{engine, facts}, Completions: h.completions, Dispatch: h.handoffs, Deployment: cfg.Deployment,
 		Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}).Handler
@@ -420,7 +421,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)
 	}
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := record.NewStore().Issue(ctx, tx, root)
 		if err != nil {

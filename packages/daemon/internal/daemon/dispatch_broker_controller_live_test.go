@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -43,13 +44,13 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	}
 	boot := func(cfg config.Config, transport http.RoundTripper) (*store.Store, *workflowRuntime) {
 		t.Helper()
-		st, err := store.Open(ctx, pool.Config().ConnString())
+		st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-		w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		w, err := openWorkflow(ctx, cfg, st, stateTestRun, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
 			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)

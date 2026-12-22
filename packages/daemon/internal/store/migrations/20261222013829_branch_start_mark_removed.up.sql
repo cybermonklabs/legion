@@ -1,0 +1,23 @@
+-- 20261222013829_branch_start_mark_removed.up.sql — no mark of a next change's start at the branch.
+--
+-- issues.branch_started_generation was the newest generation of the issue in which the send of a
+-- task started the working copy at the issue's branch, so later tasks of that generation went
+-- without the start. The daemon starts no working copy now: every phase task of a next change on
+-- the issue's own branch tells its role to start its working copy at the branch with `legion
+-- working-copy`, which moves nothing in a working copy already there, and nothing reads or writes
+-- the mark: the column goes.
+--
+-- The release before reads the column on every read of an issue. The way back adds it again at its
+-- default, 0, which that release reads as no start at the branch having run in any generation, so
+-- its next task of a next change on the issue's own branch starts the working copy at the branch
+-- again, which moves nothing in a working copy already there; and it deletes this migration's
+-- version row. It runs twice with no error. That release has the role's shim start the working
+-- copy, and a shim of this release passes that request to Oh My Pi, which refuses it (contract
+-- entry 20261221154702), so a way back to it also relaunches every role on the older image.
+--
+-- begin;
+-- alter table issues add column if not exists branch_started_generation bigint not null default 0
+--   constraint issues_branch_started_generation_check check (branch_started_generation >= 0);
+-- delete from schema_version where version = 20261222013829;
+-- commit;
+alter table issues drop column branch_started_generation;

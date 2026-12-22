@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -126,7 +127,10 @@ func TestAHeldChildTodoRemainsUnprovenAfterAnAuthorlessTitleEdit(t *testing.T) {
 	}
 	listed[0].TakeStatusSource(intake.StatusChange{Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "session", ID: session}})
 	listed[1].TakeStatusSource(intake.StatusChange{Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "user", ID: "operator"}})
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, listed, target, intake.DispatchConsumerPosition{AckFloorStream: 1}); err != nil {
 			return err

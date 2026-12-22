@@ -1843,12 +1843,11 @@ func requestLeftOpen(request record.Defect) string {
 }
 
 // mergedThisGeneration is the close_root guard against closing work whose checks still
-// decide it. A merge snapshot alone is not evidence: it survives a generation change,
-// but that change removes the old merged pull request rows, except a row whose end was
-// written while its issue worked elsewhere (record's notOpen), which is no row of the
-// issue's own repository. A merge into another issue's branch is not this issue's merge.
-// If a merge predates the current run, it counts only when the recorded merged row
-// matches the snapshot that a leave would use.
+// decide it. A merge snapshot can survive into another generation, so this uses the
+// same own-merge rule as leaving the workflow (ownMergeOfRun), including an own pull
+// request carried at its merge when the tree was cleared. A merge into another issue's
+// branch is not this issue's merge. The snapshot is a fallback only when it matches a
+// recorded merged row that a leave would use (heldSnapshotMerge).
 func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
@@ -1865,7 +1864,7 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(&row, true, issue, run) {
+	if ownMergeOfRun(&row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, &row, nil), "close_root") != nil, nil

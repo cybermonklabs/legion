@@ -240,9 +240,9 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	if want := workflow.ChildCycleReason(cfFirst, cfRoot); !strings.Contains(told[0].Reason, want) {
 		t.Fatalf("the children-first notice %q does not say %q", told[0].Reason, want)
 	}
-	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}}}
+	want := []record.BlockedIssue{{Issue: cfRoot, BlockedBy: []string{cfFirst}}, {Issue: cfFirst, BlockedBy: []string{cfRoot}, Cycle: cfRoot}}
 	if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
-		t.Fatalf("blocked = %#v, want the parent named with its open child and the child with the ancestor its link names, %#v", got, want)
+		t.Fatalf("blocked = %#v, want the parent named with its open child and the child with the ancestor its link names, named as the cycle, %#v", got, want)
 	}
 	if got := issue(t, pool, cfRoot).Phase; got != phase.Admitted {
 		t.Fatalf("the root of a cycle = %s, want it left waiting: breaking the link is a person's decision", got)

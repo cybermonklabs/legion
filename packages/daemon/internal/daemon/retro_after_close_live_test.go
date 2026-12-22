@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -164,8 +165,9 @@ type retroLive struct {
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
 	r.run("grandchild-closed", r.grandchildClosed)
@@ -216,7 +218,7 @@ func newRetroLive(t *testing.T) *retroLive {
 	}
 	p.js = workflowJetStream(t, natsURL)
 	ctx := context.Background()
-	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)

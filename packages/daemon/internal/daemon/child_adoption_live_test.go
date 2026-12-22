@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
+//nolint:paralleltest // fixtureenv.Live changes the process environment.
 func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live changes the process environment.
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/child-adoption.sh")
 	proof.cfg.AdmissionCap = 2

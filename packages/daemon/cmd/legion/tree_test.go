@@ -48,8 +48,8 @@ func treeOf(root *cobra.Command) string {
 	return strings.Join(treeLines(root), "\n") + "\n"
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestLegionTreeGolden(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState).
 	got := treeOf(newRoot(io.Discard, io.Discard, processWorkspace()))
 	if *updateTree {
 		if err := os.WriteFile(treeGolden, []byte(got), 0o644); err != nil {

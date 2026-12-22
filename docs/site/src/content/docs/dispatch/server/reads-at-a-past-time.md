@@ -94,9 +94,9 @@ On a route of kind answers, Dispatch answers as of the token's cut, whatever `as
 It does not compare the token's cut with `now()`, because the broker refuses a cut later than the trade.
 `GET /api/v1/whoami` and `GET /api/v2/me` describe the token and name its cut.
 Caller-introspection routes answer with no cut.
-Each other read of the read class that holds no past answer (`asOfNoHistory`), and `GET /ws/live`, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
+Each other read of the read class that holds no past answer (`asOfNoHistory`), `GET /ws/live`, and `GET /ws/doc/{room}` for a broker-issued token, answer `403 AS_OF_TOKEN_NOT_SERVED` (`contracts.DispatchAsOfTokenNotServed`) before the handler runs, with the message `this token reads Dispatch as of <cut>; <route> holds no past answer`.
 The reads of several records, `GET /api/v1/reference-reads` and `GET /api/v2/reference-reads` (`asOfMemberReads`), refuse no such token themselves: each member read answers it as its single read does.
-The live socket checks the cut before it gives `READ_ONLY_TOKEN`.
+Each socket checks the cut before it gives `READ_ONLY_TOKEN`.
 A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it answers each read-only token, unless it is a caller-introspection route.
 
 ## Request refusals
@@ -111,7 +111,7 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
 
-- `403 AS_OF_TOKEN_NOT_SERVED`: a [read-only token with a cut](#read-only-tokens-with-a-cut), on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes.
+- `403 AS_OF_TOKEN_NOT_SERVED`: a [read-only token with a cut](#read-only-tokens-with-a-cut), on `GET /ws/live`, on `GET /ws/doc/{room}` or on a read that holds no past answer other than the two identity reads and caller-introspection routes.
 
 - `409 AS_OF_SEARCH_NOT_FILLED` (`contracts.DispatchAsOfSearchNotFilled`): a [search at a cut](#search-at-a-cut) that the fill of the keyword table has not reached.
 

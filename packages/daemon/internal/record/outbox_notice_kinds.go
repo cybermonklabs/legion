@@ -333,10 +333,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into another Legion issue's branch:
-// a non-default branch recorded as the head of another issue's pull request in the same project
-// and repository, or one whose name is another issue's Legion branch (workflow's
-// Engine.OtherIssueBase; validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a base that holds no merge of
+// the issue: another Legion issue's branch, a non-default branch recorded as the head of another
+// issue's pull request in the same project and repository, or one whose name is another issue's
+// Legion branch, or any join branch, the issue's own among them (workflow's Engine.OtherIssueBase;
+// validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its

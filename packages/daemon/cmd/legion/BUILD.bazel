@@ -1,3 +1,5 @@
+# gazelle:exclude prepush_fixture.go
+
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -16,6 +18,7 @@ go_library(
         "gh_deadline.go",
         "gh_gitconfig.go",
         "gh_help_keep.go",
+        "gh_private_names_alias.go",
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
@@ -64,6 +67,7 @@ go_library(
         "tree_waits.go",
         "worker_shim.go",
         "worker_shim_host.go",
+        "working_copy.go",
         "workspace_cache.go",
         "workspace_init.go",
         "workspace_process.go",
@@ -133,6 +137,7 @@ go_library(
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
+        "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_spf13_cobra//:cobra",
@@ -190,6 +195,9 @@ go_test(
         "gh_notfound_test.go",
         "gh_pinned_check_test.go",
         "gh_printed_test.go",
+        "gh_private_names_alias_test.go",
+        "gh_private_names_history_test.go",
+        "gh_private_names_test.go",
         "gh_proxy_fixture_test.go",
         "gh_reads_test.go",
         "gh_relay_cache_allocation_test.go",
@@ -279,6 +287,7 @@ go_test(
         "worker_shim_host_test.go",
         "worker_shim_reap_test.go",
         "worker_shim_test.go",
+        "working_copy_test.go",
         "workspace_cache_test.go",
         "workspace_init_checkout_test.go",
         "workspace_init_packs_test.go",
@@ -386,6 +395,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -394,7 +404,6 @@ go_test(
         "//packages/envoy/clitest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -446,7 +455,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/workflow:__pkg__",
     ],
 )
 
@@ -506,6 +514,11 @@ filegroup(
 # (internal/leakguard/leakguardtest/nocurl.go), which a go build links with
 # leakguardtest.NoNetworkLinked. Bazel cannot read a Go constant, so both values are written here
 # too, and NoCurl's doc names this target: change both together.
+_NO_NETWORK_LEGION = {
+    "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+    "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
+}
+
 # keep
 go_binary(
     name = "legion_test_nonetwork",
@@ -513,8 +526,22 @@ go_binary(
     embed = [":legion_lib"],
     race = "off",
     visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
-    x_defs = {
-        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
-        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
-    },
+    x_defs = _NO_NETWORK_LEGION,
+)
+
+# Build the command, not its test binary: Git must never read Go test output as credentials.
+# keep
+go_binary(
+    name = "legion_prepush_fixture",
+    testonly = True,
+    srcs = ["prepush_fixture.go"],
+    embed = [":legion_lib"],
+    gotags = ["legion_prepush_fixture"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+    x_defs = _NO_NETWORK_LEGION,
+    deps = [
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/programbound",
+    ],
 )

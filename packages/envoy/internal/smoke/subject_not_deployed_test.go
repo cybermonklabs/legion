@@ -35,8 +35,9 @@ import (
 // while it runs (streamSubjectsRefresh in internal/bus), and a narrowing it reads only then, are
 // cmd/listener's TestASendWhileTheDeployedStreamLacksTheAgentSubjectAnswers503AndStoresNothing
 // (subject_not_deployed_routes_test.go), on a refresh it sets short.
+//
+//nolint:paralleltest // it observes a 500 ms wall-clock quiet window to confirm no stray message reaches core NATS.
 func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
-	// Not parallel: it observes a 500 ms wall-clock quiet window to confirm no stray message reaches core NATS.
 	const (
 		target = "ses_smoke_not_deployed"
 		sender = "ses_smoke_not_deployed_sender"
