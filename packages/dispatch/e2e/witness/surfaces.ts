@@ -4,11 +4,11 @@
  *
  *  Every read names the process it reads. A read of the API goes through the round-robin proxy
  *  pinned to that process (`pinnedTo`, `e2e/harness-processes.ts`). A test hook does not: the
- *  proxy sends every `/_test/` request to both processes (`e2e/round-robin-proxy.ts`), so a hook
- *  of one process is read on that process's own port, with the dashboard's `Host`, which the
- *  server's host fence requires and a `fetch` cannot set, through `node:http`. A page is a
- *  browser context pinned to its process (`dispatch-e2e-process`), whose document socket runs
- *  through a `DocWire` (`doc-wire.ts`).
+ *  proxy sends a process-local `/_test/` request to both processes and answers with one of them
+ *  (`e2e/round-robin-proxy.ts`), so a hook of one process is read on that process's own port,
+ *  with the dashboard's `Host`, which the server's host fence requires and a `fetch` cannot set,
+ *  through `node:http`. A page is a browser context pinned to its process
+ *  (`dispatch-e2e-process`), whose document socket runs through a `DocWire` (`doc-wire.ts`).
  *
  *  The agent bearer and the session cookies these reads carry never reach what they answer: a
  *  read answers statuses, codes, Markdown and trees, never a request's headers. */
