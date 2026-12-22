@@ -135,11 +135,15 @@ func issueFinal(s State, at core.Time) (State, []Effect) {
 // generation (tookMergeAtMergePlace): enter_verifying names the last such task in plan order, the
 // task the verifying stands over, with no take, merger, check or taken merge of its own. Where
 // CloseHeld holds that move, merge_waiting says so, and nothing more. Anything else decides nothing.
-// The issue-final decision (issueFinal) asks it, and so does the settle that makes a task done
-// (finishAttested), so the issue moves when its last task becomes done with no other merge. It reads
-// each task by its state, never by its id, so task "" of a run with no plan rows counts as any other
-// task.
+// The issue-final decision (issueFinal) asks it, and so do the settle that makes a task done
+// (finishAttested) and the move that makes its task done (moveOn), so the issue moves when its last
+// task becomes done with no other merge; within one step it decides once, so a step whose routes
+// each ask it emits its move once. It reads each task by its state, never by its id, so task "" of a
+// run with no plan rows counts as any other task.
 func (st *stepping) issueFinalDecision() {
+	if slices.ContainsFunc(st.effects, func(e Effect) bool { return e.Kind == EffectEnterVerifying || e.Kind == EffectMergeWaiting }) {
+		return
+	}
 	over, took := "", false
 	for _, t := range st.s.Tasks {
 		if tookMergeAtMergePlace(t) {

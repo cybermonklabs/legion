@@ -81,3 +81,44 @@ func TestTheLastTaskBecomingDoneMovesTheIssueIntoVerifying(t *testing.T) {
 		})
 	}
 }
+
+// On a plan whose tasks are not attested (Attests false, a carried plan of the release before), the
+// last task's ordinary completion makes it done itself (moveOn, doneState) and no settle pass runs,
+// so the move judges the issue's final move (issueFinalDecision): task d took its merge early and is
+// done, and checker c's passing report at its one step makes c done and enters verifying over d.
+// The control is c's failing report, which makes nothing done and moves nothing.
+func TestAnUnattestedLastCompletionMovesTheIssueIntoVerifying(t *testing.T) {
+	t.Parallel()
+	for _, pass := range []bool{true, false} {
+		name := "c's passing report"
+		if !pass {
+			name = "c's failing report"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := attesting()
+			s.Attests = false
+			c := s.Tasks[2]
+			c.Needs, c.AttestationTargets, c.JoinedInputs = nil, nil, nil
+			d := Task{ID: "d", At: 2, State: TaskDone, TakenMerge: PullRequestKey{Repo: "o/r", Number: 9},
+				Line:      []LineStep{{Phase: Implementing, Role: Implementer, Claim: "impl-d", Implements: true}, {Phase: Merging, Role: Merger, Claim: cMerger}},
+				PullState: PullRequestMerged, PullRepo: "o/r", PullNumber: 9}
+			s.Tasks = []Task{c, d}
+			s.Runs = s.Runs[2:]
+			r := cReport(func(r *Report) { r.Read = AttestationRead{} })
+			if !pass {
+				cFail(&r)
+			}
+			next, effects := Step(s, NewReport(200, r))
+			if c := taskIn(t, next, "c"); (c.State == TaskDone) != pass {
+				t.Fatalf("%s left c %s, want done %t (the premise); effects %v", name, c.State, pass, effectKinds(effects))
+			}
+			verifying := slices.ContainsFunc(effects, func(e Effect) bool {
+				return e.Kind == EffectEnterVerifying && e.Step.Task == "d"
+			})
+			if verifying != pass {
+				t.Fatalf("%s entered verifying over d %t (effects %v), want %t", name, verifying, effectKinds(effects), pass)
+			}
+		})
+	}
+}
