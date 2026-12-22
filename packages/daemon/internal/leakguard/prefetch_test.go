@@ -317,7 +317,7 @@ func TestAFetchThatFailsLeavesEachFileToTheRead(t *testing.T) {
 	repo, fetches := p.clone(t, true, "origin",
 		"if [ ! -e "+shQuote(failed)+" ]; then : > "+shQuote(failed)+"; echo 'fatal: the stand-in upload-pack failed' >&2; exit 128; fi\n")
 	run := p.push(t, repo, readsNewObjects(p.base))
-	const say = "legion leak-check: the push to origin: the %d blobs the push is read from that this partial clone lacks were not fetched together, so each is fetched as it is read: "
+	const say = "legion leak-check: the push to origin: the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it, and the shared check fetches what its reads lack itself: "
 	if lines := strings.Split(strings.TrimSuffix(run.stderr, "\n"), "\n"); len(lines) != 1 || !strings.HasPrefix(lines[0], fmt.Sprintf(say, len(p.blobs))) {
 		t.Errorf("the guard wrote\n%q\nwant one line that begins %q", run.stderr, fmt.Sprintf(say, len(p.blobs)))
 	}

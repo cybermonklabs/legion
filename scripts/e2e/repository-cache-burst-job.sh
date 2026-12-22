@@ -36,7 +36,7 @@
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image to test, by digest, never by tag. The
 #                                   digest is in the `Record digest` step of the `Worker Image` run
-#                                   of the commit measured (docs/kubernetes.md, "Pin by digest,
+#                                   of the commit measured (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest,
 #                                   never by tag").
 #   --node-selector <key=value>[,…] required: the compute class the pod selects, one that admits
 #                                   `runtimeClassName: gvisor`, which this Job always sets.
@@ -84,7 +84,7 @@
 #   --double-cpu <quantity>         the double's CPU (default 4) and memory (--double-memory, default
 #                                   4Gi), request and limit: it serves the 20 downloads.
 #   --deadline <seconds>            activeDeadlineSeconds on the Job and on its pod template
-#                                   (default 21600; at most 43200, which docs/kubernetes.md allows).
+#                                   (default 21600; at most 43200, which docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows).
 #   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
 #                                   infra-5789-cache-burst-).
 #   --repo <owner>/<name>           the public repository the cache clones (default nodejs/node:
@@ -132,7 +132,7 @@
 # repository, which is its first clone, two uploads and two bursts: its pod ran 19m17s and 20m31s
 # in the two runs of 2026-11-26 and 2026-11-27, after the issue pod's fill took on the jj import
 # and the checkout), and its clean-up is a trap, so
-# a role that runs it from its own bash tool runs it detached, the way docs/kubernetes.md, "Running
+# a role that runs it from its own bash tool runs it detached, the way docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running
 # a workload in the cluster from a role", sets out: the tool kills a call that runs past its timeout
 # faster than any trap runs. Run it with `--dry-run` first:
 #
@@ -143,7 +143,7 @@
 #   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
 set -euo pipefail
 
-job_ttl=3600             # after it finishes; docs/kubernetes.md allows 86400
+job_ttl=3600             # after it finishes; docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows 86400
 pod_wait=900             # for the pod to exist: the compute class makes a machine first
 terminated_wait=300      # for the newest pod's cache container to have terminated once the Job ended
 poll=10                  # how often the wait reads the Job and its pods
@@ -287,7 +287,7 @@ yaml_quote() {
 }
 
 # A digest and nothing else. A tag is mutable, and a measurement of an image nobody can name again
-# is no measurement (docs/kubernetes.md, "Pin by digest").
+# is no measurement (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 [ -n "$image" ] || refuse "no --image: name the worker image to test, by digest"
 [[ $image =~ $digest_shape ]] || refuse "the image $image is not a digest reference <ref>@sha256:<64 hex>"
@@ -306,7 +306,7 @@ quantity='^[0-9]+(\.[0-9]+)?(Ki|Mi|Gi|Ti|Pi|k|M|G|T|P)?$'
 [[ $double_memory =~ $quantity ]] || refuse "--double-memory $double_memory is no quantity"
 [[ $disk =~ $quantity ]] || refuse "--disk $disk is no quantity"
 [[ $deadline =~ ^[1-9][0-9]*$ ]] || refuse "--deadline $deadline is no whole number of seconds"
-[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes.md allows a workload"
+[ "$deadline" -le 43200 ] || refuse "--deadline $deadline is over 43200, the longest docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md allows a workload"
 case "$prefix" in
   *-) ;;
   *) refuse "the prefix $prefix does not end in a hyphen; the API server appends five characters to it" ;;
@@ -603,7 +603,7 @@ YAML
 }
 
 # ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
 # in the cluster from a role", or one the namespace's admission requires; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <run label> <file>
