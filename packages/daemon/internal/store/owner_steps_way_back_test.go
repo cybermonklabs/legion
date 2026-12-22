@@ -189,10 +189,16 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				for _, q := range rowsOf(project) {
 					var row record.OutboxRow
 					var err error
-					switch q.payload.(type) {
-					case record.ControllerNotice:
+					notice, isNotice := q.payload.(record.Notice)
+					switch _, isController := q.payload.(record.ControllerNotice); {
+					case isController:
 						// A rollback can find controller rows that the current writer refuses.
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
+						row.Payload, err = json.Marshal(q.payload)
+					case isNotice && notice.Kind == "retro-held":
+						// Only an earlier release queued a retro-held notice, a kind the current
+						// writer refuses (record.validNoticeKinds), so a rollback can find one.
+						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
