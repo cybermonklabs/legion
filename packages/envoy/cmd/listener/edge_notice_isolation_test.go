@@ -255,7 +255,7 @@ func nextRelayed(t *testing.T, sub *natsgo.Subscription) *natsgo.Msg {
 func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 	t.Parallel()
 	const privRole, otherRole = "legion-priv-priv-1-tester", "legion-other-other-1-tester"
-	github := contracts.GithubRepositoryPrefix("acme", "pub") + ".pull_request.opened"
+	github := contracts.GithubRepositoryPrefix("acme", "pub") + ".pr.1"
 	githubTopics := []string{contracts.GithubRepositoryPrefix("acme", "pub") + ".>"}
 	githubEvent := func(repo string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, _ string) contracts.Envelope {
@@ -291,7 +291,7 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		}
 	}
 	directMessage := func(t *testing.T, session string) contracts.Envelope {
-		return decoded(t, sentTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
+		return decoded(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
 			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
 	}
 	type original struct {

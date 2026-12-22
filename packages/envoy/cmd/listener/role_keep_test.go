@@ -430,7 +430,8 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 // holds, are answered 202 kept, and then a session registers and claims the role, which hands it
 // the lane. The first row's message is small: its frame is byte for byte the forward the stream
 // stored on the holder's agent subject (requireRelayedWhole), and it measures what a forward adds
-// to the message's text, its message id header, and the relay's header on the holder's subject.
+// to the message's text, its own headers, its message id and when the role first kept it
+// (bus.KeptSinceHeader), and the relay's header on the holder's subject.
 // The second row's role and holder have names of the same lengths, so its forward takes the same:
 // its message makes a forward between the room the relay's header leaves and the room the
 // forward's own header leaves, so the forward is stored and only its frame is too large. The
@@ -491,9 +492,16 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	frameRoom := maxPayload - (bus.MessageBytes(frame.msg) - len(frame.msg.Data))
 	answer(fits, frame, fitsHolder)
 	// The relay's header can differ from the control's by a digit of the stream sequence and the
-	// digits of a stored time, so the band row's forward stands mid-way between the two rooms.
-	if frameRoom+32 >= forwardRoom-32 {
-		t.Fatalf("UNKNOWN: the relay's frame leaves a forward %d bytes and the forward's own header %d: no band between them to stand in", frameRoom, forwardRoom)
+	// digits of a stored time, which RFC 3339 drops trailing zeros of, so the band row's forward
+	// stands mid-way between the two rooms, each held off by the most the relay's own header
+	// differs by so (bus.RelayFrameHeader): one more sequence digit and all nine fraction digits,
+	// against none.
+	subject, streamID := frame.msg.Header.Get(bus.RelayHeaderSubject), frame.msg.Header.Get(bus.RelayHeaderStreamID)
+	widest := time.Date(2026, time.January, 1, 0, 0, 0, 123456789, time.UTC)
+	slack := bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, 10*frame.seq, streamID, 1, widest, false, bus.RelayGapRetention)}) -
+		bus.MessageBytes(&natsgo.Msg{Header: bus.RelayFrameHeader(subject, frame.seq, streamID, 1, widest.Truncate(time.Second), false, bus.RelayGapRetention)})
+	if frameRoom+slack >= forwardRoom-slack {
+		t.Fatalf("UNKNOWN: the relay's frame leaves a forward %d bytes and the forward's own header %d: no band between them to stand in %d bytes from each", frameRoom, forwardRoom, slack)
 	}
 	forward := (frameRoom + forwardRoom) / 2
 
