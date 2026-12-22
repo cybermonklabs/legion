@@ -231,6 +231,38 @@ func TestHeavyTLCStopsTranspilerBeforeChecking(t *testing.T) {
 	}
 }
 
+func TestWaitingJavaDoesNotBlockNonJavaChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		slots := newSlots(2)
+		if err := slots.acquire(ctx, 1, true); err != nil {
+			t.Fatal(err)
+		}
+		java, cpu := make(chan error, 1), make(chan error, 1)
+		go func() { java <- slots.acquire(ctx, 1, true) }()
+		synctest.Wait()
+		go func() { cpu <- slots.acquire(ctx, 1, false) }()
+		synctest.Wait()
+		select {
+		case err := <-cpu:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Error("a waiting Java check blocked the available CPU slot")
+		}
+		select {
+		case <-java:
+			t.Fatal("two Java checks acquired slots at once")
+		default:
+		}
+		slots.release(1, true)
+		if err := <-java; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // The fit rule's schedule (manifest.Fit) is a model of this runner. Run on a fake clock with every
 // checker taking its full bound and every search missing, the runner holds the slots and the heaps
 // at once that the model says. Checkers that ask for slots at the same instant are served in

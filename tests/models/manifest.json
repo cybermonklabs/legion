@@ -762,7 +762,7 @@
             {
               "name": "delivery-outcomes",
               "stages": ["simulate", "exhaustive"],
-              "properties": ["deliveredOrGap", "deliveredSeen", "retentionGapSeen", "contextRetiredGapSeen"]
+              "properties": ["deliveredOrGap", "deliveredSeen", "retentionGapSeen"]
             },
             {
               "name": "ordering-and-replay",
@@ -770,7 +770,8 @@
               "properties": [
                 "othersUndelayed", "windowNoLoss", "quietFollowApplies", "formerOwnerRefused",
                 "ackAfterDurable", "sourceOrder", "copiesOnce", "rolledBackOwnerStoresNothing",
-                "repositoryWithheldGapSeen", "quietFollowAfterTakeoverSeen", "mergedViewSeen", "tracesDecode"
+                "contextRetiredGapSeen", "repositoryWithheldGapSeen", "quietFollowAfterTakeoverSeen",
+                "mergedViewSeen", "tracesDecode"
               ]
             }
           ],

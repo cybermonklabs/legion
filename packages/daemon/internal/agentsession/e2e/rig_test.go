@@ -81,11 +81,13 @@ func binary(t *testing.T, name string) string {
 		builds.dir, builds.paths = dir, map[string]string{}
 	}
 	path := filepath.Join(builds.dir, name)
-	args := []string{"build", "-o", path}
+	var cmd *exec.Cmd
 	if b.pkg == legionPackage {
-		args = append(args, "-ldflags", leakguardtest.NoNetworkLinked)
+		cmd = exec.Command("go", "build", "-o", path, "-ldflags", leakguardtest.NoNetworkLinked, legionPackage)
+	} else {
+		cmd = exec.Command("go", "build", "-o", path, b.pkg)
 	}
-	if out, err := exec.Command("go", append(args, b.pkg)...).CombinedOutput(); err != nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build %s: %v\n%s", b.pkg, err, out)
 	}
 	builds.paths[name] = path

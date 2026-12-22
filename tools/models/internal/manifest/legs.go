@@ -33,20 +33,8 @@ func quintStagesAt(m object, facts modelFacts, name string, d object) []string {
 	return stages
 }
 
-// legs checks each depth's legs: at the depth ci each leg is a Bazel test target of its own
-// (tests/models/matrix-leg.sh), so the legs must split the depth's checks without dropping one
-// or running one twice. Every stage the depth
-// runs is in exactly one leg, except typecheck, which a leg may repeat; a leg names only stages
-// the depth runs; and of the stages the depth runs, those that decide one property
-// (Property.DecidingStages) are in one leg. An unstaged non-temporal property is decided by
-// simulate and exhaustive together where the depth runs both: a witness the samples miss waits for
-// TLC, and a run selects the property into each leg that runs either stage. An unstaged temporal
-// property is decided by exhaustive alone, and a property with a stage or a Go test by one stage,
-// so neither ties two legs. A planted fault is checked against its property's results, so it goes
-// with them; a fault with tests runs in the test stage, so test goes in the leg that decides its
-// property, which is the only leg that selects that property; and the searches of an inductive
-// hold's fault read its inductive row, so the stages that search it go in the leg that runs
-// inductive.
+// legs validates that every depth check has one owner. A deep property partition can repeat
+// search stages, but the stages that decide a property or check its faults must stay together.
 func (v validator) legs(m object, facts modelFacts) error {
 	depths := m.obj("depths")
 	for _, name := range []string{"ci", "deep"} {
@@ -71,7 +59,11 @@ func (v validator) legs(m object, facts modelFacts) error {
 			return leg.has("properties")
 		})
 		var legStages []set
-		propertyLegs := make(map[string]int)
+		var propertyLegs map[string]int
+		if scoped {
+			legStages = make([]set, 0, len(items))
+			propertyLegs = make(map[string]int, len(facts.props))
+		}
 		names := make(set)
 		in := map[string]int{}
 		typechecked := false
@@ -121,8 +113,8 @@ func (v validator) legs(m object, facts modelFacts) error {
 				}
 				in[stage] = i
 			}
-			legStages = append(legStages, seen)
 			if scoped {
+				legStages = append(legStages, seen)
 				properties, err := v.array(leg, "properties", legField+".properties")
 				if err != nil {
 					return err
