@@ -1770,8 +1770,7 @@ async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Pro
     return {
       card: across(row),
       key: across(
-        row.querySelector("[data-ask-issue-key]") ??
-          row.querySelector("[data-inbox-owner] > span")
+        row.querySelector("[data-ask-issue-key]") ?? row.querySelector("[data-inbox-owner] > span")
       ),
       mark: across(row.querySelector("[data-inbox-approval]")),
     };

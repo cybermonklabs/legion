@@ -587,7 +587,9 @@ test("on a phone the Inbox card's copy control is on the label's line above the 
         kind: "question",
         reference: `dispatch://${issue.key}/ask/${ask.id}`,
       });
-      expect(bodyWidth, `${name}: the phone card's body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
+      expect(bodyWidth, `${name}: the phone card's body is under 32rem`).toBeLessThan(
+        ASK_BODY_WIDE
+      );
       // The short name fits; the long name keeps its full text and tooltip even where it wraps.
       if (author !== ledger) {
         expect(askerWhole, `${name}: the asker's name is not cut short`).toBe(true);

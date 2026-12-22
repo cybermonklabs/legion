@@ -22,7 +22,6 @@ import { nextFrames } from "./frames";
 import {
   agentsFollowing,
   issueDetailsRow,
-  issueReferencedBy,
   issueSidebar,
   issueSidebarFold,
   openAgentsFollowing,

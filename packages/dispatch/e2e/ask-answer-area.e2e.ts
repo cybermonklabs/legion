@@ -267,7 +267,13 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     const page = await alice.newPage();
     // Every byline says 45 minutes, in the form its place draws.
     await page.clock.setFixedTime(Date.now() + ASKED_BEFORE_MS);
-    const openFacts = { ask: open, asker: "Planner", issue, state: "open", urgency: "med" } as const;
+    const openFacts = {
+      ask: open,
+      asker: "Planner",
+      issue,
+      state: "open",
+      urgency: "med",
+    } as const;
     const phoneBar = hasReadingPane(page)
       ? undefined
       : readingView(page).locator("[data-inbox-reading-bar]");

@@ -67,7 +67,8 @@ function readRow(hand: Hand): Promise<Reading> {
     const origin = frame.getBoundingClientRect();
     // The shared card draws provenance and Rewrite in its byline. Hosts not yet migrated
     // still draw them at the end of the old header.
-    const row = frame.querySelector("[data-ask-byline]") ?? frame.querySelector("[data-ask-card-end]");
+    const row =
+      frame.querySelector("[data-ask-byline]") ?? frame.querySelector("[data-ask-card-end]");
     if (row === null) throw new Error("the card draws no top row");
     const box = row.getBoundingClientRect();
     // The decision shell owns its portaled header. The card's article is in the footer slot.
