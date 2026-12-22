@@ -1716,14 +1716,12 @@ type Deps struct {
 	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.
 	WaitTaskCurrent func(ctx context.Context, c Claim, id string) (bool, error)
-	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
-	// check is open, it is the check look names, look is its current look and is open, the issue
-	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
-	// (record.LookHolds). It is asked only about a delivery that names a production check look
+	// LookHolds says whether this issue's claim role may take the current production check
+	// look with lookID (record.ReadLookHolds). It is asked only about a delivery that names a look
 	// (Delivery.CheckLook.Look > 0); every other delivery is never put to it, which the machine
 	// decides rather than this answer. A delivery carrying no look id never holds. nil holds every
 	// delivery.
-	LookHolds func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error)
+	LookHolds func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	// RetroWakeHolds says whether the tree root issue still takes the wake of a retro's finding
 	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow
 	// or lingers, and a retro after a close of it is open or the last one ended within the hour

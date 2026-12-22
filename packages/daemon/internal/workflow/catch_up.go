@@ -417,7 +417,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return nil
 	}
 	if supervise.HoldsWork(held.Pending) {
-		ended, err := e.heldLookEnded(ctx, tx, issue, *held.Pending)
+		ended, err := e.heldLookEnded(ctx, tx, issue, held.Role, *held.Pending)
 		if err != nil {
 			return err
 		}
@@ -557,7 +557,7 @@ func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep,
 // that runs again, which the issue of every ready phase worker does. Such a task is no work of the
 // phase (the HoldsWork rule of dispatch://INFRA-3518): the claim's own send drops it (supervise's
 // look fence), so a worker holding it alone would be sent nothing. A task of no look is never one.
-func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issue, pending supervise.Delivery) (bool, error) {
+func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, pending supervise.Delivery) (bool, error) {
 	if pending.CheckLook.Look <= 0 {
 		return false, nil
 	}
@@ -565,7 +565,7 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return false, err
 	}
-	return !record.LookHolds(&issue, check, pending.CheckLook, pending.LookID), nil
+	return !record.LookHolds(&issue, check, role, pending.CheckLook, pending.LookID), nil
 }
 
 // TreeCatchUp is what issue's architect owns as the record holds it, the record half of a
