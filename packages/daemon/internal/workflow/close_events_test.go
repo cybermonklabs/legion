@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -242,7 +243,7 @@ func TestAnUnrecordedChildMovingAwayWakesItsOldParent(t *testing.T) {
 	const event = `{"id":303,"issue_key":"LEGION-209","seq":3,"notify":true,"type":"child.removed","payload":{"child_key":"LEGION-300","ancestors":["LEGION-208"]}}`
 	const subject = "notifications.dispatch.issue.LEGION.LEGION-209.child.removed"
 	js := testJetStream(t)
-	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(rig.pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(t.Context(), js, testpg.ForProject(rig.pool), intake.ConsumerSpec{
 		Project: "LEGION",
 		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 			if key != waitChild || id != 303 {
