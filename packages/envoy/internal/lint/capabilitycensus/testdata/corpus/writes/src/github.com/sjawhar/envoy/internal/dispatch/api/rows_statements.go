@@ -418,6 +418,40 @@ func readStepCounts(ctx context.Context, q queryer, keys []string) error {
 	return q.QueryRow(ctx, `select coalesce(jsonb_agg(v.n) filter (where v.n > 1), '[]') from (values (1), (2)) as v(n)`).Scan(&numbers)
 }
 
+// A built-in readOnlyBuiltins does not name, called on the pool.
+// corpus: writes/unlisted-builtin-off-transaction
+func (s *server) endStepSessionOnPool(ctx context.Context, pool *pgxpool.Pool, pid int) error {
+	var ended bool
+	return pool.QueryRow(ctx, `select pg_terminate_backend($1)`, pid).Scan(&ended)
+}
+
+// A setseed on the pool, whose seed the pooled connection keeps for its next user.
+// corpus: writes/setseed-off-transaction
+func (s *server) seedStepSamplingOnPool(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `select setseed(0.5)`)
+	return err
+}
+
+// heldStepsTable is the table readStepsHeld reads.
+const heldStepsTable = "steps"
+
+// A statement built at run time, under its entry of Census.BuiltReads, whose builder holds a
+// string literal that takes a lock, joined to the text where held.
+// corpus: writes/built-statement-lock-piece
+func readStepsHeld(ctx context.Context, q queryer, held bool) error {
+	_, err := q.Exec(ctx, heldStepsStatement(heldStepsTable, held))
+	return err
+}
+
+// heldStepsStatement is a read of the keys of table, which locks its rows where held.
+// corpus+: writes/built-statement-lock-piece
+func heldStepsStatement(table string, held bool) string {
+	if held {
+		return "select key from " + table + " for update"
+	}
+	return "select key from " + table
+}
+
 // A session lock on the check's transaction's connection, sent by ExecParams, no statement method.
 // corpus: writes/pgx-conn-execparams
 func lockStepSession(ctx context.Context, q queryer, key string) error {

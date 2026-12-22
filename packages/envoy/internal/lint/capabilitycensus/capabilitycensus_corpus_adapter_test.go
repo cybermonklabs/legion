@@ -80,6 +80,12 @@ func (table corpusTable) census(pins string) Census {
 			Table: write.table, Columns: write.columns,
 		})
 	}
+	for site, read := range table.builtReads {
+		if census.BuiltReads == nil {
+			census.BuiltReads = map[SiteKey]BuiltRead{}
+		}
+		census.BuiltReads[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = read
+	}
 	for _, mapping := range table.mappings {
 		census.Mappings = append(census.Mappings, Mapping{In: mapping.in, Err: mapping.err, Constraint: mapping.constraint, Code: mapping.code, Reason: mapping.reason})
 	}
