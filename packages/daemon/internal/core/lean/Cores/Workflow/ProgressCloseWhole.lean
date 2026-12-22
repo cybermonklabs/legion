@@ -33,10 +33,11 @@ each task or moves a running one to a state
 that is neither passed nor waiting for its attestation, of the same view, and writes the rows of no attesting task
 (`closeAct_keeps`: a run's end or start, a `SettleStart`, the snapshot and the move time write no task; the start of a
 task that has not started puts it at place 1, waiting for nothing or for its join; the clear of a handoff writes the rows
-of a running task alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`), whose task
-waits for nothing or its agent (`StartMatches`), changes nothing, enters the task from its held start, or holds it in a
-wait for its agent; the two holds leave no state the contract on acts admits); the release keeps each task or releases
-it from its wait for its agent, and writes that task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
+of a running task alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`) changes
+nothing, ends its running task's wait where its agent is free (`clearHandoffWait_midKeeps`) and then, where the start is
+not owed yet, enters the task from its held start, or holds it in a wait for its agent; the two holds leave no state the
+contract on acts admits); the release keeps each task or releases it from its wait for its agent, and writes that
+task's rows alone (`agentAvailable_midKeeps`). All keep the fields the
 attestation's readers read, whether the issue is out of the workflow, and every run (`returnLacking_keeps`,
 `MidKeeps`). So the close's result stands to the last pass's input as `CloseRel` says (`closeRel`) and to the settle's
 stepping as `FixRel` says (`fixRel`), its attesting tasks are settled (`attestSettled_of_rel`), and every open task has a
@@ -267,14 +268,29 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
       exact holds_set (l := y.tasks) (k := ti) (T := { y.tasks.getD ti default with state := TaskVerifying })
         (fun h => h) j hj
 
+/-- The clear of a free hand-off (`AwaitAgentRepeat.clearHandoffWait`) of a running task keeps what the acts inside the
+close keep: it writes that task alone, of the same view, still running and waiting for nothing, so not attesting and
+waiting for no verifying. -/
+theorem clearHandoffWait_midKeeps {x : State} {ti : Nat} (hrun : (x.tasks.getD ti default).state = TaskRunning) :
+    MidKeeps x (AwaitAgentRepeat.clearHandoffWait x ti) := by
+  rw [AwaitAgentRepeat.clearHandoffWait_put]
+  have hm : CloseMoved (x.tasks.getD ti default) (AwaitAgentRepeat.clearedHandoffTask x ti) :=
+    Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hrun, Or.inl ⟨hrun, empty_ne_attestation⟩⟩
+  obtain ⟨h1, h2⟩ := moved_set hm
+  exact ⟨h1, h2, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl, rfl, rfl, rfl, rfl,
+    holds_set (l := x.tasks) (k := ti) (T := AwaitAgentRepeat.clearedHandoffTask x ti)
+      (fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide))⟩
+
 /-- **What an act inside the close keeps**: a run's end or start, a `SettleStart` (`endOverRuns`: open runs, owes and
 the effect counter alone), the snapshot and the move time write no task; the start of a task that has not started puts
 it at its first step, running, waiting for nothing or for its join; the clear of a handoff writes the rows of a running
 task that does not attest alone; a merge forward writes a running task's pull request; a hand-off (`awaitAgent`) changes
-nothing, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
-agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) and waits for nothing or for its agent, at a step that is no
-merge (`StartMatches`, the event's contract), so it does not attest, and the rows it writes are its own. The stop of a
-lost role and the hold of a start on the issue's children leave a hold, which the contract on acts refuses (`hn`). -/
+nothing, ends the task's wait where its agent is free (`clearHandoffWait_midKeeps`) and then, where the start is not
+owed yet, enters the task from its held start (verifying where the step takes the merge), or holds it in a wait for its
+agent. A hand-off's task runs (`AwaitAgentRepeat.Takes`) at a step that is no merge (`StartMatches`, the event's
+contract); the task it enters waits for nothing and the task it holds for its agent, so neither attests, and the rows it
+writes are its own. The stop of a lost role and the hold of a start on the issue's children leave a hold, which the
+contract on acts refuses (`hn`). -/
 theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a = .event e → EventOK x e)
     (hn : ∀ s', a = .write s' → NoHolds s') : MidKeeps x (applyAct step x a) := by
   cases h with
@@ -342,27 +358,31 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
     show MidKeeps x (step x (NewAwaitAgent at_ start)).1
     rw [step_awaitAgent_eq (rfl : (NewAwaitAgent at_ start).kind = EventAwaitAgent)]
     show MidKeeps x (awaitAgent x at_ start).1
-    rcases AwaitAgentRepeat.awaitAgent_cases x at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩
+    rcases AwaitAgentRepeat.awaitAgent_cases x at_ start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+        ⟨ti, stp, since, hT, -, h⟩
     · rw [h]; exact MidKeeps.refl x
+    · rw [h]; exact clearHandoffWait_midKeeps hT.2.2.2.1
     · rw [h]
       unfold AwaitAgentRepeat.owes
       have hti : ti < x.tasks.length := by
         have h := SettleFrame.taskIndex_bound (show (taskIndex x.tasks start.task).2 = true by rw [hT.1])
         rw [hT.1] at h
         exact h
-      have hidx := takes_index hT
-      have hid : (x.tasks.getD ti default).id = start.task := by
-        have h := SettleFrame.taskIndex_found (show (taskIndex x.tasks start.task).2 = true by rw [hT.1])
-        rw [hT.1] at h
-        exact h
-      have hwt := (hS.2 _ (Rows.getD_mem hti) hid hT.2.2.1).2.1
-      have hnat : ¬ Attesting (x.tasks.getD ti default) := by
-        rcases hwt with hw | hw
-        · exact not_attesting_of_running hT.2.2.2.1 (by rw [hw]; exact empty_ne_attestation)
-        · exact not_attesting_of_running hT.2.2.2.1 (by rw [hw]; exact waitAgent_ne_attestation)
-      have hmerge : stp.phase = Merging → merges (x.tasks.getD ti default) = true := fun hph =>
+      have hC : MidKeeps x (AwaitAgentRepeat.clearHandoffWait x ti) := clearHandoffWait_midKeeps hT.2.2.2.1
+      have hti' : ti < (AwaitAgentRepeat.clearHandoffWait x ti).tasks.length := by rw [hC.length]; exact hti
+      have hyT : (AwaitAgentRepeat.clearHandoffWait x ti).tasks.getD ti default =
+          AwaitAgentRepeat.clearedHandoffTask x ti := by
+        rw [AwaitAgentRepeat.clearHandoffWait_put]
+        exact C5Frames.getD_set_self hti
+      have hidx : taskIndex (AwaitAgentRepeat.clearHandoffWait x ti).tasks
+          (AwaitAgentRepeat.clearedHandoffTask x ti).id = (ti, true) := by
+        rw [C5Frames.taskIndex_ids hC.ids]
+        exact takes_index hT
+      have hnat : ¬ Attesting (AwaitAgentRepeat.clearedHandoffTask x ti) :=
+        not_attesting_of_running hT.2.2.2.1 empty_ne_attestation
+      have hmerge : stp.phase = Merging → merges (AwaitAgentRepeat.clearedHandoffTask x ti) = true := fun hph =>
         absurd (hT.2.2.2.2.2.1.symm.trans hph) hS.1
-      exact enterAgent_keeps hti rfl hidx hT.2.2.2.1 hnat hmerge
+      exact hC.trans (enterAgent_keeps hti' hyT hidx hT.2.2.2.1 hnat hmerge)
     · rw [h]
       unfold AwaitAgentRepeat.held
       generalize hq : forgetRunningAgent (mootOwed { s := x, effects := [], «at» := at_ }

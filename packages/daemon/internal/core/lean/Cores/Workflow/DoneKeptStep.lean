@@ -225,18 +225,27 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine pastOut_keeps (X := _) ?_
          repeat' kp_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
-`AwaitAgentRepeat.awaitAgent_cases`. -/
+/-- An `AwaitAgent` changes nothing; or, its agent free, ends the task's wait (`clearHandoffWait`) and, where the core
+does not owe the start yet, owes it at once from the task so cleared (`enterReady`); or holds it in a wait
+(`waitAgent`): `AwaitAgentRepeat.awaitAgent_cases`. The clear writes one task, its wait alone. -/
 theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
       EnterPast { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := EnterPast.fresh_ref (E := []) (t := t) hN start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  have hC : ∀ ti, KeepsPast (ref s) { s := AwaitAgentRepeat.clearHandoffWait s ti, effects := [], «at» := t } :=
+    fun ti => by
+      rw [AwaitAgentRepeat.clearHandoffWait_put]
+      exact KeepsPast.put (i := ti) (T := AwaitAgentRepeat.clearedHandoffTask s ti) (KeepsPast.refl (ref s) hN) rfl
+        rfl (TaskPast.congr ((KeepsPast.refl (ref s) hN).task ti) rfl rfl rfl)
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact pastOut_same hN []
-  · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
+  · exact pastOut_keeps (X := { s := AwaitAgentRepeat.clearHandoffWait s ti, effects := [], «at» := t }) (hC ti)
+  · have hEC : EnterPast { s, effects := [], «at» := t } (AwaitAgentRepeat.clearedHandoffTask s ti) :=
+      EnterPast.congr (hE ti hT.1) rfl rfl rfl
+    exact pastOut_keeps (KeepsPast.enterReady (hC ti) hEC)
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 

@@ -988,13 +988,36 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
   return (st.s, st.effects)
 
+/-- Clear only the handed task's wait, without rewriting the task list if it is already empty. -/
+def clearHandoffWait (s : State) (ti : Nat) : State :=
+  let t := s.tasks.getD ti default
+  if t.wait != "" then { s with tasks := putTask s.tasks ti { t with wait := "" } } else s
+
+/-- The proof view of the conditional write. Rewriting a task with its existing value is identity. -/
+theorem clearHandoffWait_put (s : State) (ti : Nat) :
+    clearHandoffWait s ti = { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } } := by
+  unfold clearHandoffWait
+  dsimp only
+  split
+  · rfl
+  · rename_i h
+    have hw : (s.tasks.getD ti default).wait = "" := by simpa using h
+    have he : { s.tasks.getD ti default with wait := "" } = s.tasks.getD ti default := by
+      generalize s.tasks.getD ti default = t at hw ⊢
+      cases t
+      simp_all
+    rw [he, putTask]
+    by_cases hi : ti < s.tasks.length
+    · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some, List.set_getElem_self hi]
+    · rw [List.set_eq_of_length_le (by omega)]
+
 /-- Go's `awaitAgent` (`agent_wait.go`): a valid held start already owns the hand-off. Otherwise a
 free agent clears the task's wait before checking for an existing owe, so it never owes that start
 twice. A busy agent keeps the wait; an engine-owned wait keeps its original place in the queue. -/
 def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
   let (ti, ok) := taskIndex s.tasks start.task
   if !ok then return (s, [])
-  let mut t := s.tasks.getD ti default
+  let t := s.tasks.getD ti default
   let (step, ok) := stepAt t start.place
   if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
       claimOf s t start.place != start.claim then
@@ -1009,12 +1032,10 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       since := w.since
   let mut st : Stepping := { s, effects := [], «at» := at_ }
   if !startBusy s t step start.claim then
-    if t.wait != "" then
-      t := { t with wait := "" }
-      st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := { st with s := clearHandoffWait st.s ti }
     if s.owed.any (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role && o.claim == start.claim) then
       return (st.s, [])
-    st := enterReady st t step start.claim start.movedBack start.report start.reason default true start.failed
+    st := enterReady st { t with wait := "" } step start.claim start.movedBack start.report start.reason default true start.failed
     return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id

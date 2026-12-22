@@ -341,18 +341,26 @@ theorem doneOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
       | (refine doneOut_keeps (a := { s, effects := [], «at» := at_ }) (NoNew.refl hN [] at_) ?_
          repeat' kd_step)
 
-/-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`): S2's
-three answers (`AwaitAgentRepeat.awaitAgent_cases`), none of which makes a task done. -/
+/-- An `AwaitAgent` changes nothing, ends the task's wait (and owes its start at once, `enterReady`, where the core
+does not owe it yet), or holds it in a wait (`waitAgent`): S2's answers (`AwaitAgentRepeat.awaitAgent_cases`), none of
+which makes a task done. -/
 theorem doneOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (awaitAgent s t start) := by
   have hE : ∀ ti, taskIndex s.tasks start.task = (ti, true) →
       EnterOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := fun ti hti => by
     have h := EnterOK.fresh_ref (E := []) (t := t) hN start.task
     rwa [hti] at h
-  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
-    rw [h]
+  have hKE : ∀ ti, KeepsDone { s, effects := [], «at» := t }
+      { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t } := fun ti =>
+    KeepsDone.put (i := ti) (T := { s.tasks.getD ti default with wait := "" }) (KeepsDone.refl _ hN) rfl rfl rfl
+      (TaskOK.congr ((KeepsDone.refl { s, effects := [], «at» := t } hN).task ti) rfl rfl rfl)
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, h⟩ <;> rw [h]
   · exact doneOut_same hN []
-  · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.enterReady (KeepsDone.refl _ hN) (hE ti hT.1))
+  · exact doneOut_keeps (X := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := t }) (NoNew.refl hN [] t)
+      (hKE ti)
+  · exact doneOut_keeps (NoNew.refl hN [] t)
+      (KeepsDone.enterReady (hKE ti) (EnterOK.congr (hE ti hT.1) rfl rfl rfl))
   · exact doneOut_keeps (NoNew.refl hN [] t) (KeepsDone.waitAgent
       (KeepsDone.forgetRunningAgent (KeepsDone.mootOwed (KeepsDone.refl _ hN))) (hE ti hT.1))
 

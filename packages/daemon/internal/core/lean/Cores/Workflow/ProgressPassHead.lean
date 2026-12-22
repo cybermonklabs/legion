@@ -1223,12 +1223,19 @@ theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Op
   repeat' ph_step
   all_goals assumption
 
+/-- A hand-off keeps the rule: where its agent is free it ends the task's wait (`clearHandoffWait`), which writes no
+evidence, before it enters the task; else it changes nothing or holds the start in a wait. -/
 theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassReadHead s) :
     PhR (awaitAgent s at_ start) := by
-  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, hc⟩ |
+  have hC : ∀ ti, PassReadHead (AwaitAgentRepeat.clearHandoffWait s ti) := fun ti => by
+    rw [AwaitAgentRepeat.clearHandoffWait_put]
+    intro a ha
+    exact h a ha
+  rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, -, -, -, -, hc⟩ | ⟨ti, stp, -, -, -, hc⟩ |
       ⟨ti, stp, since, -, -, hc⟩ <;> rw [hc]
   · exact h
-  · exact Ph.enterReady (st := { s, effects := [], «at» := at_ }) h
+  · exact hC ti
+  · exact Ph.enterReady (st := { s := AwaitAgentRepeat.clearHandoffWait s ti, effects := [], «at» := at_ }) (hC ti)
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=

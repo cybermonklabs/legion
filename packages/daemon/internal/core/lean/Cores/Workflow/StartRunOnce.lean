@@ -171,10 +171,14 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
           r.role = e.agentStart.role := by
   rw [step_awaitAgent_eq he]
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := e.«at» } := rf_init s e.«at»
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, -, -, h⟩ |
+  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, -, -, -, -, h⟩ | ⟨ti, stp, hT, -, -, h⟩ |
       ⟨ti, stp, since, -, -, h⟩ <;> rw [h]
   · refine ⟨?_, by simp [owedRuns], by simp [owedRuns]⟩
     simpa [withOwedRuns, owedRuns] using hap
+  · -- the owed start: only the task's wait ends
+    refine ⟨?_, by simp [owedRuns], by simp [owedRuns]⟩
+    show OpenRunsApart { AwaitAgentRepeat.endWait s ti with openRuns := s.openRuns ++ owedRuns s [] }
+    simpa [owedRuns, OpenRunsApart] using hap
   · -- the free start: one owe, at the start's task, place and role
     have hid : (s.tasks.getD ti default).id = e.agentStart.task := by
       have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks e.agentStart.task).2 = true by rw [hT.1])
@@ -182,10 +186,14 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
       exact hf.2.2
     have hat : (s.tasks.getD ti default).«at» = e.agentStart.place := hT.2.2.1
     have hrole : stp.role = e.agentStart.role := hT.2.2.2.2.1
-    have hrf : Rf s.openRuns s.generation (AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp) := Rf.enterReady h0
+    have hrf : Rf s.openRuns s.generation (AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp) :=
+      Rf.enterReady (st := { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := e.«at» })
+        ⟨List.Sublist.refl _, rfl⟩
     have hstray : count (stray (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» stp.role)
         (AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp) = 0 := by
       unfold AwaitAgentRepeat.owes
+      show count (stray ({ s.tasks.getD ti default with wait := "" } : Task).id
+        ({ s.tasks.getD ti default with wait := "" } : Task).«at» stp.role) _ = 0
       rw [stray_enterReady]
       rfl
     have hstarts : (out0 : Stepping) → out0 = AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp →
@@ -193,9 +201,10 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
       intro out0 h
       subst h
       unfold AwaitAgentRepeat.owes
-      have := Rows.starts_enterReady_le (s.tasks.getD ti default).id { s, effects := [], «at» := e.«at» }
-        (s.tasks.getD ti default) stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
-        default true e.agentStart.failed
+      have := Rows.starts_enterReady_le (s.tasks.getD ti default).id
+        { s := AwaitAgentRepeat.endWait s ti, effects := [], «at» := e.«at» }
+        { s.tasks.getD ti default with wait := "" } stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report
+        e.agentStart.reason default true e.agentStart.failed
       simpa [Rows.one, Rows.starts, Rows.count] using this
     have hstarts := hstarts _ rfl
     generalize AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp = out at hrf hstray hstarts ⊢
