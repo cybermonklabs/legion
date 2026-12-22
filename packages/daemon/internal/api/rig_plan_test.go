@@ -14,21 +14,24 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // TestRigPlanCheck is the label's own code for the skill-scenario rig's plan check
 // (packages/pi-legion/scripts/skill-scenarios/label-texts.sh plan-check): the answer of this
-// label's own register_plan route to a plan version as the run's Dispatch holds it. The route
-// answers for planHarness's root, given the request's blocks as the request's version of the
-// request's document, by that root's architect. With RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER it
-// reads the plan request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with
-// neither it runs its own cases.
+// label's own register_plan route and workflow to a plan version as the run's Dispatch holds it
+// (rigPlanCheck), given the request's blocks as the request's version of the request's document,
+// by the tree root's architect. With RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER it reads the plan
+// request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with neither it runs
+// its own cases.
 func TestRigPlanCheck(t *testing.T) {
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
 	if (request == "") != (answer == "") {
@@ -65,9 +68,8 @@ func TestRigPlanCheck(t *testing.T) {
 		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		// A step of a role neither Legion nor the plan defines is refused at every label this entry
-		// builds at, where a plan of two tasks is not: a label that runs several tasks of one plan
-		// takes one.
+		// The rig's feature reader uses this row and the attested plan above as its control.
+		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
 		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
 			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
@@ -168,25 +170,31 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 	}
 }
 
-// rigPlanCheck gives req's blocks to planHarness's Dispatch as version req.Version of the document
-// req.ArtifactID of the harness's root, whose latest version is req.LatestVersion, and answers
-// what register_plan answers its architect for that version.
+// rigPlanCheck uses the real workflow after the route's checks so a label's answer includes its
+// attestation decision as well as its role-file and step-order refusals.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
-	h, facts, statuses := planHarness(t)
+	steps := config.DesignGateRootIssues.Steps()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: steps, Deployment: deployment})
 	if req.RolesDir != "" {
-		h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-			Handlers: []intake.Handler{facts}, Dispatch: statuses, RepositoryRoles: rolesDirReader(req.RolesDir)}).Handler
+		h.handler = NewServer("127.0.0.1", 8437, Options{Steps: steps, Supervisor: h.supervisor, BootTokens: h.tokens,
+			Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+			Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{engine, facts},
+			Dispatch: h.handoffs, Deployment: deployment, RepositoryRoles: rolesDirReader(req.RolesDir)}).Handler
 	}
 	const root = "LEGION-208"
-	statuses.documents[req.ArtifactID] = root
-	statuses.approvals[req.ArtifactID] = dispatch.Approval{State: "none", LatestVersion: req.LatestVersion}
+	seedIssueAt(t, h, root, phase.Admitted)
+	h.handoffs.documents = map[string]string{req.ArtifactID: root}
+	h.handoffs.approvals = map[string]dispatch.Approval{req.ArtifactID: {State: "none", LatestVersion: req.LatestVersion}}
+	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
+	h.handoffs.issues = map[string]dispatch.Issue{root: {Key: root, Status: "todo", LastSeq: 7}}
 	blocks := make([]dispatch.DocumentBlock, 0, len(req.Blocks))
 	for _, block := range req.Blocks {
 		blocks = append(blocks, dispatch.DocumentBlock{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text})
 	}
-	statuses.givePlan(req.ArtifactID, req.Version, blocks...)
+	h.handoffs.givePlan(req.ArtifactID, req.Version, blocks...)
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	recorder := registerPlan(h, architect.grant(t), root, req.ArtifactID, req.Version)
 	return rigPlanAnswer{Status: recorder.Code, Body: recorder.Body.String()}
