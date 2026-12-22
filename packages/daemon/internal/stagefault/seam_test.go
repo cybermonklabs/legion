@@ -142,21 +142,35 @@ func (a *agents) send(conns runtime.Conns, place int) error {
 	return err
 }
 
-// prompted is the delivery ids the agent at place received, in order.
+// prompted is the delivery ids the agent at place received with their task's own text, in order.
 func (a *agents) prompted(place int) []string {
 	var ids []string
 	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
-		ids = append(ids, p.DeliveryID)
+		if p.Message != stagefault.WithheldPrompt {
+			ids = append(ids, p.DeliveryID)
+		}
+	}
+	return ids
+}
+
+// withheld is the delivery ids the agent at place received with stagefault.WithheldPrompt in place
+// of their task's text, in order.
+func (a *agents) withheld(place int) []string {
+	var ids []string
+	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
+		if p.Message == stagefault.WithheldPrompt {
+			ids = append(ids, p.DeliveryID)
+		}
 	}
 	return ids
 }
 
 const dropBandC = `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-drop"}, {"issue": "STAGE-41", "plan_task": "t-old"}]}`
 
-// A fault naming the plan task of B and one naming that of C each answer the first task delivery
-// of its own claim as acknowledged, every send of it, and never pass it to the agent; the drop of
-// one spends nothing of the other's, a later delivery of the same claim reaches the agent, and the
-// agent of a task no fault names receives every prompt.
+// A fault naming the plan task of B and one naming that of C each send the first task delivery of
+// its own claim with its text withheld, every send of it, so the agent never reads that task; the
+// drop of one spends nothing of the other's, a later delivery of the same claim reaches the agent
+// with its text, and the agent of a task no fault names receives every prompt as sent.
 func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	t.Parallel()
 	log := &logged{}
@@ -166,10 +180,10 @@ func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 
 	a.pending(1, "outbox:11", taskB)
 	if err := a.send(conns, 1); err != nil {
-		t.Fatalf("B's first task: %v, want it answered as acknowledged", err)
+		t.Fatalf("B's first task: %v, want it sent with its text withheld", err)
 	}
 	if err := a.send(conns, 1); err != nil {
-		t.Fatalf("B's first task sent again: %v, want it answered as acknowledged", err)
+		t.Fatalf("B's first task sent again: %v, want it sent with its text withheld", err)
 	}
 	a.pending(1, "outbox:12", taskB)
 	if err := a.send(conns, 1); err != nil {
@@ -177,7 +191,7 @@ func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	}
 	a.pending(2, "outbox:21", taskC)
 	if err := a.send(conns, 2); err != nil {
-		t.Fatalf("C's first task: %v, want it answered as acknowledged", err)
+		t.Fatalf("C's first task: %v, want it sent with its text withheld", err)
 	}
 	a.pending(0, "outbox:1", taskA)
 	if err := a.send(conns, 0); err != nil {
@@ -185,16 +199,22 @@ func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	}
 
 	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:12"}) {
-		t.Errorf("B received %v, want only its second task: its first lost at both sends", got)
+		t.Errorf("B received the text of %v, want only its second task's: its first withheld at both sends", got)
+	}
+	if got := a.withheld(1); !slices.Equal(got, []string{"outbox:11", "outbox:11"}) {
+		t.Errorf("B received %v with the text withheld, want its first task at both sends", got)
 	}
 	if got := a.prompted(2); len(got) != 0 {
-		t.Errorf("C received %v, want nothing: B's drop spends nothing of C's", got)
+		t.Errorf("C received the text of %v, want none: B's drop spends nothing of C's", got)
 	}
-	if got := a.prompted(0); !slices.Equal(got, []string{"outbox:1"}) {
-		t.Errorf("A received %v, want its task: no fault names t-wait", got)
+	if got := a.withheld(2); !slices.Equal(got, []string{"outbox:21"}) {
+		t.Errorf("C received %v with the text withheld, want its first task", got)
+	}
+	if got := a.prompted(0); !slices.Equal(got, []string{"outbox:1"}) || len(a.withheld(0)) != 0 {
+		t.Errorf("A received the text of %v and %v withheld, want its task as sent: no fault names t-wait", got, a.withheld(0))
 	}
 	if got := log.lines(stagefault.DroppedLine); got != 3 {
-		t.Errorf("%d lines %q, want one per send not passed on (B twice, C once)", got, stagefault.DroppedLine)
+		t.Errorf("%d lines %q, want one per send withheld (B twice, C once)", got, stagefault.DroppedLine)
 	}
 }
 
@@ -213,11 +233,11 @@ func TestAFaultNamingAnotherTargetDropsNoPrompt(t *testing.T) {
 			t.Fatalf("the send to %d: %v", place, err)
 		}
 	}
-	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11"}) {
-		t.Errorf("B received %v, want its first task", got)
+	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11"}) || len(a.withheld(1)) != 0 {
+		t.Errorf("B received the text of %v and %v withheld, want its first task as sent", got, a.withheld(1))
 	}
-	if got := a.prompted(2); !slices.Equal(got, []string{"outbox:21"}) {
-		t.Errorf("C received %v, want its first task", got)
+	if got := a.prompted(2); !slices.Equal(got, []string{"outbox:21"}) || len(a.withheld(2)) != 0 {
+		t.Errorf("C received the text of %v and %v withheld, want its first task as sent", got, a.withheld(2))
 	}
 }
 
@@ -241,10 +261,10 @@ func TestTheSeamReadsTheFileAtEachDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := a.prompted(1); !slices.Equal(got, []string{"outbox:11"}) {
-		t.Errorf("B received %v before the file existed, want its task", got)
+		t.Errorf("B received the text of %v before the file existed, want its task", got)
 	}
-	if got := a.prompted(2); len(got) != 0 {
-		t.Errorf("C received %v after the file was written, want nothing", got)
+	if got := a.prompted(2); len(got) != 0 || !slices.Equal(a.withheld(2), []string{"outbox:21"}) {
+		t.Errorf("C received the text of %v and %v withheld after the file was written, want its task withheld", got, a.withheld(2))
 	}
 }
 

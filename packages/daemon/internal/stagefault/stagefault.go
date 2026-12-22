@@ -12,11 +12,13 @@
 // before the file exists applies no fault until it does.
 //
 //   - drop_first_task names plan tasks of an issue. The first task delivery of a named plan task
-//     the daemon sends a claim is answered as acknowledged and never passed on to the agent, at
-//     every send of it (Seam.Conns): the daemon holds the task, read and confirmed by no turn,
-//     while its agent sits between turns, as a prompt that the agent's side recorded and Oh My Pi
-//     lost would leave it. Each target loses its own first task alone, and a later task of the same
-//     claim reaches the agent.
+//     the daemon sends a claim reaches the agent with its text withheld, at every send of it
+//     (Seam.Conns): the send goes to the session under its own delivery id carrying WithheldPrompt
+//     in place of the task, so the turn it starts confirms the delivery and ends with the task
+//     unread. The daemon holds the task, delivered and confirmed, while its agent sits between
+//     turns without it, as a turn that lost its task would leave it; a send that went nowhere would
+//     not, since the daemon sends again a task whose turn does not start. Each target loses its own
+//     first task alone, and a later task of the same claim reaches the agent.
 //   - plugin_pins names plan tasks with a plugin pair. Every launch of a named plan task's claim
 //     loads that pair in place of the daemon's (Seam.Specs), its fresh agent included: a pod
 //     installs it (runtime.SpawnSpec.Plugins), and a tmux pane, which installs nothing, runs under
@@ -55,8 +57,9 @@ const FileVariable = "LEGION_STAGE_FAULTS_FILE"
 // The seam's log lines, which the staging run's controller reader reads back as evidence of what
 // the seam did (scripts/e2e/plugin-resend-staging.ts).
 const (
-	// DroppedLine is a send of a target's first task that the seam answered and did not pass on.
-	DroppedLine = "stagefault: answered a task's prompt as acknowledged and did not send it"
+	// DroppedLine is a send of a target's first task that the seam passed on with its text
+	// withheld (WithheldPrompt).
+	DroppedLine = "stagefault: sent a task's prompt with its text withheld"
 	// PinnedLine is a launch that installs a pinned pair.
 	PinnedLine = "stagefault: the launch installs the pinned plugin pair"
 	// ReadLine is the faults file read as it changed.
@@ -239,8 +242,12 @@ func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
 	return droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}, true
 }
 
-// droppingConn is one claim's connection, whose Prompt of a target's first task is answered as
-// acknowledged, with no request id, and goes nowhere.
+// WithheldPrompt is the text a target's first task is sent with in place of its own: a turn it
+// starts confirms the delivery and reads no task.
+const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
+
+// droppingConn is one claim's connection, whose Prompt of a target's first task goes to the session
+// under its own delivery id with WithheldPrompt in place of the task.
 type droppingConn struct {
 	runtime.Conn
 	token  claim.Token
@@ -250,7 +257,7 @@ type droppingConn struct {
 
 func (c droppingConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
 	if c.seam.drops(c.token, deliveryID, c.claims) {
-		return "", nil
+		message = WithheldPrompt
 	}
 	return c.Conn.Prompt(ctx, deliveryID, message)
 }

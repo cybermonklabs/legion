@@ -2,7 +2,6 @@ package stagefault_test
 
 import (
 	"context"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -122,36 +121,33 @@ func (r *machineRig) handle(ev supervise.Event) {
 }
 
 // The fault on B's plan task: the daemon queues B its first task, which the workflow's start row
-// names by its plan task, and sends it. The send is answered as acknowledged and never reaches the
-// agent, so the daemon holds the task, marked read and confirmed by no turn, with the agent in no
-// turn: the state the Legion plugin's ask recovers from (PR 1's claims/task route). The same send
-// under a fault naming another task reaches the agent, which is the control that the seam, and
-// nothing else of the daemon, kept the prompt back.
+// names by its plan task, and sends it. The send reaches the session under its own delivery id with
+// stagefault.WithheldPrompt in place of the task, so the daemon holds the task, acknowledged, and
+// the turn that text starts reads no task: the state the Legion plugin's ask recovers from (PR 1's
+// claims/task route). The same send under a fault naming another task reaches the agent with the
+// task's text, which is the control that the seam, and nothing else of the daemon, withheld it.
 func TestTheDaemonHoldsTheTaskWhosePromptTheFaultKeptBack(t *testing.T) {
 	t.Parallel()
+	const task = "Write asked.txt holding the line asked, push, and complete."
 	for _, tc := range []struct {
 		name, faults string
-		reaches      []string
+		text         string
 	}{
-		{name: "the fault names B's task", faults: dropBandC},
+		{name: "the fault names B's task", faults: dropBandC, text: stagefault.WithheldPrompt},
 		{name: "the fault names another task", faults: `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-other"}]}`,
-			reaches: []string{"outbox:11"}},
+			text: task},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newMachineRig(t, tc.faults, 1, taskB)
-			r.handle(supervise.RequestDeliver{Claim: r.token, Task: "Write asked.txt holding the line asked, push, and complete.",
-				ID: "outbox:11", PlanTask: taskB, Generation: 1})
-			var reached []string
-			for _, p := range r.conn.Prompts() {
-				reached = append(reached, p.DeliveryID)
-			}
-			if !slices.Equal(reached, tc.reaches) {
-				t.Errorf("the agent received %v, want %v", reached, tc.reaches)
+			r.handle(supervise.RequestDeliver{Claim: r.token, Task: task, ID: "outbox:11", PlanTask: taskB, Generation: 1})
+			prompts := r.conn.Prompts()
+			if len(prompts) != 1 || prompts[0].DeliveryID != "outbox:11" || prompts[0].Message != tc.text {
+				t.Errorf("the agent received %+v, want outbox:11 with the text %q", prompts, tc.text)
 			}
 			c := r.m.Claim()
 			if c.Pending == nil || c.Pending.ID != "outbox:11" || c.Pending.DeliveredAt.IsZero() || !c.Pending.ConfirmedAt.IsZero() {
-				t.Fatalf("the claim holds %+v, want outbox:11 acknowledged and confirmed by no turn", c.Pending)
+				t.Fatalf("the claim holds %+v, want outbox:11 acknowledged, its turn not yet started", c.Pending)
 			}
 			if c.State == supervise.StateWorking {
 				t.Errorf("the claim is %s, want it between turns", c.State)
