@@ -472,6 +472,11 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci",
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.dispatch-ci",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -496,8 +501,10 @@ func TestDispatchPermissions(t *testing.T) {
 	}
 	got := core.DispatchPermissions("example-host-a")
 	require.Equal(t, want, got)
-	require.Contains(t, core.DispatchDurables(), "dispatch-ci")
-	require.NotContains(t, got.Publish.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.dispatch-ci")
+	for _, durable := range []string{"dispatch-ci", "merge-bot-runner-events"} {
+		require.NotContains(t, core.DispatchDurables(), durable)
+		require.NotContains(t, got.Publish.Allow, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+durable)
+	}
 }
 
 func permissionSets(t *testing.T) map[string]core.Permissions {
